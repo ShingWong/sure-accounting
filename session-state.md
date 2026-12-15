@@ -978,6 +978,9 @@ None — all Phase 1 planning decisions are resolved and locked.
   "Save draft", mobile 390x844 WORM overflow check, zero console/page errors).
 - `node scripts/check-stack-reuse.mjs` sure-accounting **0 findings**
   (storage conformant, UI scan clean, no local DOM factory/HTML sinks).
+- **GitHub Actions (pushed implementation HEAD `0170f40`):** `CI` run
+  `49672019358` (verify + e2e jobs) and pinned `Security gate` run
+  `49672020391` (`history: true`, private denylist loaded) both **green**.
 - **Live LAN S3 Object Lock suite:** `worm-live.test.mjs` **PASS (1/1)** against
   the configured LAN MinIO bucket via gitignored `.env.local` (endpoint,
   bucket, credentials redacted; never printed/logged/committed). Verified:
