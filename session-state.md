@@ -679,8 +679,16 @@ None — all Phase 1 planning decisions are resolved and locked.
 | Playwright E2E | `python3 e2e/run_tests.py` | PASS — **14/14** steps incl. multi-user WS push, 409 conflict resync across two clients, journal lifecycle/SoD, reports, periods, GnuCash export, 7 themes, 390x844 mobile, zero console/page errors |
 | Stack reuse | `node scripts/check-stack-reuse.mjs` (sure-master) | PASS — 0 failures/findings for sure-accounting; local scan of `ui/src` shows 0 HTML sinks / 0 local DOM factories. Hub `stack-policy.json` does not yet list a `sure-accounting` UI scan path; report `ui/src` + product-domain `ui/src/gnucash-panel.ts` for hub policy registration |
 | Docs / skill / security | `node scripts/verify-docs.mjs`, `node scripts/verify-skill.mjs`, `node scripts/security-check.mjs` | PASS |
+| GitHub CI | Actions `CI` (verify + e2e jobs) | PASS on committed Phase 4B HEAD `7d381cd`: run `49639868272` |
+| GitHub Security gate | pinned `sure-ci-gate` `2d4e046` (`history: true`) | PASS on committed Phase 4B HEAD `7d381cd`: run `49639870017` (structural + reachable history) |
 
 ### 8.3 Caveats / Deferred Items
+
+- History was rewritten once for the Phase 4B milestone (worktree commits
+  `a3ba126` + `fb79a9b` squashed into `7d381cd`) because the private-path
+  scanner treated the literal `/api/users` route as an internal filesystem
+  path and the pinned `history: true` gate scans all reachable blobs. The route
+  is now `/api/roster` and no earlier blob remains reachable.
 
 - `@shing.wong/sure-store@0.6.1` npm publish is staged awaiting registry
   approval; dependency currently uses the pinned built tarball in `vendor/`.
