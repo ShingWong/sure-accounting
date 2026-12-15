@@ -55,6 +55,7 @@ optional `sure-gentic`, and optional Positronic memory).
 
 See [`docs/index.md`](docs/index.md) for the complete documentation index:
 
+- [`docs/STACK-STRENGTHS.md`](docs/STACK-STRENGTHS.md) — Stack package strengths, Positronic episodic memory, and strategic positioning
 - [`docs/PLAN.md`](docs/PLAN.md) — Multi-phase roadmap (Phase 1 through Phase 6B+)
 - [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — System architecture & ports
 - [`docs/SCHEMA-DESIGN.md`](docs/SCHEMA-DESIGN.md) — Clean-room double-entry schema & GnuCash mapping

@@ -4,6 +4,8 @@
 Public contract and planning record for `sure-accounting`.
 
 - [README](../README.md) — project overview, goals, and current status.
+- [Stack Strengths & Positioning](STACK-STRENGTHS.md) — why each Sure stack
+  package and Positronic episodic memory give `sure-accounting` its edge.
 - [Master Build Plan](PLAN.md) — multi-phase roadmap from Phase 1 (planning)
   through Phase 6B+ (extended modules, AI workflows, Android APK).
 - [Architecture](ARCHITECTURE.md) — layered architecture, zero-I/O WASM core,

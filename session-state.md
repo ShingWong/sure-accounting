@@ -97,7 +97,7 @@ None — all Phase 1 planning decisions are resolved and locked.
   `AGENTS.md`, `README.md`.
 - **Root config & gates:** `package.json`, `tsconfig.base.json`,
   `scripts/verify-docs.mjs`.
-- **Design docs:** `docs/index.md`, `docs/PLAN.md`, `docs/ARCHITECTURE.md`,
+- **Design docs:** `docs/index.md`, `docs/STACK-STRENGTHS.md`, `docs/PLAN.md`, `docs/ARCHITECTURE.md`,
   `docs/FOUNDATION-GAPS.md`, `docs/SCHEMA-DESIGN.md`, `docs/ERRORS.md`.
 - **Workspace skeletons:** `packages/{model,core,host-node,cli,reports}`,
   `catalog/coa/README.md`, `ui/README.md`.

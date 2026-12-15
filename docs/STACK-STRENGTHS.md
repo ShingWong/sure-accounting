@@ -1,0 +1,61 @@
+<!-- SPDX-License-Identifier: MIT -->
+# Stack Strengths & Strategic Positioning — `sure-accounting`
+
+`sure-accounting` does not compete as a bloated SaaS clone or heavyweight ERP.
+Its competitive advantage comes directly from the **measured engineering
+properties of the Sure stack and Positronic** — every foundational layer is
+lean, deterministic, sovereign, and **agent-first by design**.
+
+---
+
+## 1. Strategic Positioning: Sovereign, Verifiable, Agent-Native Accounting
+
+- **Verifiable System of Record:** Exact integer/rational accounting inside a
+  zero-I/O WASM core (`core.wasm`), backed by **Hybrid Post-Quantum WORM
+  provenance** (`@shing.wong/sure-worm`: `Ed25519 + ML-DSA-65` hash chains +
+  `AES-256-GCM / X25519 + ML-KEM-768` epoch-chunked DB backups).
+- **Runs Anywhere — Even on a $20 Edge Box:** Zero JVM, zero Electron, zero
+  headless Chromium report pools, zero cloud lock-in. The entire stack is lean
+  enough to run cleanly on low-power ARM hardware (such as a $20 M8S Android TV
+  box), a laptop single-file binary, an Android phone, or a multi-user
+  PostgreSQL server.
+- **Proven Agent-First Velocity & Quality:** Prior Sure stack deliveries
+  (`sun-portal`, `sure-document`, `sure-mail`, `sure-agent-term`, and
+  `sure-benchmark`'s measured contract benchmarks) demonstrate that
+  spec-driven, agent-first packages dramatically cut build time while raising
+  correctness, accessibility, and test determinism.
+
+---
+
+## 2. Strengths of Every Foundational Package We Build On
+
+| Package | Core Strengths | What It Gives `sure-accounting` |
+|---|---|---|
+| **Positronic** *(optional)* + **`sure-gentic`** | **Indexed polytemporal episodic memory — NOT flat vector search.** Distills **persons, companies, vendors, accounts, and objects** into structured episodic summaries (`ask` entity dossiers, `recall --consolidation`, tau-decay salience). `sure-gentic` (~800-line core, lazy optional peers, bounded allowlisted tool loop) swaps local Qwen/BGE or cloud LLMs via config. | True institutional financial memory: recalls *why* a vendor was coded to COGS vs. R&D, tracks entity-level terms/policy history across sessions, and automates local sovereign document ingestion with human-in-the-loop approval — without fuzzy RAG hallucination. |
+| **`sure-document`** | **Ultra-light (~228 KB dist), zero runtime deps, zero headless browser.** Pure point-accurate forward projection (`0.06–0.18 ms` median renders; ~16,000 renders/sec) with `@page`, `Page N of M`, closed expression grammar, and mathematical `E_GUARD` assertions. | Instant, deterministic financial statements (Trial Balance, GL Detail, P&L, Balance Sheet, Cash Flows, WORM Provenance Certificates) even on $20 ARM hardware, failing closed if accounting equations do not balance. |
+| **`sure-store`** | **Measured engine-agnostic storage contract** (`contracts/engines.json`) with live probes across **SQLite, Turso, and PostgreSQL**, plus shared MIT UI component definitions (`components/`). | Write one accounting schema (`packages/model`) and run seamlessly from local SQLite desktop/Android to Turso edge to enterprise PostgreSQL with zero hidden dialect traps. |
+| **`sure-state`** | **~800-line core, zero runtime deps.** Server-authoritative sync (`server-first` / `client-first`), WebSocket push, optimistic version-stamp fencing (`409 Conflict`), action inspector, Prometheus/OTEL metrics, `AuthAdapter`, and built-in agent MCP tools. | Real-time multi-user collaboration, conflict-safe edits, full action auditability, and Phase 2 upstream upgrades for persistent sessions, scoped RBAC/SoD, optional TOTP MFA, and portable lease locks. |
+| **`sure-factor`** | **Spec-is-authority UI & document compiler.** Introspects SQL/`SchemaInfo`, matches typed YAML catalog definitions, enforces multi-stage sanitization, i18n, WCAG a11y, and closed guard grammars. | Zero hand-rolled HTML; agents edit the schema/catalog and regenerate validated, sanitized, internationalized accounting screens in seconds rather than hand-coding brittle forms and tables. |
+| **`sure-ui`** | **Zero peer deps, 7 WCAG-AA/AAA themes** (including high-contrast vision themes + vendored Atkinson fonts), `SURE_TYPOGRAPHY` paper metrics, notification runtime, tabs, console layer, and touch/mobile parity. | Consistent, accessible, fast browser & mobile presentation with zero heavy frontend framework tax. |
+| **`sure-wasm-helper`** | **One runtime dep (`ws`), Node `>=22`.** Generic ABI v1 WASM reactor host (`mountWasmCore`), COOP/COEP loopback HTTP/WS host, single-file Node SEA packager (`sure-pack`), verified self-updater, and `<350 ms` cold-start gate. | Same zero-I/O `core.wasm` accounting engine runs identically in a server host, single-file desktop binary (Linux/Windows), or browser — with verified offline-safe updates. |
+| **`sure-android-helper`** | **Zero GMS/Firebase/Termux.** Hardened WebView shell, origin-pinned JS ↔ native bridge, Android Keystore AES-256-GCM, bundled modern SQLite, `FLAG_SECURE`, and `sure-apk` CLI. | Standalone, private Android accounting APK reusing the exact same `core.wasm` and UI bundle. |
+| **`sure-mail` + `sure-mail-model` + `sure-wasm-core` (`sure-mime`)** | **Headless WASM mail client + bounded zero-dep Rust MIME parser + canonical storage-agnostic mail records.** | Native outbound invoicing/statements/alerts and inbound receipt/bill attachment ingestion without duplicating IMAP/SMTP/MIME infrastructure. |
+| **`sure-worm`** *(new Phase 2 upstream)* | **Hybrid PQC (`Ed25519 + ML-DSA-65`, `X25519 + ML-KEM-768`), SHA-256 hash chain, S3 Object Lock, and Epoch-Pinned Chunked DB Backups.** | Cryptographic proof of authenticity/provenance for every posted event and ransomware-proof daily incremental + full WORM backups reusable across the Sure stack. |
+| **`sure-web-testing`** | **Persistent Playwright browser session behind an MCP server (36 tools) + CLI.** | Agents drive and visually verify real multi-user browser flows, mobile viewports, and conflict-handling E2E matrices automatically. |
+
+---
+
+## 3. Why Agent-First Architecture Compounds Over Time
+
+1. **Compact, deterministic contracts:** Agents spend context on business logic
+   and verification rather than fighting framework boilerplate or opaque APIs.
+2. **Generated code is a cache:** Adding a field or accounting rule updates the
+   model/catalog and regenerates UI, validation, sanitization, and store
+   bindings cleanly.
+3. **Fail-closed machine envelopes (`E_*` + `--agent`):** Every CLI verb, WASM
+   invariant, storage capability, report guard, and WORM check emits stable
+   machine-readable diagnostics — allowing autonomous agents to detect, verify,
+   and recover safely without silent corruption.
+4. **Upstream-first compounding:** Every Phase 2 improvement to `sure-store`,
+   `sure-state`, `sure-factor`, `sure-ui`, `sure-document`, `sure-worm`, and
+   Positronic strengthens *every* application in the Sure ecosystem at once.
