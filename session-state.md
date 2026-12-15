@@ -207,7 +207,9 @@ None — all Phase 1 planning decisions are resolved and locked.
   61/61 tests (SQLite/Turso/PostgreSQL all required), `verify:docs` 109 files,
   `verify:skill` 28 commands, `security:check` 108 tracked files, and
   `bench:cold` 5-run median **111.8 ms** (<150 ms; runs 115.5 / 78.6 / 116.0 /
-  111.8 / 87.0 ms).
+  111.8 / 87.0 ms). GitHub Actions `CI` run `49612447669` and pinned
+  `Security gate` run `49612449266` (history scan enabled) green on pushed
+  remediation evidence HEAD `478e676`.
 
 ---
 
@@ -589,3 +591,8 @@ None — all Phase 1 planning decisions are resolved and locked.
     **111.8 ms** (< 150 ms; runs 115.5 / 78.6 / 116.0 / 111.8 / 87.0 ms).
   - `node scripts/verify-docs.mjs`, `node scripts/verify-skill.mjs`,
     `node scripts/security-check.mjs` **PASS**.
+  - GitHub Actions `CI` run `49612447669` **PASS** on pushed HEAD `478e676`
+    (build, 61/61 tests incl. SQLite/Turso/PostgreSQL, verify:docs,
+    verify:skill, security:check, bench:cold).
+  - Pinned `Security gate` run `49612449266` (`history: true`) **PASS** on
+    pushed HEAD `478e676` including reachable-history scan.
