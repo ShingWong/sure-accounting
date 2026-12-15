@@ -6,6 +6,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
+
+if (!process.env.SURE_ACCOUNTING_MFA_KEY) {
+  process.env.SURE_ACCOUNTING_MFA_KEY = randomBytes(32).toString("hex");
+}
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";

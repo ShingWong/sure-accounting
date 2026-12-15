@@ -30,12 +30,13 @@ The matrix uses `sure-web-testing`'s `BrowserManager` (the same package used by
 
 | Area | What is asserted |
 | --- | --- |
-| Auth | first-run owner registration, login/logout, HttpOnly session cookie, Settings user creation |
-| Accounts / COA | apply MIT COA template, hierarchical tree-table, add/edit/archive account, live WS push between two sessions |
-| 409 resync | stale client update receives 409 `E_CONFLICT`, persistent conflict banner appears, server-first store resyncs to latest state |
-| Journals | balanced split-line-editor composer (live balance gate), draft/approve/post/void/reverse lifecycle with SoD across two users |
-| Reports | account register and exact DMT trial balance (balanced debit == credit proof) |
-| Periods | open, hard close, reopen, active lock inspector |
-| GnuCash | clean-room export download and lazy bridge status |
+| Auth | first-run owner registration, login/logout, HttpOnly session cookie, Settings user creation, unique DOM IDs |
+| Accounts / COA | apply MIT COA template, hierarchical tree-table, add/edit account, live WS push between two sessions, dirty-edit preservation across store refreshes |
+| 409 resync | stale client update receives 409 `E_CONFLICT`, persistent conflict banner appears, fresh form resyncs to latest state and the next submit succeeds (no 409 loop) |
+| Journals | balanced split-line-editor composer (live balance gate), exact `1.005` USD rejection + 3-decimal KWD acceptance, draft/approve/post/void/reverse lifecycle with SoD across two users |
+| Reports | account register and exact trial balance (balanced debit == credit proof) |
+| Periods | open, hard close, reopen with real table row status assertion, active lock inspector |
+| GnuCash | clean-room export download and real re-import from a non-Latin filename via the UI (no temp path leak) |
+| MFA | real TOTP enroll/confirm, pending-MFA state surviving reload, TOTP verification, recovery-code disable |
 | Settings | theme switcher across all 7 sure-ui themes, user/role administration, MFA controls |
-| Mobile | 390x844 viewport login and primary GL screens with no horizontal overflow |
+| Mobile | 390x844 viewport primary GL screens, split-line editor `.sa-table-wrap` scroll container and no horizontal overflow |

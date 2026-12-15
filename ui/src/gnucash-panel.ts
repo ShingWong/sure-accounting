@@ -34,9 +34,11 @@ export function renderGnucashPanel(
           return;
         }
         try {
+          const asciiFilename =
+            file.name.replace(/[^\x20-\x7E]+/g, "_").replace(/[\r\n"\\]/g, "_") || "import.gnucash";
           const result = await rawUpload("/api/gnucash/import", await file.arrayBuffer(), {
             "content-type": "application/octet-stream",
-            "x-gnucash-filename": file.name,
+            "x-gnucash-filename": asciiFilename,
             "x-gnucash-format": "auto",
             "x-gnucash-dry-run": dryRun.checked ? "true" : "false",
           });
@@ -100,17 +102,10 @@ export function renderGnucashPanel(
   const importControls = h(
     "div",
     { class: "sa-row" },
-    h("label", { for: "sa-gnucash-dry-run" }, h("input", { type: "checkbox", id: "sa-gnucash-dry-run", disabled: false }), " Dry run"),
+    h("label", { for: "sa-gnucash-dry-run" }, dryRun, " Dry run"),
     fileInput,
     importButton,
   );
-  // Replace the checkbox created in the label with the stateful instance.
-  const label = importControls.firstElementChild as HTMLElement | null;
-  if (label) {
-    label.replaceChildren(dryRun, " Dry run");
-    dryRun.id = "sa-gnucash-dry-run";
-    label.setAttribute("for", "sa-gnucash-dry-run");
-  }
 
   const templates = h("p", { class: "sa-muted", role: "status" });
   const templateList = h("div");

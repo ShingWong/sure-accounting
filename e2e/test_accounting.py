@@ -15,8 +15,10 @@ import hashlib
 import hmac
 import json
 import os
+import secrets
 import struct
 import time
+from pathlib import Path
 
 UI_URL = os.environ["SURE_ACCOUNTING_E2E_UI_URL"]
 OWNER_EMAIL = os.environ["SURE_ACCOUNTING_E2E_OWNER_EMAIL"]
@@ -90,6 +92,21 @@ def _totp(secret_b32: str, timestamp: float | None = None) -> str:
     offset = digest[-1] & 0x0F
     code = (struct.unpack(">I", digest[offset:offset + 4])[0] & 0x7FFFFFFF) % 1_000_000
     return f"{code:06d}"
+
+
+def _safe_totp(secret_b32: str) -> str:
+    remaining = 30 - (time.time() % 30)
+    if remaining < 2.0:
+        time.sleep(remaining + 0.25)
+    return _totp(secret_b32)
+
+
+def _next_step_totp(secret_b32: str) -> str:
+    # Wait for the next 30-second TOTP window so a freshly confirmed time step
+    # cannot be replayed during verification.
+    remaining = 30 - (time.time() % 30)
+    time.sleep(remaining + 0.35)
+    return _totp(secret_b32)
 
 
 def _login(page, email: str, password: str) -> None:
@@ -206,11 +223,17 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
         page.fill('form[aria-label="Create user"] #field-email', CONTROLLER_EMAIL)
         page.fill('form[aria-label="Create user"] #field-password', CONTROLLER_PASSWORD)
         page.fill('form[aria-label="Create user"] #field-displayName', "Controller")
-        page.select_option('form[aria-label="Create user"] #field-role', "controller")
+        page.select_option('form[aria-label="Create user"] #field-newRole', "controller")
         _submit(page, "Create user")
         _wait_body(page, CONTROLLER_EMAIL)
         _wait_body(page, "TOTP MFA enrollment")
-        return "7 sure-ui themes switched; controller user created via settings"
+        unique_ids = page.evaluate(
+            "() => { const ids = [...document.querySelectorAll('[id]')].map((el) => el.id); "
+            "return ids.length === new Set(ids).size; }"
+        )
+        if not unique_ids:
+            raise AssertionError("settings screen rendered duplicate DOM ids")
+        return "7 sure-ui themes switched; controller user created; unique DOM ids"
 
     step("settings themes and user management", settings_users_and_themes)
 
@@ -235,6 +258,25 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
 
     step("live WebSocket push between two sessions", live_websocket_update)
 
+    def dirty_edit_survives_store_update() -> str:
+        page.locator("#sa-nav button", has_text="Accounts").first.click()
+        page.wait_for_timeout(150)
+        page.locator(".sure-tree-table__row", has_text="E2E Sync Target").first.click()
+        _wait_form_value(page, 'form[aria-label="Account"] #field-name', "E2E Sync Target")
+        page.fill('form[aria-label="Account"] #field-name', "Owner Unsaved Draft")
+        # The second session adds an account, causing a WS store refresh while
+        # the owner form is dirty; the dirty input must not be clobbered.
+        page_b.fill('form[aria-label="Account"] #field-code', "1991")
+        page_b.fill('form[aria-label="Account"] #field-name', "E2E Trigger Account")
+        page_b.select_option('form[aria-label="Account"] #field-accountType', "ASSET")
+        _submit(page_b, "Account")
+        _wait_body(page_b, "E2E Trigger Account")
+        page.wait_for_timeout(400)
+        _wait_form_value(page, 'form[aria-label="Account"] #field-name', "Owner Unsaved Draft")
+        return "dirty account edit preserved across WebSocket store refresh"
+
+    step("dirty account edit survives store refresh", dirty_edit_survives_store_update)
+
     def conflict_409_resync() -> str:
         context_c = new_context(block_ws=True)
         page_c = context_c.new_page()
@@ -257,8 +299,23 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
         _poll(lambda: page_c.locator("#sa-conflict-banner").is_visible(), bool, timeout=10, message="conflict banner")
         _wait_body(page_c, "Conflict detected (409)")
         _wait_body(page_c, "E2E Conflict Final")
+        # The finally block from the failed mountForm must not clobber the
+        # fresh resynced form with the stale expectedVersion (no 409 loop):
+        # the editor is freshly reset instead of showing the stale submitted value.
+        _wait_form_value(page_c, 'form[aria-label="Account"] #field-name', "")
+        page_c.locator(".sure-tree-table__row", has_text="E2E Conflict Final").first.click()
+        _wait_form_value(page_c, 'form[aria-label="Account"] #field-name', "E2E Conflict Final")
+        page_c.fill('form[aria-label="Account"] #field-name', "E2E Conflict Recovered")
+        _submit(page_c, "Account")
+        _wait_body(page_c, "E2E Conflict Recovered")
+        _poll(
+            lambda: page_c.locator("#sa-conflict-banner").is_visible(),
+            lambda visible: visible is False,
+            timeout=8,
+            message="conflict banner cleared after successful resynced update",
+        )
         page_c.close()
-        return "stale client got 409 E_CONFLICT, banner shown and server-first resync applied"
+        return "stale client got 409, resynced fresh form and next submit succeeded without a 409 loop"
 
     step("409 conflict detection and resync", conflict_409_resync)
 
@@ -319,6 +376,46 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
 
     step("journal draft/approve/post/void/reverse", journal_lifecycle)
 
+    def split_line_exact_decimals() -> str:
+        _click_nav(page_b, "Journals")
+        _wait_body(page_b, "Journal composer")
+        today = datetime.date.today().isoformat()
+        page_b.fill('form[aria-label="Journal entry"] #field-description', "E2E KWD Exact")
+        page_b.fill('form[aria-label="Journal entry"] #field-num', "JE-KWD-1")
+        page_b.fill('form[aria-label="Journal entry"] #field-postDate', today)
+        page_b.fill('form[aria-label="Journal entry"] #field-currency', "USD")
+        editor = page_b.locator('form[aria-label="Journal lines"]')
+        editor.wait_for(state="visible", timeout=10000)
+        rows = editor.locator("tbody tr")
+        rows.nth(0).locator("input").nth(0).fill("1010")
+        rows.nth(0).locator("input").nth(2).fill("1.005")
+        rows.nth(1).locator("input").nth(0).fill("4020")
+        rows.nth(1).locator("input").nth(3).fill("1.005")
+        _poll(
+            lambda: page_b.locator('form[aria-label="Journal lines"] button[type="submit"]').is_disabled(),
+            bool,
+            timeout=5,
+            message="USD 1.005 should be rejected as over-precision",
+        )
+        _wait_body(page_b, "Invalid amount")
+        # Switching to a 3-decimal currency re-renders the exact BigInt editor
+        # and accepts 1.005 + 1.005 = 2.010.
+        page_b.fill('form[aria-label="Journal entry"] #field-currency', "KWD")
+        _poll(lambda: _body(page_b), lambda text: "Balanced" in text, timeout=6, message="KWD split editor never balanced")
+        rows_kwd = page_b.locator('form[aria-label="Journal lines"] tbody tr')
+        rows_kwd.nth(0).locator("input").nth(2).wait_for(state="visible")
+        _submit(page_b, "Journal entry", "Save draft")
+        _wait_body(page_b, "E2E KWD Exact")
+        _poll(
+            lambda: page_b.locator(".sure-table__row", has_text="E2E KWD Exact").first.inner_text(),
+            lambda text: "draft" in text,
+            timeout=8,
+            message="KWD draft row",
+        )
+        return "1.005 rejected for USD and accepted exactly for 3-decimal KWD"
+
+    step("split line exact decimal arithmetic", split_line_exact_decimals)
+
     def reports() -> str:
         _click_nav(page, "Register")
         _wait_body(page, "Account register")
@@ -349,11 +446,22 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
         _poll(lambda: page.locator('section[role="region"] button', has_text="Hard close").count(), bool, timeout=8, message="hard close action")
         page.locator('section[role="region"] button', has_text="Hard close").first.click()
         _wait_body(page, "hard_closed")
+        _poll(
+            lambda: page.locator(".sure-table__row", has_text="2026-01").first.locator("td").nth(3).inner_text().strip(),
+            lambda status: status == "hard_closed",
+            timeout=8,
+            message="period row hard_closed",
+        )
         _poll(lambda: page.locator('section[role="region"] button', has_text="Reopen").count(), bool, timeout=8, message="reopen action")
         page.locator('section[role="region"] button', has_text="Reopen").first.click()
-        _wait_body(page, "open")
+        _poll(
+            lambda: page.locator(".sure-table__row", has_text="2026-01").first.locator("td").nth(3).inner_text().strip(),
+            lambda status: status == "open",
+            timeout=8,
+            message="period row status never transitioned to open",
+        )
         _wait_body(page, "Active locks")
-        return "period opened, hard-closed and reopened; active lock inspector rendered"
+        return "period opened, hard-closed and reopened (row status hard_closed -> open); active lock inspector rendered"
 
     step("periods and locks", periods)
 
@@ -361,22 +469,114 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
         _click_nav(page, "GnuCash")
         _wait_body(page, "GnuCash import / export")
         _wait_body(page, "Import GnuCash XML or SQLite")
-        _submit(page, "Export GnuCash file")
+        with page.expect_download() as download_info:
+            _submit(page, "Export GnuCash file")
+        download = download_info.value
         _wait_body(page, "Exported")
-        return "GnuCash lazy export downloaded through the UI"
+        exported = Path(WORK) / "账簿-export.gnucash"
+        download.save_as(str(exported))
+        page.locator('input[type="file"]').set_input_files(str(exported))
+        page.locator('button', has_text="Import file").first.click()
+        result_text = _poll(
+            lambda: page.locator('section', has_text="Import GnuCash XML or SQLite").locator("pre").first.inner_text(),
+            lambda text: "transactionsSkipped" in text or "accountsReused" in text,
+            timeout=15,
+            message="GnuCash import result never rendered",
+        )
+        result = json.loads(result_text)
+        if result.get("dryRun") is not False:
+            raise AssertionError(f"GnuCash import did not complete: {result}")
+        if "path" in result:
+            raise AssertionError("GnuCash import response leaked temporary path")
+        return "GnuCash export downloaded and re-imported from a non-Latin filename via the UI"
 
     step("GnuCash screen", gnucash)
+
+    def real_totp_mfa() -> str:
+        mfa_email = "mfa-e2e@example.test"
+        mfa_password = f"Mfa-{secrets.token_hex(4)}A1"
+        _click_nav(page, "Settings")
+        _wait_body(page, "Users & roles")
+        page.fill('form[aria-label="Create user"] #field-email', mfa_email)
+        page.fill('form[aria-label="Create user"] #field-password', mfa_password)
+        page.fill('form[aria-label="Create user"] #field-displayName', "MFA User")
+        page.select_option('form[aria-label="Create user"] #field-newRole', "company_owner")
+        _submit(page, "Create user")
+        _wait_body(page, mfa_email)
+
+        context_mfa = new_context()
+        page_mfa = context_mfa.new_page()
+        track(page_mfa, "mfa-user")
+        _login(page_mfa, mfa_email, mfa_password)
+        _click_nav(page_mfa, "Settings")
+        _wait_body(page_mfa, "TOTP MFA enrollment")
+        page_mfa.locator('section[role="region"] button', has_text="Enroll MFA").first.click()
+        enrollment_text = _poll(
+            lambda: page_mfa.locator("pre.sa-pre").first.inner_text(),
+            lambda text: "otpauthUri" in text,
+            timeout=11,
+            message="MFA enrollment secret never rendered",
+        )
+        enrollment = json.loads(enrollment_text)
+        secret = enrollment["secret"]
+        _poll(
+            lambda: page_mfa.locator('form[aria-label="Confirm MFA enrollment"]').count(),
+            bool,
+            timeout=8,
+            message="MFA confirm form",
+        )
+        page_mfa.fill('form[aria-label="Confirm MFA enrollment"] #field-confirmCode', _safe_totp(secret))
+        _submit(page_mfa, "Confirm MFA enrollment")
+        _wait_body(page_mfa, "MFA enabled.")
+        _click_nav(page_mfa, "Sign out")
+        _poll(lambda: page_mfa.locator('form[aria-label="Sign in"]').count(), bool, timeout=10, message="login after MFA enrollment")
+        page_mfa.fill('form[aria-label="Sign in"] #field-email', mfa_email)
+        page_mfa.fill('form[aria-label="Sign in"] #field-password', mfa_password)
+        _submit(page_mfa, "Sign in")
+        _poll(
+            lambda: page_mfa.locator('form[aria-label="Two-factor verification"]').count(),
+            bool,
+            timeout=12,
+            message="MFA challenge form",
+        )
+        # Pending-MFA state must survive a full page reload.
+        page_mfa.reload(wait_until="load")
+        _poll(
+            lambda: page_mfa.locator('form[aria-label="Two-factor verification"]').count(),
+            bool,
+            timeout=12,
+            message="MFA challenge form after reload",
+        )
+        page_mfa.fill('form[aria-label="Two-factor verification"] #field-code', _next_step_totp(secret))
+        _submit(page_mfa, "Two-factor verification")
+        _poll(lambda: page_mfa.locator("#sa-nav").count(), bool, timeout=15, message="app shell after MFA verify")
+        _click_nav(page_mfa, "Settings")
+        _wait_body(page_mfa, "Users & roles")
+        page_mfa.fill('form[aria-label="Disable MFA"] #field-disableCode', enrollment["recoveryCodes"][1])
+        _submit(page_mfa, "Disable MFA")
+        _wait_body(page_mfa, "MFA disabled.")
+        _click_nav(page_mfa, "Sign out")
+        _poll(lambda: page_mfa.locator('form[aria-label="Sign in"]').count(), bool, timeout=10, message="login after disable MFA")
+        page_mfa.fill('form[aria-label="Sign in"] #field-email', mfa_email)
+        page_mfa.fill('form[aria-label="Sign in"] #field-password', mfa_password)
+        _submit(page_mfa, "Sign in")
+        _poll(lambda: page_mfa.locator("#sa-nav").count(), bool, timeout=15, message="login without MFA after disable")
+        return "real TOTP enroll/confirm, pending-MFA reload, TOTP verify and disable"
+
+    step("real TOTP MFA flow", real_totp_mfa)
 
     def mobile_matrix() -> str:
         context_m = new_context(viewport={"width": 390, "height": 844})
         page_m = context_m.new_page()
         track(page_m, "mobile")
         _login(page_m, OWNER_EMAIL, OWNER_PASSWORD)
-        _wait_body(page_m, "E2E Conflict Final")
+        _wait_body(page_m, "E2E Conflict Recovered")
         if not _no_horizontal_overflow(page_m):
             raise AssertionError("accounts screen overflows horizontally on mobile")
         _click_nav(page_m, "Journals")
         _wait_body(page_m, "Journal composer")
+        if page_m.locator('form[aria-label="Journal lines"]').locator('xpath=ancestor::div[contains(@class,"sa-table-wrap")]').count() == 0:
+            raise AssertionError("split-line editor is not wrapped in .sa-table-wrap")
         if not _no_horizontal_overflow(page_m):
             raise AssertionError("journals screen overflows horizontally on mobile")
         _click_nav(page_m, "Register")

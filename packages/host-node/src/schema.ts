@@ -6,9 +6,9 @@
 import { randomBytes } from "node:crypto";
 import {
   getEngine,
-  loadContracts,
   normalizeTables,
   renderIntrospection,
+  writeSchemaVersion,
   type StoreDriver,
   type StoreValue,
 } from "@shing.wong/sure-store";
@@ -23,7 +23,7 @@ import {
   type SupportedEngine as ModelEngine,
 } from "@shing.wong/sure-accounting-model";
 import { AccountingError } from "./errors.js";
-import { placeholderFor } from "./driver.js";
+import { contractDocument, placeholderFor } from "./driver.js";
 
 export interface SchemaOptions {
   profile?: "simple" | "all";
@@ -93,16 +93,14 @@ export async function applySchema(driver: StoreDriver, options: SchemaOptions = 
   const modules = resolveModuleSelection(options);
   await ensureMetaTable(driver);
   const rendered = renderSchemaDdl(engine, options);
-  if (rendered.statements.length > 0) {
-    // One transaction batches DDL/seed fsyncs (SQLite/Turso) and keeps
-    // schema application atomic across all three engines.
-    await driver.withTransaction(async (tx) => {
-      for (const statement of rendered.statements) {
-        await tx.execute(statement);
-      }
-    });
-  }
-  await driver.schemaVersion(rendered.schemaVersion);
+  // One transaction batches DDL + schema-version write fsyncs (SQLite/Turso)
+  // and keeps schema application atomic across all three engines.
+  await driver.withTransaction(async (tx) => {
+    for (const statement of rendered.statements) {
+      await tx.execute(statement);
+    }
+    await writeSchemaVersion(tx, engine, tx.bindingName, rendered.schemaVersion, contractDocument());
+  });
   return rendered;
 }
 
@@ -125,7 +123,7 @@ function bindIntrospectionPlaceholders(driver: StoreDriver, sql: string): string
 
 async function introspectActualTables(driver: StoreDriver): Promise<string[]> {
   const engineName = assertEngine(driver);
-  const contracts = loadContracts();
+  const contracts = contractDocument().engines;
   if (engineName === "postgres") {
     const schemaRows = await driver.query<{ schema: string }>("SELECT current_schema() AS schema");
     const schema = String(schemaRows[0]?.schema ?? "public");
@@ -190,71 +188,74 @@ export async function initCoreBook(driver: StoreDriver, options: InitOptions = {
   const slug = options.slug ?? companyId;
   const bookName = options.bookName ?? "Default Book";
   const baseCurrency = (options.baseCurrency ?? "USD").toUpperCase();
-  const p = (index: number) => placeholderFor(driver, index);
   const t = (value: boolean) => boolParam(driver, value);
 
   let seeded = false;
+  let bookId = "";
+  let resolvedBookName = bookName;
+  let currencyId = "";
 
-  if (modules.includes("multi-company")) {
-    const existing = await driver.query(`SELECT id FROM companies WHERE id = ${p(1)}`, [companyId]);
-    if (existing.length === 0) {
-      await driver.execute(
-        `INSERT INTO companies (id, slug, legal_name, base_currency_code, fiscal_year_start_month, mfa_policy, sod_threshold_num, sod_threshold_denom, worm_enabled, worm_mode, status, version, created_at, updated_at) VALUES (${p(1)}, ${p(2)}, ${p(3)}, ${p(4)}, ${p(5)}, ${p(6)}, ${p(7)}, ${p(8)}, ${p(9)}, ${p(10)}, ${p(11)}, ${p(12)}, ${p(13)}, ${p(14)})`,
-        [
-          companyId,
-          slug,
-          options.legalName ?? "Default Company",
-          baseCurrency,
-          1,
-          "off",
-          0n,
-          1n,
-          t(false),
-          "outbox",
-          "active",
-          1,
-          timestamp,
-          timestamp,
-        ],
+  // Seed company/book/commodity in one transaction to avoid per-row fsyncs.
+  await driver.withTransaction(async (tx) => {
+    const p = (index: number) => placeholderFor(tx as never, index);
+    if (modules.includes("multi-company")) {
+      const existing = await tx.query(`SELECT id FROM companies WHERE id = ${p(1)}`, [companyId]);
+      if (existing.length === 0) {
+        await tx.execute(
+          `INSERT INTO companies (id, slug, legal_name, base_currency_code, fiscal_year_start_month, mfa_policy, sod_threshold_num, sod_threshold_denom, worm_enabled, worm_mode, status, version, created_at, updated_at) VALUES (${p(1)}, ${p(2)}, ${p(3)}, ${p(4)}, ${p(5)}, ${p(6)}, ${p(7)}, ${p(8)}, ${p(9)}, ${p(10)}, ${p(11)}, ${p(12)}, ${p(13)}, ${p(14)})`,
+          [
+            companyId,
+            slug,
+            options.legalName ?? "Default Company",
+            baseCurrency,
+            1,
+            "off",
+            0n,
+            1n,
+            t(false),
+            "outbox",
+            "active",
+            1,
+            timestamp,
+            timestamp,
+          ],
+        );
+        seeded = true;
+      }
+    }
+
+    const book = await tx.query<{ id: string; name: string; company_id: string }>(
+      `SELECT id, name, company_id FROM books WHERE company_id = ${p(1)} ORDER BY created_at LIMIT 1`,
+      [companyId],
+    );
+    if (book.length === 0) {
+      bookId = newId();
+      resolvedBookName = bookName;
+      await tx.execute(
+        `INSERT INTO books (id, company_id, name, root_account_id, root_template_id, worm_seq_no, worm_head_hash, version, created_at, updated_at) VALUES (${p(1)}, ${p(2)}, ${p(3)}, ${p(4)}, ${p(5)}, ${p(6)}, ${p(7)}, ${p(8)}, ${p(9)}, ${p(10)})`,
+        [bookId, companyId, bookName, null, null, 0n, ZERO_HASH, 1, timestamp, timestamp],
       );
       seeded = true;
+    } else {
+      bookId = book[0]!.id;
+      resolvedBookName = book[0]!.name;
     }
-  }
 
-  let book = await driver.query<{ id: string; name: string; company_id: string }>(
-    `SELECT id, name, company_id FROM books WHERE company_id = ${p(1)} ORDER BY created_at LIMIT 1`,
-    [companyId],
-  );
-  let bookId: string;
-  let resolvedBookName: string;
-  if (book.length === 0) {
-    bookId = newId();
-    resolvedBookName = bookName;
-    await driver.execute(
-      `INSERT INTO books (id, company_id, name, root_account_id, root_template_id, worm_seq_no, worm_head_hash, version, created_at, updated_at) VALUES (${p(1)}, ${p(2)}, ${p(3)}, ${p(4)}, ${p(5)}, ${p(6)}, ${p(7)}, ${p(8)}, ${p(9)}, ${p(10)})`,
-      [bookId, companyId, bookName, null, null, 0n, ZERO_HASH, 1, timestamp, timestamp],
+    const currency = await tx.query<{ id: string }>(
+      `SELECT id FROM commodities WHERE company_id = ${p(1)} AND namespace = ${p(2)} AND mnemonic = ${p(3)}`,
+      [companyId, "CURRENCY", baseCurrency],
     );
-    seeded = true;
-  } else {
-    bookId = book[0]!.id;
-    resolvedBookName = book[0]!.name;
-  }
-
-  let currency = await driver.query<{ id: string }>(
-    `SELECT id FROM commodities WHERE company_id = ${p(1)} AND namespace = ${p(2)} AND mnemonic = ${p(3)}`,
-    [companyId, "CURRENCY", baseCurrency],
-  );
-  let currencyId: string;
-  if (currency.length === 0) {
-    currencyId = newId();
-    await driver.execute(
-      `INSERT INTO commodities (id, company_id, namespace, mnemonic, fullname, fraction, quote_flag, version) VALUES (${p(1)}, ${p(2)}, ${p(3)}, ${p(4)}, ${p(5)}, ${p(6)}, ${p(7)}, ${p(8)})`,
-      [currencyId, companyId, "CURRENCY", baseCurrency, baseCurrency, 100n, t(false), 1],
-    );
-    seeded = true;
-  } else {
-    currencyId = currency[0]!.id;
-  }
+    if (currency.length === 0) {
+      currencyId = newId();
+      await tx.execute(
+        `INSERT INTO commodities (id, company_id, namespace, mnemonic, fullname, fraction, quote_flag, version) VALUES (${p(1)}, ${p(2)}, ${p(3)}, ${p(4)}, ${p(5)}, ${p(6)}, ${p(7)}, ${p(8)})`,
+        [currencyId, companyId, "CURRENCY", baseCurrency, baseCurrency, 100n, t(false), 1],
+      );
+      seeded = true;
+    } else {
+      currencyId = currency[0]!.id;
+    }
+  });
 
   return {
     engine: driver.engineName,

@@ -36,11 +36,24 @@ export interface RenderedDdl {
 
 let contractsCache: ReturnType<typeof loadContracts> | undefined;
 
+function loadContractsWithOverride(): ReturnType<typeof loadContracts> {
+  const envPath =
+    typeof process !== "undefined" && process.env ? process.env.SURE_STORE_CONTRACTS : undefined;
+  if (envPath) {
+    try {
+      return loadContracts(envPath);
+    } catch {
+      // fall through to package-relative discovery
+    }
+  }
+  return loadContracts();
+}
+
 function engineContract(engine: SupportedEngine): EngineContract {
   if (!SUPPORTED_ENGINES.includes(engine)) {
     throw new Error(`unsupported database engine "${engine}"`);
   }
-  if (!contractsCache) contractsCache = loadContracts();
+  if (!contractsCache) contractsCache = loadContractsWithOverride();
   return getEngine(contractsCache, engine);
 }
 

@@ -3,7 +3,7 @@
 // source of truth (sure-state server-first stores + WebSocket push); no
 // client framework or hydration bundle is involved.
 
-import { h, replaceChildren } from "@shing.wong/sure-ui";
+import { applyTheme, h, replaceChildren } from "@shing.wong/sure-ui";
 import { api, setActiveScope } from "./api.ts";
 import { mfaSpec, registerSpec, loginSpec } from "./forms.ts";
 import { mountForm, muted, notify, showConflictBanner, errorMessage } from "./helpers.ts";
@@ -36,6 +36,7 @@ let currentCleanup: Array<() => void> = [];
 let mainHost: HTMLElement | null = null;
 let metaHost: HTMLElement | null = null;
 let authMode: "login" | "register" | "mfa" = "login";
+let statusUnsubscribe: (() => void) | null = null;
 
 function disposeScreen(): void {
   for (const fn of currentCleanup) {
@@ -148,6 +149,7 @@ async function enterApp(data: SessionData): Promise<void> {
   session = data;
   currentScreen = "accounts";
   setActiveScope(data.activeCompanyId, data.activeBookId);
+  pushBus.clearHandlers();
   stores = createStores(pushBus);
   try {
     await Promise.all([stores.accounts.fetch(), stores.transactions.fetch(), stores.periods.fetch()]);
@@ -261,7 +263,8 @@ function renderShell(): void {
       h("span", { id: "sa-connection-status" }, pushBus.status === "connected" ? "Live" : pushBus.status),
     );
   };
-  pushBus.onStatus(updateMeta);
+  statusUnsubscribe?.();
+  statusUnsubscribe = pushBus.onStatus(updateMeta);
   updateMeta();
   mainHost = h("main", { class: "sa-main" });
   const banner = h("div", { id: "sa-conflict-banner", class: "sa-banner sa-banner--error", role: "alert" });
@@ -286,9 +289,13 @@ function renderShell(): void {
 async function refreshSession(): Promise<void> {
   const data = await api<SessionData>("/api/session");
   if (!data.authenticated) {
-    session = null;
+    statusUnsubscribe?.();
+    statusUnsubscribe = null;
+    session = data;
     stores = null;
     pushBus.close();
+    pushBus.clearHandlers();
+    authMode = data.mfaRequired ? "mfa" : "login";
     renderAuth();
     return;
   }
@@ -313,7 +320,10 @@ async function logout(): Promise<void> {
   } catch {
     // clear local state even if the session was already gone
   }
+  statusUnsubscribe?.();
+  statusUnsubscribe = null;
   pushBus.close();
+  pushBus.clearHandlers();
   session = null;
   stores = null;
   disposeScreen();
@@ -321,13 +331,24 @@ async function logout(): Promise<void> {
   renderAuth();
 }
 
+function restoreTheme(): void {
+  try {
+    const stored = localStorage.getItem("sure-accounting-theme");
+    if (stored) applyTheme(stored as never, "nord");
+  } catch {
+    // localStorage or theme runtime unavailable
+  }
+}
+
 async function bootstrap(): Promise<void> {
+  restoreTheme();
   try {
     const data = await api<SessionData>("/api/session");
     if (data.authenticated) {
       await enterApp(data);
     } else {
       session = data;
+      authMode = data.mfaRequired ? "mfa" : "login";
       renderAuth();
     }
   } catch (error) {

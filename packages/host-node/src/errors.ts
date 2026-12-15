@@ -26,6 +26,8 @@ export type AccountingErrorCode =
   | "E_AUTH_DENIED"
   | "E_MFA_REQUIRED"
   | "E_MFA_INVALID"
+  | "E_MFA_CONFIG"
+  | "E_RATE_LIMITED"
   | "E_STORE_UNSUPPORTED"
   | "E_WORM_WRITE_FAILED"
   | "E_WORM_VERIFY_FAILED"
@@ -67,6 +69,8 @@ const ERROR_META: Record<AccountingErrorCode, ErrorMeta> = {
   E_AUTH_DENIED: { httpStatus: 403, exitCode: 3 },
   E_MFA_REQUIRED: { httpStatus: 401, exitCode: 3 },
   E_MFA_INVALID: { httpStatus: 401, exitCode: 3 },
+  E_MFA_CONFIG: { httpStatus: 500, exitCode: 1 },
+  E_RATE_LIMITED: { httpStatus: 429, exitCode: 3 },
   E_STORE_UNSUPPORTED: { httpStatus: 500, exitCode: 1 },
   E_WORM_WRITE_FAILED: { httpStatus: 502, exitCode: 1 },
   E_WORM_VERIFY_FAILED: { httpStatus: 500, exitCode: 1 },

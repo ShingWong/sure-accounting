@@ -120,6 +120,8 @@ const BOOL_FLAGS = new Set([
   "include-non-posted",
   "no-open",
   "allow-remote",
+  "secure-cookies",
+  "trust-proxy",
 ]);
 
 const COMMAND_ALIASES: Record<string, string> = {
@@ -190,6 +192,8 @@ Common flags:
   --ui-dir <path>                built UI assets directory (default ui/dist)
   --no-open                      do not open a browser
   --allow-remote                 permit a non-loopback bind (requires auth)
+  --secure-cookies               force Secure cookies (default on --allow-remote/TLS proxy)
+  --trust-proxy                  trust X-Forwarded-Proto/Host only behind a configured proxy
 
 --agent envelope forms (stdout is exactly one JSON object; no prompts):
   sure-accounting --agent '{"command":"doctor"}'
@@ -576,7 +580,11 @@ async function commandDoctor(flags: Flags, ctx: Context): Promise<Record<string,
   } else if (typeof import.meta.resolve === "function") {
     contractPath = fileURLToPath(import.meta.resolve("@shing.wong/sure-store/contracts"));
   } else {
-    contractPath = fileURLToPath(new URL("../../../vendor/engines.json", import.meta.url));
+    throw new CliError(
+      "E_CLI_FAILED",
+      "sure-store contracts path is not configured (set SURE_STORE_CONTRACTS in packaged hosts)",
+      1,
+    );
   }
   const contract = JSON.parse(readFileSync(contractPath, "utf8")) as { specVersion?: string };
   const spec = contract.specVersion ?? "unknown";
@@ -827,13 +835,24 @@ async function commandServe(flags: Flags, ctx: Context, stdout: (text: string) =
   if (!/^[A-Z]{3}$/.test(baseCurrency)) {
     throw new CliError("E_CLI_ARGS", "--base-currency must be a 3-letter ISO 4217 code", 2);
   }
+  const allowRemote = flagBool(flags, "allow-remote");
+  const trustProxy = flagBool(flags, "trust-proxy");
+  const secureEnv = ctx.env.SURE_ACCOUNTING_SECURE_COOKIES;
+  const secureExplicit = flags.values.has("secure-cookies")
+    ? flagBool(flags, "secure-cookies")
+    : secureEnv !== undefined
+      ? ["1", "true", "yes", "on"].includes(String(secureEnv).toLowerCase())
+      : undefined;
+  const secureCookies = secureExplicit ?? (allowRemote || !["127.0.0.1", "localhost", "::1", "[::1]"].includes(rawHost.trim().toLowerCase()));
   const serverModule = await import("@shing.wong/sure-accounting-host-node/server");
   const handle = await serverModule.startAccountingServer({
     uiDir,
     host: rawHost,
     port,
     noOpen: flagBool(flags, "no-open"),
-    allowRemote: flagBool(flags, "allow-remote"),
+    allowRemote,
+    trustProxy,
+    secureCookies,
     ...(target.path ? { path: target.path } : {}),
     ...(target.connectionString ? { connectionString: target.connectionString } : {}),
     engine: target.engine,

@@ -49,7 +49,7 @@
     "@shing.wong/sure-accounting-model": "*",
     "@shing.wong/sure-accounting-core": "*",
     "@shing.wong/sure-state": "^0.2.0",
-    "@shing.wong/sure-store": "file:../../vendor/shing.wong-sure-store-0.6.1.tgz",
+    "@shing.wong/sure-store": "^0.6.1",
     "@shing.wong/sure-wasm-helper": "^0.2.0"
   },
   "optionalDependencies": {

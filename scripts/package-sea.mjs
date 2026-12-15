@@ -3,8 +3,8 @@
 // packager: bundled CLI/server + core.wasm + built UI assets. Linux x64 is the
 // hard-gated target; on Windows the same script produces sure-accounting.exe.
 
-import { existsSync } from "node:fs";
-import { dirname, resolve } from "node:path";
+import { existsSync, readdirSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createRequire } from "node:module";
 import { packageApp } from "@shing.wong/sure-wasm-helper/packager";
@@ -31,16 +31,28 @@ if (requestedPlatform !== process.platform) {
 const entry = resolve(ROOT, "scripts", "sea-entry.mjs");
 const uiDir = resolve(argValue("ui-dir") ?? resolve(ROOT, "ui", "dist"));
 const core = resolve(ROOT, "packages", "core", "dist", "core.wasm");
+const coaDir = resolve(ROOT, "catalog", "coa");
 for (const [label, path] of [
   ["CLI dist", resolve(ROOT, "packages", "cli", "dist", "index.js")],
   ["UI dist index.html", resolve(uiDir, "index.html")],
   ["core.wasm", core],
+  ["COA catalog", coaDir],
 ]) {
   if (!existsSync(path)) {
     console.error(`package:sea missing ${label}: ${path}; run npm run build first`);
     process.exit(1);
   }
 }
+const coaFiles = readdirSync(coaDir)
+  .filter((name) => name.endsWith(".json"))
+  .sort();
+if (coaFiles.length === 0) {
+  console.error(`package:sea missing COA templates in ${coaDir}`);
+  process.exit(1);
+}
+const coaAssets = Object.fromEntries(
+  coaFiles.map((name) => [`coa/${name}`, join(coaDir, name)]),
+);
 
 const out =
   argValue("out") ??
@@ -57,6 +69,7 @@ try {
     defaultUiPort: 8788,
     assets: {
       "contracts/engines.json": require.resolve("@shing.wong/sure-store/contracts"),
+      ...coaAssets,
     },
     external: ["pg", "@tursodatabase/database", "@tursodatabase/database/compat"],
     log: (message) => console.log(message),

@@ -6,9 +6,11 @@ the Sure stack:
 
 - `@shing.wong/sure-wasm-helper@0.2.0` (`createLoopbackHost`) serves the static
   UI, the single-port same-origin WebSocket channel and the HTTP API;
-- `@shing.wong/sure-factor@0.8.0` generates every generic control module at
+- `@shing.wong/sure-factor@0.8.1` generates every generic control module at
   build time (`form`, `data-table`, `menu`, `tree-table`, `split-line-editor`,
   `approval-banner`) into `ui/src/generated/` (gitignored, never hand-edited);
+  its `split-line-editor` uses exact BigInt decimal string parsing (no float
+  math) and supports 3-decimal ISO currencies like KWD/BHD;
 - `@shing.wong/sure-ui@0.5.0` supplies the shared safe DOM factory
   (`h()`/`el()`), seven themes and notifications;
 - `@shing.wong/sure-state@0.2.0/core` supplies `createEntityStore` with
@@ -36,7 +38,27 @@ sure-accounting serve --db ./data/auth.db --auth --no-open
 profile runs in simple mode with a local owner identity and no login ceremony.
 When the `auth` schema module is active, login/registration/MFA/session
 cookies are enforced. Non-loopback binds require both `--allow-remote` and the
-`auth` module.
+`auth` module, plus either a CLI/env-seeded owner
+(`SURE_ACCOUNTING_ADMIN_EMAIL` / `SURE_ACCOUNTING_ADMIN_PASSWORD`, consumed and
+deleted at startup) or `SURE_ACCOUNTING_BOOTSTRAP_SECRET` (then first-run
+`POST /api/auth/register` must supply the `x-bootstrap-secret` header). First-run
+bootstrap is atomic (one transaction creates the `company_owner` membership in
+the server-selected default company and ignores client `role`/`companyId`).
+
+**MFA encryption key:** TOTP state in `user_mfa.totp_secret_encrypted` is
+AES-256-GCM encrypted (`v1:<iv>:<tag>:<ct>`, AAD=userId). Set
+`SURE_ACCOUNTING_MFA_KEY` (32 bytes as 64 hex chars or base64) whenever MFA is
+used; enrollment/read fail closed with `E_MFA_CONFIG` if unset or if a legacy
+plaintext row is encountered. `SURE_ACCOUNTING_MFA_OLD_KEYS` accepts
+comma-separated decrypt-only keys for rotation.
+
+**Transport hardening:** loopback binds reject HTTP/WS requests whose `Host` is
+not `127.0.0.1:<port>`, `localhost:<port>`, or `[::1]:<port>` (403; malformed
+Host 400). `X-Forwarded-Proto` is ignored unless `--trust-proxy` is explicitly
+enabled. Cookies default to `Secure` under `--allow-remote` /
+`--secure-cookies` and when trust-proxy sees `X-Forwarded-Proto: https`.
+Login attempts are rate-limited per IP/account (429 `E_RATE_LIMITED`) and
+MFA verification revokes the pre-MFA session after 5 failed codes.
 
 ## Screens
 
@@ -73,21 +95,27 @@ The response envelope is `{ ok: true, data }` or
 | `GET /api/session` | session/CSRF bootstrap, active company/book, base currency, module flags |
 | `GET /api/auth/status` | auth mode, first-run registration state, CSRF token |
 | `POST /api/auth/register`, `/api/auth/login`, `/api/auth/logout`, `/api/auth/mfa/verify` | auth lifecycle (first registration is closed after bootstrap) |
-| `POST /api/mfa/enroll`, `/api/mfa/confirm`, `/api/mfa/disable` | TOTP + recovery-code MFA management |
-| `GET/POST /api/roster`, `PATCH /api/roster/:id/role`, `PATCH /api/roster/:id/status` | company-owner user/role administration |
+| `POST /api/mfa/enroll`, `/api/mfa/confirm`, `/api/mfa/disable` | TOTP + recovery-code MFA management (encrypted secrets; policy may block disable) |
+| `GET/POST /api/roster`, `PATCH /api/roster/:id/role`, `PATCH /api/roster/:id/status` | company-scoped user/role administration; `system_admin` escalation/modification is protected |
 | `GET /api/coa`, `POST /api/coa/apply` | COA catalog + atomic template apply |
 | `GET/POST /api/accounts`, `GET/PATCH /api/accounts/:id`, `POST /api/accounts/:id/archive` | COA CRUD with `expectedVersion` fencing (409 `E_CONFLICT`) |
 | `GET/POST /api/transactions`, `GET/PATCH /api/transactions/:id`, `POST /api/transactions/:id/{approve,post,reverse,void}` | exact-rational journal lifecycle with RBAC/SoD |
 | `GET /api/register`, `GET /api/trial-balance` | exact register and trial-balance reports |
-| `GET/POST /api/periods`, `POST /api/periods/:id/{close,reopen}`, `GET /api/locks` | period lifecycle and active lease locks |
-| `GET /api/gnucash/export`, `POST /api/gnucash/import` | lazy clean-room GnuCash bridge (64 MiB upload cap, temp-file isolation) |
+| `GET/POST /api/periods`, `POST /api/periods/:id/{close,reopen}`, `GET /api/locks` | period lifecycle and company-scoped active lease locks (unfiltered only for `system_admin`) |
+| `GET /api/gnucash/export`, `POST /api/gnucash/import` | lazy clean-room GnuCash bridge (64 MiB cap, temp-file isolation; import requires `account:manage` + `journal:post`, passes actor roles into period/SoD gates, omits temp path) |
 
 Every data request resolves `{ companyId, bookId }` from the authenticated
-identity and optional `x-company-id` / `x-book-id` headers. The server verifies
+identity and optional `x-company-id` / `x-book-id` headers using indexed
+`auth.getUser` / `auth.membershipsForUser` lookups. The server verifies
 membership in `company_memberships` and book ownership before calling any store
 method with explicit `{ companyId, bookId }` scope; cross-tenant headers fail
-closed with `E_COMPANY_NOT_FOUND`. The same scope is embedded in each WS
-connection's `hello` handshake, and broadcasts are filtered by company/book.
+closed with `E_COMPANY_NOT_FOUND`. Lock/disable removes active SQL sessions and
+each request re-checks live user status/roles (cached `system_admin` is never
+trusted); `companies.mfa_policy` (`required-admin` / `required-all`) blocks
+data routes with `E_MFA_REQUIRED` until enrollment and blocks MFA disable. The
+same scope is embedded in each WS connection's `hello` handshake; broadcasts
+fail closed without a company scope, revalidate session/membership, and skip
+`period` events for roles without `period:read` (such as `agent_scoped`).
 
 ## WebSocket push and 409 resync
 
@@ -112,38 +140,46 @@ update) sends its old `expectedVersion`; the server fails with HTTP 409
 `scripts/package-sea.mjs` uses `@shing.wong/sure-wasm-helper/packager` to build
 the real single-file SEA binary (`linux-x64` and, when run on Windows,
 `win32-x64` / `sure-accounting.exe`) bundling the CLI/server, `core.wasm`, the
-SQLite built-in, `sure-store`'s contract JSON and the built UI assets. The
-packaged prelude extracts assets to a content-addressed cache and exports
-`SURE_APP_UI_DIR` / `SURE_APP_CORE_WASM`; `sea-entry.mjs` maps bare server flags
-to `serve` and points `SURE_STORE_CONTRACTS` at the extracted contract.
+SQLite built-in, `sure-store`'s contract JSON, all 7 `catalog/coa/*.json`
+templates, and the built UI assets. The packaged prelude extracts assets to a
+content-addressed cache and exports `SURE_APP_UI_DIR` / `SURE_APP_CORE_WASM`;
+`sea-entry.mjs` maps server flags to `serve`, points `SURE_STORE_CONTRACTS` at
+the extracted contract, and sets `SURE_ACCOUNTING_COA_DIR` to the extracted
+COA catalog.
 
-Two real cold-start gates run in CI (Linux x64, 5-run median):
+Three real gates run in CI (Linux x64, 5-run median):
 
 - headless `--agent doctor` CLI: **< 150 ms** (`npm run bench:cold`);
 - packaged SEA server spawn → `core.wasm` + SQLite ready + HTTP 200 UI:
-  **< 300 ms** (`npm run package:sea && npm run bench:sea`).
-
-`scripts/bench-sea-cold.mjs` spawns the real binary with a temporary
-`SURE_ACCOUNTING_DATA_DIR`; it no longer skips when no binary exists.
+  **< 300 ms** (`npm run package:sea && npm run bench:sea`), with isolated
+  `XDG_CACHE_HOME`/`LOCALAPPDATA` and a fresh SQLite DB per run;
+- isolated SEA smoke (`npm run smoke:sea`) outside the checkout: COA GET/apply,
+  accounts, UI assets, GnuCash export/import dry-run (no temp path leak), and
+  packaged `coa` CLI in human + `--agent` form.
 
 ## Upstream extension notes
 
-The published `@shing.wong/sure-store@0.6.0` tarball predated the contributed
+The published `@shing.wong/sure-store@^0.6.1` package ships the contributed
 generic catalog YAMLs (`tree-table`, `split-line-editor`, `approval-banner`)
-and read `contracts/engines.json` only relative to the installed package. The
-upstream repository was extended and pushed:
+and the `SURE_STORE_CONTRACTS` override for packaged hosts (upstream commits
+`6018415`, `bdfd3dd`, `01e8a2d`). `sure-accounting` consumes it directly from
+npm; the temporary `vendor/` tarball was removed (`HUB-VER-002`).
 
-- `6018415` — release `0.6.1` ships the accounting generic components on npm;
-- `bdfd3dd` — `prepare` script so git-source consumers build `dist/`;
-- `01e8a2d` — `SURE_STORE_CONTRACTS` override for packaged single-file hosts.
+The published `@shing.wong/sure-factor@^0.8.1` generator fixes the
+`auth-login`/`auth-register` classification heuristic and emits an exact
+string→BigInt decimal `split-line-editor` (no IEEE-754 `Number` math).
 
-npm `0.6.1` publication is staged awaiting registry approval; until approved
-the repository pins the exact built MIT tarball in `vendor/` and records the
-upstream commits. Replace the `file:` dependency with `^0.6.1` once the npm
-release is available.
+## Review hardening notes (Phase 4B remediation)
 
-The `sure-factor` client generator's `auth-login`/`auth-register` catalog
-entries are rendered through the generic `form` generator instead of the
-table-heuristic path (which mistakes those components' `header` label class
-for a table); the UI still uses the stack's catalog form module and all
-Sure-stack class tokens.
+`REV-ACC-4B-001`..`025` remediation hardened tenant-scoped roster/role grants,
+session revocation on lock/disable/MFA changes, AES-256-GCM TOTP storage,
+GnuCash import authorization/period enforcement, DNS-rebinding Host allowlist +
+`trustProxy`, atomic remote-safe first-run bootstrap, SEA COA asset bundling,
+`mountForm` generation-token resync, exact split editor metadata/decimal
+handling, PostgreSQL `getRegister` placeholders, login/MFA rate limiting +
+async scrypt, company MFA policy, WS revalidation/filtering, company-scoped
+locks, secure-cookie CLI wiring, O(1) auth lookups, UI WS/store/theme/MFA
+lifecycle fixes, mobile split-editor scroll wrapping, real TOTP/GnuCash E2E
+coverage, isolated SEA benchmarks, CSRF/session rotation + atomic MFA
+anti-replay, 500 redaction/path/digit caps, fail-closed startup edges, and the
+UI polish/a11y bundle. See `session-state.md` §9 for the per-finding map.

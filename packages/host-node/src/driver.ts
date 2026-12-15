@@ -12,17 +12,31 @@ import {
   renderPlaceholder,
   transactionStatements,
   writeSchemaVersion,
+  loadDocument,
   type BindingFacts,
+  type ContractDocument,
   type StoreDriver,
   type StoreExecuteResult,
   type StoreTransaction,
   type StoreValue,
 } from "@shing.wong/sure-store";
+import { existsSync } from "node:fs";
 import { AccountingError } from "./errors.js";
 
 export type SupportedEngine = "sqlite" | "turso" | "postgres";
 
 export const SUPPORTED_ENGINES: readonly SupportedEngine[] = ["sqlite", "turso", "postgres"];
+
+let contractCache: ContractDocument | undefined;
+
+/** Load the sure-store contract document, honoring the packaged-host override. */
+export function contractDocument(): ContractDocument {
+  if (!contractCache) {
+    const envPath = process.env.SURE_STORE_CONTRACTS;
+    contractCache = envPath && existsSync(envPath) ? loadDocument(envPath) : loadDocument();
+  }
+  return contractCache;
+}
 
 const BINDING_FOR: Record<SupportedEngine, string> = {
   sqlite: "node:sqlite",
@@ -62,27 +76,35 @@ function bindingNameFor(engine: SupportedEngine): string {
 function assertFacts(engine: SupportedEngine): BindingFacts {
   const binding = bindingNameFor(engine);
   if (engine === "postgres") {
-    return assertBindingFacts(binding, {
-      params: "positional-dollar",
-      affectedField: "rowCount",
-      insertIdField: null,
-    });
+    return assertBindingFacts(
+      binding,
+      {
+        params: "positional-dollar",
+        affectedField: "rowCount",
+        insertIdField: null,
+      },
+      contractDocument(),
+    );
   }
-  return assertBindingFacts(binding, {
-    params: engine === "turso" ? "mixed" : "positional-q",
-    affectedField: "changes",
-    insertIdField: "lastInsertRowid",
-  });
+  return assertBindingFacts(
+    binding,
+    {
+      params: engine === "turso" ? "mixed" : "positional-q",
+      affectedField: "changes",
+      insertIdField: "lastInsertRowid",
+    },
+    contractDocument(),
+  );
 }
 
 /** Compose a placeholder for this driver's declared binding style. */
 export function placeholderFor(driver: { bindingName: string }, index: number): string {
-  const facts = readBinding(driver.bindingName);
+  const facts = readBinding(driver.bindingName, contractDocument());
   return renderPlaceholder(facts.params, index);
 }
 
 export function placeholderStyleFor(driver: { bindingName: string }): "?" | "$" {
-  const facts = readBinding(driver.bindingName);
+  const facts = readBinding(driver.bindingName, contractDocument());
   return facts.params === "positional-dollar" ? "$" : "?";
 }
 
@@ -104,7 +126,7 @@ function transactionStatementsFor(engine: SupportedEngine): {
   commit: string;
   abort: string;
 } {
-  const statements = transactionStatements(engine) as ReturnType<typeof transactionStatements> & {
+  const statements = transactionStatements(engine, contractDocument()) as ReturnType<typeof transactionStatements> & {
     startImmediate?: string | null;
   };
   return {
@@ -178,8 +200,8 @@ async function openSqliteDriver(options: OpenDriverOptions): Promise<StoreDriver
     schemaVersion(version?: number): Promise<number> {
       return serialized(() =>
         version === undefined
-          ? readSchemaVersion(base, "sqlite")
-          : writeSchemaVersion(base, "sqlite", BINDING_FOR.sqlite, version),
+          ? readSchemaVersion(base, "sqlite", contractDocument())
+          : writeSchemaVersion(base, "sqlite", BINDING_FOR.sqlite, version, contractDocument()),
       );
     },
     async close(): Promise<void> {
@@ -263,8 +285,8 @@ async function openTursoDriver(options: OpenDriverOptions): Promise<StoreDriver>
     schemaVersion(version?: number): Promise<number> {
       return serialized(() =>
         version === undefined
-          ? readSchemaVersion(base, "turso")
-          : writeSchemaVersion(base, "turso", BINDING_FOR.turso, version),
+          ? readSchemaVersion(base, "turso", contractDocument())
+          : writeSchemaVersion(base, "turso", BINDING_FOR.turso, version, contractDocument()),
       );
     },
     async close(): Promise<void> {
@@ -394,8 +416,8 @@ async function openPostgresDriver(options: OpenDriverOptions): Promise<StoreDriv
       }
     },
     async schemaVersion(version?: number): Promise<number> {
-      if (version === undefined) return readSchemaVersion(base, "postgres");
-      return writeSchemaVersion(base, "postgres", BINDING_FOR.postgres, version);
+      if (version === undefined) return readSchemaVersion(base, "postgres", contractDocument());
+      return writeSchemaVersion(base, "postgres", BINDING_FOR.postgres, version, contractDocument());
     },
     async close(): Promise<void> {
       if (!closed) {

@@ -42,8 +42,10 @@ export function mfaSpec(): Record<string, unknown> {
   };
 }
 
-export function accountSpec(accounts: Array<{ id: string; code: string | null; name: string }>): Record<string, unknown> {
-  const parentOptions = [""];
+export function accountSpec(
+  accounts: Array<{ id: string; code: string | null; name: string; archived?: boolean }>,
+): Record<string, unknown> {
+  const parentOptions: string[] = [];
   for (const account of accounts) {
     if (account.archived) continue;
     parentOptions.push(account.code || account.id);
@@ -56,7 +58,7 @@ export function accountSpec(accounts: Array<{ id: string; code: string | null; n
       field("name", "Name", { required: true, type: "text" }),
       field("accountType", "Account type", { required: true, control: "select", options: ACCOUNT_TYPES }),
       field("parent", "Parent account", { control: "select", options: parentOptions }),
-      field("normalBalance", "Normal balance", { control: "select", options: ["", "DEBIT", "CREDIT"] }),
+      field("normalBalance", "Normal balance", { control: "select", options: ["DEBIT", "CREDIT"] }),
       field("placeholder", "Placeholder grouping", { control: "select", options: ["false", "true"] }),
       field("hidden", "Hidden", { control: "select", options: ["false", "true"] }),
       field("description", "Description", { control: "textarea", type: "text" }),
@@ -135,7 +137,7 @@ export function userCreateSpec(): Record<string, unknown> {
       field("email", "Email", { required: true, inputType: "email", type: "email" }),
       field("password", "Temporary password", { required: true, control: "password", inputType: "password", type: "password" }),
       field("displayName", "Display name", { type: "full-name" }),
-      field("role", "Company role", {
+      field("newRole", "Company role", {
         required: true,
         control: "select",
         options: ["bookkeeper", "controller", "auditor", "ap_ar_clerk", "company_owner"],
@@ -168,11 +170,11 @@ export function statusSpec(): Record<string, unknown> {
   };
 }
 
-export function mfaCodeSpec(title: string): Record<string, unknown> {
+export function mfaCodeSpec(title: string, fieldName = "code"): Record<string, unknown> {
   return {
     id: "mfa-code",
     title,
-    fields: [field("code", "Authenticator code", { required: true, type: "text", placeholder: "123456" })],
+    fields: [field(fieldName, "Authenticator code", { required: true, type: "text", placeholder: "123456" })],
   };
 }
 

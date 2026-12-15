@@ -550,7 +550,15 @@ async function prevalidateAgainstStore(
 export async function importGnuCashData(
   store: AccountingStore,
   data: GncBookData,
-  options: { bookId?: string; companyId?: string; dryRun?: boolean; now?: () => Date } = {},
+  options: {
+    bookId?: string;
+    companyId?: string;
+    dryRun?: boolean;
+    now?: () => Date;
+    actorId?: string | null;
+    actorRole?: string | null;
+    actorRoles?: readonly string[] | null;
+  } = {},
 ): Promise<ImportCounts> {
   const book = await store.getBook(options.bookId, options.companyId);
   if (!book) throw new AccountingError("E_COMPANY_NOT_FOUND", "no active book found");
@@ -802,6 +810,10 @@ export async function importGnuCashData(
           num: tx.num,
           status,
           reversesTxId,
+          createdBy: options.actorId ?? null,
+          postedBy: status === "posted" ? options.actorId ?? null : null,
+          actorRole: options.actorRole ?? null,
+          actorRoles: options.actorRoles ?? null,
           splits,
           now,
         });
@@ -1021,6 +1033,9 @@ export async function importGnuCashFile(
     ...(options.companyId ? { companyId: options.companyId } : {}),
     ...(options.dryRun ? { dryRun: true } : {}),
     ...(options.now ? { now: options.now } : {}),
+    ...(options.actorId !== undefined ? { actorId: options.actorId } : {}),
+    ...(options.actorRole !== undefined ? { actorRole: options.actorRole } : {}),
+    ...(options.actorRoles !== undefined ? { actorRoles: options.actorRoles } : {}),
   });
   return { format: read.format, path, ...counts };
 }

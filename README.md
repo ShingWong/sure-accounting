@@ -6,16 +6,17 @@ An agentic-friendly, multi-platform double-entry accounting system built on the
 `sure-document`, `sure-wasm-helper`, `sure-android-helper`, `sure-mail`,
 optional `sure-gentic`, and optional Positronic memory).
 
-> **Status: Phase 4B complete (server-hosted Web UI + packaged SEA server).**
+> **Status: Phase 4B complete + review remediation complete (server-hosted Web UI + packaged SEA server).**
 > Phases 3–4A delivered the canonical schemas, checked `i64` rational
 > `core.wasm`, SQLite/Turso/PostgreSQL store layer with lazy opt-in
 > auth/MFA/RBAC/locks, GL account/journal/period/register/trial-balance verbs,
 > 7 MIT COA templates, clean-room GnuCash interchange bridge, and dual
 > human/`--agent` CLI. Phase 4B adds the zero-hydration Web UI built from
-> `sure-factor` + `sure-ui` + `sure-state` served by `sure-wasm-helper`
+> `sure-factor@0.8.1` + `sure-ui` + `sure-state` served by `sure-wasm-helper`
 > (`sure-accounting serve`), committed multi-user/mobile Playwright E2E, and a
-> real packaged SEA binary gated below 300 ms cold start. WORM, reports and
-> extended subledgers land in Phases 5–6B+. See
+> real packaged SEA binary gated below 300 ms cold start. All 25 Phase 4B
+> review findings (`REV-ACC-4B-001`..`025`) are closed with regression tests.
+> WORM, reports and extended subledgers land in Phases 5–6B+. See
 > [`docs/WEB-UI.md`](docs/WEB-UI.md), [`docs/PLAN.md`](docs/PLAN.md), and
 > [`session-state.md`](session-state.md).
 
@@ -55,11 +56,11 @@ npm run bench:sea
 
 | Package | Phase 3 implementation |
 | --- | --- |
-| `packages/model` | 15 canonical JSON Schema v1 definitions mirrored under `schemas/`, `SchemaInfo`, exact `BigInt` rational value objects, modular table specs (7-table Core GL default + opt-in modules) and deterministic DDL rendered through the `@shing.wong/sure-store` 0.6.0 contract for SQLite, Turso and PostgreSQL. |
-| `packages/core` | Zero-I/O AssemblyScript `core.wasm` (4,023 bytes, **zero imports**) implementing Sure ABI v1 (`sure_version`, `sure_alloc`, `sure_init`, `sure_drain`, `sure_feed`, plus `sure_abi_version` / `sure_effects*` helper aliases), checked `i64` rational math, split/multi-currency validation, account sign rules and exact trial-balance sums. |
-| `packages/host-node` | Contract-driven `StoreDriver` adapters (SQLite default, Turso and PostgreSQL lazy-imported), `AccountingStore`, idempotent schema bootstrap, lazy opt-in auth/MFA/RBAC/SoD/lease locks via `@shing.wong/sure-state` 0.2.0, and pluggable ports with offline fakes (`WormArchivePort`, `MailPort`, `BrainPort`, `AiProviderPort`). |
+| `packages/model` | 15 canonical JSON Schema v1 definitions mirrored under `schemas/`, `SchemaInfo`, exact `BigInt` rational value objects, modular table specs (7-table Core GL default + opt-in modules) and deterministic DDL rendered through the published `@shing.wong/sure-store@0.6.1` contract for SQLite, Turso and PostgreSQL. |
+| `packages/core` | Zero-I/O AssemblyScript `core.wasm` (3,956 bytes, **zero imports**) implementing Sure ABI v1 (`sure_version`, `sure_alloc`, `sure_init`, `sure_drain`, `sure_feed`, plus `sure_abi_version` / `sure_effects*` helper aliases), checked `i64` rational math, split/multi-currency validation, account sign rules and exact trial-balance sums. |
+| `packages/host-node` | Contract-driven `StoreDriver` adapters (SQLite default, Turso and PostgreSQL lazy-imported), `AccountingStore`, idempotent schema bootstrap, lazy opt-in auth/MFA/RBAC/SoD/lease locks via `@shing.wong/sure-state` 0.2.0, AES-256-GCM-encrypted TOTP secrets, and pluggable ports with offline fakes (`WormArchivePort`, `MailPort`, `BrainPort`, `AiProviderPort`). |
 | `packages/cli` | Dual human + `--agent '<json>'` / `--agent -` / `--agent-stdin` CLI, bundled `SKILL.md` with drift check, `doctor`, `init`, `db migrate`, `db status`, `serve`, `help.schema`. |
-| `ui` | Zero-hydration server-hosted UI generated from `sure-factor@0.8.0` + styled by `sure-ui@0.5.0` (7 themes); `sure-state@0.2.0` server-first stores with WS push + 409 resync banner; committed `sure-web-testing` E2E matrix (`e2e/`). |
+| `ui` | Zero-hydration server-hosted UI generated from `sure-factor@0.8.1` (exact BigInt `split-line-editor`) + styled by `sure-ui@0.5.0` (7 themes); `sure-state@0.2.0` server-first stores with WS push + 409 resync banner; committed `sure-web-testing` E2E matrix (`e2e/`). |
 | `packages/reports` | Declarative `sure-document` layouts — Phase 6A. |
 
 ## Key Design Goals

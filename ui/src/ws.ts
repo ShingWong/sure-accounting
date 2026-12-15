@@ -27,6 +27,10 @@ export class PushBus {
     this.open();
   }
 
+  clearHandlers(): void {
+    this.handlers.clear();
+  }
+
   setScope(scope: { companyId: string; bookId: string }): void {
     this.scope = scope;
     if (this.ws && this.ws.readyState === WebSocket.OPEN) {
@@ -59,10 +63,12 @@ export class PushBus {
     }
     this.ws = socket;
     socket.addEventListener("open", () => {
+      if (this.ws !== socket) return;
       this.setStatus("connected");
       socket.send(JSON.stringify({ type: "hello", ...this.scope }));
     });
     socket.addEventListener("message", (event) => {
+      if (this.ws !== socket) return;
       let data: unknown;
       try {
         data = JSON.parse(String(event.data));
@@ -90,6 +96,7 @@ export class PushBus {
       }
     });
     socket.addEventListener("close", () => {
+      if (this.ws !== socket) return;
       this.ws = null;
       this.setStatus("disconnected");
       if (!this.destroyed) this.scheduleReconnect();
@@ -132,13 +139,14 @@ export class PushBus {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
     }
-    if (this.ws) {
+    const socket = this.ws;
+    this.ws = null;
+    if (socket) {
       try {
-        this.ws.close();
+        socket.close();
       } catch {
         // ignore
       }
-      this.ws = null;
     }
     this.setStatus("disconnected");
   }

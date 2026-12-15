@@ -17,6 +17,7 @@ import re
 import secrets
 import shutil
 import signal
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -61,6 +62,24 @@ def _wait_for_health(ui_url: str, timeout: float = 20.0) -> None:
             pass
         time.sleep(0.1)
     raise RuntimeError(f"host health endpoint did not become ready at {target}")
+
+
+def _seed_kwd_commodity(db_path: Path) -> None:
+    """Add a 3-decimal currency so the browser split editor can be exercised
+    with exact KWD 1.005 amounts (never via a UI commodity admin endpoint)."""
+    connection = sqlite3.connect(str(db_path), timeout=5)
+    try:
+        row = connection.execute("SELECT company_id FROM books ORDER BY created_at LIMIT 1").fetchone()
+        company_id = row[0] if row else "default"
+        connection.execute(
+            "INSERT OR IGNORE INTO commodities "
+            "(id, company_id, namespace, mnemonic, fullname, fraction, quote_flag, version) "
+            "VALUES (?, ?, 'CURRENCY', 'KWD', 'Kuwaiti Dinar', 1000, 0, 1)",
+            ("e2e-kwd-commodity", company_id),
+        )
+        connection.commit()
+    finally:
+        connection.close()
 
 
 def _terminate(process: subprocess.Popen) -> None:
@@ -138,6 +157,7 @@ def main() -> int:
         env.update({
             "SURE_ACCOUNTING_DATA_DIR": str(work / "data"),
             "SURE_ACCOUNTING_DB_ENGINE": "sqlite",
+            "SURE_ACCOUNTING_MFA_KEY": secrets.token_hex(32),
             "NODE_NO_WARNINGS": "1",
         })
         print("e2e: starting the real host")
@@ -166,6 +186,7 @@ def main() -> int:
         if urllib.parse.urlparse(ui_url).port != urllib.parse.urlparse(relay_url).port:
             raise SystemExit(f"relay did not share the UI port: {ui_url} vs {relay_url}")
         _wait_for_health(ui_url)
+        _seed_kwd_commodity(db)
         print(f"e2e: UI {ui_url}")
 
         os.environ.update({

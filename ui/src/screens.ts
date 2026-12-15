@@ -75,6 +75,37 @@ function todayIso(): string {
   return new Date().toISOString().slice(0, 10);
 }
 
+function gcdBig(left: bigint, right: bigint): bigint {
+  let a = left < 0n ? -left : left;
+  let b = right < 0n ? -right : right;
+  while (b !== 0n) {
+    const next = a % b;
+    a = b;
+    b = next;
+  }
+  return a === 0n ? 1n : a;
+}
+
+function addRational(left: RationalWire, right: RationalWire): RationalWire {
+  const ln = BigInt(left.num);
+  const ld = BigInt(left.denom);
+  const rn = BigInt(right.num);
+  const rd = BigInt(right.denom);
+  if (ln === 0n) return { num: rn.toString(), denom: rd.toString() };
+  if (rn === 0n) return { num: ln.toString(), denom: ld.toString() };
+  const num = ln * rd + rn * ld;
+  const den = ld * rd;
+  const divisor = gcdBig(num, den);
+  return { num: (num / divisor).toString(), denom: (den / divisor).toString() };
+}
+
+function transactionDebitTotal(tx: TransactionItem): RationalWire {
+  return tx.splits.reduce<RationalWire>((total, split) => {
+    if (BigInt(split.value.num) <= 0n) return total;
+    return addRational(total, split.value);
+  }, { num: "0", denom: "1" });
+}
+
 function handleActionError(ctx: ScreenContext, error: unknown, refresh: () => Promise<void>): void {
   if (isConflictError(error)) {
     void ctx.resync(error, refresh);
@@ -94,6 +125,8 @@ export function accountsScreen(ctx: ScreenContext): ScreenHandle {
   let templates: Array<{ id: string; name: string; accountCount: number }> = [];
   let coaForm: ReturnType<typeof mountForm> | null = null;
   let accountForm: ReturnType<typeof mountForm> | null = null;
+  let accountFormKey: string | null = null;
+  let accountFormDirty = false;
 
   const accounts = () => ctx.stores.accounts.items as AccountItem[];
 
@@ -218,9 +251,18 @@ export function accountsScreen(ctx: ScreenContext): ScreenHandle {
           hidden: "false",
           description: "",
         };
+    const nextFormKey = selected ? selected.id : "__new__";
+    if (accountForm && accountFormKey === nextFormKey && accountFormDirty) {
+      return;
+    }
+    accountFormKey = nextFormKey;
+    accountFormDirty = false;
     accountForm = mountForm(formHost, renderForm, accountSpec(accounts()), {
       initial,
       submitLabel: selected ? "Update account" : "Add account",
+      onChange: () => {
+        accountFormDirty = true;
+      },
       onSubmit: async (values) => {
         const payload: Record<string, unknown> = {
           code: val(values, "code") || null,
@@ -240,12 +282,14 @@ export function accountsScreen(ctx: ScreenContext): ScreenHandle {
             await ctx.stores.accounts.create(payload);
             notify("success", "Account added.");
           }
+          accountFormDirty = false;
           clearConflictBanner();
           selectedId = null;
           await ctx.stores.accounts.fetch();
           renderAll();
         } catch (error) {
           if (isConflictError(error)) {
+            accountFormDirty = false;
             selectedId = null;
             await ctx.resync(error, async () => {
               await ctx.stores.accounts.fetch();
@@ -253,7 +297,6 @@ export function accountsScreen(ctx: ScreenContext): ScreenHandle {
             });
             return;
           }
-          notify("error", errorMessage(error));
           throw error;
         }
       },
@@ -297,17 +340,19 @@ export function accountsScreen(ctx: ScreenContext): ScreenHandle {
 export function journalsScreen(ctx: ScreenContext): ScreenHandle {
   const root = h("div", { class: "sa-screen" });
   const composerHost = h("div");
-  const linesHost = h("div");
+  const linesHost = h("div", { class: "sa-table-wrap" });
   const listHost = h("div", { class: "sa-table-wrap" });
   const detailHost = h("div");
   const statusHost = h("p", { class: "sa-muted", role: "status" });
   let selectedId: string | null = null;
-  let metaValues: Record<string, string> = {
+  let metaController: ReturnType<typeof mountForm> | null = null;
+  const metaDefaults = (): Record<string, string> => ({
     postDate: todayIso(),
     description: "",
     num: "",
     currency: ctx.session.baseCurrency ?? "USD",
-  };
+  });
+  let metaValues: Record<string, string> = metaDefaults();
   let lines: Array<{ accountCode: string; memo?: string; debit: string | number; credit: string | number }> = [
     { accountCode: "", memo: "", debit: "", credit: "" },
     { accountCode: "", memo: "", debit: "", credit: "" },
@@ -338,6 +383,7 @@ export function journalsScreen(ctx: ScreenContext): ScreenHandle {
   };
 
   const saveDraft = async (): Promise<void> => {
+    if (metaController) metaValues = { ...metaValues, ...metaController.getValues() };
     const splits = lines
       .filter((line) => line.accountCode && line.accountCode.trim().length > 0)
       .map((line) => ({
@@ -367,6 +413,8 @@ export function journalsScreen(ctx: ScreenContext): ScreenHandle {
         { accountCode: "", memo: "", debit: "", credit: "" },
         { accountCode: "", memo: "", debit: "", credit: "" },
       ];
+      metaValues = metaDefaults();
+      metaController?.setValues(metaValues);
       renderLines();
       selectedId = result.transaction.id;
       await ctx.stores.transactions.fetch();
@@ -381,12 +429,16 @@ export function journalsScreen(ctx: ScreenContext): ScreenHandle {
 
   const renderComposer = (): void => {
     const formHost = h("div");
-    mountForm(formHost, renderForm, journalMetaSpec(), {
+    metaController = mountForm(formHost, renderForm, journalMetaSpec(), {
       initial: metaValues,
       submitLabel: "Save draft",
       onSubmit: async (values) => {
         metaValues = { ...metaValues, ...values };
         await saveDraft();
+      },
+      onChange: (name, value) => {
+        metaValues[name] = value;
+        if (name === "currency") renderLines();
       },
     });
     replaceChildren(composerHost, formHost);
@@ -395,14 +447,13 @@ export function journalsScreen(ctx: ScreenContext): ScreenHandle {
 
   const renderListAndDetail = (): void => {
     const rows = transactions().map((tx) => {
-      const first = tx.splits[0];
       return {
         id: tx.id,
         postDate: tx.postDate,
         num: tx.num ?? "",
         description: tx.description ?? "",
         status: tx.status,
-        amount: first ? formatRational(first.value) : "0.00",
+        amount: formatRational(transactionDebitTotal(tx)),
         version: `v${tx.version}`,
       };
     });
@@ -526,7 +577,8 @@ export function registerScreen(ctx: ScreenContext): ScreenHandle {
   const resultHost = h("div");
   const summaryHost = h("p", { class: "sa-muted", role: "status" });
   const accounts = () => ctx.stores.accounts.items as AccountItem[];
-  const accountsReady = accounts().filter((account) => !account.archived && !account.placeholder);
+  const accountsReady = () => accounts().filter((account) => !account.archived && !account.placeholder);
+  let queryForm: ReturnType<typeof mountForm> | null = null;
 
   const renderResult = (report: Record<string, any> | null): void => {
     if (!report) {
@@ -563,23 +615,29 @@ export function registerScreen(ctx: ScreenContext): ScreenHandle {
     replaceChildren(resultHost, h("div", { class: "sa-table-wrap" }, table));
   };
 
-  mountForm(formHost, renderForm, registerQuerySpec(accountsReady), {
-    initial: { account: accountsReady[0]?.code || accountsReady[0]?.id || "", from: "", to: "" },
-    submitLabel: "Load register",
-    onSubmit: async (values) => {
-      const params = new URLSearchParams();
-      params.set("account", val(values, "account"));
-      if (val(values, "from")) params.set("from", val(values, "from"));
-      if (val(values, "to")) params.set("to", val(values, "to"));
-      try {
+  const renderQueryForm = (): void => {
+    const ready = accountsReady();
+    const current = queryForm?.getValues();
+    queryForm = mountForm(formHost, renderForm, registerQuerySpec(ready), {
+      initial: {
+        account: current?.account || ready[0]?.code || ready[0]?.id || "",
+        from: current?.from ?? "",
+        to: current?.to ?? "",
+      },
+      submitLabel: "Load register",
+      onSubmit: async (values) => {
+        const params = new URLSearchParams();
+        params.set("account", val(values, "account"));
+        if (val(values, "from")) params.set("from", val(values, "from"));
+        if (val(values, "to")) params.set("to", val(values, "to"));
         const report = await api<Record<string, any>>(`/api/register?${params.toString()}`);
         renderResult(report);
-      } catch (error) {
-        notify("error", errorMessage(error));
-        throw error;
-      }
-    },
-  });
+      },
+    });
+  };
+  renderQueryForm();
+  const unsubscribeAccounts = ctx.stores.accounts.subscribe(renderQueryForm);
+  ctx.onCleanup(unsubscribeAccounts);
 
   replaceChildren(root, section("Account register", formHost, summaryHost, resultHost));
   return { element: root };
@@ -639,13 +697,8 @@ export function trialBalanceScreen(ctx: ScreenContext): ScreenHandle {
       if (val(values, "currency")) params.set("currency", val(values, "currency"));
       if (toBool(val(values, "includeZero"))) params.set("includeZero", "true");
       if (toBool(val(values, "includePending"))) params.set("includePending", "true");
-      try {
-        const report = await api<Record<string, any>>(`/api/trial-balance?${params.toString()}`);
-        renderResult(report);
-      } catch (error) {
-        notify("error", errorMessage(error));
-        throw error;
-      }
+      const report = await api<Record<string, any>>(`/api/trial-balance?${params.toString()}`);
+      renderResult(report);
     },
   });
 
@@ -790,10 +843,13 @@ export function periodsScreen(ctx: ScreenContext): ScreenHandle {
         await ctx.stores.periods.fetch();
         renderListAndDetail();
       } catch (error) {
-        handleActionError(ctx, error, async () => {
-          await ctx.stores.periods.fetch();
-          renderListAndDetail();
-        });
+        if (isConflictError(error)) {
+          await ctx.resync(error, async () => {
+            await ctx.stores.periods.fetch();
+            renderListAndDetail();
+          });
+          return;
+        }
         throw error;
       }
     },
@@ -820,7 +876,7 @@ export function settingsScreen(ctx: ScreenContext): ScreenHandle {
   const companyHost = h("div");
   const mfaHost = h("div");
   const usersHost = h("div");
-  const modulesHost = h("div");
+  const modulesHost = h("div", { class: "sa-table-wrap" });
   const mfaResult = h("pre", { class: "sa-pre", role: "status" });
   let selectedUserId: string | null = null;
   let users: Array<Record<string, any>> = [];
@@ -868,22 +924,22 @@ export function settingsScreen(ctx: ScreenContext): ScreenHandle {
     const confirmHost = h("div");
     const disableHost = h("div");
     const renderMfaConfirm = (): void => {
-      mountForm(confirmHost, renderForm, mfaCodeSpec("Confirm MFA enrollment"), {
-        initial: { code: "" },
+      mountForm(confirmHost, renderForm, mfaCodeSpec("Confirm MFA enrollment", "confirmCode"), {
+        initial: { confirmCode: "" },
         submitLabel: "Confirm MFA",
         onSubmit: async (values) => {
-          await api("/api/mfa/confirm", { method: "POST", body: { code: val(values, "code") } });
+          await api("/api/mfa/confirm", { method: "POST", body: { code: val(values, "confirmCode") } });
           notify("success", "MFA enabled.");
           await ctx.refreshSession();
         },
       });
     };
     renderMfaConfirm();
-    mountForm(disableHost, renderForm, mfaCodeSpec("Disable MFA"), {
-      initial: { code: "" },
+    mountForm(disableHost, renderForm, mfaCodeSpec("Disable MFA", "disableCode"), {
+      initial: { disableCode: "" },
       submitLabel: "Disable MFA",
       onSubmit: async (values) => {
-        await api("/api/mfa/disable", { method: "POST", body: { code: val(values, "code") } });
+        await api("/api/mfa/disable", { method: "POST", body: { code: val(values, "disableCode") } });
         notify("success", "MFA disabled.");
         await ctx.refreshSession();
       },
@@ -932,7 +988,7 @@ export function settingsScreen(ctx: ScreenContext): ScreenHandle {
             email: val(values, "email"),
             password: val(values, "password"),
             displayName: val(values, "displayName"),
-            role: val(values, "role"),
+            role: val(values, "newRole"),
           },
         });
         notify("success", "User created.");
@@ -947,35 +1003,25 @@ export function settingsScreen(ctx: ScreenContext): ScreenHandle {
         initial: { role: Array.isArray(selected.roles) && selected.roles[0] ? selected.roles[0] : "bookkeeper" },
         submitLabel: "Update role",
         onSubmit: async (values) => {
-          try {
-            await api(`/api/roster/${encodeURIComponent(String(selected.id))}/role`, {
-              method: "PATCH",
-              body: { role: val(values, "role") },
-            });
-            clearConflictBanner();
-            notify("success", "Role updated.");
-            await loadUsers();
-          } catch (error) {
-            notify("error", errorMessage(error));
-            throw error;
-          }
+          await api(`/api/roster/${encodeURIComponent(String(selected.id))}/role`, {
+            method: "PATCH",
+            body: { role: val(values, "role") },
+          });
+          clearConflictBanner();
+          notify("success", "Role updated.");
+          await loadUsers();
         },
       });
       mountForm(statusHost, renderForm, statusSpec(), {
         initial: { status: String(selected.status ?? "active") },
         submitLabel: "Update status",
         onSubmit: async (values) => {
-          try {
-            await api(`/api/roster/${encodeURIComponent(String(selected.id))}/status`, {
-              method: "PATCH",
-              body: { status: val(values, "status") },
-            });
-            notify("success", "Status updated.");
-            await loadUsers();
-          } catch (error) {
-            notify("error", errorMessage(error));
-            throw error;
-          }
+          await api(`/api/roster/${encodeURIComponent(String(selected.id))}/status`, {
+            method: "PATCH",
+            body: { status: val(values, "status") },
+          });
+          notify("success", "Status updated.");
+          await loadUsers();
         },
       });
     }

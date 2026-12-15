@@ -136,6 +136,14 @@ function normalizeRationalParts(num: bigint, denom: bigint, label: string): Rati
   return { num: n / divisor, denom: d / divisor };
 }
 
+const MAX_DECIMAL_DIGITS = 32;
+function assertDigitCap(digits: string, label: string): void {
+  const count = digits.startsWith("-") ? digits.length - 1 : digits.length;
+  if (count > MAX_DECIMAL_DIGITS) {
+    throw new CliError("E_CLI_ARGS", `${label} exceeds ${MAX_DECIMAL_DIGITS} digits`, 2);
+  }
+}
+
 function parseExactScalar(value: unknown, label: string): bigint {
   if (typeof value === "bigint") return value;
   if (typeof value === "number") {
@@ -146,7 +154,10 @@ function parseExactScalar(value: unknown, label: string): bigint {
   }
   if (typeof value === "string") {
     const text = value.trim();
-    if (/^-?\d+$/.test(text)) return BigInt(text);
+    if (/^-?\d+$/.test(text)) {
+      assertDigitCap(text, label);
+      return BigInt(text);
+    }
   }
   throw new CliError("E_CLI_ARGS", `${label} must be an exact integer`, 2);
 }
@@ -168,17 +179,23 @@ function parseRationalToken(value: unknown, label: string): Rational {
   }
   if (typeof value === "string") {
     const text = value.trim();
-    if (/^-?\d+$/.test(text)) return { num: BigInt(text), denom: 1n };
+    if (/^-?\d+$/.test(text)) {
+      assertDigitCap(text, label);
+      return { num: BigInt(text), denom: 1n };
+    }
     if (/^-?\d+\.\d+$/.test(text)) {
       const negative = text.startsWith("-");
       const unsigned = negative ? text.slice(1) : text;
       const [whole, fraction] = unsigned.split(".");
+      assertDigitCap(`${whole}${fraction}`, label);
       const num = BigInt(`${whole}${fraction}`);
       const denom = 10n ** BigInt(fraction!.length);
       return normalizeRationalParts(negative ? -num : num, denom, label);
     }
     const slash = /^(-?\d+)\s*\/\s*(-?\d+)$/.exec(text);
     if (slash) {
+      assertDigitCap(slash[1]!, `${label}.num`);
+      assertDigitCap(slash[2]!, `${label}.denom`);
       return normalizeRationalParts(BigInt(slash[1]!), BigInt(slash[2]!), label);
     }
   }
@@ -1106,13 +1123,22 @@ export async function runGlCommand(
       const gnc = await import("@shing.wong/sure-accounting-host-node/gnucash");
       if (name === "gnucash.import") {
         const dryRun = flagBool(flags, "dry-run");
-        await authorizeGl(host, opened.driver, flags, ctx, "bank:import", companyId);
+        const auth = await authorizeGl(host, opened.driver, flags, ctx, "account:manage", companyId);
+        await authorizeGl(host, opened.driver, flags, ctx, "journal:post", companyId, {
+          creatorId: "external-gnucash-import",
+        });
         const result = await gnc.importGnuCashFile(store, {
           path: resolve(file),
           format: formatRaw as "xml" | "sqlite" | "auto",
           bookId,
           companyId,
           dryRun,
+          ...(auth ? { actorId: auth.identity.id } : {}),
+          ...(auth
+            ? { actorRoles: auth.roles }
+            : flagString(flags, "role")
+              ? { actorRole: flagString(flags, "role")! }
+              : {}),
         });
         return result as unknown as Record<string, unknown>;
       }

@@ -17,6 +17,10 @@ export function formatRational(value: RationalWire | undefined | null, decimals 
     return "0.00";
   }
   if (den === 0n) return "0.00";
+  if (den < 0n) {
+    num = -num;
+    den = -den;
+  }
   const negative = num < 0n;
   const abs = negative ? -num : num;
   const factor = 10n ** BigInt(decimals);
@@ -42,10 +46,13 @@ export function errorLine(message: string): HTMLElement {
   return h("p", { class: "sure-form__error", role: "alert" }, message);
 }
 
+let toastSequence = 0;
+
 export function notify(level: "error" | "success" | "info", message: string): void {
   try {
+    toastSequence += 1;
     showNotification({
-      id: `sa-${Date.now()}`,
+      id: `sa-${Date.now()}-${toastSequence}`,
       mode: "toast",
       level,
       message,
@@ -55,6 +62,11 @@ export function notify(level: "error" | "success" | "info", message: string): vo
     // notification runtime is optional in non-DOM tests
   }
 }
+
+// Each mountForm on a container gets a generation token; renders from a
+// superseded form instance become no-ops so a finally-block rerender cannot
+// clobber a freshly mounted form (for example after a 409 resync).
+const formGenerations = new WeakMap<HTMLElement, symbol>();
 
 export interface FormController {
   getValues: () => Record<string, string>;
@@ -72,13 +84,17 @@ export function mountForm(
     submitLabel?: string;
     onSubmit: (values: Record<string, string>) => Promise<void> | void;
     onCancel?: () => void;
+    onChange?: (name: string, value: string) => void;
   },
 ): FormController {
   let values: Record<string, string> = { ...(options.initial ?? {}) };
   let errors: Record<string, string> = {};
   let busy = false;
+  const generation = Symbol("form-generation");
+  formGenerations.set(container, generation);
 
   const render = (): void => {
+    if (formGenerations.get(container) !== generation) return;
     const errorBox = h("div", { class: "sa-form-error", role: "status" });
     const form = renderForm(spec, {
       values,
@@ -88,6 +104,7 @@ export function mountForm(
       validate: true,
       onChange: (name: string, value: string) => {
         values[name] = value;
+        options.onChange?.(name, value);
       },
       onInvalid: (found: Record<string, string>) => {
         errors = found;

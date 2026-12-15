@@ -4,7 +4,8 @@
 **Status:** Phase 4B implemented (GL backend + COA + lazy GnuCash bridge + Web host).
 
 Host application layer over the zero-I/O core and the published Sure stack
-(`@shing.wong/sure-store` 0.6.0, `@shing.wong/sure-state` 0.2.0):
+(`@shing.wong/sure-store` ^0.6.1, `@shing.wong/sure-state` 0.2.0,
+`@shing.wong/sure-factor` ^0.8.1 for UI generation):
 
 - **Multi-database `StoreDriver` adapters** (`openDriver`, `sqlExecutorFor`,
   `placeholderFor`) for SQLite (`node:sqlite`, default), Turso
@@ -35,10 +36,12 @@ Host application layer over the zero-I/O core and the published Sure stack
   mapping; imported via dynamic import only when a `gnucash.*` verb runs.
 - **Lazy opt-in auth, MFA, RBAC/SoD & lease locks** (`createAccountingAuth`,
   `createAccountingLeaseLocks`): durable SQL `users`/`user_mfa` persistence
-  with scrypt hashes, TOTP MFA with single-use recovery codes, declarative
+  with async scrypt hashes, AES-256-GCM-encrypted TOTP secrets
+  (`SURE_ACCOUNTING_MFA_KEY`), single-use recovery codes, declarative
   hierarchical `createRbacPolicy` with separation-of-duties constraints,
-  SQL-persisted sessions, and `LeaseLockManager` with atomic SQL leases.
-  `@shing.wong/sure-state` is imported only inside those factories.
+  SQL-persisted sessions with revocation/status revalidation,
+  `companies.mfa_policy` enforcement, and `LeaseLockManager` with atomic SQL
+  leases. `@shing.wong/sure-state` is imported only inside those factories.
 - **Web host** (`@shing.wong/sure-accounting-host-node/server`):
   `startAccountingServer` serves the built UI + JSON API + same-origin
   WebSocket push through `@shing.wong/sure-wasm-helper`'s single-port loopback

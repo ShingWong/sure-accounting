@@ -2,7 +2,7 @@
 # `sure-accounting` — Session State
 
 **Updated:** 2026-12-15
-**Current Phase:** **Phase 4B — COMPLETE (2026-12-15)**. Server-hosted zero-hydration Web UI built from `sure-factor@0.8.0` + `sure-ui@0.5.0` + `sure-state@0.2.0` and served through `sure-wasm-helper@0.2.0`, durable SQL auth/RBAC/SoD/TOTP MFA via `createAccountingAuth`, server-first stores with WebSocket push + 409 conflict resync, committed `sure-web-testing` multi-user/mobile Playwright matrix, and a real packaged SEA server gated `< 300 ms` cold start. Phase 4A invariants and all 3-engine tests remain green. Next is Phase 5 (`@shing.wong/sure-worm` integration).
+**Current Phase:** **Phase 4B + Review Remediation — COMPLETE (2026-12-15)**. Server-hosted zero-hydration Web UI built from `sure-factor@0.8.1` + `sure-ui@0.5.0` + `sure-state@0.2.0` and served through `sure-wasm-helper@0.2.0`, durable SQL auth/RBAC/SoD/TOTP MFA via `createAccountingAuth`, server-first stores with WebSocket push + 409 conflict resync, committed `sure-web-testing` multi-user/mobile Playwright matrix, and a real packaged SEA server gated `< 300 ms` cold start. All 25 Phase 4B review findings `REV-ACC-4B-001`..`025` are closed with regression tests (see §9), `vendor/` is removed in favour of published `@shing.wong/sure-store@^0.6.1`, and Phase 4A invariants + all 3-engine tests remain green. Next is Phase 5 (`@shing.wong/sure-worm` integration).
 **License:** MIT (GitHub repository `ShingWong/sure-accounting` stays **private** until `v1.0.0`)
 **Project Brain:** `sure-accounting` (`profile: long_term`, `embed: local`, `uuid: 36cb171f-a59d-43a6-b17d-61a72d987fa4`, BGE & Qwen verified `ok`)
 **Control Topology:** `sure-master` controls the hub registry/docs; this dedicated `sure-accounting` session owns product build commits. Phase 4A product implementation lives in `packages/model`, `packages/core`, `packages/host-node` (+ lazy `./gnucash` subpath), `packages/cli`, and `catalog/coa/`.
@@ -20,6 +20,7 @@
 | **Phase 4A** | General Ledger backend & CLI + MIT sample COA catalog (`catalog/coa/`) + GnuCash clean-room import/export | **COMPLETE (2026-12-15, commits `2761439` + `2bc021c`)** — COA/account/journal/register/trial-balance/period/gnucash verbs + 7 MIT templates + clean-room lazy XML/SQLite bridge; 48/48 tests incl. 3-engine parity, multi-currency rationals and 54-run fuzz invariants; cold start **108.3 ms** (<150 ms) |
 | **Phase 4A Review Remediation** | Close `REV-ACC-4A-001`..`016` (7 P0, 7 P1, 2 P2: tenant isolation, driver serialization, double-reversal race, idempotency equivalence, calendar dates, auth/RBAC/SoD, atomic GnuCash bridge, store scoping/revalidation/i64/currency/optimistic versions, file safety, CLI fail-closed, XML hardening) | **COMPLETE (2026-12-15, commit `edc3cf5`)** — 61/61 tests (new host regression suites + CLI auth/flag suites); 3-engine concurrency/reversal/tenant/period-race proofs; local gates + bench green; see §7.4 |
 | **Phase 4B** | Initial server-hosted Web UI (`sure-factor` + `sure-ui` + `sure-state` + `sure-wasm-helper` + `sure-web-testing` E2E; **zero hand-rolled HTML**) | **COMPLETE (2026-12-15)** — zero-hydration UI `ui/`, `serve` host/API/WS with CSRF/Origin/HttpOnly/company-scope, durable SQL auth/MFA/users, 409 resync, 14/14 Playwright desktop/multi-user/mobile E2E, packaged SEA median **182.8 ms** (<300 ms) |
+| **Phase 4B Review Remediation** | Close `REV-ACC-4B-001`..`025` (11 P0, 10 P1, 4 P2: tenant-scoped RBAC/roster, session revocation, encrypted TOTP, GnuCash import auth, DNS rebinding/trustProxy, atomic remote-safe bootstrap, SEA COA assets, React-style form resync, exact BigInt split editor, PG register + published sure-store, rate limiting/MFA policy/WS lifecycle/locks/secure cookies/O(1) auth lookups/UI fixes/isolated SEA bench, CSRF/session rotation/MFA anti-replay, error redaction, startup edges, UI polish) | **COMPLETE (2026-12-15)** — see §9 for per-finding fixes and exact gate evidence |
 | **Phase 5** | `@shing.wong/sure-worm` integration + live verification of Tier 1+2 WORM chain (`strict`/`outbox`, Hybrid `Ed25519 + ML-DSA-65`) and Epoch-Pinned Chunked DB Backups (`AES-256-GCM + X25519 + ML-KEM-768`) against configured LAN S3 WORM buckets | Planned |
 | **Phase 6A** | General Ledger reports with `@shing.wong/sure-document` (Trial Balance, GL Detail, P&L, Balance Sheet, Cash Flows, WORM Provenance Certificate) | Planned |
 | **Phase 6B+** | Extended modules (AR/AP, Invoicing, Bank Reconciliation, Multi-Currency FX, Budgets, AI Document Ingestion via `sure-gentic`/Positronic, SEA + Android APK) | Planned |
@@ -664,10 +665,11 @@ None — all Phase 1 planning decisions are resolved and locked.
   all 7 themes, mobile 390x844 screens, logout, zero console/page errors.
 - **Upstream extension (`ShingWong/sure-store`, MIT):** commits `6018415`
   (version 0.6.1 + accounting components), `bdfd3dd` (`prepare` build for
-  git consumers), `01e8a2d` (`SURE_STORE_CONTRACTS` override); `0.6.1` npm
-  publish is staged awaiting npm approval. The repo pins the exact built
-  tarball in `vendor/shing.wong-sure-store-0.6.1.tgz` (replace with `^0.6.1`
-  once published).
+  git consumers), `01e8a2d` (`SURE_STORE_CONTRACTS` override). **Remediation:**
+  `@shing.wong/sure-store@^0.6.1` and `@shing.wong/sure-factor@^0.8.1` are now
+  consumed directly from npm; `vendor/` was deleted (`HUB-VER-002`), and the
+  product loader also passes `SURE_STORE_CONTRACTS` explicitly to published
+  sure-store APIs for packaged hosts.
 
 ### 8.2 Local Gate Evidence (2026-12-15)
 
@@ -690,11 +692,10 @@ None — all Phase 1 planning decisions are resolved and locked.
   path and the pinned `history: true` gate scans all reachable blobs. The route
   is now `/api/roster` and no earlier blob remains reachable.
 
-- `@shing.wong/sure-store@0.6.1` npm publish is staged awaiting registry
-  approval; dependency currently uses the pinned built tarball in `vendor/`.
-- `sure-factor@0.8.0` client generation treats catalog entries with a `header`
-  CSS class (auth-login/auth-register) as tables; the UI uses the generic
-  generated `form` module for auth screens until upstream fixes the heuristic.
+- **Resolved in remediation:** `@shing.wong/sure-store@^0.6.1` and
+  `@shing.wong/sure-factor@^0.8.1` are published dependencies (no vendor
+  tarball); `sure-factor@0.8.1` ships exact BigInt `split-line-editor`
+  arithmetic and fixes the auth-login/auth-register classification heuristic.
 - Local domain component: `ui/src/gnucash-panel.ts` (file input/download
   semantics) should be listed in hub `stack-policy.json` alongside the
   `sure-accounting` `ui/src` sink-scan path.
@@ -703,3 +704,158 @@ None — all Phase 1 planning decisions are resolved and locked.
   but the gated benchmark evidence in this milestone is Linux x64.
 - Reports (`sure-document`, Phase 6A), S3 WORM/PQC/backups (Phase 5),
   extended subledgers/AI/APK (Phase 6B+) remain later phases.
+
+---
+
+## 9. Phase 4B Review Remediation (`REV-ACC-4B-001`..`025`)
+
+- **Status:** COMPLETE (2026-12-15) — all 25 findings closed with regression
+  tests; no Phase 5 work started. Upstream prerequisites consumed:
+  `@shing.wong/sure-factor@0.8.1` and `@shing.wong/sure-store@0.6.1` (published
+  npm packages; `vendor/` removed).
+- **P0 fixes:**
+  - **`REV-ACC-4B-001`:** `/api/roster` POST/PATCH require `role:grant` +
+    company scope; client `companyId` cannot cross tenants (non-system_admin
+    denied); non-`system_admin` actors cannot grant or modify `system_admin`.
+    Tests cover cross-company grant/create/role attempts and system_admin
+    protection (HTTP 403) plus authorized system_admin global operations.
+  - **`REV-ACC-4B-002`:** `listUsers(companyId)` uses an `INNER JOIN
+    company_memberships` (global listing only for `system_admin`); status/role
+    PATCH verifies target membership and refuses locking/modifying
+    `system_admin` or out-of-company users. Tests prove no cross-tenant
+    enumeration/lock/disable.
+  - **`REV-ACC-4B-003`:** `setUserStatus(lock/disable)` deletes all user
+    sessions; `getSession`/`requireSession` recheck live `users.status` and
+    expiry; `confirmMfa`/`disableMfa` revoke sibling sessions; session identity
+    never caches `system_admin` and authorization always re-derives roles from
+    live DB state (demotion is immediate). Tests cover session invalidation,
+    sibling revoke, cached-role stripping, lock→login denial.
+  - **`REV-ACC-4B-004`:** `user_mfa.totp_secret_encrypted` stores AES-256-GCM
+    `v1:<iv>:<tag>:<ct>` envelopes with unique 12-byte IV and AAD=userId under
+    `SURE_ACCOUNTING_MFA_KEY` (32 bytes hex/base64); missing/invalid key or
+    legacy plaintext rejects fail-closed with `E_MFA_CONFIG`; rotation supported
+    via `SURE_ACCOUNTING_MFA_OLD_KEYS`. Tests inspect at-rest ciphertext, reject
+    plaintext, verify rotation and missing-key failure.
+  - **`REV-ACC-4B-005`:** `POST /api/gnucash/import` and CLI `gnucash.import`
+    now require `account:manage` + `journal:post` (SoD creator context),
+    deny bookkeeper, pass `actorRoles`/`actorId` through
+    `importGnuCashFile` → `createTransaction`, enforce soft/hard-closed period
+    rules, and omit the temp upload path from responses. Tests cover HTTP/CLI
+    RBAC, period rejection with `E_PERIOD_CLOSED`, atomic behavior.
+  - **`REV-ACC-4B-006`:** Loopback binds validate `Host` against
+    `127.0.0.1:<port>`, `localhost:<port>`, `[::1]:<port>` (403 otherwise,
+    400 malformed) for HTTP/static/WS; `X-Forwarded-Proto` honored only when
+    `--trust-proxy`/`trustProxy` is explicitly enabled; secure cookies under
+    TLS proxy. Tests cover evil/malformed/good Host, trustProxy gate and Secure
+    cookie.
+  - **`REV-ACC-4B-007`:** `auth.bootstrapOwner` validates email/password first
+    and atomically checks user count + inserts user + `company_owner` membership
+    in one transaction (PostgreSQL advisory lock + portable book row lock;
+    SQLite/Turso serialized), always in server-side default company ignoring
+    client `role`/`companyId`. Remote binds require a seeded owner
+    (`SURE_ACCOUNTING_ADMIN_EMAIL`/`PASSWORD`, consumed/deleted) or
+    `SURE_ACCOUNTING_BOOTSTRAP_SECRET` (`x-bootstrap-secret` header). Tests
+    cover concurrent first-run registration, invalid client role/company,
+    remote startup refusal/secret/header and seeding.
+  - **`REV-ACC-4B-008`:** `package-sea.mjs` embeds all 7 `catalog/coa/*.json`
+    assets and `sea-entry.mjs` sets `SURE_ACCOUNTING_COA_DIR`; product
+    contract loading honors `SURE_STORE_CONTRACTS` explicitly with published
+    sure-store APIs. New `scripts/smoke-sea.mjs` runs the packaged binary from
+    an isolated temp cwd/cache/data dir and proves COA GET/apply, accounts/UI
+    asset paths, GnuCash export/import dry-run (no temp path leak) and packaged
+    `coa` CLI human + `--agent`.
+  - **`REV-ACC-4B-009`:** `mountForm` uses a per-container generation token
+    (`WeakMap<HTMLElement, symbol>`) so superseded instances' `finally` renders
+    are no-ops; E2E asserts 409 resync leaves a fresh blank form and the next
+    update succeeds without a 409 loop.
+  - **`REV-ACC-4B-010`:** Journal composer reads current `metaController` values
+    before save/reset and re-renders split lines on currency change; UI
+    regenerated from published `sure-factor@0.8.1` exact BigInt decimal
+    `split-line-editor` (no local workaround). E2E asserts USD `1.005` invalid
+    and 3-decimal KWD `1.005` balanced + saved.
+  - **`REV-ACC-4B-011`:** `getRegister` builds dynamic placeholders from
+    `params.length` after status `IN` list; regression test runs default and
+    status-count variants on SQLite/Turso/PostgreSQL. `vendor/` tarball +
+    `.gitignore` exception removed; all package.jsons use
+    `@shing.wong/sure-store@^0.6.1`; complete `package-lock.json` tracked and
+    CI uses `npm ci`.
+- **P1 fixes:**
+  - **`REV-ACC-4B-012`:** Async `crypto.scrypt` password hashing/verification
+    with dummy-hash parity for unknown emails and unified `Invalid credentials`;
+    per-IP/per-account login failure limiter (`429 E_RATE_LIMITED`); MFA verify
+    failure tracking revokes pre-MFA session after 5 failures.
+  - **`REV-ACC-4B-013`:** `companies.mfa_policy` enforced
+    (`required-admin` only admin roles; `required-all` all members) on login +
+    API routes with `E_MFA_REQUIRED`, allow enroll/confirm to complete, and
+    block `POST /api/mfa/disable` when required.
+  - **`REV-ACC-4B-014`:** WS hello/broadcast revalidate session expiry/status
+    and live membership; logout/lock/disable/role-change invalidate clients
+    with `session-revoked`; unscoped clients fail closed; period broadcasts
+    require `period:read` (agent_scoped skipped). Tests with real WebSocket
+    clients cover revoke, period filtering and no post-lock broadcasts.
+  - **`REV-ACC-4B-015`:** `GET /api/locks` filters active leases to
+    `scope.companyId` (`companyId:` / `company:companyId:` key prefixes),
+    unfiltered only for `system_admin`; test seeds cross-company leases.
+  - **`REV-ACC-4B-016`:** CLI `serve` adds `--secure-cookies` /
+    `--trust-proxy`, reads `SURE_ACCOUNTING_SECURE_COOKIES`, defaults Secure on
+    `--allow-remote` / non-loopback, and server sets Secure per-request when
+    trustProxy sees `X-Forwarded-Proto: https`. CLI test spawns real serve.
+  - **`REV-ACC-4B-017`:** Added indexed `auth.getUser(userId)` and
+    `auth.membershipsForUser(userId)`; replaced `resolveScope`/`sessionPayload`/
+    WS hello `listUsers` loops, and `listUsers` joins memberships. Tests cover
+    indexed lookups + global system_admin session visibility.
+  - **`REV-ACC-4B-018`:** UI WebSocket `onStatus` listener re-registration
+    cleanup, stale-socket callback guards (`this.ws !== socket`), `PushBus`
+    handler clearing on login/logout for orphaned store fetches.
+  - **`REV-ACC-4B-019`:** Pending-MFA state restored from `/api/session` on
+    bootstrap/refresh/reload; persisted theme applied before initial render;
+    GnuCash upload header ASCII-sanitized. E2E covers MFA reload + non-Latin
+    GnuCash filename import.
+  - **`REV-ACC-4B-020`:** Journal `linesHost` and settings `modulesHost` wrapped
+    in `.sa-table-wrap`; period reopen E2E asserts real table-row status
+    `hard_closed -> open`; E2E exercises real TOTP enroll/confirm/verify/disable
+    and GnuCash import.
+  - **`REV-ACC-4B-021`:** `bench-sea-cold.mjs` isolates `XDG_CACHE_HOME`
+    (`LOCALAPPDATA` on win32) and SQLite DB/data dir per timed run with temp
+    cleanup.
+- **P2 fixes:**
+  - **`REV-ACC-4B-022`:** CSRF comparison uses `timingSafeEqual`; CSRF rotates
+    on register/login/logout/MFA verify; session token rotates on MFA verify;
+    login/verify/confirm/disable MFA and TOTP anti-replay run atomically inside
+    `withTransaction` with row lock, verified by concurrent two-instance replay
+    test.
+  - **`REV-ACC-4B-023`:** Unexpected errors log server-side and return generic
+    `"internal server error"`; GnuCash import JSON omits temp `path`; exact
+    rational scalar/decimal/slash tokens capped at 32 digits in server + CLI.
+  - **`REV-ACC-4B-024`:** `requireAuthorized` fails closed without session;
+    `sessionPayload` includes companies for `isSystemAdmin`; startup try/catch
+    closes driver (and host) on any failure; IPv6 URLs bracketed.
+  - **`REV-ACC-4B-025`:** Unique settings form field IDs
+    (`confirmCode`/`disableCode`/`newRole`); `accountsScreen` preserves dirty
+    edits across store events; `registerScreen` subscribes to accounts store;
+    removed double error toasts + monotonic toast IDs; `forms.ts` archived type
+    + no duplicate blank options; journal list debit-total amount; removed
+    throwaway dry-run checkbox; `formatRational` normalizes negative
+    denominators. E2E asserts unique DOM IDs, dirty-edit preservation and
+    mobile `.sa-table-wrap` scroll wrapping.
+- **Gate evidence (local, 2026-12-15):**
+  - `SURE_ACCOUNTING_REQUIRE_ALL_ENGINES=1 npm run ci` **PASS** — build clean
+    (`core.wasm` 3,956 B / 0 imports; UI 6 generated components + 7 themes from
+    `sure-factor@0.8.1`); **79/79** tests (model/core/host/CLI incl. SQLite/
+    Turso/PostgreSQL parity, 13 host Phase 4B remediation regressions, 2 CLI
+    Phase 4B remediation regressions); `verify:docs` OK (139 files);
+    `verify:skill` OK (29 commands); `security:check` OK (131 tracked files);
+    `bench:cold` 5-run median **109.7 ms** (<150 ms; runs 113.4 / 116.3 / 80.7
+    / 109.7 / 102.4); packaged SEA **120.4 MB**, `bench:sea` 5-run median
+    **237.7 ms** (<300 ms; runs 330.4 / 249.1 / 237.7 / 233.7 / 202.9) with
+    isolated cache + fresh SQLite DB per run; `smoke:sea` PASS outside checkout
+    (COA GET/apply, accounts/UI paths, GnuCash export/import dry-run without
+    temp-path leak, packaged `coa` CLI human + `--agent`).
+  - `python3 e2e/run_tests.py` **PASS** — **17/17** steps incl. dirty-edit
+    preservation, 409 resync + successful recovery submit, exact 1.005/KWD split
+    arithmetic, real row-status period reopen, GnuCash export + non-Latin
+    filename import, real TOTP enroll/confirm/pending-MFA reload/verify/disable,
+    7 themes, 390x844 mobile split-editor scroll, zero console/page errors.
+  - `node scripts/verify-docs.mjs`, `node scripts/verify-skill.mjs`,
+    `node scripts/security-check.mjs` PASS; `node scripts/check-stack-reuse.mjs`
+    keeps sure-accounting at 0 findings (storage conformant, UI scan clean).

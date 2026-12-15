@@ -116,7 +116,7 @@ export live in a separate lazy module loaded only by `gnucash import` /
 | `period.hard-close` | Hard-close a period; all postings reject with `E_PERIOD_CLOSED`. |
 | `gnucash.import` | Lazily import GnuCash XML or SQLite accounts, commodities, transactions/splits and prices. |
 | `gnucash.export` | Lazily export accounts/transactions/splits/prices to GnuCash XML or SQLite. |
-| `serve` | Start the server-hosted Web UI, JSON API and WebSocket push on a loopback-safe bind (`--host`, `--port`, `--ui-dir`; long-running human command; `--agent serve` fails with `E_CLI_UNSUPPORTED`). |
+| `serve` | Start the server-hosted Web UI, JSON API and WebSocket push on a loopback-safe bind (`--host`, `--port`, `--ui-dir`, `--allow-remote`, `--secure-cookies`, `--trust-proxy`; long-running human command; `--agent serve` fails with `E_CLI_UNSUPPORTED`). |
 | `help.schema` | Return the machine-readable command catalog and envelope contract. |
 
 ## Examples
@@ -207,4 +207,5 @@ command), `E_CLI_ARGS` (bad flag/unknown key/invalid split), `E_WASM_ABI_MISMATC
 `E_ACCOUNT_ARCHIVED`, `E_TX_IMMUTABLE`, `E_PERIOD_CLOSED`, `E_TX_NOT_FOUND`,
 `E_PERIOD_NOT_FOUND`, `E_ACCOUNT_NOT_FOUND`, `E_COA_TEMPLATE_NOT_FOUND`,
 `E_COA_INVALID`, `E_IMPORT_INVALID`, `E_CONFLICT`, `E_LOCK_HELD`,
-`E_AUTH_DENIED`, `E_MFA_INVALID`.
+`E_AUTH_DENIED`, `E_MFA_INVALID`, `E_MFA_REQUIRED`, `E_MFA_CONFIG`,
+`E_RATE_LIMITED`.

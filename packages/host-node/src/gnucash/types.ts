@@ -112,6 +112,9 @@ export interface GnuCashImportOptions {
   companyId?: string;
   dryRun?: boolean;
   now?: () => Date;
+  actorId?: string | null;
+  actorRole?: string | null;
+  actorRoles?: readonly string[] | null;
 }
 
 export interface GnuCashImportResult {

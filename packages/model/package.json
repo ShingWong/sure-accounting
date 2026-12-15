@@ -29,6 +29,6 @@
     "test": "node --test test/*.test.mjs"
   },
   "dependencies": {
-    "@shing.wong/sure-store": "file:../../vendor/shing.wong-sure-store-0.6.1.tgz"
+    "@shing.wong/sure-store": "^0.6.1"
   }
 }

@@ -292,11 +292,10 @@ spec-driven UI/documents** pattern established by `sure-mail`,
   `SURE_ACCOUNTING_REQUIRE_ALL_ENGINES=1`). `scripts/bench-sea-cold.mjs` is the
   scaffold for the Phase 4B/6B+ `< 300 ms` SEA gate using
   `@shing.wong/sure-wasm-helper/bench-cold`.
-- **Upstream versions consumed:** `@shing.wong/sure-store` `0.6.1` (pinned
-  built artifact from upstream commit `01e8a2d`; npm publish staged),
-  `@shing.wong/sure-state` `^0.2.0`, `@shing.wong/sure-ui` `^0.5.0`,
-  `@shing.wong/sure-factor` `^0.8.0`, `@shing.wong/sure-wasm-helper` `^0.2.0`,
-  `@shing.wong/sure-document` `^0.2.2`.
+- **Upstream versions consumed (all published on npm, no vendored runtime
+  code):** `@shing.wong/sure-store` `^0.6.1`, `@shing.wong/sure-state`
+  `^0.2.0`, `@shing.wong/sure-ui` `^0.5.0`, `@shing.wong/sure-factor` `^0.8.1`,
+  `@shing.wong/sure-wasm-helper` `^0.2.0`, `@shing.wong/sure-document` `^0.2.2`.
 
 ## 4. Phase 4A Implementation Notes (2026-12-15)
 
@@ -347,22 +346,35 @@ spec-driven UI/documents** pattern established by `sure-mail`,
 - **Hosting & security:** `sure-accounting serve` (long-running human command;
   `--agent serve` fails with `E_CLI_UNSUPPORTED`) starts
   `@shing.wong/sure-wasm-helper`'s `createLoopbackHost` in single-port mode
-  (static UI + `/ws` on the same loopback origin). API requests enforce
-  same-origin `Origin` checks, refuse wildcard CORS, require double-submit CSRF
-  (`sure_accounting_csrf` + `x-csrf-token`) on mutations, use `HttpOnly`
-  `SameSite=Strict` session cookies, and fail closed on non-loopback binds
-  without `--allow-remote` + active auth. Every query/mutation resolves
-  `{ companyId, bookId }` from the session + `x-company-id`/`x-book-id`,
-  validates membership/book ownership, and passes explicit scope to the Phase
-  4A store; WS hello handshakes carry the same scope and broadcasts filter by
-  company/book.
-- **Auth & durability:** `createAccountingAuth` now persists local users in the
-  `users` table (scrypt password hashes), MFA enrollment/counters/recovery
-  hashes in `user_mfa`, roles in `company_memberships`, and sessions through
-  `sure-state`'s SQL `SessionStore`; RBAC/SoD decisions come from the Phase 2
-  `createRbacPolicy` with authoritative DB role lookup. First-run registration
-  bootstraps a company owner and closes self-registration; company owners can
-  manage users/roles/status and enroll TOTP MFA with single-use recovery codes.
+  (static UI + `/ws` on the same loopback origin). Loopback binds enforce a
+  `Host` allowlist (`127.0.0.1:<port>`, `localhost:<port>`, `[::1]:<port>`;
+  403 otherwise, 400 on malformed Host) to block DNS rebinding; `Origin` checks
+  never emit wildcard CORS; double-submit CSRF uses `timingSafeEqual` and
+  rotates on login/logout/MFA transitions; `HttpOnly; SameSite=Strict` session
+  cookies default to `Secure` under `--allow-remote` / `--secure-cookies` and
+  when `--trust-proxy` sees `X-Forwarded-Proto: https`. Non-loopback binds
+  require `--allow-remote` + active auth and a seeded owner or remote bootstrap
+  secret. Every query/mutation resolves `{ companyId, bookId }` from the
+  session + headers using indexed `getUser`/`membershipsForUser` lookups, and
+  passes explicit scope to the store; WS connections revalidate session/status
+  and membership on handshake/broadcast, revoke on lock/disable/logout/role
+  change, and never broadcast period events to `agent_scoped`.
+- **Auth & durability:** `createAccountingAuth` persists local users in the
+  `users` table (async scrypt password hashes + constant-time dummy verify),
+  TOTP secrets encrypted with AES-256-GCM (AAD=userId, keyed by
+  `SURE_ACCOUNTING_MFA_KEY`, fail-closed, rotation via
+  `SURE_ACCOUNTING_MFA_OLD_KEYS`), recovery hashes in `user_mfa`, roles in
+  `company_memberships`, and sessions through `sure-state`'s SQL `SessionStore`
+  (lock/disable deletes sessions; `getSession` rechecks live user status and
+  roles; `confirmMfa`/`disableMfa` revoke sibling sessions). RBAC/SoD decisions
+  come from `createRbacPolicy` with live DB role lookup; roster routes are
+  company-scoped and protect `system_admin`; `companies.mfa_policy`
+  (`required-admin`/`required-all`) is enforced and blocks MFA disable; login
+  and MFA verification are rate-limited/locked out. First-run registration is
+  atomic (count + user + `company_owner` membership in one transaction, client
+  role/company ignored) and remote binds require a bootstrap secret/seed.
+  GnuCash import requires `account:manage` + `journal:post` and passes
+  `actorRoles`/`actorId` into store posting/period gates.
 - **Realtime & conflict resync:** `sure-state` `createEntityStore` runs
   `server-first` with `versioning: true`; a native same-origin WebSocket push
   feeds `applyPushEvent` / reload invalidation. Stale mutations receive HTTP
@@ -370,15 +382,21 @@ spec-driven UI/documents** pattern established by `sure-mail`,
   authoritative `fetch()` (covered by the two-client Playwright test).
 - **Packaging & performance:** `scripts/package-sea.mjs` builds the real SEA
   binary with `sure-wasm-helper/packager` (server + `core.wasm` + SQLite +
-  built UI + `sure-store` contract JSON); `scripts/bench-sea-cold.mjs` runs the
-  5-run `< 300 ms` packaged cold-start gate in CI. `scripts/package-sea.mjs
-  --target win32-x64` / `npm run package:sea:win` is the Windows scaffold.
-  Schema DDL rendering caches the `sure-store` engine contract and applies DDL
-  in one transaction (SQLite fsync batching), keeping cold start fast.
+  built UI + `sure-store` contract JSON + all 7 `catalog/coa/*.json` templates);
+  `scripts/sea-entry.mjs` points `SURE_ACCOUNTING_COA_DIR` at the extracted
+  catalog. `scripts/bench-sea-cold.mjs` isolates `XDG_CACHE_HOME`/`LOCALAPPDATA`
+  and SQLite DB per run; `scripts/smoke-sea.mjs` proves COA GET/apply,
+  accounts, UI assets, GnuCash export/import and packaged `coa` CLI work from an
+  isolated directory outside the checkout. Schema DDL + version write and seed
+  inserts are batched per transaction, keeping packaged cold start under the
+  `< 300 ms` gate. `npm run package:sea:win` is the Windows scaffold.
 - **E2E & governance:** committed `e2e/` matrix uses `sure-web-testing`
   (pinned `d18a3de`, Playwright `1.58.0`) covering first-run auth/user
-  management, COA/tree, account CRUD + live WS push + 409 resync across two
-  clients, journal draft/approve/post/void/reverse lifecycle with SoD, register
-  and balanced trial balance, periods/locks, GnuCash export, all 7 themes, and
-  a 390x844 mobile viewport. CI runs the same matrix alongside the 3-engine
-  parity/regression suite and packed-SEA benchmark.
+  management, COA/tree, account CRUD + dirty-edit preservation + live WS push +
+  409 resync/recovery across two clients, journal draft/approve/post/void/reverse
+  lifecycle with SoD, exact 1.005 / 3-decimal KWD split arithmetic, register and
+  balanced trial balance, periods/locks with real row-status assertions, GnuCash
+  export + non-Latin-filename import, real TOTP enroll/confirm/pending-MFA-reload/
+  verify/disable, all 7 themes, and a 390x844 mobile viewport. CI runs the same
+  matrix alongside the 3-engine parity/regression suite, isolated SEA smoke and
+  packed-SEA benchmark.

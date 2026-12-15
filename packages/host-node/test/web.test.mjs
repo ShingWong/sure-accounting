@@ -4,6 +4,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { randomBytes } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -18,6 +19,9 @@ import { startAccountingServer } from "../dist/server.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const UI_DIR = resolve(here, "..", "..", "..", "ui", "dist");
+if (!process.env.SURE_ACCOUNTING_MFA_KEY) {
+  process.env.SURE_ACCOUNTING_MFA_KEY = randomBytes(32).toString("hex");
+}
 
 function tempDir(t) {
   const dir = mkdtempSync(join(tmpdir(), "sure-accounting-web-"));

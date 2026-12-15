@@ -3,7 +3,16 @@
 // durable SQL-backed users/sessions backed by @shing.wong/sure-state 0.2.0.
 // The dependency is loaded lazily inside the factory.
 
-import { randomBytes, randomUUID, scryptSync, timingSafeEqual } from "node:crypto";
+import {
+  createCipheriv,
+  createDecipheriv,
+  createHash,
+  randomBytes,
+  randomUUID,
+  scrypt,
+  timingSafeEqual,
+} from "node:crypto";
+import { promisify } from "node:util";
 import type { StoreDriver } from "@shing.wong/sure-store";
 import { AccountingError } from "./errors.js";
 import { placeholderFor, placeholderStyleFor, sqlExecutorFor } from "./driver.js";
@@ -27,6 +36,8 @@ const ACCOUNTING_ROLE_SET = new Set<string>([
   "auditor",
   "agent_scoped",
 ]);
+
+const ADMIN_POLICY_ROLES = new Set<string>(["system_admin", "company_owner", "controller"]);
 
 export interface AuthorizationContext {
   companyId?: string;
@@ -60,26 +71,42 @@ export interface UserSummary {
   mfaEnabled: boolean;
 }
 
+export interface MfaRequirement {
+  required: boolean;
+  policy: string;
+  reason?: string;
+}
+
 export interface AccountingAuth {
   readonly name: string;
   readonly mfaIssuer: string;
   register(email: string, password: string): Promise<{ token: string; identity: RoleIdentity; expiresAt: number; mfaVerified?: boolean }>;
+  bootstrapOwner(input: {
+    email: string;
+    password: string;
+    displayName?: string;
+    companyId?: string;
+  }): Promise<{ token: string; identity: RoleIdentity; expiresAt: number; mfaVerified?: boolean }>;
   login(email: string, password: string, mfa?: { code?: string; recoveryCode?: string }): Promise<{ token: string; identity: RoleIdentity; expiresAt: number; mfaVerified?: boolean }>;
   logout(token: string): Promise<void>;
   getSession(token: string): Promise<{ identity: RoleIdentity; expiresAt: number; mfaVerified?: boolean } | null>;
   assignRole(input: { companyId: string; userId: string; role: AccountingRole; policy?: unknown; id?: string }): Promise<{ id: string }>;
   rolesFor(userId: string, companyId: string): Promise<string[]>;
+  getUser(userId: string): Promise<UserSummary | null>;
+  membershipsForUser(userId: string): Promise<Array<{ companyId: string; roles: string[] }>>;
+  mfaRequirement(userId: string, companyId?: string): Promise<MfaRequirement>;
   authorize(identity: RoleIdentity, action: string, context?: AuthorizationContext): Promise<void>;
   can(identity: RoleIdentity, action: string, context?: AuthorizationContext): Promise<boolean>;
   evaluate(identity: RoleIdentity, action: string, context?: AuthorizationContext): Promise<{ allowed: boolean; reason: string }>;
   enrollMfa(token: string): Promise<{ secret: string; otpauthUri: string; recoveryCodes: string[] }>;
   confirmMfa(token: string, code: string): Promise<void>;
-  verifyMfa(token: string, code: string, options?: { method?: "totp" | "recovery"; time?: number }): Promise<void>;
+  verifyMfa(token: string, code: string, options?: { method?: "totp" | "recovery"; time?: number }): Promise<{ token: string }>;
   disableMfa(token: string, code: string): Promise<void>;
   isMfaEnabled(userId: string): boolean;
   listUsers(companyId?: string): Promise<UserSummary[]>;
   createUser(email: string, password: string, displayName?: string): Promise<UserSummary>;
   setUserStatus(userId: string, status: "active" | "locked" | "disabled"): Promise<void>;
+  revokeUserSessions(userId: string, exceptToken?: string): Promise<void>;
 }
 
 function buildAccountingPolicy(state: {
@@ -157,18 +184,30 @@ function buildAccountingPolicy(state: {
   });
 }
 
-function hashPassword(password: string): string {
+const scryptAsync = promisify(scrypt) as (
+  password: string,
+  salt: string | Buffer,
+  keylen: number,
+) => Promise<Buffer>;
+
+async function hashPassword(password: string): Promise<string> {
   const salt = randomBytes(16).toString("hex");
-  const hash = scryptSync(password, salt, 64).toString("hex");
+  const hash = (await scryptAsync(password, salt, 64)).toString("hex");
   return `${salt}:${hash}`;
 }
 
-function verifyPassword(password: string, stored: string): boolean {
+// A valid-shaped dummy hash so missing-user logins still pay one scrypt cost
+// and respond in constant time relative to wrong-password logins.
+const DUMMY_PASSWORD_HASH = `${"0".repeat(32)}:${"0".repeat(128)}`;
+
+async function verifyPassword(password: string, stored: string): Promise<boolean> {
   const [salt, expected] = stored.split(":");
   if (!salt || !expected) return false;
-  const actual = scryptSync(password, salt, 64).toString("hex");
-  if (actual.length !== expected.length) return false;
-  return timingSafeEqual(Buffer.from(actual), Buffer.from(expected));
+  const actual = (await scryptAsync(password, salt, 64)).toString("hex");
+  const actualBuf = Buffer.from(actual);
+  const expectedBuf = Buffer.from(expected);
+  if (actualBuf.length !== expectedBuf.length) return false;
+  return timingSafeEqual(actualBuf, expectedBuf);
 }
 
 function validatePassword(password: string): void {
@@ -215,6 +254,100 @@ function mapAuthError(error: unknown): AccountingError {
   return new AccountingError("E_AUTH_DENIED", message, undefined, { cause: error });
 }
 
+function tokenHash(token: string): string {
+  return createHash("sha256").update(token).digest("hex");
+}
+
+function parseMfaKey(raw: string, label: string): Buffer {
+  const trimmed = raw.trim();
+  if (/^[0-9a-fA-F]{64}$/.test(trimmed)) return Buffer.from(trimmed, "hex");
+  try {
+    const decoded = Buffer.from(trimmed, "base64");
+    if (decoded.length === 32) return decoded;
+  } catch {
+    // fall through to error
+  }
+  if (Buffer.byteLength(trimmed, "utf8") === 32) return Buffer.from(trimmed, "utf8");
+  throw new AccountingError(
+    "E_MFA_CONFIG",
+    `${label} must be a 32-byte key encoded as 64 hex characters or base64`,
+  );
+}
+
+function mfaKeyRing(): Buffer[] {
+  const primary = process.env.SURE_ACCOUNTING_MFA_KEY;
+  if (!primary || primary.trim().length === 0) {
+    throw new AccountingError(
+      "E_MFA_CONFIG",
+      "MFA encryption is not configured: set SURE_ACCOUNTING_MFA_KEY (32 bytes, hex or base64)",
+    );
+  }
+  const keys = [parseMfaKey(primary, "SURE_ACCOUNTING_MFA_KEY")];
+  const oldKeys = process.env.SURE_ACCOUNTING_MFA_OLD_KEYS ?? "";
+  for (const [index, part] of oldKeys.split(",").map((item) => item.trim()).filter(Boolean).entries()) {
+    keys.push(parseMfaKey(part, `SURE_ACCOUNTING_MFA_OLD_KEYS[${index}]`));
+  }
+  return keys;
+}
+
+interface MfaState {
+  secret?: string;
+  pendingSecret?: string;
+  lastCounter?: number;
+}
+
+function encryptMfaState(userId: string, state: MfaState): string {
+  const key = mfaKeyRing()[0]!;
+  const iv = randomBytes(12);
+  const cipher = createCipheriv("aes-256-gcm", key, iv);
+  cipher.setAAD(Buffer.from(userId, "utf8"));
+  const ciphertext = Buffer.concat([cipher.update(JSON.stringify(state), "utf8"), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return `v1:${iv.toString("base64")}:${tag.toString("base64")}:${ciphertext.toString("base64")}`;
+}
+
+function decryptMfaState(userId: string, envelope: unknown): MfaState {
+  if (typeof envelope !== "string" || !envelope.startsWith("v1:")) {
+    throw new AccountingError(
+      "E_MFA_CONFIG",
+      "legacy plaintext or malformed TOTP secret rejected; re-enroll MFA under encrypted storage",
+    );
+  }
+  const parts = envelope.split(":");
+  if (parts.length !== 4) {
+    throw new AccountingError("E_MFA_CONFIG", "malformed encrypted MFA envelope");
+  }
+  const keys = mfaKeyRing();
+  let lastError: unknown;
+  for (const key of keys) {
+    try {
+      const iv = Buffer.from(parts[1]!, "base64");
+      const tag = Buffer.from(parts[2]!, "base64");
+      const ciphertext = Buffer.from(parts[3]!, "base64");
+      if (iv.length !== 12 || tag.length !== 16) throw new Error("bad envelope lengths");
+      const decipher = createDecipheriv("aes-256-gcm", key, iv);
+      decipher.setAAD(Buffer.from(userId, "utf8"));
+      decipher.setAuthTag(tag);
+      const plaintext = Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString("utf8");
+      const parsed = JSON.parse(plaintext) as unknown;
+      return parsed && typeof parsed === "object" ? (parsed as MfaState) : {};
+    } catch (error) {
+      lastError = error;
+    }
+  }
+  throw new AccountingError(
+    "E_MFA_CONFIG",
+    "failed to decrypt MFA secret (wrong key or corrupted envelope)",
+    undefined,
+    { cause: lastError },
+  );
+}
+
+interface ExecutorLike {
+  query(sql: string, params?: readonly unknown[]): Promise<Record<string, unknown>[]>;
+  execute(sql: string, params?: readonly unknown[]): Promise<unknown>;
+}
+
 export async function createAccountingAuth(options: AccountingAuthOptions): Promise<AccountingAuth> {
   const state = await import("@shing.wong/sure-state");
   const executor = sqlExecutorFor(options.driver);
@@ -235,6 +368,7 @@ export async function createAccountingAuth(options: AccountingAuthOptions): Prom
   const ph = (index: number) => placeholderFor(options.driver, index);
   const b = (value: boolean) => boolParam(options.driver, value);
   const mfaEnabledCache = new Map<string, boolean>();
+  const mfaFailureCounts = new Map<string, number>();
 
   // Load MFA state once so isMfaEnabled() stays synchronous and durable.
   try {
@@ -253,49 +387,62 @@ export async function createAccountingAuth(options: AccountingAuthOptions): Prom
     status: string;
   }
 
-  async function findUserByEmail(email: string): Promise<UserRow | null> {
-    const rows = await options.driver.query(
-      `SELECT id, email, display_name, password_hash, is_system_admin, status FROM users WHERE email = ${ph(1)}`,
+  function phFor(exec: ExecutorLike): (index: number) => string {
+    return (index: number) => placeholderFor(exec as never, index);
+  }
+
+  async function findUserByEmailWith(exec: ExecutorLike, email: string): Promise<UserRow | null> {
+    const p = phFor(exec);
+    const rows = await exec.query(
+      `SELECT id, email, display_name, password_hash, is_system_admin, status FROM users WHERE email = ${p(1)}`,
       [email],
     );
     return (rows[0] as unknown as UserRow | undefined) ?? null;
   }
 
-  async function findUserById(id: string): Promise<UserRow | null> {
-    const rows = await options.driver.query(
-      `SELECT id, email, display_name, password_hash, is_system_admin, status FROM users WHERE id = ${ph(1)}`,
+  async function findUserByIdWith(exec: ExecutorLike, id: string): Promise<UserRow | null> {
+    const p = phFor(exec);
+    const rows = await exec.query(
+      `SELECT id, email, display_name, password_hash, is_system_admin, status FROM users WHERE id = ${p(1)}`,
       [id],
     );
     return (rows[0] as unknown as UserRow | undefined) ?? null;
   }
 
-  async function createUserRecord(
+  const findUserByEmail = (email: string) => findUserByEmailWith(options.driver as unknown as ExecutorLike, email);
+  const findUserById = (id: string) => findUserByIdWith(options.driver as unknown as ExecutorLike, id);
+
+  async function createUserRecordWith(
+    exec: ExecutorLike,
     rawEmail: string,
     password: string,
     displayName?: string,
+    precomputedHash?: string,
   ): Promise<UserRow> {
     const email = normalizeEmail(rawEmail);
     validatePassword(password);
-    const existing = await findUserByEmail(email);
+    const existing = await findUserByEmailWith(exec, email);
     if (existing) {
       throw new AccountingError("E_CONFLICT", `email "${email}" is already registered`);
     }
     const id = newId();
     const timestamp = new Date(now()).toISOString();
     const name = (displayName ?? "").trim() || email.split("@")[0] || email;
+    const passwordHash = precomputedHash ?? (await hashPassword(password));
+    const p = phFor(exec);
     const values = [
       id,
       email,
       name,
-      hashPassword(password),
+      passwordHash,
       b(false),
       "active",
       1,
       timestamp,
       timestamp,
     ];
-    const marks = values.map((_, index) => ph(index + 1)).join(", ");
-    await options.driver.execute(
+    const marks = values.map((_, index) => p(index + 1)).join(", ");
+    await exec.execute(
       `INSERT INTO users (id, email, display_name, password_hash, is_system_admin, status, version, created_at, updated_at) VALUES (${marks})`,
       values as never[],
     );
@@ -303,18 +450,27 @@ export async function createAccountingAuth(options: AccountingAuthOptions): Prom
       id,
       email,
       display_name: name,
-      password_hash: values[3] as string,
+      password_hash: passwordHash,
       is_system_admin: false,
       status: "active",
     };
   }
 
-  async function newSession(user: UserRow, mfaVerified: boolean, mfaMethod?: "totp" | "recovery"): Promise<{ token: string; identity: RoleIdentity; expiresAt: number; mfaVerified: boolean }> {
+  const createUserRecord = (rawEmail: string, password: string, displayName?: string) =>
+    createUserRecordWith(options.driver as unknown as ExecutorLike, rawEmail, password, displayName);
+
+  async function newSession(
+    user: UserRow,
+    mfaVerified: boolean,
+    mfaMethod?: "totp" | "recovery",
+  ): Promise<{ token: string; identity: RoleIdentity; expiresAt: number; mfaVerified: boolean }> {
     const token = randomUUID();
     const timestamp = now();
+    // Never cache elevated roles (especially system_admin) in the session;
+    // authorization always re-derives them from live DB state.
     const identity: RoleIdentity = {
       id: user.id,
-      roles: readBool(user.is_system_admin) ? ["user", "system_admin"] : ["user"],
+      roles: ["user"],
       metadata: { email: user.email, displayName: user.display_name },
     };
     const session = {
@@ -330,25 +486,25 @@ export async function createAccountingAuth(options: AccountingAuthOptions): Prom
     return { token, identity, expiresAt: session.expiresAt, mfaVerified };
   }
 
-  interface MfaState {
-    secret?: string;
-    pendingSecret?: string;
-    lastCounter?: number;
-  }
-
-  async function readMfa(userId: string): Promise<{
+  interface MfaReadResult {
     enabled: boolean;
     state: MfaState;
     recoveryHashes: string[];
     row: Record<string, unknown> | null;
-  }> {
-    const rows = await options.driver.query(
-      `SELECT enabled, totp_secret_encrypted, recovery_codes_hash_json, enrolled_at, last_verified_at FROM user_mfa WHERE user_id = ${ph(1)}`,
+  }
+
+  async function readMfaWith(exec: ExecutorLike, userId: string): Promise<MfaReadResult> {
+    const p = phFor(exec);
+    const rows = await exec.query(
+      `SELECT enabled, totp_secret_encrypted, recovery_codes_hash_json, enrolled_at, last_verified_at FROM user_mfa WHERE user_id = ${p(1)}`,
       [userId],
     );
     const row = rows[0] ?? null;
     if (!row) return { enabled: false, state: {}, recoveryHashes: [], row: null };
-    const stateValue = parseJson<MfaState>(row.totp_secret_encrypted, {});
+    let stateValue: MfaState = {};
+    if (row.totp_secret_encrypted !== null && row.totp_secret_encrypted !== undefined && row.totp_secret_encrypted !== "") {
+      stateValue = decryptMfaState(userId, row.totp_secret_encrypted);
+    }
     const recoveryHashes = parseJson<string[]>(row.recovery_codes_hash_json, []);
     return {
       enabled: readBool(row.enabled),
@@ -358,7 +514,8 @@ export async function createAccountingAuth(options: AccountingAuthOptions): Prom
     };
   }
 
-  async function writeMfa(
+  async function writeMfaWith(
+    exec: ExecutorLike,
     userId: string,
     enabled: boolean,
     secretState: MfaState,
@@ -366,16 +523,17 @@ export async function createAccountingAuth(options: AccountingAuthOptions): Prom
     enrolledAt: string | null,
     lastVerifiedAt: string | null,
   ): Promise<void> {
+    const p = phFor(exec);
     const values = [
       userId,
       b(enabled),
-      JSON.stringify(secretState),
+      encryptMfaState(userId, secretState),
       JSON.stringify(recoveryHashes),
       enrolledAt,
       lastVerifiedAt,
     ];
-    const marks = values.map((_, index) => ph(index + 1)).join(", ");
-    await options.driver.execute(
+    const marks = values.map((_, index) => p(index + 1)).join(", ");
+    await exec.execute(
       `INSERT INTO user_mfa (user_id, enabled, totp_secret_encrypted, recovery_codes_hash_json, enrolled_at, last_verified_at) VALUES (${marks}) ` +
         "ON CONFLICT (user_id) DO UPDATE SET " +
         "enabled = excluded.enabled, " +
@@ -387,6 +545,23 @@ export async function createAccountingAuth(options: AccountingAuthOptions): Prom
     );
     mfaEnabledCache.set(userId, enabled);
   }
+
+  async function lockUserRow(exec: ExecutorLike, userId: string): Promise<void> {
+    const p = phFor(exec);
+    // Row-level lock (PostgreSQL) / serialized write (SQLite/Turso) so two
+    // concurrent MFA code verifications cannot both consume one time step.
+    await exec.execute(`UPDATE users SET version = version WHERE id = ${p(1)}`, [userId]);
+  }
+
+  const readMfa = (userId: string) => readMfaWith(options.driver as unknown as ExecutorLike, userId);
+  const writeMfa = (
+    userId: string,
+    enabled: boolean,
+    secretState: MfaState,
+    recoveryHashes: string[],
+    enrolledAt: string | null,
+    lastVerifiedAt: string | null,
+  ) => writeMfaWith(options.driver as unknown as ExecutorLike, userId, enabled, secretState, recoveryHashes, enrolledAt, lastVerifiedAt);
 
   function verifyMfaCode(
     mfa: { enabled: boolean; state: MfaState; recoveryHashes: string[] },
@@ -423,15 +598,117 @@ export async function createAccountingAuth(options: AccountingAuthOptions): Prom
     return rows.map((row) => String(row.role));
   }
 
+  async function membershipsForUser(
+    userId: string,
+  ): Promise<Array<{ companyId: string; roles: string[] }>> {
+    const rows = await options.driver.query(
+      `SELECT company_id, role FROM company_memberships WHERE user_id = ${ph(1)} ORDER BY company_id, created_at`,
+      [userId],
+    );
+    const grouped = new Map<string, string[]>();
+    for (const row of rows) {
+      const companyId = String(row.company_id);
+      const list = grouped.get(companyId) ?? [];
+      list.push(String(row.role));
+      grouped.set(companyId, list);
+    }
+    return [...grouped.entries()].map(([companyId, roles]) => ({ companyId, roles }));
+  }
+
+  async function getUser(userId: string): Promise<UserSummary | null> {
+    const user = await findUserById(userId);
+    if (!user) return null;
+    const memberships = await membershipsForUser(userId);
+    const roleSet = new Set<string>();
+    for (const membership of memberships) {
+      for (const role of membership.roles) roleSet.add(role);
+    }
+    const isSystemAdmin = readBool(user.is_system_admin);
+    if (isSystemAdmin) roleSet.add("system_admin");
+    return {
+      id: user.id,
+      email: user.email,
+      displayName: user.display_name,
+      isSystemAdmin,
+      status: user.status,
+      roles: [...roleSet].sort(),
+      mfaEnabled: mfaEnabledCache.get(user.id) === true,
+    };
+  }
+
+  async function companyPolicies(): Promise<Map<string, string>> {
+    const map = new Map<string, string>();
+    try {
+      const rows = await options.driver.query("SELECT id, mfa_policy FROM companies");
+      for (const row of rows) map.set(String(row.id), String(row.mfa_policy ?? "off"));
+    } catch {
+      // multi-company module not enabled; policy defaults to off
+    }
+    return map;
+  }
+
+  async function mfaRequirement(userId: string, companyId?: string): Promise<MfaRequirement> {
+    const user = await findUserById(userId);
+    if (!user) return { required: false, policy: "off" };
+    const isSystemAdmin = readBool(user.is_system_admin);
+    const policies = await companyPolicies();
+    const memberships = companyId
+      ? (await membershipsForUser(userId))
+          .filter((entry) => entry.companyId === companyId)
+      : await membershipsForUser(userId);
+    if (companyId && memberships.length === 0 && !isSystemAdmin) {
+      return { required: false, policy: "off" };
+    }
+    if (companyId && memberships.length === 0 && isSystemAdmin) {
+      const policy = policies.get(companyId) ?? "off";
+      if (policy === "required-admin" || policy === "required-all") {
+        return {
+          required: true,
+          policy,
+          reason: `company "${companyId}" requires MFA enrollment`,
+        };
+      }
+      return { required: false, policy };
+    }
+    for (const membership of memberships) {
+      const policy = policies.get(membership.companyId) ?? "off";
+      if (policy === "required-all") {
+        return {
+          required: true,
+          policy,
+          reason: `company "${membership.companyId}" requires MFA for all users`,
+        };
+      }
+      if (
+        policy === "required-admin" &&
+        (isSystemAdmin || membership.roles.some((role) => ADMIN_POLICY_ROLES.has(role)))
+      ) {
+        return {
+          required: true,
+          policy,
+          reason: `company "${membership.companyId}" requires MFA for administrative roles`,
+        };
+      }
+    }
+    return { required: false, policy: "off" };
+  }
+
   async function identityWithRoles(identity: RoleIdentity, context?: AuthorizationContext): Promise<RoleIdentity> {
-    if (!context?.companyId) return identity;
-    const roles = await rolesFor(identity.id, context.companyId);
     const user = await findUserById(identity.id);
+    const baseRoles = (identity.roles ?? []).filter((role) => role !== "system_admin");
+    if (user && readBool(user.is_system_admin) && !baseRoles.includes("system_admin")) {
+      baseRoles.push("system_admin");
+    }
+    if (!context?.companyId) {
+      return { ...identity, roles: baseRoles };
+    }
+    const roles = await rolesFor(identity.id, context.companyId);
     if (user && readBool(user.is_system_admin) && !roles.includes("system_admin")) {
       roles.push("system_admin");
     }
     return {
       ...identity,
+      roles: baseRoles,
       companyRoles: { [context.companyId]: roles },
     };
   }
@@ -443,19 +720,55 @@ export async function createAccountingAuth(options: AccountingAuthOptions): Prom
     return role as AccountingRole;
   }
 
+  async function getValidSession(token: string): Promise<{
+    identity: RoleIdentity;
+    expiresAt: number;
+    mfaVerified?: boolean;
+    mfaVerifiedAt?: number;
+    mfaMethod?: string;
+    token: string;
+  } | null> {
+    const session = await sessionStore.get(token);
+    if (!session) return null;
+    if (session.expiresAt <= now()) {
+      await sessionStore.delete(token);
+      return null;
+    }
+    const user = await findUserById(session.identity.id);
+    if (!user || user.status !== "active") {
+      await sessionStore.delete(token);
+      return null;
+    }
+    const cleanedIdentity: RoleIdentity = {
+      ...session.identity,
+      roles: (session.identity.roles ?? []).filter((role) => role !== "system_admin"),
+    };
+    return { ...session, identity: cleanedIdentity, token } as never;
+  }
+
   async function requireSession(token: string): Promise<{
     identity: RoleIdentity;
     expiresAt: number;
     mfaVerified?: boolean;
     token: string;
   }> {
-    const session = await sessionStore.get(token);
+    const session = await getValidSession(token);
     if (!session) throw new AccountingError("E_AUTH_UNAUTHENTICATED", "invalid or expired session");
-    if (session.expiresAt <= now()) {
-      await sessionStore.delete(token);
-      throw new AccountingError("E_AUTH_UNAUTHENTICATED", "invalid or expired session");
-    }
     return session as never;
+  }
+
+  async function revokeSessions(userId: string, exceptToken?: string): Promise<void> {
+    if (exceptToken) {
+      await options.driver.execute(
+        `DELETE FROM sure_state_sessions WHERE identity_id = ${ph(1)} AND token_hash <> ${ph(2)}`,
+        [userId, tokenHash(exceptToken)] as never[],
+      );
+    } else {
+      await options.driver.execute(
+        `DELETE FROM sure_state_sessions WHERE identity_id = ${ph(1)}`,
+        [userId] as never[],
+      );
+    }
   }
 
   const service: AccountingAuth = {
@@ -471,15 +784,89 @@ export async function createAccountingAuth(options: AccountingAuthOptions): Prom
         throw mapAuthError(error);
       }
     },
+    async bootstrapOwner(input) {
+      try {
+        const email = normalizeEmail(input.email);
+        validatePassword(input.password);
+        const passwordHash = await hashPassword(input.password);
+        const displayName = (input.displayName ?? "").trim();
+        const name = displayName || email.split("@")[0] || email;
+        const userId = newId();
+        const membershipId = newId();
+        const timestamp = new Date(now()).toISOString();
+        const companyId = input.companyId ?? "default";
+        let userRow: UserRow;
+        await options.driver.withTransaction(async (tx) => {
+          const exec = tx as unknown as ExecutorLike;
+          const p = phFor(exec);
+          if (options.driver.engineName === "postgres") {
+            // Serialize concurrent first-run bootstrap transactions.
+            await exec.query("SELECT pg_advisory_xact_lock(782413457)");
+          }
+          try {
+            await exec.execute(
+              "UPDATE books SET updated_at = updated_at WHERE id = (SELECT id FROM books ORDER BY created_at LIMIT 1)",
+            );
+          } catch {
+            // books table may not exist in a standalone auth-only schema
+          }
+          const countRows = await exec.query("SELECT COUNT(*) AS count FROM users");
+          if (Number(countRows[0]?.count ?? 0) > 0) {
+            throw new AccountingError(
+              "E_AUTH_DENIED",
+              "registration is closed; ask a company owner to create a user",
+            );
+          }
+          const userValues = [
+            userId,
+            email,
+            name,
+            passwordHash,
+            b(false),
+            "active",
+            1,
+            timestamp,
+            timestamp,
+          ];
+          const userMarks = userValues.map((_, index) => p(index + 1)).join(", ");
+          await exec.execute(
+            `INSERT INTO users (id, email, display_name, password_hash, is_system_admin, status, version, created_at, updated_at) VALUES (${userMarks})`,
+            userValues as never[],
+          );
+          const membershipValues = [membershipId, companyId, userId, "company_owner", null, 1, timestamp];
+          const membershipMarks = membershipValues.map((_, index) => p(index + 1)).join(", ");
+          await exec.execute(
+            `INSERT INTO company_memberships (id, company_id, user_id, role, policy_json, version, created_at) VALUES (${membershipMarks})`,
+            membershipValues as never[],
+          );
+          userRow = {
+            id: userId,
+            email,
+            display_name: name,
+            password_hash: passwordHash,
+            is_system_admin: false,
+            status: "active",
+          };
+        });
+        return await newSession(userRow!, true);
+      } catch (error) {
+        throw mapAuthError(error);
+      }
+    },
     async login(email, password, mfa = {}) {
       try {
         const normalized = normalizeEmail(email);
         const user = await findUserByEmail(normalized);
-        if (!user || !verifyPassword(password ?? "", user.password_hash)) {
+        if (!user) {
+          // Constant-time parity with a real password verification.
+          await verifyPassword(password ?? "", DUMMY_PASSWORD_HASH);
+          throw new AccountingError("E_AUTH_UNAUTHENTICATED", "Invalid credentials");
+        }
+        if (!(await verifyPassword(password ?? "", user.password_hash))) {
           throw new AccountingError("E_AUTH_UNAUTHENTICATED", "Invalid credentials");
         }
         if (user.status !== "active") {
-          throw new AccountingError("E_AUTH_UNAUTHENTICATED", `User account is ${user.status}`);
+          throw new AccountingError("E_AUTH_UNAUTHENTICATED", "Invalid credentials");
         }
         const mfaInfo = await readMfa(user.id);
         let mfaVerified = true;
@@ -488,32 +875,49 @@ export async function createAccountingAuth(options: AccountingAuthOptions): Prom
           mfaVerified = false;
           const timestamp = now();
           if (mfa.code !== undefined && mfa.code !== "") {
-            const checked = verifyMfaCode(mfaInfo, mfa.code, "totp", timestamp);
-            if (!checked.ok) throw new AccountingError("E_MFA_INVALID", "Invalid MFA code");
-            await writeMfa(
-              user.id,
-              true,
-              checked.nextState,
-              checked.nextRecovery,
-              mfaInfo.row?.enrolled_at == null ? null : String(mfaInfo.row.enrolled_at),
-              new Date(timestamp).toISOString(),
-            );
+            await options.driver.withTransaction(async (tx) => {
+              const exec = tx as unknown as ExecutorLike;
+              await lockUserRow(exec, user.id);
+              const current = await readMfaWith(exec, user.id);
+              if (!current.enabled) throw new AccountingError("E_MFA_INVALID", "MFA is not enabled");
+              const checked = verifyMfaCode(current, mfa.code!, "totp", timestamp);
+              if (!checked.ok) throw new AccountingError("E_MFA_INVALID", "Invalid MFA code");
+              await writeMfaWith(
+                exec,
+                user.id,
+                true,
+                checked.nextState,
+                checked.nextRecovery,
+                current.row?.enrolled_at == null ? null : String(current.row.enrolled_at),
+                new Date(timestamp).toISOString(),
+              );
+            });
             mfaVerified = true;
             method = "totp";
           } else if (mfa.recoveryCode !== undefined && mfa.recoveryCode !== "") {
-            const checked = verifyMfaCode(mfaInfo, mfa.recoveryCode, "recovery", timestamp);
-            if (!checked.ok) throw new AccountingError("E_MFA_INVALID", "Invalid MFA code");
-            await writeMfa(
-              user.id,
-              true,
-              checked.nextState,
-              checked.nextRecovery,
-              mfaInfo.row?.enrolled_at == null ? null : String(mfaInfo.row.enrolled_at),
-              new Date(timestamp).toISOString(),
-            );
+            await options.driver.withTransaction(async (tx) => {
+              const exec = tx as unknown as ExecutorLike;
+              await lockUserRow(exec, user.id);
+              const current = await readMfaWith(exec, user.id);
+              if (!current.enabled) throw new AccountingError("E_MFA_INVALID", "MFA is not enabled");
+              const checked = verifyMfaCode(current, mfa.recoveryCode!, "recovery", timestamp);
+              if (!checked.ok) throw new AccountingError("E_MFA_INVALID", "Invalid MFA code");
+              await writeMfaWith(
+                exec,
+                user.id,
+                true,
+                checked.nextState,
+                checked.nextRecovery,
+                current.row?.enrolled_at == null ? null : String(current.row.enrolled_at),
+                new Date(timestamp).toISOString(),
+              );
+            });
             mfaVerified = true;
             method = "recovery";
           }
+        } else {
+          const requirement = await mfaRequirement(user.id);
+          if (requirement.required) mfaVerified = false;
         }
         return await newSession(user, mfaVerified, method);
       } catch (error) {
@@ -524,14 +928,10 @@ export async function createAccountingAuth(options: AccountingAuthOptions): Prom
       if (token) await sessionStore.delete(token);
     },
     async getSession(token) {
-      const session = await sessionStore.get(token);
+      const session = await getValidSession(token);
       if (!session) return null;
-      if (session.expiresAt <= now()) {
-        await sessionStore.delete(token);
-        return null;
-      }
       return {
-        identity: session.identity as RoleIdentity,
+        identity: session.identity,
         expiresAt: session.expiresAt,
         ...(session.mfaVerified !== undefined ? { mfaVerified: session.mfaVerified } : {}),
       };
@@ -569,6 +969,9 @@ export async function createAccountingAuth(options: AccountingAuthOptions): Prom
       return { id };
     },
     rolesFor,
+    getUser,
+    membershipsForUser,
+    mfaRequirement,
     async authorize(identity, action, context) {
       const decision = await service.evaluate(identity, action, context);
       if (!decision.allowed) {
@@ -591,6 +994,8 @@ export async function createAccountingAuth(options: AccountingAuthOptions): Prom
         const session = await requireSession(token);
         const user = await findUserById(session.identity.id);
         if (!user) throw new AccountingError("E_AUTH_UNAUTHENTICATED", "User not found");
+        // Verify key configuration fail-closed before generating secrets.
+        mfaKeyRing();
         const existing = await readMfa(user.id);
         if (existing.enabled) throw new AccountingError("E_CONFLICT", "MFA is already enabled");
         const enrollment = (state.createTotpEnrollment as (opts: { accountName: string; issuer?: string }) => { secret: string; otpauthUri: string })({
@@ -622,25 +1027,33 @@ export async function createAccountingAuth(options: AccountingAuthOptions): Prom
         const session = await requireSession(token);
         const user = await findUserById(session.identity.id);
         if (!user) throw new AccountingError("E_AUTH_UNAUTHENTICATED", "User not found");
-        const existing = await readMfa(user.id);
-        const pending = existing.state.pendingSecret;
-        if (!pending) throw new AccountingError("E_MFA_INVALID", "No pending MFA enrollment");
         const timestamp = now();
-        const counter = (state.verifyTotpCounter as (secret: string, code: string, opts?: { time?: number }) => number | null)(
-          pending,
-          String(code ?? "").trim(),
-          { time: timestamp },
-        );
-        if (counter === null) throw new AccountingError("E_MFA_INVALID", "Invalid MFA code");
-        const verifiedAt = new Date(timestamp).toISOString();
-        await writeMfa(
-          user.id,
-          true,
-          { secret: pending, lastCounter: counter },
-          existing.recoveryHashes,
-          verifiedAt,
-          verifiedAt,
-        );
+        let verifiedAt = "";
+        await options.driver.withTransaction(async (tx) => {
+          const exec = tx as unknown as ExecutorLike;
+          await lockUserRow(exec, user.id);
+          const existing = await readMfaWith(exec, user.id);
+          const pending = existing.state.pendingSecret;
+          if (!pending) throw new AccountingError("E_MFA_INVALID", "No pending MFA enrollment");
+          const counter = (state.verifyTotpCounter as (secret: string, code: string, opts?: { time?: number }) => number | null)(
+            pending,
+            String(code ?? "").trim(),
+            { time: timestamp },
+          );
+          if (counter === null) throw new AccountingError("E_MFA_INVALID", "Invalid MFA code");
+          verifiedAt = new Date(timestamp).toISOString();
+          await writeMfaWith(
+            exec,
+            user.id,
+            true,
+            { secret: pending, lastCounter: counter },
+            existing.recoveryHashes,
+            verifiedAt,
+            verifiedAt,
+          );
+        });
+        // Revoke sibling sessions so pre-MFA sessions cannot survive enrollment.
+        await revokeSessions(user.id, token);
         const raw = await requireSession(token);
         await sessionStore.set(token, {
           ...raw,
@@ -657,38 +1070,78 @@ export async function createAccountingAuth(options: AccountingAuthOptions): Prom
         const session = await requireSession(token);
         const user = await findUserById(session.identity.id);
         if (!user) throw new AccountingError("E_AUTH_UNAUTHENTICATED", "User not found");
-        const mfaInfo = await readMfa(user.id);
-        if (!mfaInfo.enabled) throw new AccountingError("E_MFA_INVALID", "MFA is not enabled");
         const timestamp = verifyOptions.time ?? now();
         const trimmed = String(code ?? "").trim();
         const method =
           verifyOptions.method ??
           (/^\d{6}$/.test(trimmed) ? "totp" : "recovery");
-        const checked = verifyMfaCode(mfaInfo, trimmed, method, timestamp);
-        if (!checked.ok) throw new AccountingError("E_MFA_INVALID", "Invalid MFA code");
-        await writeMfa(
-          user.id,
-          true,
-          checked.nextState,
-          checked.nextRecovery,
-          mfaInfo.row?.enrolled_at == null ? null : String(mfaInfo.row.enrolled_at),
-          new Date(timestamp).toISOString(),
-        );
-        await sessionStore.set(token, {
-          ...session,
+        try {
+          await options.driver.withTransaction(async (tx) => {
+            const exec = tx as unknown as ExecutorLike;
+            await lockUserRow(exec, user.id);
+            const mfaInfo = await readMfaWith(exec, user.id);
+            if (!mfaInfo.enabled) throw new AccountingError("E_MFA_INVALID", "MFA is not enabled");
+            const checked = verifyMfaCode(mfaInfo, trimmed, method, timestamp);
+            if (!checked.ok) throw new AccountingError("E_MFA_INVALID", "Invalid MFA code");
+            await writeMfaWith(
+              exec,
+              user.id,
+              true,
+              checked.nextState,
+              checked.nextRecovery,
+              mfaInfo.row?.enrolled_at == null ? null : String(mfaInfo.row.enrolled_at),
+              new Date(timestamp).toISOString(),
+            );
+          });
+        } catch (error) {
+          if (error instanceof AccountingError && error.code === "E_MFA_INVALID") {
+            const failures = (mfaFailureCounts.get(token) ?? 0) + 1;
+            if (failures >= 5) {
+              mfaFailureCounts.delete(token);
+              await sessionStore.delete(token);
+              throw new AccountingError(
+                "E_AUTH_UNAUTHENTICATED",
+                "too many failed MFA attempts; session revoked",
+              );
+            }
+            mfaFailureCounts.set(token, failures);
+          }
+          throw error;
+        }
+        mfaFailureCounts.delete(token);
+        const newToken = randomUUID();
+        const raw = await requireSession(token);
+        await sessionStore.set(newToken, {
+          ...raw,
+          token: newToken,
           mfaVerified: true,
           mfaVerifiedAt: timestamp,
           mfaMethod: method,
         } as never);
+        await sessionStore.delete(token);
+        return { token: newToken };
       } catch (error) {
         throw mapAuthError(error);
       }
     },
     async disableMfa(token, code) {
       try {
-        await service.verifyMfa(token, code);
         const session = await requireSession(token);
-        await writeMfa(session.identity.id, false, {}, [], null, null);
+        const user = await findUserById(session.identity.id);
+        if (!user) throw new AccountingError("E_AUTH_UNAUTHENTICATED", "User not found");
+        const timestamp = now();
+        const trimmed = String(code ?? "").trim();
+        const method = /^\d{6}$/.test(trimmed) ? "totp" : "recovery";
+        await options.driver.withTransaction(async (tx) => {
+          const exec = tx as unknown as ExecutorLike;
+          await lockUserRow(exec, user.id);
+          const mfaInfo = await readMfaWith(exec, user.id);
+          if (!mfaInfo.enabled) throw new AccountingError("E_MFA_INVALID", "MFA is not enabled");
+          const checked = verifyMfaCode(mfaInfo, trimmed, method, timestamp);
+          if (!checked.ok) throw new AccountingError("E_MFA_INVALID", "Invalid MFA code");
+          await writeMfaWith(exec, user.id, false, {}, [], null, null);
+        });
+        await revokeSessions(user.id, token);
       } catch (error) {
         throw mapAuthError(error);
       }
@@ -697,27 +1150,56 @@ export async function createAccountingAuth(options: AccountingAuthOptions): Prom
       return mfaEnabledCache.get(userId) === true;
     },
     async listUsers(companyId) {
+      const summaries: UserSummary[] = [];
+      if (companyId) {
+        const rows = await options.driver.query(
+          "SELECT u.id, u.email, u.display_name, u.is_system_admin, u.status, m.role AS membership_role " +
+            `FROM users u INNER JOIN company_memberships m ON m.user_id = u.id AND m.company_id = ${ph(1)} ` +
+            "ORDER BY u.email",
+          [companyId],
+        );
+        for (const row of rows) {
+          const userId = String(row.id);
+          const isSystemAdmin = readBool(row.is_system_admin);
+          const roles = [String(row.membership_role)];
+          if (isSystemAdmin && !roles.includes("system_admin")) roles.push("system_admin");
+          summaries.push({
+            id: userId,
+            email: String(row.email),
+            displayName: String(row.display_name ?? ""),
+            isSystemAdmin,
+            status: String(row.status ?? "active"),
+            roles,
+            mfaEnabled: mfaEnabledCache.get(userId) === true,
+          });
+        }
+        return summaries;
+      }
       const users = await options.driver.query(
         "SELECT id, email, display_name, is_system_admin, status FROM users ORDER BY email",
       );
-      const summaries: UserSummary[] = [];
+      const memberships = await options.driver.query(
+        "SELECT user_id, role FROM company_memberships ORDER BY role",
+      );
+      const rolesByUser = new Map<string, Set<string>>();
+      for (const row of memberships) {
+        const userId = String(row.user_id);
+        const set = rolesByUser.get(userId) ?? new Set<string>();
+        set.add(String(row.role));
+        rolesByUser.set(userId, set);
+      }
       for (const row of users) {
         const userId = String(row.id);
-        const roles = companyId
-          ? await rolesFor(userId, companyId)
-          : (
-              await options.driver.query(
-                `SELECT DISTINCT role FROM company_memberships WHERE user_id = ${ph(1)} ORDER BY role`,
-                [userId],
-              )
-            ).map((entry) => String(entry.role));
+        const roleSet = new Set(rolesByUser.get(userId) ?? []);
+        const isSystemAdmin = readBool(row.is_system_admin);
+        if (isSystemAdmin) roleSet.add("system_admin");
         summaries.push({
           id: userId,
           email: String(row.email),
           displayName: String(row.display_name ?? ""),
-          isSystemAdmin: readBool(row.is_system_admin),
+          isSystemAdmin,
           status: String(row.status ?? "active"),
-          roles,
+          roles: [...roleSet].sort(),
           mfaEnabled: mfaEnabledCache.get(userId) === true,
         });
       }
@@ -748,6 +1230,12 @@ export async function createAccountingAuth(options: AccountingAuthOptions): Prom
         `UPDATE users SET status = ${ph(1)}, version = version + 1, updated_at = ${ph(2)} WHERE id = ${ph(3)}`,
         [status, timestamp, userId] as never[],
       );
+      if (status !== "active") {
+        await revokeSessions(userId);
+      }
+    },
+    async revokeUserSessions(userId, exceptToken) {
+      await revokeSessions(userId, exceptToken);
     },
   };
   return service;

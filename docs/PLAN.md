@@ -37,8 +37,8 @@ foundational gaps, and scaffold `/sure-accounting`.
 ## Phase 2 — Foundational Package Enhancements (Sure Stack + Positronic)
 
 > **Status (2026-12-15): code complete; published packages consumed by Phase 3
-> are `sure-store@0.6.0`, `sure-state@0.2.0`, `sure-ui@0.5.0`,
-> `sure-factor@0.8.0`, and `sure-wasm-helper@0.2.0`. `sure-document@0.2.0`,
+> are `sure-store@^0.6.1`, `sure-state@0.2.0`, `sure-ui@0.5.0`,
+> `sure-factor@^0.8.1`, and `sure-wasm-helper@0.2.0`. `sure-document@0.2.0`,
 > `sure-mail-model@0.2.0`, `sure-worm@0.1.0`, and separate `sure-store-driver-*`
 > packages are not yet published on npm; Phase 3 therefore keeps
 > `sure-document` at `^0.1.0` and consumes the `sure-store@0.6.0` contract
@@ -215,13 +215,16 @@ by both humans and AI agents via CLI and API.
 
 ## Phase 4B — Initial Server-Hosted Web UI (Sure Stack)
 
-> **Status (2026-12-15): implemented and verified.** Server-hosted zero-hydration
-> UI (`ui/`) generated from `sure-factor@0.8.0` + `sure-ui@0.5.0`, served with
+> **Status (2026-12-15): implemented and verified; Phase 4B review remediation
+> complete.** Server-hosted zero-hydration UI (`ui/`) generated from
+> `sure-factor@0.8.1` + `sure-ui@0.5.0`, served with
 > `sure-wasm-helper@0.2.0` (`serve` CLI command), durable auth/RBAC/MFA via
-> `createAccountingAuth` + `sure-state@0.2.0`, server-first stores with WS push
-> and 409 resync, committed `sure-web-testing` desktop/multi-user/mobile E2E
-> matrix, and packaged SEA cold start median well under 300 ms. See
-> `docs/WEB-UI.md` and `session-state.md` §8 for exact evidence.
+> `createAccountingAuth` + `sure-state@0.2.0` (AES-256-GCM TOTP projection,
+> session revocation, MFA policies, rate limiting), server-first stores with
+> WS push and 409 resync, committed `sure-web-testing` desktop/multi-user/mobile
+> E2E matrix (incl. real TOTP + GnuCash import), and packaged SEA cold start
+> median well under 300 ms with isolated cache/DB. See `docs/WEB-UI.md` and
+> `session-state.md` §8–§9 for exact evidence.
 
 **Goal:** Deliver a clean, server-hosted multi-user Web UI built strictly from
 `sure-factor` + `sure-ui` + `sure-state` + `sure-wasm-helper`.

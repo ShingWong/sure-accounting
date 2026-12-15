@@ -2495,9 +2495,20 @@ export class AccountingStore {
     if (fromDate !== null) assertIsoDate(fromDate, "fromDate");
     if (toDate !== null) assertIsoDate(toDate, "toDate");
     const core = await this.core();
-    const params: string[] = [...statuses, account.id, book.id, book.companyId];
-    const whereStatus = statuses.map((_, index) => this.ph(index + 1)).join(", ");
-    let sql = `SELECT s.id, s.tx_id, s.account_id, s.memo, s.action, s.reconcile_state, s.value_num, s.value_denom, s.quantity_num, s.quantity_denom, t.post_date, t.description, t.num, t.status AS tx_status FROM splits s JOIN transactions t ON t.id = s.tx_id WHERE t.status IN (${whereStatus}) AND s.account_id = ${this.ph(5)} AND t.book_id = ${this.ph(6)} AND t.company_id = ${this.ph(7)}`;
+    const params: string[] = [];
+    const whereStatus = statuses
+      .map((status) => {
+        params.push(status);
+        return this.ph(params.length);
+      })
+      .join(", ");
+    params.push(account.id);
+    const accountMark = this.ph(params.length);
+    params.push(book.id);
+    const bookMark = this.ph(params.length);
+    params.push(book.companyId);
+    const companyMark = this.ph(params.length);
+    let sql = `SELECT s.id, s.tx_id, s.account_id, s.memo, s.action, s.reconcile_state, s.value_num, s.value_denom, s.quantity_num, s.quantity_denom, t.post_date, t.description, t.num, t.status AS tx_status FROM splits s JOIN transactions t ON t.id = s.tx_id WHERE t.status IN (${whereStatus}) AND s.account_id = ${accountMark} AND t.book_id = ${bookMark} AND t.company_id = ${companyMark}`;
     if (toDate !== null) {
       params.push(toDate);
       sql += ` AND t.post_date <= ${this.ph(params.length)}`;

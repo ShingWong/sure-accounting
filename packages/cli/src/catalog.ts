@@ -243,6 +243,8 @@ export const COMMAND_SCHEMA: Record<string, CommandInfo> = {
       "ui-dir",
       "no-open",
       "allow-remote",
+      "secure-cookies",
+      "trust-proxy",
     ],
     defaults: { host: "127.0.0.1", port: "0", profile: "simple" },
   },
