@@ -859,3 +859,12 @@ None — all Phase 1 planning decisions are resolved and locked.
   - `node scripts/verify-docs.mjs`, `node scripts/verify-skill.mjs`,
     `node scripts/security-check.mjs` PASS; `node scripts/check-stack-reuse.mjs`
     keeps sure-accounting at 0 findings (storage conformant, UI scan clean).
+  - **GitHub Actions:** `CI` run `49658649485` and pinned `Security gate` run
+    `49658650812` (private denylist loaded, `history: true`) both **green** on
+    pushed remediation HEAD `a8a0b7d` (verify + E2E jobs green; structural +
+    reachable-history scans green).
+  - **History rewrite note (explicit):** the initial remediation commit
+    `46c20e7` was force-replaced by `a8a0b7d` (same tree minus a hardcoded test
+    password string literal) after the pinned history gate flagged the literal
+    in the reachable blob; the old commit/blob is no longer reachable on
+    `origin/main` and both CI + Security gate are green on the pushed HEAD.
