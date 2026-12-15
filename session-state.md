@@ -2,7 +2,7 @@
 # `sure-accounting` — Session State
 
 **Updated:** 2026-12-15
-**Current Phase:** **Phase 4A — COMPLETE** (implementation commits `2761439` and `2bc021c`, 2026-12-15). GL backend & CLI, 7 MIT sample COA templates, lazy clean-room GnuCash XML/SQLite bridge, and property/fuzz/3-engine invariant proofs are implemented and locally verified; next is Phase 4B (server-hosted Web UI via `sure-factor` + `sure-ui` + `sure-state` + `sure-wasm-helper` — zero hand-rolled HTML).
+**Current Phase:** **Phase 4A — COMPLETE + REVIEW REMEDIATED** (implementation commits `2761439` and `2bc021c`; review remediation commit `edc3cf5`, 2026-12-15). GL backend & CLI, 7 MIT sample COA templates, lazy clean-room GnuCash XML/SQLite bridge, and property/fuzz/3-engine invariant proofs are implemented and reviewed; all 16 Phase 4A review findings (`REV-ACC-4A-001`..`016`) are closed with regression tests. Next is Phase 4B (server-hosted Web UI via `sure-factor` + `sure-ui` + `sure-state` + `sure-wasm-helper` — zero hand-rolled HTML).
 **License:** MIT (GitHub repository `ShingWong/sure-accounting` stays **private** until `v1.0.0`)
 **Project Brain:** `sure-accounting` (`profile: long_term`, `embed: local`, `uuid: 36cb171f-a59d-43a6-b17d-61a72d987fa4`, BGE & Qwen verified `ok`)
 **Control Topology:** `sure-master` controls the hub registry/docs; this dedicated `sure-accounting` session owns product build commits. Phase 4A product implementation lives in `packages/model`, `packages/core`, `packages/host-node` (+ lazy `./gnucash` subpath), `packages/cli`, and `catalog/coa/`.
@@ -18,6 +18,7 @@
 | **Phase 3** | Canonical schemas (`packages/model`), zero-I/O AssemblyScript WASM core (`packages/core`), multi-DB backend + auth/MFA/locks (`packages/host-node`), dual human/`--agent` CLI (`packages/cli`) | **COMPLETE (2026-12-15, commit `f9d1b81`)** — SQLite/Turso/PG parity 100% pass; `--agent` envelope tests green; `core.wasm` zero-I/O; cold start **109.3 ms** median (<150 ms); 27/27 tests green; CI + Security gate workflows present |
 | **Phase 3 Review Remediation** | Close `REV-ACC-001`..`007` (P0: ownership/split-currency/FK+PRAGMA; P1: posted-only balances/auth role refresh/sure-state tables/CLI fail-closed+nested secrets+actual tables; P2: rational parity/slug/CI action+doc bump) | **COMPLETE (2026-12-15, commit `006aca6`)** — 36/36 tests incl. 3-engine FK/auth parity; `core.wasm` 3,956 bytes / 0 imports; cold start **112.8 ms** median; full local gates green |
 | **Phase 4A** | General Ledger backend & CLI + MIT sample COA catalog (`catalog/coa/`) + GnuCash clean-room import/export | **COMPLETE (2026-12-15, commits `2761439` + `2bc021c`)** — COA/account/journal/register/trial-balance/period/gnucash verbs + 7 MIT templates + clean-room lazy XML/SQLite bridge; 48/48 tests incl. 3-engine parity, multi-currency rationals and 54-run fuzz invariants; cold start **108.3 ms** (<150 ms) |
+| **Phase 4A Review Remediation** | Close `REV-ACC-4A-001`..`016` (7 P0, 7 P1, 2 P2: tenant isolation, driver serialization, double-reversal race, idempotency equivalence, calendar dates, auth/RBAC/SoD, atomic GnuCash bridge, store scoping/revalidation/i64/currency/optimistic versions, file safety, CLI fail-closed, XML hardening) | **COMPLETE (2026-12-15, commit `edc3cf5`)** — 61/61 tests (new host regression suites + CLI auth/flag suites); 3-engine concurrency/reversal/tenant/period-race proofs; local gates + bench green; see §7.4 |
 | **Phase 4B** | Initial server-hosted Web UI (`sure-factor` + `sure-ui` + `sure-state` + `sure-wasm-helper` + `sure-web-testing` E2E; **zero hand-rolled HTML**) | Planned |
 | **Phase 5** | `@shing.wong/sure-worm` integration + live verification of Tier 1+2 WORM chain (`strict`/`outbox`, Hybrid `Ed25519 + ML-DSA-65`) and Epoch-Pinned Chunked DB Backups (`AES-256-GCM + X25519 + ML-KEM-768`) against configured LAN S3 WORM buckets | Planned |
 | **Phase 6A** | General Ledger reports with `@shing.wong/sure-document` (Trial Balance, GL Detail, P&L, Balance Sheet, Cash Flows, WORM Provenance Certificate) | Planned |
@@ -200,6 +201,13 @@ None — all Phase 1 planning decisions are resolved and locked.
   111.5 ms). GitHub Actions `CI`
   run `49556198632` and pinned `Security gate` run `49556199945` green on
   pushed Phase 4A implementation commit `2761439` (history scan enabled).
+- `2026-12-15`: **Phase 4A review remediation complete (commit `edc3cf5`)** —
+  closed all 16 findings `REV-ACC-4A-001`..`016` with P0/P1/P2 regression
+  tests (see §7.4). `SURE_ACCOUNTING_REQUIRE_ALL_ENGINES=1 npm run ci` passed
+  61/61 tests (SQLite/Turso/PostgreSQL all required), `verify:docs` 109 files,
+  `verify:skill` 28 commands, `security:check` 108 tracked files, and
+  `bench:cold` 5-run median **111.8 ms** (<150 ms; runs 115.5 / 78.6 / 116.0 /
+  111.8 / 87.0 ms).
 
 ---
 
@@ -462,10 +470,6 @@ None — all Phase 1 planning decisions are resolved and locked.
   import path validates/stores through `AccountingStore`, the same portable
   SQL used by Turso/PostgreSQL, but no direct Turso/PG GnuCash-file test was
   added).
-- GnuCash import writes commodities/accounts before transactions; transaction
-  balance/quantity structure is pre-validated before any writes, but a
-  `E_PERIOD_CLOSED` rejection on a later transaction can leave earlier imported
-  objects in place (no cross-driver savepoint/transactional import helper yet).
 - `period year-end-close` (closing entries) remains deferred alongside
   WORM/period-close integration in Phase 5; Phase 4A implements `period.open`,
   `period.close` (`soft_closed`/`hard_closed`), `period.soft-close`,
@@ -474,3 +478,114 @@ None — all Phase 1 planning decisions are resolved and locked.
   bridge export/import does not carry `metadata_slots` attachments.
 - `@shing.wong/sure-worm`, `sure-mail`, reports (`sure-document`), Web UI, and
   AI/Positronic integrations remain later phases (4B–6B+) as planned.
+- Multi-currency trial-balance/account-balance aggregation now requires an
+  explicit `currencyId`/`--currency` filter whenever posted transactions span
+  multiple transaction currencies; GnuCash import roundtrip tests verify
+  per-currency zero-sum totals. Register running balances are quantity-based
+  in the account commodity.
+
+### 7.4 Phase 4A Review Remediation (`REV-ACC-4A-001`..`016`)
+
+- **Commit:** `edc3cf5` (2026-12-15) — fixes + regression tests; Phase 4B not
+  started.
+- **REV-ACC-4A-001 (P0):** `createTransaction` validates `books (id, company_id)`
+  first inside `withTransaction` before any idempotency/explicit-id lookup;
+  `findTransactionByIdempotencyKey` and `getTransaction` filter by
+  `company_id`. Tests prove cross-tenant key/id probes do not return another
+  tenant's transaction or mutability status on all 3 engines.
+- **REV-ACC-4A-002 (P0):** SQLite/Turso top-level `query`/`execute`/
+  `schemaVersion` are wrapped in `serialized(...)`; only `fn(tx)` receives the
+  raw base. Tests hold an open transaction and prove concurrent read/write/
+  schemaVersion calls wait, reads never see dirty state, and an unrelated write
+  is not rolled back with the aborted transaction.
+- **REV-ACC-4A-003 (P0):** `transactions` gains partial unique index on
+  `(book_id, reverses_tx_id)` where non-null and `status <> 'voided'`; reversal
+  check+insert is atomic in one transaction with `E_CONFLICT` mapping and
+  `reversesTxId` ownership validation. Concurrent `Promise.all` double-reversal
+  and direct-reversal tests pass on SQLite/Turso/PostgreSQL.
+- **REV-ACC-4A-004 (P0):** Idempotency replay compares canonical transaction
+  payload (fields, attachments set, exact rational splits/quantities, status,
+  `reversesTxId`) and throws `E_CONFLICT` on mismatch; reversal replay requires
+  `reversesTxId === original.id`. Tests cover field/split/attachment mismatch
+  and unrelated reversal-key reuse.
+- **REV-ACC-4A-005 (P0):** `assertIsoDate` enforces real Gregorian calendar
+  dates via UTC round-trip and runs unconditionally in `createTransaction` for
+  every status. Tests cover `2026-01-32`, `2026-02-29`, reports, period dates
+  and valid leap-day acceptance under hard-closed periods.
+- **REV-ACC-4A-006 (P0):** CLI detects active `auth` schema, requires verified
+  session token via env/stdin (never argv), resolves roles through
+  `createAccountingAuth`, rejects self-asserted `--role`/`--actor`/audit
+  overrides with `E_AUTH_DENIED` (exit 3), and enforces RBAC+SoD on approve/
+  post/reverse/period and other mutations. Simple mode validates `--role` against
+  `AccountingRole`; `approveTransaction` persists `approvedBy` on
+  `pending_approval` entries and enforces role/SoD when `actorRole` supplied;
+  closed-period reopen requires privileged role. Store + CLI auth/simple tests
+  cover all paths.
+- **REV-ACC-4A-007 (P0):** Entire GnuCash import runs in one enclosing
+  `driver.withTransaction` (transaction-bound store view); prices, parents,
+  placeholders/archived targets, statuses and reversal references are validated
+  in prevalidation and `--dry-run`; historical `voided`/`reversed` entries
+  round-trip via XML and SQLite. Tests prove mid-import `E_PERIOD_CLOSED`
+  rollback leaves zero partial objects and include-non-posted roundtrips.
+- **REV-ACC-4A-008 (P1):** `createAccount`/`updateAccount` verify book/
+  commodity company ownership; all store read/mutate/report methods accept
+  `{ companyId, bookId }` (or option fields); `getBook(bookId?, companyId?)`
+  scopes default lookup by company; COA apply scopes book by company. Tests
+  cover cross-company injection, default-book isolation and report/period
+  scoping.
+- **REV-ACC-4A-009 (P1):** `postTransaction` re-fetches the transaction and
+  re-runs `validateSplitsWithExecutor` inside its transaction; `updateAccount`
+  blocks `placeholder: true` and commodity changes once splits reference the
+  account. Tests cover archive/placeholder-before-post rejection and update
+  conflicts.
+- **REV-ACC-4A-010 (P1):** `assertI64` enforced in store `exactBigInt` and
+  core host wrapper boundary (all WASM rational/split/sum args);
+  `prepareSplits` rejects zero and normalizes negative denominators;
+  `trialBalanceReport` uses `negateExact`; commodity `fraction`/`commodityScu`
+  must be positive. Tests cover overflow, normalization, zero/missing
+  denominators and I64_MIN credit negation.
+- **REV-ACC-4A-011 (P1):** `expectedVersion?: number` added to `updateDraft`,
+  `approveTransaction`, `postTransaction`, `voidTransaction`,
+  `archiveAccount`, `openPeriod`, `closePeriod` and CLI flag pass-through;
+  mismatch fails closed `409 E_CONFLICT` (exit 4). Tests cover every lifecycle
+  mutation.
+- **REV-ACC-4A-012 (P1):** Balances/trial balance/trialBalanceReport support
+  explicit `currencyId` and reject mixed transaction-currency aggregation
+  without one; CLI trial-balance adds `--currency`/`--commodity`;
+  `getRegister` computes running/opening/closing balances from account-commodity
+  `quantity`. Tests cover mixed-currency rejection, per-currency totals and FX
+  register quantities.
+- **REV-ACC-4A-013 (P1):** `readGnuCashFile` opens one non-blocking fd,
+  verifies `fstatSync(fd).isFile()` and size `<= 64 MiB` before bounded read;
+  XML/SQLite exports write sibling temp files + atomic rename (SQLite sidecar
+  cleanup); CLI forbids export path equal to active DB; SQLite reader rejects
+  non-safe integers/REAL coercion and wraps malformed-schema errors as
+  `E_IMPORT_INVALID`. Tests cover oversized/directory reads, atomic replace with
+  no temp leftovers, REAL/WITHOUT ROWID rejection and CLI same-path guard.
+- **REV-ACC-4A-014 (P1):** CLI `Flags.values` supports booleans; human
+  `--bool=true|false` parsed strictly; `--agent` requires booleans for boolean
+  flags and retains explicit `false`; non-object `args` rejects with
+  `E_CLI_AGENT`; unexpected positionals/unknown `-x` flags reject with
+  `E_CLI_ARGS`. Tests cover human/agent false handling, string boolean
+  rejection, non-object args, positionals and single-dash typos.
+- **REV-ACC-4A-015 (P2):** `openPeriod` runs in `withTransaction` with per-book
+  row-lock serialization; concurrent overlapping opens resolve to one success +
+  one `E_CONFLICT` across SQLite/Turso/PostgreSQL. Secret keys canonicalize via
+  `key.replace(/[-_]/g, "").toLowerCase()`; parsed JSON strings/structured
+  values are recursively scanned for argv secrets when not from stdin. Tests
+  cover all 3 engines and secret key variants/structured JSON.
+- **REV-ACC-4A-016 (P2):** XML parser rejects raw/entity NUL, UTF-16
+  surrogates, illegal XML 1.0 control chars and `<!DOCTYPE`; fixes unterminated
+  declaration EOF detection; scans closing `>` quote-aware and parses attributes
+  strictly with zero garbage/duplicates. Tests cover all edge cases and valid
+  quoted `>` attribute content.
+- **Gate evidence (local, 2026-12-15):**
+  - `SURE_ACCOUNTING_REQUIRE_ALL_ENGINES=1 npm run ci` **PASS** — build clean
+    (`core.wasm` 3,956 bytes / 0 imports); **61/61 tests** (model 5, core 8,
+    host-node 30, CLI 18; SQLite/Turso/PostgreSQL parity and new P0/P1/P2
+    regressions all green); `verify:docs` OK (109 files); `verify:skill` OK
+    (28 commands); `security:check` OK (108 tracked files).
+  - `npm run bench:cold` **PASS** — headless `--agent doctor` 5-run median
+    **111.8 ms** (< 150 ms; runs 115.5 / 78.6 / 116.0 / 111.8 / 87.0 ms).
+  - `node scripts/verify-docs.mjs`, `node scripts/verify-skill.mjs`,
+    `node scripts/security-check.mjs` **PASS**.
