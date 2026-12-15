@@ -2,7 +2,7 @@
 # `sure-accounting` — Session State
 
 **Updated:** 2026-12-15
-**Current Phase:** Phase 1 — Planning, Asset Audit, Governance & Scaffolding (**COMPLETE — All Decisions #1–#5 Locked**)
+**Current Phase:** Phase 2 upstream — **COMPLETE (code)**; Track A npm packages pending 2FA approval before Phase 3 starts
 **License:** MIT (GitHub repository `ShingWong/sure-accounting` stays **private** until `v1.0.0`)
 **Project Brain:** `sure-accounting` (`profile: long_term`, `embed: local`, `uuid: 36cb171f-a59d-43a6-b17d-61a72d987fa4`, BGE & Qwen verified `ok`)
 **Control Topology:** `sure-master` session is master control; build execution will run in a dedicated `sure-accounting` session (and upstream Sure stack sessions for Phase 2). **No product build started yet.**
@@ -14,8 +14,8 @@
 | Phase | Scope | Status |
 |---|---|---|
 | **Phase 1** | Planning, Sure-stack asset audit, licensing check, Phase 2 gap analysis, WORM/PQC/backup design, repo scaffold, brain creation, private repo & hub registration | **COMPLETE (All Decisions Locked)** |
-| **Phase 2** | Upstream enhancements — Track A: `sure-store` + `sure-state` first; Track B in parallel: `sure-factor`, `sure-ui`, `sure-document`, `sure-mail`, new `@shing.wong/sure-worm`, optional `positronic` | Ready to dispatch (not started) |
-| **Phase 3** | Canonical schemas (`packages/model`), zero-I/O AssemblyScript WASM core (`packages/core`), multi-DB backend + auth/MFA/locks (`packages/host-node`), dual human/`--agent` CLI (`packages/cli`) | Planned |
+| **Phase 2** | Upstream enhancements — Track A: `sure-store` + `sure-state` first; Track B in parallel: `sure-factor`, `sure-ui`, `sure-document`, `sure-mail`, new `@shing.wong/sure-worm`, optional `positronic` | **COMPLETE (code, 2026-12-15)** — `sure-store` 0.6.0, `sure-state` 0.2.0, `sure-ui` 0.5.0, `sure-factor` 0.8.0, `sure-document` 0.2.0, `sure-mail` 0.3.0, `sure-mail-model` 0.2.0, `sure-worm` 0.1.0, HUB-SEC-001/002/003; npm approvals pending |
+| **Phase 3** | Canonical schemas (`packages/model`), zero-I/O AssemblyScript WASM core (`packages/core`), multi-DB backend + auth/MFA/locks (`packages/host-node`), dual human/`--agent` CLI (`packages/cli`) | Ready once Track A npm packages are published |
 | **Phase 4A** | General Ledger backend & CLI + MIT sample COA catalog (`catalog/coa/`) + GnuCash clean-room import/export | Planned |
 | **Phase 4B** | Initial server-hosted Web UI (`sure-factor` + `sure-ui` + `sure-state` + `sure-wasm-helper` + `sure-web-testing` E2E; **zero hand-rolled HTML**) | Planned |
 | **Phase 5** | `@shing.wong/sure-worm` integration + live verification of Tier 1+2 WORM chain (`strict`/`outbox`, Hybrid `Ed25519 + ML-DSA-65`) and Epoch-Pinned Chunked DB Backups (`AES-256-GCM + X25519 + ML-KEM-768`) against configured LAN S3 WORM buckets | Planned |
@@ -126,3 +126,8 @@ None — all Phase 1 planning decisions are resolved and locked.
   BGE & Qwen health verified `ok`).
 - `2026-12-15`: Decision #4 & `@shing.wong/sure-worm` PQC/epoch-backup design
   locked into all docs and synchronized with `sure-master`.
+- `2026-12-15`: Phase 2 upstream landed (hub `cb4b73d`): `sure-store` 0.6.0,
+  `sure-state` 0.2.0, `sure-ui` 0.5.0, `sure-factor` 0.8.0, `sure-document`
+  0.2.0, `sure-mail` 0.3.0, `sure-mail-model` 0.2.0, `sure-worm` 0.1.0,
+  Positronic HUB-SEC-001/002/003 closed. Open: npm 2FA publish approvals and
+  the Positronic Security-gate denylist-token 404.
