@@ -1,0 +1,11 @@
+{
+  "name": "@shing.wong/sure-accounting-host-node",
+  "version": "0.1.0-alpha.0",
+  "private": true,
+  "description": "Node host for sure-accounting: sure-store multi-DB, RBAC/MFA, lease locks, S3 WORM, mail/AI ports, HTTP/WS server",
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": ">=22"
+  }
+}

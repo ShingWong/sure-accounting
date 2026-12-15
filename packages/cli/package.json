@@ -1,0 +1,11 @@
+{
+  "name": "@shing.wong/sure-accounting-cli",
+  "version": "0.1.0-alpha.0",
+  "private": true,
+  "description": "Dual human and --agent JSON envelope CLI for sure-accounting",
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": ">=22"
+  }
+}

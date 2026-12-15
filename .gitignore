@@ -1,0 +1,28 @@
+node_modules/
+dist/
+ui/dist/
+*.tsbuildinfo
+.DS_Store
+*.log
+
+# Environment and local secrets
+.env
+.env.local
+.env.*.local
+
+# Local package caches
+*.tgz
+
+# Local databases and Positronic brain state
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite3
+.positronic/
+
+# Build-time generated client components (sure-factor)
+ui/src/generated/
+
+# Python bytecode from E2E suites
+e2e/__pycache__/

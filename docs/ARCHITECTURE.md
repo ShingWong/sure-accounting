@@ -1,0 +1,227 @@
+<!-- SPDX-License-Identifier: MIT -->
+# Architecture — `sure-accounting`
+
+## 1. Architectural Overview
+
+`sure-accounting` follows the Sure stack's **headless core + thin ports +
+spec-driven UI/documents** pattern established by `sure-mail`,
+`sure-mail-model`, and `sure-agent-term`.
+
+```text
+┌───────────────────────────────────────────────────────────────────────────┐
+│  Clients & Surfaces                                                       │
+│  ┌─────────────────────┐  ┌──────────────────────┐  ┌──────────────────┐ │
+│  │ CLI (Human + --agent)│  │ Web UI (sure-factor  │  │ Android APK      │ │
+│  │ packages/cli         │  │  + sure-ui + state)  │  │ sure-android-hlp │ │
+│  └──────────┬──────────┘  └──────────┬───────────┘  └────────┬─────────┘ │
+└─────────────┼────────────────────────┼───────────────────────┼───────────┘
+              │                        │ HTTP / WS (sure-wasm-helper)
+              ▼                        ▼                       ▼
+┌───────────────────────────────────────────────────────────────────────────┐
+│  Host Application Layer (packages/host-node)                              │
+│  ┌──────────────┐ ┌────────────────┐ ┌─────────────────┐ ┌─────────────┐ │
+│  │ Auth / RBAC  │ │ Period & Lease │ │ GL / AR / AP    │ │ Reports     │ │
+│  │ + Opt. MFA   │ │ Locks + Fence  │ │ Application Svc │ │ sure-doc    │ │
+│  │ (sure-state) │ │ (409 Fencing)  │ │                 │ │             │ │
+│  └──────┬───────┘ └───────┬────────┘ └────────┬────────┘ └──────┬──────┘ │
+│         └─────────────────┴───────────────────┼─────────────────┘        │
+│                                               ▼                          │
+│                   ┌───────────────────────────────────────┐              │
+│                   │ Zero-I/O WASM Core (packages/core)    │              │
+│                   │ Exact i64 Rational Math, Double-Entry │              │
+│                   │ Validator, Canonical Hash Serializer  │              │
+│                   └───────────────────┬───────────────────┘              │
+│                                       │                                  │
+│  ┌──────────────────┬─────────────────┼─────────────────┬──────────────┐ │
+│  │ Storage Port     │ WORM Port (opt) │ Mail Port (opt) │ AI / Brain   │ │
+│  │ sure-store       │ S3 Object Lock  │ sure-mail /     │ sure-gentic  │ │
+│  │ SQLite/Turso/PG  │ + Hash Chain    │ sure-mime       │ + Positronic │ │
+│  └──────────────────┴─────────────────┴─────────────────┴──────────────┘ │
+└───────────────────────────────────────────────────────────────────────────┘
+```
+
+## 2. Core Principles
+
+1. **Zero-I/O Accounting Core (`packages/core`):**
+   - Compiled from AssemblyScript to `core.wasm` (ABI v1: `sure_version`,
+     `sure_alloc`, `sure_init`, `sure_drain`, `sure_feed`), hosted via
+     `@shing.wong/sure-wasm-helper/wasm-loader`.
+   - Owns every accounting invariant: exact rational arithmetic (`num/denom` in
+     checked `i64`), split-sum zero verification, multi-currency trading
+     balance verification, normal-balance rules, trial-balance aggregation, and
+     canonical JSON serialization for provenance hashing.
+   - Runs identically in Node SEA, server deployments, browser/OPFS, and
+     Android WebView.
+
+2. **Storage-Agnostic Domain Model (`packages/model`):**
+   - Mirrors `sure-mail-model`: JSON Schema v1 is the single source of truth
+     for record shapes, `SchemaInfo` + `IndexInfo` (compatible with
+     `sure-factor@0.7.0`), and repository interfaces.
+   - Zero engine-specific SQL inside `packages/model`; concrete DDL and
+     parameterized queries are rendered through `@shing.wong/sure-store`
+     against SQLite (`node:sqlite`), Turso, and PostgreSQL (`pg`).
+
+3. **Optional Multi-Company Isolation:**
+   - Every ledger table carries `company_id`.
+   - Single-company mode creates a default company (`default`) and scopes all
+     CLI/UI requests automatically — zero multi-tenant friction when disabled.
+   - Multi-company mode enforces mandatory `company_id` scoping at the
+     repository layer (never resolved by unchecked string name, avoiding
+     `HUB-SEC-002`-class bugs), with separate fiscal years, base currencies,
+     charts of accounts, period locks, and optional per-company WORM prefixes.
+
+4. **Multi-Level Auth, RBAC & Optional MFA:**
+   - Built on `@shing.wong/sure-state`'s `AuthAdapter` / `SimpleAuth`
+     (`crypto.scrypt`), upgraded in Phase 2 with:
+     - Persistent `SessionStore` backed by `sure-store`.
+     - Company-scoped hierarchical RBAC:
+       - `system_admin`: instance config, companies, global users, backup/WORM policy.
+       - `company_owner`: full company administration, period hard-close, role grants.
+       - `controller`: COA edits, approve & post journals, period soft/hard close, reports.
+       - `bookkeeper`: create/edit drafts, bank import, reconciliation, post below threshold.
+       - `ap_ar_clerk`: invoices, bills, customer/vendor records (module-scoped).
+       - `auditor`: read-only access to all ledgers, reports, audit logs, and WORM verification.
+       - `agent_scoped`: programmatic token with explicit verb allowlist, dollar cap, and mandatory draft-only mode unless policy overrides.
+     - Separation of Duties (SoD): optional company policy prohibiting the same
+       actor from both drafting and approving/posting an entry above a threshold.
+     - Optional MFA: RFC 6238 TOTP (`node:crypto` HMAC-SHA1/256) + hashed
+       single-use recovery codes, configurable per instance/company as
+       `off | optional | required-admin | required-all`.
+
+5. **Multi-User Concurrency & Three-Layer Locking:**
+   - **Layer 1 — Accounting Period Locks:** `accounting_periods` (`open`,
+     `soft_closed`, `hard_closed`). Hard-closed periods reject all postings;
+     soft-closed periods allow only `controller`/`company_owner` adjustments.
+   - **Layer 2 — Cooperative Lease Locks:** Portable `resource_locks` table
+     (`company_id`, `resource_key`, `owner_user_id`, `owner_session_id`,
+     `fence_token`, `acquired_at`, `expires_at`) acquired atomically via
+     `INSERT ... ON CONFLICT DO UPDATE WHERE expires_at <= now` inside a
+     database transaction (`BEGIN IMMEDIATE` on SQLite/Turso; `BEGIN` + row
+     lock on PostgreSQL). Used for reconciliation sessions, period close,
+     batch posting, and COA restructuring.
+   - **Layer 3 — Optimistic Row Fencing (`sure-state`):** Every mutable entity
+     carries an integer `version` column. Updates verify `version = expected`
+     and return `409 Conflict` (`E_CONFLICT`) with current state on mismatch,
+     while WebSocket push broadcasts invalidations to connected `server-first`
+     stores.
+
+6. **Dual Human + Agent CLI (`packages/cli`):**
+   - Exact parity with `sure-agent-term`'s `--agent` contract:
+     - `--agent '{"command":"gl.post","args":{...}}'`
+     - `--agent -` or `--agent-stdin` (reads envelope from stdin)
+     - Any secret field (`password`, `passphrase`, `token`, `secretKey`,
+       `totpSecret`, `apiKey`) passed in argv is rejected immediately with
+       `E_CLI_AGENT` (exit 2), requiring stdin or env injection.
+     - Stdout is strictly one JSON object (`{ ok: true, data, meta }` or
+       `{ ok: false, code, error, details }`); no interactive prompts.
+     - Machine-readable command catalog via `--agent '{"command":"help.schema"}'`
+       so agents discover exact verbs and JSON schemas cheaply.
+
+7. **Optional S3 WORM Archival, Hybrid PQC Provenance & Epoch DB Backups (`@shing.wong/sure-worm`):**
+   - Delivered via a reusable upstream MIT package **`@shing.wong/sure-worm`**
+     (usable by `sure-accounting`, `sure-mail`, and future Sure apps), built
+     with crypto-agility from Day 1 (`@noble/post-quantum` MIT on Node 22 +
+     browsers/Android; auto-preferring native `node:crypto` on Node `>=24.7`).
+   - **Event Scope (Tier 1 + Tier 2):**
+     - *Tier 1 (Core Ledger & Evidence):* `tx.posted`, `tx.voided` (number
+       continuity tombstones), `period.soft_closed` / `hard_closed` /
+       `reopened` / `year_end_closed` (with trial balance digest), and
+       content-addressed `attachment.sealed` blobs (`blobs/sha256/<ab>/<cd>/<sha256>`).
+     - *Tier 2 (Control-Plane, Subledger & AI Lineage):* `account.mutated` /
+       `coa.applied`, subledger legal documents (Phase 6B+ invoices/bills/
+       payments/reconciliations), `policy.changed`, `key.rotated`, and
+       `ai.decision_sealed` (model, skill version, source attachment SHA-256,
+       proposal hash, human edits, MFA-verified approver).
+   - **Hybrid PQC Canonical Envelope & Hash Chain:**
+     - Deterministic RFC 8785 JCS-style canonical JSON emitted by `core.wasm`
+       + SHA-256 hash chain (`seqNo` monotonic per book, matching S3
+       `x-amz-checksum-sha256` directly).
+     - Signed with **Hybrid `Ed25519 + ML-DSA-65` (FIPS 204)** stored in a
+       crypto-agile `signatures[]` array (both signatures must verify):
+     ```json
+     {
+       "envelopeVersion": 1,
+       "companyId": "...",
+       "bookId": "...",
+       "seqNo": 42,
+       "eventType": "tx.posted",
+       "occurredAt": "2026-12-15T06:00:00.000Z",
+       "prevEntryHash": "<64-hex-prev-entry-hash>",
+       "provenance": {
+         "createdBy": { "userId": "...", "role": "agent_scoped", "authMethod": "api_token" },
+         "approvedBy": { "userId": "...", "role": "controller", "authMethod": "session+mfa" },
+         "postedBy": { "userId": "...", "role": "controller", "authMethod": "session+mfa" },
+         "sourceAttachments": [{ "attachmentId": "...", "sha256": "...", "s3Key": "..." }],
+         "aiLineage": null
+       },
+       "payload": { "...canonical transaction & exact rational splits..." },
+       "payloadSha256": "<64-hex>",
+       "entryHash": "<64-hex>",
+       "signatures": [
+         { "alg": "ed25519",   "keyId": "book-k1-ed25519", "sig": "..." },
+         { "alg": "ml-dsa-65", "keyId": "book-k1-mldsa65", "sig": "..." }
+       ]
+     }
+     ```
+   - **Posting Coupling Policy (Decision #4 — Per-Company Configurable `worm_mode`):**
+     - `strict` *(default for server-hosted deployments)*: crash-safe
+       two-phase state machine (`posting_pending_worm` → `posted`). DB commits
+       the immutable `posting_pending_worm` record with reserved `seqNo` &
+       `entryHash`, writes idempotently to S3 Object Lock (`If-None-Match: *`,
+       `x-amz-checksum-sha256`, `x-amz-object-lock-mode`, `retain-until`), then
+       promotes to `posted`. Eliminates both un-deletable orphan S3 objects and
+       unarchived posted rows.
+     - `outbox` *(default for local-first / desktop SEA / Android)*: DB commits
+       `posted` + `worm_archives(status='pending')` in one ACID tx and flushes
+       in `seqNo` order via worker/`worm sync`, with a **hard zero-pending gate**
+       that refuses `period close` and audit certificates until `pending == 0`.
+   - **Periodic Full + Daily Incremental DB Backups to WORM (Ransomware Guard):**
+     - **Epoch-Pinned Chunked Snapshots** across SQLite, Turso, and PostgreSQL:
+       periodic full epoch baseline (weekly/monthly) + daily deduplicated chunk
+       uploads (`backups/epoch-<YYYY-MM>/chunks/<chunkId>.enc`) where all chunks
+       in an epoch share `retainUntil = epochEnd + userRetentionDays` (zero
+       cross-epoch retention dependency; every daily manifest is a 1-step full
+       restore).
+     - Encrypted before upload with **AES-256-GCM** + **Hybrid `X25519 +
+       ML-KEM-768` (FIPS 203)** DEK wrapping; live server holds only the
+       *public* backup key and least-privilege S3 credentials (no delete or
+       governance-bypass).
+     - Daily backup manifest is signed with **Hybrid `Ed25519 + ML-DSA-65`**
+       and anchored to `wormHeadSeqNo` / `wormHeadHash`, enabling
+       `worm restore` + `worm replay` for near-zero RPO disaster recovery.
+   - **Verification:** `worm verify` runs both S3-only zero-trust verification
+     and DB-vs-S3 reconciliation, verifying contiguous `seqNo`, SHA-256 links,
+     both hybrid signatures, referenced attachment blobs, `GetObjectRetention`,
+     and monotonic S3 `Last-Modified` timestamps.
+
+8. **Mail Client Integration (`MailPort`):**
+   - Decoupled interface with three adapters:
+     - `SureMailAdapter`: integrates with `sure-mail` / `sure-mail-model` and
+       `sure-wasm-core` (`sure-mime`) for SMTP delivery (invoices, statements,
+       approval notifications) and IMAP/store ingestion (pulling PDF/image
+       receipts and vendor bills with RFC 5322 headers preserved as provenance).
+     - `SmtpImapFallbackAdapter`: lightweight direct host adapter when running
+       headless on a server without a desktop `sure-mail` profile.
+     - `FakeMailAdapter`: deterministic in-memory mailbox for offline tests.
+
+9. **Optional AI Assistant & Positronic Memory:**
+   - **Zero hard coupling:** Core accounting works 100% without LLM keys or
+     Positronic.
+   - **`sure-gentic` Skills:** Bounded `runToolLoop` with allowlisted tools:
+     - `DocumentIngestionSkill` (multimodal receipt/invoice extraction → draft
+       entry with confidence score and SHA-256 attachment link).
+     - `CategorizationSkill` (COA suggestion based on payee, memo, history).
+     - `ReconciliationSkill` (fuzzy matching bank lines to open ledger items).
+     - `FinancialQASkill` (read-only structured queries + report explanations).
+   - **Positronic (`AccountingBrainPort`):**
+     - MIT-clean interface + deterministic `FakeBrainPort` in-repo.
+     - Optional runtime HTTP adapter to Positronic PEEP (after `HUB-SEC-001`
+       auth lands in Phase 2) — no AGPL code vendored in this MIT repository.
+
+10. **Multi-Platform Delivery:**
+    - **Server-hosted Web App:** Node ≥ 22 + PostgreSQL/Turso/SQLite behind TLS.
+    - **Local Desktop Single Binary:** Node SEA via `sure-wasm-helper`
+      (`sure-pack`, self-updater, `<350 ms` cold-start gate).
+    - **Standalone Android APK (Phase 6B+):** `sure-apk.json` via
+      `sure-android-helper` (`bundled-sqlite`, `keystore`, `http`, `updater`,
+      `FLAG_SECURE`).

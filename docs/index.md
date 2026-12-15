@@ -1,0 +1,29 @@
+<!-- SPDX-License-Identifier: MIT -->
+# Documentation Index
+
+Public contract and planning record for `sure-accounting`.
+
+- [README](../README.md) — project overview, goals, and current status.
+- [Master Build Plan](PLAN.md) — multi-phase roadmap from Phase 1 (planning)
+  through Phase 6B+ (extended modules, AI workflows, Android APK).
+- [Architecture](ARCHITECTURE.md) — layered architecture, zero-I/O WASM core,
+  multi-DB `sure-store` layer, auth/RBAC/MFA, locking, `--agent` CLI, mail,
+  optional AI/Positronic, and S3 WORM provenance.
+- [Schema Design](SCHEMA-DESIGN.md) — clean-room MIT double-entry schema
+  (inspired by GnuCash concepts), exact rational arithmetic, multi-company &
+  WORM tables, and GnuCash import/export parity rules.
+- [Foundation Gaps](FOUNDATION-GAPS.md) — Phase 2 upstream enhancements needed
+  in `sure-store`, `sure-state`, `sure-factor`, `sure-ui`, `sure-document`,
+  `sure-android-helper`, and `positronic`.
+- [Error Codes](ERRORS.md) — stable `E_*` error registry, HTTP status mapping,
+  CLI exit codes, and recovery guidance.
+- [Session State](../session-state.md) — live milestone log, decisions, and
+  open questions.
+
+## Support Policy
+
+- Node.js `>=22` (ESM, strict TypeScript).
+- AssemblyScript `^0.28.21` for `packages/core` (`core.wasm`, ABI v1).
+- MIT licensed; all tracked files carry `SPDX-License-Identifier: MIT`.
+- Private GitHub repository until `v1.0.0`; pinned `sure-ci-gate` runs with
+  `history: true` from commit 1.

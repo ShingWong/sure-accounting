@@ -1,0 +1,186 @@
+<!-- SPDX-License-Identifier: MIT -->
+# Schema Design — `sure-accounting`
+
+## 1. Clean-Room MIT Lineage & GnuCash Compatibility
+
+**Licensing Boundary (`HUB-LIC-002`, `HUB-LIC-003`):**
+GnuCash is licensed under the **GPL (GPL-2.0 / GPL-3.0-or-later)**, whereas
+`sure-accounting` is **MIT**. Therefore, **no GnuCash source code, SQL DDL
+files, or `.gnucash-xea` XML templates are copied into this repository.**
+
+Instead:
+1. Our relational schema is authored **100% clean-room under MIT** following
+   proven double-entry accounting relational modeling (the same domain concepts
+   popularized by GnuCash: GUID primary keys, commodities + prices, hierarchical
+   accounts with placeholder flags, transactions + balanced splits, lots,
+   scheduled recurrences, extensible typed metadata slots, and business
+   subledger tables).
+2. We extend the model natively for modern multi-company, multi-user,
+   agentic, and compliance needs: `companies`, `accounting_periods`,
+   `users` / `company_memberships` / `user_mfa`, `resource_locks`,
+   `worm_archives`, `audit_events`, `attachments`, and `ai_proposals`.
+3. In Phase 4A, we ship a clean-room **GnuCash Import/Export Bridge** that
+   parses and emits standard GnuCash XML (`.gnucash`) and SQLite files for
+   interoperability and data migration.
+
+---
+
+## 2. Exact Numeric & Portable Type Rules (`sure-store`)
+
+To behave identically across **SQLite**, **Turso**, and **PostgreSQL** with
+**zero floating-point drift**:
+
+- **Primary Keys:** 32-char lowercase hex UUIDv7 / random GUID (`TEXT` /
+  `CHAR(32)`), generated application-side — avoids SQLite vs Postgres
+  autoincrement divergence and enables deterministic offline/WORM receipts.
+- **Monetary & Quantity Amounts:** Stored as exact rational integer pairs:
+  `value_num BIGINT NOT NULL` and `value_denom BIGINT NOT NULL` (and
+  `quantity_num BIGINT`, `quantity_denom BIGINT`), with `denom > 0`.
+  - Example: `$123.45` → `value_num = 12345, value_denom = 100`.
+  - Example: `0.125000 BTC` → `quantity_num = 125000, quantity_denom = 1000000`.
+  - All arithmetic runs inside `packages/core` (`core.wasm`) using checked
+    64-bit integer GCD reduction (`i64`).
+- **Timestamps:** Stored as UTC ISO-8601 strings (`YYYY-MM-DDTHH:MM:SS.sssZ`,
+  `TEXT`) for cross-engine parity (avoiding SQLite `CURRENT_TIMESTAMP`
+  second-only / non-TZ vs Postgres `TIMESTAMPTZ` mismatch documented in
+  `sure-store/contracts/engines.json`).
+- **Booleans:** Canonical `INTEGER` (`0`/`1`) on SQLite/Turso and `BOOLEAN` on
+  PostgreSQL via `sure-store` dialect mapping.
+- **Optimistic Concurrency:** Every mutable entity carries
+  `version INTEGER NOT NULL DEFAULT 1`.
+
+---
+
+## 3. Core Tables (Phase 3 & Phase 4A — General Ledger)
+
+### 3.1 Multi-Company & Books
+- **`companies`**: `id`, `slug` (unique), `legal_name`, `tax_id_encrypted`,
+  `base_currency_code` (ISO 4217), `fiscal_year_start_month` (`1..12`),
+  `mfa_policy`, `sod_threshold_num`, `sod_threshold_denom`, `worm_enabled`,
+  `worm_mode` (`strict | outbox`), `worm_bucket`, `worm_prefix`,
+  `worm_lock_mode`, `worm_retention_days`, `worm_backup_policy_json`,
+  `status` (`active | archived`), `version`, `created_at`, `updated_at`.
+- **`books`**: `id`, `company_id` (FK), `name`, `root_account_id`,
+  `root_template_id`, `worm_seq_no` (monotonic `BIGINT` counter),
+  `worm_head_hash` (64-hex SHA-256), `version`, `created_at`, `updated_at`.
+- **`accounting_periods`**: `id`, `company_id`, `book_id`, `name` (e.g.
+  `2026-01`), `start_date`, `end_date`, `status`
+  (`open | soft_closed | hard_closed`), `closed_by`, `closed_at`,
+  `closing_tx_id`, `version`.
+
+### 3.2 Commodities & Prices
+- **`commodities`**: `id`, `company_id`, `namespace` (`CURRENCY`, `STOCK`,
+  `CRYPTO`, etc.), `mnemonic` (`USD`, `EUR`, …), `fullname`, `cusip`,
+  `fraction` (default `100`), `quote_flag`, `quote_source`, `version`.
+  - Unique on `(company_id, namespace, mnemonic)`.
+- **`prices`**: `id`, `company_id`, `commodity_id`, `currency_id`,
+  `price_date`, `source`, `type` (`bid | ask | last | nav | transaction`),
+  `value_num`, `value_denom`, `created_at`.
+
+### 3.3 Chart of Accounts
+- **`accounts`**: `id`, `company_id`, `book_id`, `code` (e.g. `1010`),
+  `name`, `account_type` (`ROOT | ASSET | BANK | CASH | RECEIVABLE |
+  LIABILITY | CREDIT | PAYABLE | EQUITY | INCOME | EXPENSE | TRADING`),
+  `commodity_id`, `commodity_scu`, `non_std_scu`, `parent_id` (self-FK),
+  `description`, `hidden`, `placeholder`, `normal_balance` (`DEBIT | CREDIT`),
+  `archived`, `version`, `created_at`, `updated_at`.
+  - Unique on `(book_id, code)` where `code IS NOT NULL`.
+  - Invariant: `placeholder = 1` accounts cannot accept direct splits.
+
+### 3.4 Transactions, Splits & Lots
+- **`transactions`**: `id`, `company_id`, `book_id`, `currency_id`, `num`
+  (reference/check #), `post_date`, `enter_date`, `description`, `status`
+  (`draft | pending_approval | posting_pending_worm | posted | reversed | voided`),
+  `idempotency_key` (unique per `book_id` when non-null), `reverses_tx_id`,
+  `created_by`, `approved_by`, `posted_by`, `posted_at`, `period_id`,
+  `version`, `created_at`, `updated_at`.
+  - **Immutability Invariant:** Once `status` enters `posting_pending_worm` or
+    `posted`, monetary fields, splits, dates, and accounts cannot be mutated;
+    corrections create a linked reversing/adjusting entry.
+- **`splits`**: `id`, `company_id`, `tx_id` (FK), `account_id` (FK), `memo`,
+  `action`, `reconcile_state` (`n | c | y`), `reconcile_date`, `value_num`,
+  `value_denom`, `quantity_num`, `quantity_denom`, `lot_id` (FK nullable),
+  `line_order`.
+  - **Double-Entry Invariant (enforced in `core.wasm` + service):** For every
+    posted transaction, `SUM(value_num / value_denom) == 0` in the transaction
+    currency, with at least 2 splits.
+- **`lots`**: `id`, `company_id`, `account_id`, `is_closed`, `title`, `notes`,
+  `version`.
+
+### 3.5 Extensible Metadata, Recurrences & Attachments
+- **`metadata_slots`**: `id`, `company_id`, `obj_type`, `obj_id`, `slot_key`,
+  `slot_type` (`integer | numeric | string | timestamp | json | guid`),
+  `int_val`, `num_val`, `denom_val`, `string_val`, `json_val`, `guid_val`.
+- **`scheduled_transactions`** & **`recurrences`**: Template transactions
+  with frequency/interval rules for Phase 6B+ recurring journals.
+- **`attachments`**: `id`, `company_id`, `obj_type`, `obj_id`, `filename`,
+  `mime_type`, `byte_size`, `sha256`, `storage_uri`, `worm_key`, `source`
+  (`upload | mail | cli`), `created_by`, `created_at`.
+
+---
+
+## 4. Governance, Auth, Locks, Audit & WORM Tables (Phase 3 & Phase 5)
+
+- **`users`**: `id`, `email` (unique lowercase), `display_name`,
+  `password_hash` (`scrypt`), `is_system_admin`, `status`
+  (`active | locked | disabled`), `version`, `created_at`, `updated_at`.
+- **`user_mfa`**: `user_id` (PK/FK), `enabled`, `totp_secret_encrypted`,
+  `recovery_codes_hash_json`, `enrolled_at`, `last_verified_at`.
+- **`company_memberships`**: `id`, `company_id`, `user_id`, `role`
+  (`company_owner | controller | bookkeeper | ap_ar_clerk | auditor |
+  agent_scoped`), `policy_json` (optional verb allowlist / amount cap for
+  agents), `version`, `created_at`.
+- **`sessions`**: `token_hash` (PK), `user_id`, `active_company_id`,
+  `mfa_verified`, `auth_method`, `expires_at`, `created_at`, `last_seen_at`.
+- **`resource_locks`**: `company_id`, `resource_key` (PK `(company_id,
+  resource_key)`), `owner_user_id`, `owner_session_id`, `fence_token`,
+  `acquired_at`, `expires_at`.
+- **`worm_archives`**: `id`, `company_id`, `book_id`, `seq_no` (unique per
+  `book_id`), `event_type` (`tx.posted | tx.voided | period.* |
+  attachment.sealed | account.mutated | coa.applied | policy.changed |
+  key.rotated | ai.decision_sealed | subledger.*`), `obj_id`, `payload_sha256`,
+  `prev_entry_hash`, `entry_hash`, `signatures_json` (crypto-agile array:
+  `ed25519` + `ml-dsa-65`), `s3_bucket`, `s3_key`, `s3_version_id`, `s3_etag`,
+  `s3_last_modified`, `retention_mode`, `retain_until`, `status`
+  (`pending | archived | verified | failed`), `last_error`, `archived_at`,
+  `verified_at`.
+- **`worm_backup_epochs`**: `id`, `epoch_key` (e.g. `epoch-2026-12`),
+  `db_engine`, `s3_bucket`, `s3_prefix`, `retention_mode`, `retain_until`,
+  `created_at`.
+- **`worm_backup_manifests`**: `id`, `epoch_id` (FK), `snapshot_kind`
+  (`full | incremental`), `schema_version`, `worm_head_seq_json` (per-book
+  head `seq_no` + `entry_hash`), `chunk_count`, `uploaded_chunk_count`,
+  `plaintext_sha256`, `ciphertext_sha256`, `s3_manifest_key`, `s3_version_id`,
+  `signatures_json`, `retain_until`, `status`, `created_at`, `verified_at`.
+- **`audit_events`** (append-only): `id`, `company_id`, `actor_user_id`,
+  `actor_role`, `event_type`, `obj_type`, `obj_id`, `summary_json`,
+  `prev_audit_hash`, `audit_hash`, `created_at`.
+- **`ai_proposals`** (optional AI workflow queue): `id`, `company_id`,
+  `skill_name`, `source_attachment_id`, `source_mail_id`, `confidence`,
+  `proposed_payload_json`, `status` (`pending | approved | rejected |
+  applied`), `reviewed_by`, `reviewed_at`, `resulting_tx_id`, `created_at`.
+
+---
+
+## 5. Business Subledger Tables (Phase 6B+ — Planned)
+
+Clean-room schemas aligned conceptually with GnuCash business entities so
+invoices, bills, and tax tables post cleanly to AR/AP GL accounts:
+- `customers`, `vendors`, `employees`, `jobs`
+- `tax_tables`, `tax_table_entries`, `bill_terms`
+- `invoices` (covers AR invoices, AP bills, and credit notes with `doc_type`),
+  `invoice_entries`, `orders`
+- `budgets`, `budget_amounts`
+- `bank_statements`, `bank_statement_lines`, `reconciliation_sessions`
+
+---
+
+## 6. FTS Search Surface (`sure-store`)
+
+Full-text search across transactions, accounts, memos, and counterparties is
+rendered exclusively through `@shing.wong/sure-store` (`renderFtsDdl` /
+`renderSearch`):
+- SQLite: external-content FTS5 + triggers (`unicode61`) — tables keep
+  implicit `rowid` (never `WITHOUT ROWID`).
+- Turso: `CREATE INDEX ... USING fts` + `fts_match`.
+- PostgreSQL: generated `tsvector` + GIN (`simple` default config for parity).

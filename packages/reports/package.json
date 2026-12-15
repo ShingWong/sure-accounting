@@ -1,0 +1,11 @@
+{
+  "name": "@shing.wong/sure-accounting-reports",
+  "version": "0.1.0-alpha.0",
+  "private": true,
+  "description": "Deterministic GL and financial statement layouts powered by @shing.wong/sure-document",
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": ">=22"
+  }
+}
