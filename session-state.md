@@ -235,7 +235,12 @@ None — all Phase 1 planning decisions are resolved and locked.
 | Security (local) | `node scripts/security-check.mjs` | PASS — 86 tracked files scanned |
 | Cold start | `node scripts/bench-cli-cold.mjs` / `npm run bench:cold` | PASS — 5-run median **109.3 ms** (< 150 ms); runs 131.2 / 102.7 / 123.5 / 109.0 / 109.3 ms |
 | Parity detail | `SURE_ACCOUNTING_REQUIRE_ALL_ENGINES=1 node --test packages/host-node/test/parity.test.mjs` | PASS — SQLite, Turso, PostgreSQL identical schema/bootstrap, exact balances, placeholder/unbalanced errors, sessions, lease locks, RBAC/SoD, TOTP MFA |
-| CI gate | GitHub Actions `.github/workflows/ci.yml` + pinned `.github/workflows/ci-gate.yml` | Pending pushed-HEAD verification (Security gate pin unchanged `2d4e04655f4891ca44d2da9495a7347aed59fe17`) |
+| CI gate | GitHub Actions `.github/workflows/ci.yml` + pinned `.github/workflows/ci-gate.yml` | PASS on `e668a84`: CI run `49537895958` green (build, 27/27 tests incl. SQLite/Turso/PG parity, verify:docs, verify:skill, security:check, bench:cold `<150 ms`); Security gate run `49537897428` green including reachable history (pin unchanged `2d4e04655f4891ca44d2da9495a7347aed59fe17`) |
+
+> Note: workstream commits were rewritten once before final push to remove an
+> incidental credentialed test URL and a hardcoded test password literal from
+> reachable history; the pinned Security gate now passes both structural and
+> reachable-history scans.
 
 ### 6.4 Deferred Items / Open Risks
 
