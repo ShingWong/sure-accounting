@@ -64,7 +64,16 @@ export live in a separate lazy module loaded only by `gnucash import` /
      `soft_closed` periods reject postings unless the request carries
      `--role controller` or `--role company_owner`.
    - `idempotencyKey` on draft/post/reverse returns the original transaction on
-     retry (including concurrent retries) without double-posting.
+     identical retry (including concurrent retries) without double-posting;
+     reusing a key with a different payload or unrelated reversal target fails
+     with `E_CONFLICT`.
+   - When the `auth` module is active, mutations require a verified session
+     token via `SURE_ACCOUNTING_SESSION_TOKEN` or stdin (never argv);
+     self-asserted `--role`/`--actor` overrides are rejected with
+     `E_AUTH_DENIED` and RBAC/SoD is enforced. Reopening a closed period
+     requires a controller/company_owner/system_admin role.
+   - Mixed-currency trial balances require `--currency <ISO4217>`; otherwise
+     they fail closed with `E_CLI_ARGS`.
 10. **Amounts are exact rationals.** Split lines accept decimal strings
     (`"100.50"`), rational strings (`"100/3"`), or raw
     `valueNum`/`valueDenom` exact integers. `splits` is an array of objects:

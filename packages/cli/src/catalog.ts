@@ -58,7 +58,7 @@ export const COMMAND_SCHEMA: Record<string, CommandInfo> = {
   "coa.apply": {
     summary:
       "Apply a sample COA template idempotently to the active book, creating its hierarchy atomically on SQLite, Turso or PostgreSQL.",
-    flags: [...DB_FLAGS, "template"],
+    flags: [...DB_FLAGS, "template", "role", "actor"],
   },
   "account.add": {
     summary:
@@ -77,6 +77,8 @@ export const COMMAND_SCHEMA: Record<string, CommandInfo> = {
       "commodity",
       "scu",
       "non-std-scu",
+      "role",
+      "actor",
     ],
   },
   "account.list": {
@@ -103,11 +105,13 @@ export const COMMAND_SCHEMA: Record<string, CommandInfo> = {
       "hidden",
       "normal-balance",
       "expected-version",
+      "role",
+      "actor",
     ],
   },
   "account.archive": {
     summary: "Archive an account so it can no longer receive new journal splits; historical entries remain intact.",
-    flags: [...DB_FLAGS, "id", "account"],
+    flags: [...DB_FLAGS, "id", "account", "expected-version", "role", "actor"],
   },
   "journal.draft": {
     summary:
@@ -124,11 +128,13 @@ export const COMMAND_SCHEMA: Record<string, CommandInfo> = {
       "created-by",
       "attachments",
       "splits",
+      "role",
+      "actor",
     ],
   },
   "journal.approve": {
     summary: "Approve a draft journal entry, moving it to pending_approval without posting it yet.",
-    flags: [...DB_FLAGS, "id", "approved-by", "role"],
+    flags: [...DB_FLAGS, "id", "approved-by", "role", "actor", "expected-version"],
   },
   "journal.post": {
     summary:
@@ -146,8 +152,10 @@ export const COMMAND_SCHEMA: Record<string, CommandInfo> = {
       "approved-by",
       "posted-by",
       "role",
+      "actor",
       "attachments",
       "splits",
+      "expected-version",
     ],
   },
   "journal.reverse": {
@@ -164,11 +172,12 @@ export const COMMAND_SCHEMA: Record<string, CommandInfo> = {
       "created-by",
       "posted-by",
       "role",
+      "actor",
     ],
   },
   "journal.void": {
     summary: "Void an unposted draft or pending_approval entry; posted entries must be reversed and return E_TX_IMMUTABLE.",
-    flags: [...DB_FLAGS, "id", "actor"],
+    flags: [...DB_FLAGS, "id", "actor", "role", "expected-version"],
   },
   "journal.list": {
     summary: "List journal transactions in the active book with optional status, date range and limit filters.",
@@ -186,7 +195,7 @@ export const COMMAND_SCHEMA: Record<string, CommandInfo> = {
   "trial-balance": {
     summary:
       "Return a trial balance with exact rational debit/credit columns, as-of date filter and a zero-sum balanced proof.",
-    flags: [...DB_FLAGS, "as-of", "include-zero", "include-pending", "statuses"],
+    flags: [...DB_FLAGS, "as-of", "include-zero", "include-pending", "statuses", "currency", "commodity"],
   },
   "period.list": {
     summary: "List accounting periods and their open, soft_closed or hard_closed status.",
@@ -194,25 +203,25 @@ export const COMMAND_SCHEMA: Record<string, CommandInfo> = {
   },
   "period.open": {
     summary: "Create a new open accounting period (or explicitly reopen an existing closed period with --reopen).",
-    flags: [...DB_FLAGS, "id", "name", "start", "end", "reopen", "actor"],
+    flags: [...DB_FLAGS, "id", "name", "start", "end", "reopen", "actor", "role", "expected-version"],
   },
   "period.close": {
     summary:
       "Close an accounting period as hard_closed (default) or soft_closed; soft_closed permits only controller/company_owner adjustments.",
-    flags: [...DB_FLAGS, "id", "period", "name", "date", "mode", "status", "actor"],
+    flags: [...DB_FLAGS, "id", "period", "name", "date", "mode", "status", "actor", "role", "expected-version"],
   },
   "period.soft-close": {
     summary: "Soft-close an accounting period; postings in it require a controller or company_owner role.",
-    flags: [...DB_FLAGS, "id", "period", "name", "date", "actor"],
+    flags: [...DB_FLAGS, "id", "period", "name", "date", "actor", "role", "expected-version"],
   },
   "period.hard-close": {
     summary: "Hard-close an accounting period; all postings by any role are rejected with E_PERIOD_CLOSED.",
-    flags: [...DB_FLAGS, "id", "period", "name", "date", "actor"],
+    flags: [...DB_FLAGS, "id", "period", "name", "date", "actor", "role", "expected-version"],
   },
   "gnucash.import": {
     summary:
       "Lazily import GnuCash XML (.gnucash) or SQLite accounts, commodities, transactions/splits and prices with exact rational validation.",
-    flags: [...DB_FLAGS, "file", "format", "dry-run"],
+    flags: [...DB_FLAGS, "file", "format", "dry-run", "role", "actor"],
   },
   "gnucash.export": {
     summary:

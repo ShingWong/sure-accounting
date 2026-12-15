@@ -66,15 +66,48 @@ test("REV-ACC-001: createTransaction enforces book/company/commodity ownership a
       accountType: "ASSET",
       commodityId: companyB.baseCurrencyId,
     });
-    const crossCompanyAccount = await store.createAccount({
-      id: "acct-cross-co",
-      companyId: "company-b",
-      bookId: companyA.bookId,
-      code: "1999",
-      name: "Wrong Company Account",
-      accountType: "ASSET",
-      commodityId: companyA.baseCurrencyId,
-    });
+    // Store-layer tenant guard now rejects cross-company account creation
+    // outright; inject a raw row to prove transaction split validation still
+    // rejects a mismatched company_id on an otherwise matching book_id.
+    await assert.rejects(
+      () =>
+        store.createAccount({
+          id: "acct-cross-co",
+          companyId: "company-b",
+          bookId: companyA.bookId,
+          code: "1999",
+          name: "Wrong Company Account",
+          accountType: "ASSET",
+          commodityId: companyA.baseCurrencyId,
+        }),
+      expectAccountingError("E_COMPANY_NOT_FOUND"),
+    );
+    const rawAccountValues = [
+      "acct-cross-co",
+      "company-b",
+      companyA.bookId,
+      "1999",
+      "Wrong Company Account",
+      "ASSET",
+      companyA.baseCurrencyId,
+      100n,
+      0,
+      null,
+      null,
+      0,
+      0,
+      "DEBIT",
+      0,
+      1,
+      "2026-01-01T00:00:00.000Z",
+      "2026-01-01T00:00:00.000Z",
+    ];
+    const rawMarks = rawAccountValues.map((_, index) => placeholderFor(driver, index + 1)).join(", ");
+    await driver.execute(
+      `INSERT INTO accounts (id, company_id, book_id, code, name, account_type, commodity_id, commodity_scu, non_std_scu, parent_id, description, hidden, placeholder, normal_balance, archived, version, created_at, updated_at) VALUES (${rawMarks})`,
+      rawAccountValues,
+    );
+    const crossCompanyAccount = { id: "acct-cross-co" };
     const archivedAccount = await store.createAccount({
       id: "acct-a-archived",
       companyId: "company-a",

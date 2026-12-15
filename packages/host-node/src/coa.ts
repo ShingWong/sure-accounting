@@ -323,11 +323,20 @@ export async function applyCoaTemplate(
 
   return driver.withTransaction(async (tx) => {
     const ph = (index: number) => placeholderFor(tx as never, index);
+    const bookClauses: string[] = [];
+    const bookParams: string[] = [];
+    if (options.bookId) {
+      bookParams.push(options.bookId);
+      bookClauses.push(`id = ${ph(bookParams.length)}`);
+    }
+    if (options.companyId) {
+      bookParams.push(options.companyId);
+      bookClauses.push(`company_id = ${ph(bookParams.length)}`);
+    }
+    const bookWhere = bookClauses.length > 0 ? ` WHERE ${bookClauses.join(" AND ")}` : "";
     const bookRows = await tx.query(
-      options.bookId
-        ? `SELECT id, company_id, root_account_id, root_template_id FROM books WHERE id = ${ph(1)}`
-        : "SELECT id, company_id, root_account_id, root_template_id FROM books ORDER BY created_at LIMIT 1",
-      options.bookId ? [options.bookId] : [],
+      `SELECT id, company_id, root_account_id, root_template_id FROM books${bookWhere} ORDER BY created_at LIMIT 1`,
+      bookParams,
     );
     const bookRow = bookRows[0];
     if (!bookRow) {

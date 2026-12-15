@@ -27,7 +27,7 @@ export class CliError extends Error {
 
 export interface Flags {
   positional: string[];
-  values: Map<string, string | true>;
+  values: Map<string, string | boolean>;
   structured: Map<string, unknown>;
 }
 

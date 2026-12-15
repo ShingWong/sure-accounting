@@ -226,8 +226,12 @@ async function verifyImported(driver, target, sourceAccountCodes) {
   assert.equal(BigInt(priceRows[0].value_denom), 100n);
   assert.equal(String(priceRows[0].price_date), "2026-01-31");
   assert.equal(String(priceRows[0].type), "last");
-  // Trial balance remains zero-sum.
-  const tb = await store.trialBalanceReport({ bookId: target.bookId, includeZero: true });
+  // Trial balance remains zero-sum per transaction currency.
+  const tb = await store.trialBalanceReport({
+    bookId: target.bookId,
+    currencyId: target.baseCurrencyId,
+    includeZero: true,
+  });
   assert.equal(tb.balanced, true);
   assert.deepEqual(tb.total, { num: 0n, denom: 1n });
   // EUR commodity was created.
@@ -351,7 +355,6 @@ test("GnuCash import accepts a standard-style external XML fixture and maps acco
   });
   const target = await initCoreBook(driver, { bookName: "Fixture Target", baseCurrency: "USD" });
   const fixture = `<?xml version="1.0" encoding="utf-8"?>
-<!DOCTYPE gnc-v2 SYSTEM "http://www.gnucash.org/xml/4.0/gnucash-v2.rnc">
 <gnc-v2 xmlns:gnc="http://www.gnucash.org/XML/gnc" xmlns:act="http://www.gnucash.org/XML/act" xmlns:book="http://www.gnucash.org/XML/book" xmlns:cd="http://www.gnucash.org/XML/cd" xmlns:cmdty="http://www.gnucash.org/XML/cmdty" xmlns:price="http://www.gnucash.org/XML/price" xmlns:slot="http://www.gnucash.org/XML/slot" xmlns:split="http://www.gnucash.org/XML/split" xmlns:trn="http://www.gnucash.org/XML/trn" xmlns:ts="http://www.gnucash.org/XML/ts">
   <gnc:count-data cd:type="book">1</gnc:count-data>
   <gnc:book version="2.0.0">

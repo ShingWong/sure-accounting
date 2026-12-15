@@ -5,7 +5,12 @@
 
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { asBigInt, type RationalAmount } from "@shing.wong/sure-accounting-model";
+import {
+  I64_MAX,
+  I64_MIN,
+  asBigInt,
+  type RationalAmount,
+} from "@shing.wong/sure-accounting-model";
 
 export const CORE_ABI_VERSION = 1;
 
@@ -180,9 +185,29 @@ export function loadCore(wasmBytes?: Uint8Array): LoadedCore {
     );
   }
 
+  const asI64 = (value: bigint | number | string): bigint => {
+    let parsed: bigint;
+    try {
+      parsed = asBigInt(value);
+    } catch (error) {
+      throw new CoreError(
+        "E_NUMERIC_OVERFLOW",
+        error instanceof Error ? error.message : String(error),
+        -1,
+      );
+    }
+    if (parsed < I64_MIN || parsed > I64_MAX) {
+      throw new CoreError(
+        "E_NUMERIC_OVERFLOW",
+        "E_NUMERIC_OVERFLOW: integer outside signed 64-bit range",
+        -1,
+      );
+    }
+    return parsed;
+  };
   const readResult = (): RationalAmount => ({ num: exports.rat_num(), denom: exports.rat_den() });
   const normalize = (num: bigint | number | string, den: bigint | number | string): RationalAmount => {
-    throwOnStatus(exports.rat_normalize(asBigInt(num), asBigInt(den)), "rat_normalize");
+    throwOnStatus(exports.rat_normalize(asI64(num), asI64(den)), "rat_normalize");
     return readResult();
   };
   const binary = (
@@ -191,7 +216,7 @@ export function loadCore(wasmBytes?: Uint8Array): LoadedCore {
     b: RationalAmount,
   ): RationalAmount => {
     throwOnStatus(
-      exports[op](asBigInt(a.num), asBigInt(a.denom), asBigInt(b.num), asBigInt(b.denom)),
+      exports[op](asI64(a.num), asI64(a.denom), asI64(b.num), asI64(b.denom)),
       op,
     );
     return readResult();
@@ -215,7 +240,7 @@ export function loadCore(wasmBytes?: Uint8Array): LoadedCore {
     div: (a, b) => binary("rat_div", a, b),
     compare(a, b) {
       throwOnStatus(
-        exports.rat_cmp(asBigInt(a.num), asBigInt(a.denom), asBigInt(b.num), asBigInt(b.denom)),
+        exports.rat_cmp(asI64(a.num), asI64(a.denom), asI64(b.num), asI64(b.denom)),
         "rat_cmp",
       );
       const result = exports.rat_cmp_result();
@@ -224,9 +249,44 @@ export function loadCore(wasmBytes?: Uint8Array): LoadedCore {
     validateSplits(splits, options = {}) {
       exports.acct_splits_reset();
       for (const split of splits) {
+        const valueNum = asI64(split.valueNum);
+        const valueDenom = asI64(split.valueDenom);
+        if (valueDenom === 0n) {
+          return {
+            ok: false,
+            status: -2,
+            code: "E_NUMERIC_OVERFLOW",
+            error: statusMessage(-2),
+          };
+        }
+        if (valueDenom < 0n) {
+          if (valueNum === I64_MIN || valueDenom === I64_MIN) {
+            return {
+              ok: false,
+              status: -1,
+              code: "E_NUMERIC_OVERFLOW",
+              error: statusMessage(-1),
+            };
+          }
+          const normalized = exports.acct_splits_add(
+            -valueNum,
+            -valueDenom,
+            split.currency ?? 0,
+            split.trading ? 1 : 0,
+          );
+          if (normalized !== 0) {
+            return {
+              ok: false,
+              status: normalized,
+              code: statusToCode(normalized),
+              error: statusMessage(normalized),
+            };
+          }
+          continue;
+        }
         const status = exports.acct_splits_add(
-          asBigInt(split.valueNum),
-          asBigInt(split.valueDenom),
+          valueNum,
+          valueDenom,
           split.currency ?? 0,
           split.trading ? 1 : 0,
         );
@@ -265,7 +325,7 @@ export function loadCore(wasmBytes?: Uint8Array): LoadedCore {
         throw new CoreError("E_NUMERIC_OVERFLOW", `unknown account type: ${String(type)}`, -8);
       }
       throwOnStatus(
-        exports.acct_signed_balance(code, asBigInt(value.num), asBigInt(value.denom)),
+        exports.acct_signed_balance(code, asI64(value.num), asI64(value.denom)),
         "acct_signed_balance",
       );
       return readResult();
@@ -278,7 +338,7 @@ export function loadCore(wasmBytes?: Uint8Array): LoadedCore {
       exports.acct_sum_reset();
       for (const value of values) {
         throwOnStatus(
-          exports.acct_sum_add(asBigInt(value.num), asBigInt(value.denom)),
+          exports.acct_sum_add(asI64(value.num), asI64(value.denom)),
           "acct_sum_add",
         );
       }

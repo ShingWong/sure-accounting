@@ -31,20 +31,21 @@ export { AGENT_ENVELOPE, CLI_VERSION, COMMAND_SCHEMA, EXIT_CODES, PACKAGE_NAME }
 export type { CommandInfo } from "./catalog.js";
 export type { CliErrorLike } from "./framework.js";
 
-const SECRET_FIELDS = new Set([
-  "password",
-  "passphrase",
-  "token",
-  "secretKey",
-  "secret_key",
-  "secret-key",
-  "totpSecret",
-  "totp_secret",
-  "totp-secret",
-  "apiKey",
-  "api_key",
-  "api-key",
-]);
+function canonicalSecretKey(key: string): string {
+  return key.replace(/[-_]/g, "").toLowerCase();
+}
+
+const SECRET_FIELDS = new Set(
+  [
+    "password",
+    "passphrase",
+    "token",
+    "sessionToken",
+    "secretKey",
+    "totpSecret",
+    "apiKey",
+  ].map(canonicalSecretKey),
+);
 
 const VALUE_FLAGS = new Set([
   "data-dir",
@@ -193,7 +194,7 @@ travel in argv; use stdin/env instead. Exit codes: 0 ok, 1 domain/runtime,
 
 function checkSecretFlag(name: string): void {
   const normalized = name.replace(/^--/, "");
-  if (SECRET_FIELDS.has(normalized) || SECRET_FIELDS.has(toKebab(normalized))) {
+  if (SECRET_FIELDS.has(canonicalSecretKey(normalized))) {
     throw new CliError(
       "E_CLI_AGENT",
       `secret field "${normalized}" must not travel in argv; use stdin or environment variables`,
@@ -202,13 +203,28 @@ function checkSecretFlag(name: string): void {
   }
 }
 
+function scanJsonStringSecrets(value: string, path: string): void {
+  const trimmed = value.trim();
+  if (!trimmed.startsWith("{") && !trimmed.startsWith("[")) return;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(trimmed);
+  } catch {
+    return;
+  }
+  assertNoArgvSecrets(parsed, path, false);
+}
+
 function parseArgs(argv: string[]): Flags {
   const positional: string[] = [];
-  const values = new Map<string, string | true>();
+  const values = new Map<string, string | boolean>();
   const structured = new Map<string, unknown>();
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index]!;
     if (!arg.startsWith("--")) {
+      if (arg.startsWith("-") && arg.length > 0) {
+        throw new CliError("E_CLI_ARGS", `unknown option '${arg}'`, 2);
+      }
       positional.push(arg);
       continue;
     }
@@ -218,13 +234,21 @@ function parseArgs(argv: string[]): Flags {
     const inline = eq === -1 ? undefined : rawName.slice(eq + 1);
     checkSecretFlag(name);
     if (BOOL_FLAGS.has(name)) {
-      values.set(name, true);
-      continue;
+      if (inline === undefined || inline === "true") {
+        values.set(name, true);
+        continue;
+      }
+      if (inline === "false") {
+        values.set(name, false);
+        continue;
+      }
+      throw new CliError("E_CLI_ARGS", `--${name} must be true or false`, 2);
     }
     if (!VALUE_FLAGS.has(name)) {
       throw new CliError("E_CLI_ARGS", `unknown option '${arg}'`, 2);
     }
     if (inline !== undefined) {
+      scanJsonStringSecrets(inline, `--${name}`);
       values.set(name, inline);
       continue;
     }
@@ -232,6 +256,7 @@ function parseArgs(argv: string[]): Flags {
     if (value === undefined || value.startsWith("--")) {
       throw new CliError("E_CLI_ARGS", `${arg} needs a value`, 2);
     }
+    scanJsonStringSecrets(value, `--${name}`);
     values.set(name, value);
     index += 1;
   }
@@ -258,18 +283,28 @@ function resolveCommand(argv: string[]): { name: string; rest: string[] } | null
 }
 
 function normalizeAgentArgs(args: unknown, allowedFlags: ReadonlySet<string>): Flags {
-  const values = new Map<string, string | true>();
+  const values = new Map<string, string | boolean>();
   const structured = new Map<string, unknown>();
   const positional: string[] = [];
-  if (Array.isArray(args)) {
-    for (const item of args) positional.push(String(item));
-    return { positional, values, structured };
+  if (!isRecord(args)) {
+    throw new CliError("E_CLI_AGENT", "--agent args must be a JSON object", 2);
   }
-  if (!isRecord(args)) return { positional, values, structured };
   for (const [rawKey, rawValue] of Object.entries(args)) {
-    if (rawKey === "positional" || rawKey === "_") continue;
+    if (rawKey === "positional" || rawKey === "_") {
+      if (!Array.isArray(rawValue)) {
+        throw new CliError("E_CLI_AGENT", `args.${rawKey} must be an array of positionals`, 2);
+      }
+      for (const item of rawValue) {
+        if (typeof item === "string" || typeof item === "number" || typeof item === "bigint") {
+          positional.push(String(item));
+        } else {
+          throw new CliError("E_CLI_AGENT", `args.${rawKey} must contain only scalar values`, 2);
+        }
+      }
+      continue;
+    }
     const name = toKebab(rawKey);
-    if (SECRET_FIELDS.has(rawKey) || SECRET_FIELDS.has(name)) {
+    if (SECRET_FIELDS.has(canonicalSecretKey(rawKey))) {
       // Secrets are only allowed on stdin; argv scanning already rejected them.
       // No command consumes secret args directly, so do not expose them as flags.
       continue;
@@ -277,13 +312,17 @@ function normalizeAgentArgs(args: unknown, allowedFlags: ReadonlySet<string>): F
     if (!allowedFlags.has(name)) {
       throw new CliError("E_CLI_ARGS", `unknown argument '${rawKey}'`, 2);
     }
-    if (rawValue === undefined || rawValue === null || rawValue === false) continue;
-    if (rawValue === true) {
-      if (!BOOL_FLAGS.has(name)) {
-        throw new CliError("E_CLI_ARGS", `argument '${rawKey}' requires a value`, 2);
+    if (rawValue === undefined || rawValue === null) continue;
+    if (BOOL_FLAGS.has(name)) {
+      if (typeof rawValue !== "boolean") {
+        throw new CliError("E_CLI_ARGS", `argument '${rawKey}' must be a boolean`, 2);
       }
-      values.set(name, true);
+      values.set(name, rawValue);
       continue;
+    }
+    if (rawValue === false) continue;
+    if (rawValue === true) {
+      throw new CliError("E_CLI_ARGS", `argument '${rawKey}' requires a value`, 2);
     }
     if (Array.isArray(rawValue)) {
       if (rawValue.some((item) => typeof item === "object" && item !== null)) {
@@ -306,6 +345,27 @@ function normalizeAgentArgs(args: unknown, allowedFlags: ReadonlySet<string>): F
   return { positional, values, structured };
 }
 
+const ONE_POSITIONAL_COMMANDS = new Set([
+  "coa.apply",
+  "register",
+  "period.close",
+  "period.soft-close",
+  "period.hard-close",
+]);
+
+function assertPositionals(command: string, flags: Flags): void {
+  const max = ONE_POSITIONAL_COMMANDS.has(command) ? 1 : 0;
+  if (flags.positional.length > max) {
+    throw new CliError(
+      "E_CLI_ARGS",
+      max === 0
+        ? `${command} does not accept positional arguments`
+        : `${command} accepts at most one positional argument`,
+      2,
+    );
+  }
+}
+
 function assertFlagsAllowed(command: string, flags: Flags): void {
   const allowed = new Set(COMMAND_SCHEMA[command]?.flags ?? []);
   for (const key of flags.values.keys()) {
@@ -319,6 +379,7 @@ function assertFlagsAllowed(command: string, flags: Flags): void {
       throw new CliError("E_CLI_ARGS", `option "--${key}" is not supported by ${command}`, 2);
     }
   }
+  assertPositionals(command, flags);
 }
 
 async function readStdin(): Promise<string> {
@@ -335,11 +396,15 @@ async function readStdin(): Promise<string> {
 }
 
 function hasSecretKey(key: string): boolean {
-  return SECRET_FIELDS.has(key) || SECRET_FIELDS.has(toKebab(key));
+  return SECRET_FIELDS.has(canonicalSecretKey(key));
 }
 
 function assertNoArgvSecrets(value: unknown, path: string, fromStdin: boolean): void {
   if (fromStdin) return;
+  if (typeof value === "string") {
+    scanJsonStringSecrets(value, path);
+    return;
+  }
   if (Array.isArray(value)) {
     value.forEach((item, index) => assertNoArgvSecrets(item, `${path}[${index}]`, fromStdin));
     return;
@@ -358,7 +423,10 @@ function assertNoArgvSecrets(value: unknown, path: string, fromStdin: boolean): 
   }
 }
 
-function parseAgentEnvelope(raw: string, fromStdin: boolean): { command: string; merged: Record<string, unknown> } {
+function parseAgentEnvelope(
+  raw: string,
+  fromStdin: boolean,
+): { command: string; merged: Record<string, unknown>; secrets: Record<string, unknown> } {
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw);
@@ -372,20 +440,28 @@ function parseAgentEnvelope(raw: string, fromStdin: boolean): { command: string;
   if (!isRecord(parsed)) {
     throw new CliError("E_CLI_AGENT", "--agent must be a JSON object", 2);
   }
+  if (parsed.args !== undefined && !isRecord(parsed.args)) {
+    throw new CliError("E_CLI_AGENT", "--agent args must be a JSON object", 2);
+  }
   assertNoArgvSecrets(parsed, "", fromStdin);
   const commandRaw = parsed.command;
   if (typeof commandRaw !== "string" || commandRaw.trim().length === 0) {
     throw new CliError("E_CLI_AGENT", '--agent needs a string "command"', 2);
   }
   const command = commandRaw.trim().replace(/\s+/g, ".");
-  const args = parsed.args;
-  const argsRecord = isRecord(args) ? args : {};
+  const argsRecord = isRecord(parsed.args) ? parsed.args : {};
   const topLevel: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(parsed)) {
     if (key === "command" || key === "args") continue;
     if (!(key in argsRecord)) topLevel[key] = value;
   }
-  return { command, merged: { ...topLevel, ...argsRecord } };
+  const secrets: Record<string, unknown> = {};
+  for (const source of [parsed, argsRecord]) {
+    for (const [key, value] of Object.entries(source)) {
+      if (hasSecretKey(key)) secrets[canonicalSecretKey(key)] = value;
+    }
+  }
+  return { command, merged: { ...topLevel, ...argsRecord }, secrets };
 }
 
 function writeJson(value: unknown): void {
@@ -926,7 +1002,8 @@ export async function main(argv: string[] = process.argv.slice(2), io: CliIo = {
       }
       const allowedFlags = new Set(COMMAND_SCHEMA[alias]!.flags);
       const flags = normalizeAgentArgs(envelope.merged, allowedFlags);
-      const ctx: Context = { json: true, env, inputs: {} };
+      assertFlagsAllowed(alias, flags);
+      const ctx: Context = { json: true, env, inputs: envelope.secrets };
       const data = await dispatch(alias, flags, ctx);
       stdout(
         `${JSON.stringify({

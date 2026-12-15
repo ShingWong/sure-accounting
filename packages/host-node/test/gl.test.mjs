@@ -218,8 +218,8 @@ async function runLifecycleScenario(engine, t) {
     const replay = await store.createTransaction(draftInput);
     assert.equal(replay.id, draft.id);
     const [concurrentA, concurrentB] = await Promise.all([
-      store.createTransaction({ ...draftInput, description: "Concurrent retry" }),
-      store.createTransaction({ ...draftInput, description: "Concurrent retry" }),
+      store.createTransaction(draftInput),
+      store.createTransaction(draftInput),
     ]);
     assert.equal(concurrentA.id, draft.id);
     assert.equal(concurrentB.id, draft.id);
@@ -429,6 +429,7 @@ async function runLifecycleScenario(engine, t) {
       startDate: "2026-02-01",
       endDate: "2026-02-28",
       reopen: true,
+      actorRole: "company_owner",
     });
     assert.equal(reopen.status, "open");
 

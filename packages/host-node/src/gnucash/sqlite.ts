@@ -5,8 +5,10 @@
 // table/column names; no GnuCash SQL DDL or source code is copied.
 
 import { DatabaseSync } from "node:sqlite";
-import { mkdirSync, rmSync, statSync } from "node:fs";
-import { dirname } from "node:path";
+import { randomBytes } from "node:crypto";
+import { mkdirSync, renameSync, rmSync, statSync } from "node:fs";
+import { dirname, resolve } from "node:path";
+import { I64_MAX, I64_MIN } from "@shing.wong/sure-accounting-model";
 import { AccountingError } from "../errors.js";
 import type {
   GncAccount,
@@ -110,10 +112,36 @@ CREATE TABLE versions (
 
 function asBigInt(value: unknown, fallback = 0n): bigint {
   if (value === null || value === undefined) return fallback;
-  if (typeof value === "bigint") return value;
-  if (typeof value === "number") return BigInt(Math.trunc(value));
-  if (typeof value === "string" && value.trim().length > 0) return BigInt(value.trim());
-  return fallback;
+  let parsed: bigint;
+  if (typeof value === "bigint") {
+    parsed = value;
+  } else if (typeof value === "number") {
+    if (!Number.isSafeInteger(value)) {
+      throw new AccountingError(
+        "E_IMPORT_INVALID",
+        `GnuCash SQLite value ${String(value)} is not a safe integer`,
+      );
+    }
+    parsed = BigInt(value);
+  } else if (typeof value === "string") {
+    const trimmed = value.trim();
+    if (!/^-?\d+$/.test(trimmed)) {
+      throw new AccountingError(
+        "E_IMPORT_INVALID",
+        `GnuCash SQLite value "${value}" is not an exact integer`,
+      );
+    }
+    parsed = BigInt(trimmed);
+  } else {
+    throw new AccountingError("E_IMPORT_INVALID", "GnuCash SQLite value is not an integer");
+  }
+  if (parsed < I64_MIN || parsed > I64_MAX) {
+    throw new AccountingError(
+      "E_IMPORT_INVALID",
+      "GnuCash SQLite integer value is outside the signed 64-bit range",
+    );
+  }
+  return parsed;
 }
 
 function asOptionalString(value: unknown): string | null {
@@ -478,16 +506,27 @@ export function readGnuCashSqlite(path: string): GncBookData {
       transactions,
       prices,
     };
+  } catch (error) {
+    if (error instanceof AccountingError) throw error;
+    throw new AccountingError(
+      "E_IMPORT_INVALID",
+      `failed to read GnuCash SQLite file: ${error instanceof Error ? error.message : String(error)}`,
+      undefined,
+      { cause: error },
+    );
   } finally {
     db.close();
   }
 }
 
 export function writeGnuCashSqlite(data: GncBookData, path: string): { bytes: number } {
-  mkdirSync(dirname(path), { recursive: true });
-  rmSync(path, { force: true });
-  const db = new DatabaseSync(path);
+  const targetPath = resolve(path);
+  mkdirSync(dirname(targetPath), { recursive: true });
+  const tmpPath = `${targetPath}.tmp-${process.pid}-${randomBytes(6).toString("hex")}`;
+  let db: DatabaseSync | undefined;
+  let committed = false;
   try {
+    db = new DatabaseSync(tmpPath);
     db.exec("BEGIN");
     db.exec(SCHEMA_SQL);
 
@@ -642,21 +681,39 @@ export function writeGnuCashSqlite(data: GncBookData, path: string): { bytes: nu
       insertVersion.run(table, 1);
     }
     db.exec("COMMIT");
-    return { bytes: statSync(path).size };
-  } catch (error) {
-    try {
-      db.exec("ROLLBACK");
-    } catch {
-      // preserve original error
+    committed = true;
+    db.close();
+    db = undefined;
+    renameSync(tmpPath, targetPath);
+    for (const suffix of ["-wal", "-shm", "-journal"]) {
+      rmSync(`${targetPath}${suffix}`, { force: true });
     }
+    return { bytes: statSync(targetPath).size };
+  } catch (error) {
+    if (db) {
+      if (!committed) {
+        try {
+          db.exec("ROLLBACK");
+        } catch {
+          // preserve original error
+        }
+      }
+      try {
+        db.close();
+      } catch {
+        // preserve original error
+      }
+    }
+    for (const suffix of ["", "-journal", "-wal", "-shm"]) {
+      rmSync(`${tmpPath}${suffix}`, { force: true });
+    }
+    if (error instanceof AccountingError) throw error;
     throw new AccountingError(
       "E_IMPORT_INVALID",
       `failed to write GnuCash SQLite file: ${error instanceof Error ? error.message : String(error)}`,
       undefined,
       { cause: error },
     );
-  } finally {
-    db.close();
   }
 }
 

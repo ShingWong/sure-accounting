@@ -296,7 +296,7 @@ async function runForeignKeyParity(engine, t) {
           accountType: "ASSET",
           commodityId: init.baseCurrencyId,
         }),
-      fkError,
+      (error) => error instanceof AccountingError && error.code === "E_COMPANY_NOT_FOUND",
     );
     await assert.rejects(
       () =>
@@ -306,6 +306,35 @@ async function runForeignKeyParity(engine, t) {
           accountType: "ASSET",
           commodityId: "missing-commodity",
         }),
+      (error) => error instanceof AccountingError && error.code === "E_COMPANY_NOT_FOUND",
+    );
+    const fkPlaceholder = (index) => (driver.engineName === "postgres" ? `$${index}` : "?");
+    const fkBool = (value) => (driver.engineName === "postgres" ? value : value ? 1 : 0);
+    await assert.rejects(
+      () =>
+        driver.execute(
+          `INSERT INTO accounts (id, company_id, book_id, code, name, account_type, commodity_id, commodity_scu, non_std_scu, parent_id, description, hidden, placeholder, normal_balance, archived, version, created_at, updated_at) VALUES (${fkPlaceholder(1)}, ${fkPlaceholder(2)}, ${fkPlaceholder(3)}, ${fkPlaceholder(4)}, ${fkPlaceholder(5)}, ${fkPlaceholder(6)}, ${fkPlaceholder(7)}, ${fkPlaceholder(8)}, ${fkPlaceholder(9)}, ${fkPlaceholder(10)}, ${fkPlaceholder(11)}, ${fkPlaceholder(12)}, ${fkPlaceholder(13)}, ${fkPlaceholder(14)}, ${fkPlaceholder(15)}, ${fkPlaceholder(16)}, ${fkPlaceholder(17)}, ${fkPlaceholder(18)})`,
+          [
+            "fk-orphan-account",
+            init.companyId,
+            "missing-book",
+            null,
+            "Orphan FK Account",
+            "ASSET",
+            init.baseCurrencyId,
+            100n,
+            fkBool(false),
+            null,
+            null,
+            fkBool(false),
+            fkBool(false),
+            "DEBIT",
+            fkBool(false),
+            1,
+            "2026-01-01T00:00:00.000Z",
+            "2026-01-01T00:00:00.000Z",
+          ],
+        ),
       fkError,
     );
     if (engine !== "postgres") {

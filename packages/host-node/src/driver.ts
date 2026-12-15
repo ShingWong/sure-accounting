@@ -146,8 +146,18 @@ async function openSqliteDriver(options: OpenDriverOptions): Promise<StoreDriver
     );
     return run;
   };
+  const serializedBase: StoreTransaction = {
+    engineName: "sqlite",
+    bindingName: BINDING_FOR.sqlite,
+    query: <T extends Record<string, unknown> = Record<string, unknown>>(
+      sql: string,
+      params: readonly StoreValue[] = [],
+    ) => serialized(() => query<T>(sql, params)),
+    execute: (sql: string, params: readonly StoreValue[] = []) =>
+      serialized(() => execute(sql, params)),
+  };
   return {
-    ...base,
+    ...serializedBase,
     withTransaction<T>(fn: (tx: StoreTransaction) => Promise<T> | T): Promise<T> {
       return serialized(async () => {
         db.exec(txStatements.start);
@@ -165,15 +175,20 @@ async function openSqliteDriver(options: OpenDriverOptions): Promise<StoreDriver
         }
       });
     },
-    async schemaVersion(version?: number): Promise<number> {
-      if (version === undefined) return readSchemaVersion(base, "sqlite");
-      return writeSchemaVersion(base, "sqlite", BINDING_FOR.sqlite, version);
+    schemaVersion(version?: number): Promise<number> {
+      return serialized(() =>
+        version === undefined
+          ? readSchemaVersion(base, "sqlite")
+          : writeSchemaVersion(base, "sqlite", BINDING_FOR.sqlite, version),
+      );
     },
     async close(): Promise<void> {
-      if (!closed) {
-        closed = true;
-        db.close();
-      }
+      await serialized(async () => {
+        if (!closed) {
+          closed = true;
+          db.close();
+        }
+      });
     },
   };
 }
@@ -216,8 +231,18 @@ async function openTursoDriver(options: OpenDriverOptions): Promise<StoreDriver>
     );
     return run;
   };
+  const serializedBase: StoreTransaction = {
+    engineName: "turso",
+    bindingName: BINDING_FOR.turso,
+    query: <T extends Record<string, unknown> = Record<string, unknown>>(
+      sql: string,
+      params: readonly StoreValue[] = [],
+    ) => serialized(() => base.query<T>(sql, params)),
+    execute: (sql: string, params: readonly StoreValue[] = []) =>
+      serialized(() => base.execute(sql, params)),
+  };
   return {
-    ...base,
+    ...serializedBase,
     withTransaction<T>(fn: (tx: StoreTransaction) => Promise<T> | T): Promise<T> {
       return serialized(async () => {
         db.exec(txStatements.start);
@@ -235,15 +260,20 @@ async function openTursoDriver(options: OpenDriverOptions): Promise<StoreDriver>
         }
       });
     },
-    async schemaVersion(version?: number): Promise<number> {
-      if (version === undefined) return readSchemaVersion(base, "turso");
-      return writeSchemaVersion(base, "turso", BINDING_FOR.turso, version);
+    schemaVersion(version?: number): Promise<number> {
+      return serialized(() =>
+        version === undefined
+          ? readSchemaVersion(base, "turso")
+          : writeSchemaVersion(base, "turso", BINDING_FOR.turso, version),
+      );
     },
     async close(): Promise<void> {
-      if (!closed) {
-        closed = true;
-        db.close();
-      }
+      await serialized(async () => {
+        if (!closed) {
+          closed = true;
+          db.close();
+        }
+      });
     },
   };
 }

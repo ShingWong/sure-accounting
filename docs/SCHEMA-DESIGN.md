@@ -108,6 +108,9 @@ opt-in feature modules** (applied only when enabled):
   `idempotency_key` (unique per `book_id` when non-null), `reverses_tx_id`,
   `created_by`, `approved_by`, `posted_by`, `posted_at`, `period_id`,
   `version`, `created_at`, `updated_at`.
+  - Unique partial index on `(book_id, reverses_tx_id)` where
+    `reverses_tx_id IS NOT NULL AND status <> 'voided'` prevents concurrent
+    double reversals.
   - **Immutability Invariant:** Once `status` enters `posting_pending_worm` or
     `posted`, monetary fields, splits, dates, and accounts cannot be mutated;
     corrections create a linked reversing/adjusting entry.
@@ -260,10 +263,16 @@ DDL and `SchemaInfo`:
     (defaulting to the original date) is checked identically. Period dates may
     not overlap within a book (`E_CONFLICT`).
   - **Idempotency:** `transactions.book_id + idempotency_key` has a partial
-    unique index. Replayed draft/post/reverse requests return the existing
-    transaction record; concurrent races are serialized per connection on
-    SQLite/Turso and resolved through unique-violation replay lookup on
-    PostgreSQL/any engine so a retry never double-posts.
+    unique index. Replayed draft/post/reverse requests verify payload/split/
+    attachment equivalence (and `reverses_tx_id === original.id` on reversal)
+    and return the existing transaction record only when identical; payload
+    mismatches fail with `E_CONFLICT`. Concurrent races are serialized per
+    connection on SQLite/Turso and resolved through unique-violation replay
+    lookup on PostgreSQL/any engine so a retry never double-posts.
+  - **Currency-safe reports:** `accountBalances`/`trialBalance`/
+    `trialBalanceReport` accept an explicit `currencyId` filter and reject
+    mixed transaction-currency aggregation without one; `getRegister` running
+    balances use account-commodity quantities.
   - **Multi-currency exactness:** split `value` lines all sum to zero in the
     transaction currency, and account-commodity quantity groups each
     independently sum to zero (trading accounts included) via `core.wasm`;

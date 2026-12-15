@@ -99,7 +99,7 @@ function buildAccountingPolicy(state: {
         inherits: ["bookkeeper"],
         permissions: [
           { action: ["journal:approve", "journal:post"], creator: "other" },
-          { action: ["period:soft-close", "period:hard-close", "period:year-end-close"] },
+          { action: ["period:soft-close", "period:hard-close", "period:year-end-close", "period:open", "period:reopen"] },
           { action: ["account:manage", "coa:apply", "report:export", "worm:verify"] },
         ],
       },

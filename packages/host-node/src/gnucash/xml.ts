@@ -38,6 +38,38 @@ function localName(name: string): string {
   return colon === -1 ? name : name.slice(colon + 1);
 }
 
+function isLegalXmlCodePoint(code: number): boolean {
+  if (!Number.isInteger(code)) return false;
+  if (code === 0x9 || code === 0xa || code === 0xd) return true;
+  if (code >= 0x20 && code <= 0xd7ff) return true;
+  if (code >= 0xe000 && code <= 0xfffd) return true;
+  if (code >= 0x10000 && code <= 0x10ffff) return true;
+  return false;
+}
+
+function assertLegalXmlSource(source: string): void {
+  for (let index = 0; index < source.length; index += 1) {
+    const code = source.charCodeAt(index);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = index + 1 < source.length ? source.charCodeAt(index + 1) : 0;
+      if (next < 0xdc00 || next > 0xdfff) {
+        throw new AccountingError("E_IMPORT_INVALID", "XML contains an unpaired UTF-16 surrogate");
+      }
+      index += 1;
+      continue;
+    }
+    if (code >= 0xdc00 && code <= 0xdfff) {
+      throw new AccountingError("E_IMPORT_INVALID", "XML contains an unpaired UTF-16 surrogate");
+    }
+    if (!isLegalXmlCodePoint(code)) {
+      throw new AccountingError(
+        "E_IMPORT_INVALID",
+        `XML contains illegal XML 1.0 character U+${code.toString(16).toUpperCase().padStart(4, "0")}`,
+      );
+    }
+  }
+}
+
 function decodeEntities(text: string): string {
   return text.replace(/&(#x[0-9a-fA-F]+|#\d+|[a-zA-Z]+);/g, (_match, entity: string) => {
     if (entity === "amp") return "&";
@@ -47,14 +79,14 @@ function decodeEntities(text: string): string {
     if (entity === "apos") return "'";
     if (entity.startsWith("#x")) {
       const code = Number.parseInt(entity.slice(2), 16);
-      if (!Number.isFinite(code) || code < 0 || code > 0x10ffff) {
+      if (!isLegalXmlCodePoint(code)) {
         throw new AccountingError("E_IMPORT_INVALID", `invalid XML character entity &${entity};`);
       }
       return String.fromCodePoint(code);
     }
     if (entity.startsWith("#")) {
       const code = Number.parseInt(entity.slice(1), 10);
-      if (!Number.isFinite(code) || code < 0 || code > 0x10ffff) {
+      if (!isLegalXmlCodePoint(code)) {
         throw new AccountingError("E_IMPORT_INVALID", `invalid XML character entity &${entity};`);
       }
       return String.fromCodePoint(code);
@@ -76,8 +108,12 @@ export function parseXmlDocument(source: string): XmlNode {
   if (source.length > 64 * 1024 * 1024) {
     throw new AccountingError("E_IMPORT_INVALID", "XML import exceeds 64 MiB safety limit");
   }
+  assertLegalXmlSource(source);
   if (/<!ENTITY/i.test(source)) {
     throw new AccountingError("E_IMPORT_INVALID", "XML entity declarations are not allowed");
+  }
+  if (/<!DOCTYPE/i.test(source)) {
+    throw new AccountingError("E_IMPORT_INVALID", "XML DOCTYPE declarations are not allowed");
   }
   const length = source.length;
   let index = 0;
@@ -121,21 +157,42 @@ export function parseXmlDocument(source: string): XmlNode {
     if (source.startsWith("<!", lt)) {
       let cursor = lt + 2;
       let bracketDepth = 0;
+      let foundClose = false;
       while (cursor < length) {
         const ch = source[cursor];
         if (ch === "[") bracketDepth += 1;
         else if (ch === "]") bracketDepth = Math.max(0, bracketDepth - 1);
         else if (ch === ">" && bracketDepth === 0) {
           cursor += 1;
+          foundClose = true;
           break;
         }
         cursor += 1;
       }
-      if (cursor > length) throw new AccountingError("E_IMPORT_INVALID", "unterminated XML declaration");
+      if (!foundClose) throw new AccountingError("E_IMPORT_INVALID", "unterminated XML declaration");
       index = cursor;
       continue;
     }
-    const gt = source.indexOf(">", lt + 1);
+    let gt = -1;
+    let quote: string | null = null;
+    for (let cursor = lt + 1; cursor < length; cursor += 1) {
+      const ch = source[cursor];
+      if (quote !== null) {
+        if (ch === quote) quote = null;
+        continue;
+      }
+      if (ch === '"' || ch === "'") {
+        quote = ch;
+        continue;
+      }
+      if (ch === "<") {
+        throw new AccountingError("E_IMPORT_INVALID", "unexpected '<' inside XML tag");
+      }
+      if (ch === ">") {
+        gt = cursor;
+        break;
+      }
+    }
     if (gt === -1) throw new AccountingError("E_IMPORT_INVALID", "unterminated XML tag");
     let tag = source.slice(lt + 1, gt);
     if (tag.startsWith("/")) {
@@ -155,18 +212,56 @@ export function parseXmlDocument(source: string): XmlNode {
     const nameMatch = /^\s*([^\s/>]+)/.exec(tag);
     if (!nameMatch) throw new AccountingError("E_IMPORT_INVALID", "invalid XML element name");
     const name = nameMatch[1]!;
+    if (/["'<]/.test(name)) {
+      throw new AccountingError("E_IMPORT_INVALID", `invalid XML element name <${name}>`);
+    }
     const attrs: Record<string, string> = {};
     const rest = tag.slice(nameMatch[0].length);
-    const attrPattern = /([^\s=/>]+)\s*=\s*("([^"]*)"|'([^']*)')/g;
-    let match: RegExpExecArray | null;
-    let consumed = 0;
-    while ((match = attrPattern.exec(rest)) !== null) {
-      const attrName = match[1]!;
-      const rawValue = match[3] ?? match[4] ?? "";
+    let position = 0;
+    const isSpace = (ch: string): boolean => ch === " " || ch === "\t" || ch === "\n" || ch === "\r";
+    const skipSpace = (): void => {
+      while (position < rest.length && isSpace(rest[position]!)) position += 1;
+    };
+    while (position < rest.length) {
+      skipSpace();
+      if (position >= rest.length) break;
+      const attrStart = position;
+      while (position < rest.length && !isSpace(rest[position]!) && rest[position] !== "=") {
+        const ch = rest[position]!;
+        if (ch === "/" || ch === ">" || ch === "<" || ch === '"' || ch === "'") {
+          throw new AccountingError("E_IMPORT_INVALID", `malformed XML tag <${name}>`);
+        }
+        position += 1;
+      }
+      if (position === attrStart) {
+        throw new AccountingError("E_IMPORT_INVALID", `malformed XML tag <${name}>`);
+      }
+      const attrName = rest.slice(attrStart, position);
+      skipSpace();
+      if (rest[position] !== "=") {
+        throw new AccountingError("E_IMPORT_INVALID", `malformed XML tag <${name}>`);
+      }
+      position += 1;
+      skipSpace();
+      const quoteChar = rest[position];
+      if (quoteChar !== '"' && quoteChar !== "'") {
+        throw new AccountingError("E_IMPORT_INVALID", `malformed XML attribute "${attrName}"`);
+      }
+      position += 1;
+      const valueStart = position;
+      while (position < rest.length && rest[position] !== quoteChar) position += 1;
+      if (position >= rest.length) {
+        throw new AccountingError("E_IMPORT_INVALID", `unterminated XML attribute "${attrName}"`);
+      }
+      const rawValue = rest.slice(valueStart, position);
+      position += 1;
+      if (Object.prototype.hasOwnProperty.call(attrs, attrName)) {
+        throw new AccountingError("E_IMPORT_INVALID", `duplicate XML attribute "${attrName}"`);
+      }
       attrs[attrName] = decodeEntities(rawValue);
-      consumed = attrPattern.lastIndex;
+      skipSpace();
     }
-    if (rest.slice(consumed).trim().length > 0) {
+    if (position < rest.length) {
       throw new AccountingError("E_IMPORT_INVALID", `malformed XML tag <${name}>`);
     }
     const node: XmlNode = {

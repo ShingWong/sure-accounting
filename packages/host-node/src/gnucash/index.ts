@@ -3,10 +3,24 @@
 // via lazy dynamic import from the CLI or explicit library callers so the
 // default Core GL boot path never pays its import cost.
 
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, statSync, writeFileSync } from "node:fs";
-import { dirname, extname } from "node:path";
+import { randomBytes } from "node:crypto";
+import {
+  closeSync,
+  constants,
+  fstatSync,
+  mkdirSync,
+  openSync,
+  readSync,
+  renameSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
+import { dirname, extname, resolve } from "node:path";
 import type { StoreDriver } from "@shing.wong/sure-store";
 import {
+  I64_MAX,
+  I64_MIN,
   addRational,
   normalizeRational,
   rational,
@@ -15,7 +29,7 @@ import {
 import { AccountingError } from "../errors.js";
 import { placeholderFor } from "../driver.js";
 import { newId } from "../schema.js";
-import type { AccountingStore, SplitRecordInput } from "../store.js";
+import { AccountingStore, type SplitRecordInput } from "../store.js";
 import { parseGnuCashXml, serializeGnuCashXml } from "./xml.js";
 import { readGnuCashSqlite, writeGnuCashSqlite } from "./sqlite.js";
 import type {
@@ -63,16 +77,37 @@ function resolveExportFormat(format: GnuCashFormat | "auto" | undefined, path: s
   return "xml";
 }
 
-function detectImportFormat(path: string, format: GnuCashFormat | "auto" | undefined): GnuCashFormat {
-  if (format === "xml" || format === "sqlite") return format;
-  const fd = openSync(path, "r");
-  try {
-    const buffer = Buffer.alloc(32);
-    const bytes = readSync(fd, buffer, 0, buffer.length, 0);
-    if (buffer.toString("utf8", 0, bytes).startsWith("SQLite format 3")) return "sqlite";
-    return "xml";
-  } finally {
-    closeSync(fd);
+const MAX_IMPORT_BYTES = 64 * 1024 * 1024;
+const IMPORT_TX_STATUSES = new Set([
+  "draft",
+  "pending_approval",
+  "posting_pending_worm",
+  "posted",
+  "reversed",
+  "voided",
+]);
+const PRICE_TYPES = new Set(["bid", "ask", "last", "nav", "transaction"]);
+
+function isValidIsoDate(value: string): boolean {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
+  if (!match) return false;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  if (month < 1 || month > 12 || day < 1 || day > 31) return false;
+  const date = new Date(0);
+  date.setUTCHours(0, 0, 0, 0);
+  date.setUTCFullYear(year, month - 1, day);
+  return (
+    date.getUTCFullYear() === year &&
+    date.getUTCMonth() === month - 1 &&
+    date.getUTCDate() === day
+  );
+}
+
+function assertImportI64(value: bigint, label: string): void {
+  if (value < I64_MIN || value > I64_MAX) {
+    throw new AccountingError("E_IMPORT_INVALID", `${label} is outside the signed 64-bit range`);
   }
 }
 
@@ -80,7 +115,7 @@ export async function collectGnuCashData(
   store: AccountingStore,
   options: { bookId?: string; companyId?: string; includeNonPosted?: boolean } = {},
 ): Promise<GncBookData> {
-  const book = await store.getBook(options.bookId);
+  const book = await store.getBook(options.bookId, options.companyId);
   if (!book) throw new AccountingError("E_COMPANY_NOT_FOUND", "no active book found");
   const companyId = options.companyId ?? book.companyId;
   if (companyId !== book.companyId) {
@@ -262,14 +297,51 @@ export type ImportCounts = Omit<GnuCashImportResult, "format" | "path">;
 
 function prevalidateImportData(data: GncBookData): void {
   const accountCommodity = new Map<string, string>();
+  const accountById = new Map<string, GncAccount>();
   for (const account of data.accounts) {
     if (accountCommodity.has(account.id)) {
       throw new AccountingError("E_IMPORT_INVALID", `duplicate GnuCash account id "${account.id}"`);
     }
+    if (!account.commodityNamespace || !account.commodityMnemonic) {
+      throw new AccountingError(
+        "E_IMPORT_INVALID",
+        `account "${account.id}" is missing commodity namespace or mnemonic`,
+      );
+    }
+    if (account.commodityScu <= 0n) {
+      throw new AccountingError(
+        "E_IMPORT_INVALID",
+        `account "${account.id}" has a non-positive commodity-scu`,
+      );
+    }
+    assertImportI64(account.commodityScu, `account "${account.id}" commodity-scu`);
     accountCommodity.set(
       account.id,
       `${account.commodityNamespace}:${account.commodityMnemonic}`,
     );
+    accountById.set(account.id, account);
+  }
+  for (const account of data.accounts) {
+    if (account.parentId !== null && account.parentId !== undefined) {
+      if (account.parentId === account.id || !accountById.has(account.parentId)) {
+        throw new AccountingError(
+          "E_IMPORT_INVALID",
+          `account "${account.id}" references unknown parent "${account.parentId}"`,
+        );
+      }
+    }
+  }
+  for (const commodity of data.commodities) {
+    if (!commodity.namespace || !commodity.mnemonic) {
+      throw new AccountingError("E_IMPORT_INVALID", "commodity is missing namespace or mnemonic");
+    }
+    if (commodity.fraction <= 0n) {
+      throw new AccountingError(
+        "E_IMPORT_INVALID",
+        `commodity "${commodity.mnemonic}" has a non-positive fraction`,
+      );
+    }
+    assertImportI64(commodity.fraction, `commodity "${commodity.mnemonic}" fraction`);
   }
   const seenTransactions = new Set<string>();
   for (const tx of data.transactions) {
@@ -277,6 +349,25 @@ function prevalidateImportData(data: GncBookData): void {
       throw new AccountingError("E_IMPORT_INVALID", `duplicate GnuCash transaction id "${tx.id}"`);
     }
     seenTransactions.add(tx.id);
+    if (!tx.postDate || !isValidIsoDate(tx.postDate)) {
+      throw new AccountingError(
+        "E_IMPORT_INVALID",
+        `transaction "${tx.id}" has invalid postDate "${String(tx.postDate)}"`,
+      );
+    }
+    const status = tx.status || "posted";
+    if (!IMPORT_TX_STATUSES.has(status)) {
+      throw new AccountingError(
+        "E_IMPORT_INVALID",
+        `transaction "${tx.id}" has unsupported status "${status}"`,
+      );
+    }
+    if (tx.reversesTxId && tx.reversesTxId === tx.id) {
+      throw new AccountingError(
+        "E_IMPORT_INVALID",
+        `transaction "${tx.id}" cannot reverse itself`,
+      );
+    }
     if (!Array.isArray(tx.splits) || tx.splits.length < 2) {
       throw new AccountingError(
         "E_IMPORT_INVALID",
@@ -293,12 +384,29 @@ function prevalidateImportData(data: GncBookData): void {
           `transaction "${tx.id}" references unknown account "${split.accountId}"`,
         );
       }
+      const targetAccount = accountById.get(split.accountId)!;
+      if (targetAccount.placeholder) {
+        throw new AccountingError(
+          "E_IMPORT_INVALID",
+          `transaction "${tx.id}" targets placeholder account "${split.accountId}"`,
+        );
+      }
+      if (targetAccount.archived) {
+        throw new AccountingError(
+          "E_IMPORT_INVALID",
+          `transaction "${tx.id}" targets archived account "${split.accountId}"`,
+        );
+      }
       if (split.valueDenom <= 0n || split.quantityDenom <= 0n) {
         throw new AccountingError(
           "E_IMPORT_INVALID",
           `transaction "${tx.id}" has a zero or negative rational denominator`,
         );
       }
+      assertImportI64(split.valueNum, `transaction "${tx.id}" value numerator`);
+      assertImportI64(split.valueDenom, `transaction "${tx.id}" value denominator`);
+      assertImportI64(split.quantityNum, `transaction "${tx.id}" quantity numerator`);
+      assertImportI64(split.quantityDenom, `transaction "${tx.id}" quantity denominator`);
       try {
         valueSum = normalizeRational(
           addRational(valueSum, normalizeRational({ num: split.valueNum, denom: split.valueDenom })),
@@ -338,6 +446,105 @@ function prevalidateImportData(data: GncBookData): void {
       }
     }
   }
+  const seenPrices = new Set<string>();
+  for (const price of data.prices) {
+    if (seenPrices.has(price.id)) {
+      throw new AccountingError("E_IMPORT_INVALID", `duplicate GnuCash price id "${price.id}"`);
+    }
+    seenPrices.add(price.id);
+    if (!price.commodityNamespace || !price.commodityMnemonic) {
+      throw new AccountingError("E_IMPORT_INVALID", `price "${price.id}" is missing a commodity`);
+    }
+    if (!price.currencyNamespace || !price.currencyMnemonic) {
+      throw new AccountingError("E_IMPORT_INVALID", `price "${price.id}" is missing a currency`);
+    }
+    if (!isValidIsoDate(price.priceDate)) {
+      throw new AccountingError(
+        "E_IMPORT_INVALID",
+        `price "${price.id}" has invalid priceDate "${String(price.priceDate)}"`,
+      );
+    }
+    if (!PRICE_TYPES.has(price.type)) {
+      throw new AccountingError(
+        "E_IMPORT_INVALID",
+        `price "${price.id}" has unsupported type "${String(price.type)}"`,
+      );
+    }
+    if (price.valueDenom <= 0n) {
+      throw new AccountingError(
+        "E_IMPORT_INVALID",
+        `price "${price.id}" has a zero or negative denominator`,
+      );
+    }
+    assertImportI64(price.valueNum, `price "${price.id}" numerator`);
+    assertImportI64(price.valueDenom, `price "${price.id}" denominator`);
+  }
+}
+
+async function prevalidateAgainstStore(
+  store: AccountingStore,
+  bookId: string,
+  companyId: string,
+  data: GncBookData,
+): Promise<void> {
+  const existingAccounts = await store.listAccounts(bookId, {
+    companyId,
+    includeArchived: true,
+  });
+  const existingById = new Map(existingAccounts.map((account) => [account.id, account]));
+  const existingByCode = new Map(
+    existingAccounts
+      .filter((account) => account.code !== null)
+      .map((account) => [account.code!, account]),
+  );
+  const targetAccount = new Map<
+    string,
+    { placeholder: boolean; archived: boolean }
+  >();
+  for (const account of data.accounts) {
+    const reused = existingById.get(account.id) ?? (account.code ? existingByCode.get(account.code) : undefined);
+    targetAccount.set(
+      account.id,
+      reused
+        ? { placeholder: reused.placeholder, archived: reused.archived }
+        : { placeholder: account.placeholder, archived: account.archived },
+    );
+  }
+  for (const tx of data.transactions) {
+    for (const split of tx.splits) {
+      const target = targetAccount.get(split.accountId);
+      if (!target) {
+        throw new AccountingError(
+          "E_IMPORT_INVALID",
+          `transaction "${tx.id}" references unknown account "${split.accountId}"`,
+        );
+      }
+      if (target.placeholder) {
+        throw new AccountingError(
+          "E_IMPORT_INVALID",
+          `transaction "${tx.id}" targets placeholder account "${split.accountId}"`,
+        );
+      }
+      if (target.archived) {
+        throw new AccountingError(
+          "E_IMPORT_INVALID",
+          `transaction "${tx.id}" targets archived account "${split.accountId}"`,
+        );
+      }
+    }
+  }
+  const dataTxIds = new Set(data.transactions.map((tx) => tx.id));
+  for (const tx of data.transactions) {
+    if (!tx.reversesTxId) continue;
+    if (dataTxIds.has(tx.reversesTxId)) continue;
+    const original = await store.getTransaction(tx.reversesTxId, { companyId, bookId });
+    if (!original) {
+      throw new AccountingError(
+        "E_IMPORT_INVALID",
+        `transaction "${tx.id}" reverses unknown transaction "${tx.reversesTxId}"`,
+      );
+    }
+  }
 }
 
 export async function importGnuCashData(
@@ -345,7 +552,7 @@ export async function importGnuCashData(
   data: GncBookData,
   options: { bookId?: string; companyId?: string; dryRun?: boolean; now?: () => Date } = {},
 ): Promise<ImportCounts> {
-  const book = await store.getBook(options.bookId);
+  const book = await store.getBook(options.bookId, options.companyId);
   if (!book) throw new AccountingError("E_COMPANY_NOT_FOUND", "no active book found");
   const companyId = options.companyId ?? book.companyId;
   if (companyId !== book.companyId) {
@@ -356,6 +563,7 @@ export async function importGnuCashData(
   }
   prevalidateImportData(data);
   if (options.dryRun) {
+    await prevalidateAgainstStore(store, book.id, companyId, data);
     const splits = data.transactions.reduce((total, tx) => total + tx.splits.length, 0);
     return {
       bookId: book.id,
@@ -372,312 +580,381 @@ export async function importGnuCashData(
   }
   const now = options.now ?? (() => new Date());
   const timestamp = now().toISOString();
-  const commodityKey = (namespace: string, mnemonic: string): string => `${namespace}:${mnemonic}`;
-  const commodityIds = new Map<string, string>();
-  let commoditiesCreated = 0;
 
-  const ensureCommodityKey = async (
-    namespace: string,
-    mnemonic: string,
-    seed?: Partial<GncCommodity>,
-  ): Promise<string> => {
-    const key = commodityKey(namespace, mnemonic);
-    const existing = commodityIds.get(key);
-    if (existing) return existing;
-    const id = exportSafeId(seed?.id);
-    const created = await store.ensureCommodity({
-      ...(id ? { id } : {}),
-      companyId,
-      namespace,
-      mnemonic,
-      fullname: seed?.fullname ?? mnemonic,
-      cusip: seed?.cusip ?? null,
-      fraction: seed?.fraction ?? 100n,
-      quoteFlag: seed?.quoteFlag ?? false,
-      quoteSource: seed?.quoteSource ?? null,
-    });
-    if (created.created) commoditiesCreated += 1;
-    commodityIds.set(key, created.id);
-    return created.id;
-  };
-
-  for (const commodity of data.commodities) {
-    await ensureCommodityKey(commodity.namespace, commodity.mnemonic, commodity);
-  }
-  for (const account of data.accounts) {
-    await ensureCommodityKey(account.commodityNamespace, account.commodityMnemonic);
-  }
-  for (const tx of data.transactions) {
-    await ensureCommodityKey(tx.currencyNamespace, tx.currencyMnemonic);
-  }
-  for (const price of data.prices) {
-    await ensureCommodityKey(price.commodityNamespace, price.commodityMnemonic);
-    await ensureCommodityKey(price.currencyNamespace, price.currencyMnemonic);
-  }
-
-  const existingAccounts = await store.listAccounts(book.id, {
-    companyId,
-    includeArchived: true,
-  });
-  const existingAccountById = new Map(existingAccounts.map((account) => [account.id, account]));
-  const existingAccountByCode = new Map(
-    existingAccounts.filter((account) => account.code !== null).map((account) => [account.code!, account]),
-  );
-  const accountIdMap = new Map<string, string>();
-  let accountsCreated = 0;
-  let accountsReused = 0;
-
-  for (const account of sortAccountsParentFirst(data.accounts)) {
-    const existingById = existingAccountById.get(account.id);
-    if (existingById) {
-      accountIdMap.set(account.id, existingById.id);
-      accountsReused += 1;
-      continue;
+  return store.driver.withTransaction(async (tx) => {
+    const txDriver = {
+      engineName: store.driver.engineName,
+      bindingName: store.driver.bindingName,
+      query: (sql: string, params: readonly unknown[] = []) => tx.query(sql, params as never[]),
+      execute: (sql: string, params: readonly unknown[] = []) => tx.execute(sql, params as never[]),
+      withTransaction: async <T>(fn: (inner: typeof tx) => Promise<T> | T): Promise<T> => fn(tx),
+      schemaVersion: async () => 0,
+      close: async () => {},
+    } as unknown as StoreDriver;
+    const txStore = new AccountingStore(txDriver);
+    const currentBook = await txStore.getBook(book.id, companyId);
+    if (!currentBook) {
+      throw new AccountingError(
+        "E_COMPANY_NOT_FOUND",
+        `book "${book.id}" does not exist in company "${companyId}"`,
+      );
     }
-    if (account.code) {
-      const existingByCode = existingAccountByCode.get(account.code);
-      if (existingByCode) {
-        accountIdMap.set(account.id, existingByCode.id);
+    await prevalidateAgainstStore(txStore, currentBook.id, companyId, data);
+
+    const commodityKey = (namespace: string, mnemonic: string): string => `${namespace}:${mnemonic}`;
+    const commodityIds = new Map<string, string>();
+    let commoditiesCreated = 0;
+
+    const ensureCommodityKey = async (
+      namespace: string,
+      mnemonic: string,
+      seed?: Partial<GncCommodity>,
+    ): Promise<string> => {
+      const key = commodityKey(namespace, mnemonic);
+      const existing = commodityIds.get(key);
+      if (existing) return existing;
+      const id = exportSafeId(seed?.id);
+      const created = await txStore.ensureCommodity({
+        ...(id ? { id } : {}),
+        companyId,
+        namespace,
+        mnemonic,
+        fullname: seed?.fullname ?? mnemonic,
+        cusip: seed?.cusip ?? null,
+        fraction: seed?.fraction ?? 100n,
+        quoteFlag: seed?.quoteFlag ?? false,
+        quoteSource: seed?.quoteSource ?? null,
+      });
+      if (created.created) commoditiesCreated += 1;
+      commodityIds.set(key, created.id);
+      return created.id;
+    };
+
+    for (const commodity of data.commodities) {
+      await ensureCommodityKey(commodity.namespace, commodity.mnemonic, commodity);
+    }
+    for (const account of data.accounts) {
+      await ensureCommodityKey(account.commodityNamespace, account.commodityMnemonic);
+    }
+    for (const tx of data.transactions) {
+      await ensureCommodityKey(tx.currencyNamespace, tx.currencyMnemonic);
+    }
+    for (const price of data.prices) {
+      await ensureCommodityKey(price.commodityNamespace, price.commodityMnemonic);
+      await ensureCommodityKey(price.currencyNamespace, price.currencyMnemonic);
+    }
+
+    const existingAccounts = await txStore.listAccounts(currentBook.id, {
+      companyId,
+      includeArchived: true,
+    });
+    const existingAccountById = new Map(existingAccounts.map((account) => [account.id, account]));
+    const existingAccountByCode = new Map(
+      existingAccounts.filter((account) => account.code !== null).map((account) => [account.code!, account]),
+    );
+    const accountIdMap = new Map<string, string>();
+    let accountsCreated = 0;
+    let accountsReused = 0;
+
+    for (const account of sortAccountsParentFirst(data.accounts)) {
+      const existingById = existingAccountById.get(account.id);
+      if (existingById) {
+        accountIdMap.set(account.id, existingById.id);
         accountsReused += 1;
         continue;
       }
-    }
-    const commodityId = commodityIds.get(
-      commodityKey(account.commodityNamespace, account.commodityMnemonic),
-    );
-    if (!commodityId) {
-      throw new AccountingError(
-        "E_IMPORT_INVALID",
-        `account "${account.name}" references unknown commodity "${account.commodityMnemonic}"`,
-      );
-    }
-    let parentId: string | null = null;
-    if (account.parentId) {
-      parentId = accountIdMap.get(account.parentId) ?? null;
-      if (!parentId) {
-        throw new AccountingError(
-          "E_IMPORT_INVALID",
-          `account "${account.name}" references unknown parent "${account.parentId}"`,
-        );
-      }
-    }
-    const candidateId = exportSafeId(account.id);
-    const idTaken = candidateId ? await store.getAccount(candidateId) : null;
-    try {
-      const created = await store.createAccount({
-        ...(candidateId && !idTaken ? { id: candidateId } : {}),
-        companyId,
-        bookId: book.id,
-        code: account.code,
-        name: account.name,
-        accountType: normalizeAccountType(account.accountType),
-        commodityId,
-        commodityScu: account.commodityScu,
-        nonStdScu: account.nonStdScu,
-        parentId,
-        description: account.description,
-        hidden: account.hidden,
-        placeholder: account.placeholder,
-        normalBalance: account.normalBalance,
-        archived: account.archived,
-        now,
-      });
-      accountIdMap.set(account.id, created.id);
-      existingAccountById.set(created.id, created);
-      if (created.code) existingAccountByCode.set(created.code, created);
-      accountsCreated += 1;
-    } catch (error) {
-      if (error instanceof AccountingError) {
-        throw new AccountingError("E_IMPORT_INVALID", error.message, { account: account.id }, { cause: error });
-      }
-      throw error;
-    }
-  }
-
-  let transactionsCreated = 0;
-  let transactionsSkipped = 0;
-  let splitsCreated = 0;
-  const txIdMap = new Map<string, string>();
-
-  for (const tx of sortTransactionsReversalsLast(data.transactions)) {
-    const candidateId = exportSafeId(tx.id);
-    if (candidateId) {
-      const existingTx = await store.getTransaction(candidateId);
-      if (existingTx && existingTx.bookId === book.id) {
-        txIdMap.set(tx.id, existingTx.id);
-        transactionsSkipped += 1;
-        continue;
-      }
-    }
-    const currencyId = commodityIds.get(
-      commodityKey(tx.currencyNamespace, tx.currencyMnemonic),
-    );
-    if (!currencyId) {
-      throw new AccountingError(
-        "E_IMPORT_INVALID",
-        `transaction "${tx.id}" references unknown currency "${tx.currencyMnemonic}"`,
-      );
-    }
-    const splits: SplitRecordInput[] = tx.splits.map((split) => {
-      const accountId = accountIdMap.get(split.accountId) ?? undefined;
-      if (!accountId) {
-        throw new AccountingError(
-          "E_IMPORT_INVALID",
-          `transaction "${tx.id}" split references unknown account "${split.accountId}"`,
-        );
-      }
-      return {
-        accountId,
-        valueNum: split.valueNum,
-        valueDenom: split.valueDenom,
-        quantityNum: split.quantityNum,
-        quantityDenom: split.quantityDenom,
-        memo: split.memo,
-        action: split.action,
-      };
-    });
-    let reversesTxId: string | null = null;
-    if (tx.reversesTxId) {
-      reversesTxId = txIdMap.get(tx.reversesTxId) ?? null;
-      if (!reversesTxId) {
-        const existingOriginal = await store.getTransaction(tx.reversesTxId);
-        if (existingOriginal && existingOriginal.bookId === book.id) {
-          reversesTxId = existingOriginal.id;
+      if (account.code) {
+        const existingByCode = existingAccountByCode.get(account.code);
+        if (existingByCode) {
+          accountIdMap.set(account.id, existingByCode.id);
+          accountsReused += 1;
+          continue;
         }
       }
-      if (!reversesTxId) {
+      const commodityId = commodityIds.get(
+        commodityKey(account.commodityNamespace, account.commodityMnemonic),
+      );
+      if (!commodityId) {
         throw new AccountingError(
           "E_IMPORT_INVALID",
-          `transaction "${tx.id}" reverses unknown transaction "${tx.reversesTxId}"`,
+          `account "${account.name}" references unknown commodity "${account.commodityMnemonic}"`,
         );
       }
-    }
-    const statusRaw = tx.status || "posted";
-    const status = ["draft", "pending_approval", "posting_pending_worm", "posted", "reversed", "voided"].includes(
-      statusRaw,
-    )
-      ? statusRaw
-      : "posted";
-    const idConflict = candidateId ? await store.getTransaction(candidateId) : null;
-    try {
-      const created = await store.createTransaction({
-        ...(candidateId && !idConflict ? { id: candidateId } : {}),
-        companyId,
-        bookId: book.id,
-        currencyId,
-        postDate: tx.postDate,
-        enterDate: tx.enterDate,
-        description: tx.description,
-        num: tx.num,
-        status,
-        reversesTxId,
-        splits,
-        now,
-      });
-      txIdMap.set(tx.id, created.id);
-      transactionsCreated += 1;
-      splitsCreated += created.splits.length;
-    } catch (error) {
-      if (error instanceof AccountingError) {
-        if (error.code === "E_PERIOD_CLOSED") throw error;
-        throw new AccountingError(
-          "E_IMPORT_INVALID",
-          `transaction "${tx.id}" failed validation: ${error.message}`,
-          { transaction: tx.id },
-          { cause: error },
-        );
-      }
-      throw error;
-    }
-  }
-
-  let pricesCreated = 0;
-  let pricesSkipped = 0;
-  if (data.prices.length > 0) {
-    const hasPrices = await tableExists(store.driver, "prices");
-    if (!hasPrices) {
-      pricesSkipped = data.prices.length;
-    } else {
-      const ph = (index: number) => placeholderFor(store.driver, index);
-      for (const price of data.prices) {
-        const commodityId = commodityIds.get(
-          commodityKey(price.commodityNamespace, price.commodityMnemonic),
-        );
-        const currencyId = commodityIds.get(
-          commodityKey(price.currencyNamespace, price.currencyMnemonic),
-        );
-        if (!commodityId || !currencyId) {
+      let parentId: string | null = null;
+      if (account.parentId) {
+        parentId = accountIdMap.get(account.parentId) ?? null;
+        if (!parentId) {
           throw new AccountingError(
             "E_IMPORT_INVALID",
-            `price "${price.id}" references an unknown commodity or currency`,
+            `account "${account.name}" references unknown parent "${account.parentId}"`,
           );
         }
-        const candidateId = exportSafeId(price.id);
-        let id = candidateId ?? newId();
-        if (candidateId) {
-          const existing = await store.driver.query(
-            `SELECT id, company_id FROM prices WHERE id = ${ph(1)}`,
-            [candidateId],
-          );
-          if (existing[0]) {
-            if (String(existing[0].company_id) === companyId) {
-              pricesSkipped += 1;
-              continue;
-            }
-            id = newId();
-          }
-        }
-        const allowedTypes = new Set(["bid", "ask", "last", "nav", "transaction"]);
-        const type = allowedTypes.has(price.type) ? price.type : "last";
-        const values = [
-          id,
+      }
+      const candidateId = exportSafeId(account.id);
+      const idTaken = candidateId ? await txStore.getAccount(candidateId) : null;
+      try {
+        const created = await txStore.createAccount({
+          ...(candidateId && !idTaken ? { id: candidateId } : {}),
           companyId,
+          bookId: currentBook.id,
+          code: account.code,
+          name: account.name,
+          accountType: normalizeAccountType(account.accountType),
           commodityId,
-          currencyId,
-          price.priceDate,
-          price.source,
-          type,
-          price.valueNum,
-          price.valueDenom,
-          timestamp,
-        ];
-        const marks = values.map((_, index) => ph(index + 1)).join(", ");
-        await store.driver.execute(
-          `INSERT INTO prices (id, company_id, commodity_id, currency_id, price_date, source, type, value_num, value_denom, created_at) VALUES (${marks})`,
-          values as never[],
-        );
-        pricesCreated += 1;
+          commodityScu: account.commodityScu,
+          nonStdScu: account.nonStdScu,
+          parentId,
+          description: account.description,
+          hidden: account.hidden,
+          placeholder: account.placeholder,
+          normalBalance: account.normalBalance,
+          archived: account.archived,
+          now,
+        });
+        accountIdMap.set(account.id, created.id);
+        existingAccountById.set(created.id, created);
+        if (created.code) existingAccountByCode.set(created.code, created);
+        accountsCreated += 1;
+      } catch (error) {
+        if (error instanceof AccountingError) {
+          throw new AccountingError("E_IMPORT_INVALID", error.message, { account: account.id }, { cause: error });
+        }
+        throw error;
       }
     }
-  }
 
-  return {
-    bookId: book.id,
-    commoditiesCreated,
-    accountsCreated,
-    accountsReused,
-    transactionsCreated,
-    transactionsSkipped,
-    splitsCreated,
-    pricesCreated,
-    pricesSkipped,
-    dryRun: false,
-  };
+    let transactionsCreated = 0;
+    let transactionsSkipped = 0;
+    let splitsCreated = 0;
+    const txIdMap = new Map<string, string>();
+
+    for (const tx of sortTransactionsReversalsLast(data.transactions)) {
+      const candidateId = exportSafeId(tx.id);
+      if (candidateId) {
+        const existingTx = await txStore.getTransaction(candidateId, {
+          companyId,
+          bookId: currentBook.id,
+        });
+        if (existingTx && existingTx.bookId === currentBook.id) {
+          txIdMap.set(tx.id, existingTx.id);
+          transactionsSkipped += 1;
+          continue;
+        }
+      }
+      const currencyId = commodityIds.get(
+        commodityKey(tx.currencyNamespace, tx.currencyMnemonic),
+      );
+      if (!currencyId) {
+        throw new AccountingError(
+          "E_IMPORT_INVALID",
+          `transaction "${tx.id}" references unknown currency "${tx.currencyMnemonic}"`,
+        );
+      }
+      const splits: SplitRecordInput[] = tx.splits.map((split) => {
+        const accountId = accountIdMap.get(split.accountId) ?? undefined;
+        if (!accountId) {
+          throw new AccountingError(
+            "E_IMPORT_INVALID",
+            `transaction "${tx.id}" split references unknown account "${split.accountId}"`,
+          );
+        }
+        return {
+          accountId,
+          valueNum: split.valueNum,
+          valueDenom: split.valueDenom,
+          quantityNum: split.quantityNum,
+          quantityDenom: split.quantityDenom,
+          memo: split.memo,
+          action: split.action,
+        };
+      });
+      let reversesTxId: string | null = null;
+      if (tx.reversesTxId) {
+        reversesTxId = txIdMap.get(tx.reversesTxId) ?? null;
+        if (!reversesTxId) {
+          const existingOriginal = await txStore.getTransaction(tx.reversesTxId, {
+            companyId,
+            bookId: currentBook.id,
+          });
+          if (existingOriginal && existingOriginal.bookId === currentBook.id) {
+            reversesTxId = existingOriginal.id;
+          }
+        }
+        if (!reversesTxId) {
+          throw new AccountingError(
+            "E_IMPORT_INVALID",
+            `transaction "${tx.id}" reverses unknown transaction "${tx.reversesTxId}"`,
+          );
+        }
+      }
+      const statusRaw = tx.status || "posted";
+      const status = IMPORT_TX_STATUSES.has(statusRaw) ? statusRaw : "posted";
+      const idConflict = candidateId ? await txStore.getTransaction(candidateId) : null;
+      try {
+        const created = await txStore.createTransaction({
+          ...(candidateId && !idConflict ? { id: candidateId } : {}),
+          companyId,
+          bookId: currentBook.id,
+          currencyId,
+          postDate: tx.postDate,
+          enterDate: tx.enterDate,
+          description: tx.description,
+          num: tx.num,
+          status,
+          reversesTxId,
+          splits,
+          now,
+        });
+        txIdMap.set(tx.id, created.id);
+        transactionsCreated += 1;
+        splitsCreated += created.splits.length;
+      } catch (error) {
+        if (error instanceof AccountingError) {
+          if (error.code === "E_PERIOD_CLOSED") throw error;
+          throw new AccountingError(
+            "E_IMPORT_INVALID",
+            `transaction "${tx.id}" failed validation: ${error.message}`,
+            { transaction: tx.id },
+            { cause: error },
+          );
+        }
+        throw error;
+      }
+    }
+
+    let pricesCreated = 0;
+    let pricesSkipped = 0;
+    if (data.prices.length > 0) {
+      const hasPrices = await tableExists(txStore.driver, "prices");
+      if (!hasPrices) {
+        pricesSkipped = data.prices.length;
+      } else {
+        const ph = (index: number) => placeholderFor(txStore.driver, index);
+        for (const price of data.prices) {
+          const commodityId = commodityIds.get(
+            commodityKey(price.commodityNamespace, price.commodityMnemonic),
+          );
+          const currencyId = commodityIds.get(
+            commodityKey(price.currencyNamespace, price.currencyMnemonic),
+          );
+          if (!commodityId || !currencyId) {
+            throw new AccountingError(
+              "E_IMPORT_INVALID",
+              `price "${price.id}" references an unknown commodity or currency`,
+            );
+          }
+          const candidateId = exportSafeId(price.id);
+          let id = candidateId ?? newId();
+          if (candidateId) {
+            const existing = await txStore.driver.query(
+              `SELECT id, company_id FROM prices WHERE id = ${ph(1)}`,
+              [candidateId],
+            );
+            if (existing[0]) {
+              if (String(existing[0].company_id) === companyId) {
+                pricesSkipped += 1;
+                continue;
+              }
+              id = newId();
+            }
+          }
+          const type = PRICE_TYPES.has(price.type) ? price.type : "last";
+          const values = [
+            id,
+            companyId,
+            commodityId,
+            currencyId,
+            price.priceDate,
+            price.source,
+            type,
+            price.valueNum,
+            price.valueDenom,
+            timestamp,
+          ];
+          const marks = values.map((_, index) => ph(index + 1)).join(", ");
+          await txStore.driver.execute(
+            `INSERT INTO prices (id, company_id, commodity_id, currency_id, price_date, source, type, value_num, value_denom, created_at) VALUES (${marks})`,
+            values as never[],
+          );
+          pricesCreated += 1;
+        }
+      }
+    }
+
+    return {
+      bookId: currentBook.id,
+      commoditiesCreated,
+      accountsCreated,
+      accountsReused,
+      transactionsCreated,
+      transactionsSkipped,
+      splitsCreated,
+      pricesCreated,
+      pricesSkipped,
+      dryRun: false,
+    };
+  });
 }
 
 export function readGnuCashFile(path: string, format?: GnuCashFormat | "auto"): {
   format: GnuCashFormat;
   data: GncBookData;
 } {
-  if (!existsSync(path)) {
-    throw new AccountingError("E_IMPORT_INVALID", `import file "${path}" does not exist`);
+  let fd: number | undefined;
+  try {
+    fd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK);
+    const stat = fstatSync(fd);
+    if (!stat.isFile()) {
+      throw new AccountingError(
+        "E_IMPORT_INVALID",
+        `import path "${path}" is not a regular file`,
+      );
+    }
+    if (stat.size > MAX_IMPORT_BYTES) {
+      throw new AccountingError(
+        "E_IMPORT_INVALID",
+        `import file exceeds the 64 MiB safety limit (${stat.size} bytes)`,
+      );
+    }
+    let resolved: GnuCashFormat;
+    if (format === "xml" || format === "sqlite") {
+      resolved = format;
+    } else {
+      const header = Buffer.alloc(32);
+      const read = readSync(fd, header, 0, header.length, 0);
+      resolved = header.toString("utf8", 0, read).startsWith("SQLite format 3") ? "sqlite" : "xml";
+    }
+    if (resolved === "sqlite") {
+      closeSync(fd);
+      fd = undefined;
+      return { format: resolved, data: readGnuCashSqlite(path) };
+    }
+    const size = Math.min(stat.size, MAX_IMPORT_BYTES);
+    const buffer = Buffer.alloc(size);
+    let offset = 0;
+    while (offset < size) {
+      const bytes = readSync(fd, buffer, offset, size - offset, offset);
+      if (bytes <= 0) break;
+      offset += bytes;
+    }
+    return { format: resolved, data: parseGnuCashXml(buffer.toString("utf8", 0, offset)) };
+  } catch (error) {
+    if (error instanceof AccountingError) throw error;
+    throw new AccountingError(
+      "E_IMPORT_INVALID",
+      `failed to read GnuCash import file: ${error instanceof Error ? error.message : String(error)}`,
+      undefined,
+      { cause: error },
+    );
+  } finally {
+    if (fd !== undefined) {
+      try {
+        closeSync(fd);
+      } catch {
+        // preserve original result/error
+      }
+    }
   }
-  const resolved = detectImportFormat(path, format);
-  if (resolved === "sqlite") {
-    return { format: resolved, data: readGnuCashSqlite(path) };
-  }
-  const source = readFileSync(path, "utf8");
-  return { format: resolved, data: parseGnuCashXml(source) };
 }
 
 export function writeGnuCashFile(
@@ -685,14 +962,28 @@ export function writeGnuCashFile(
   path: string,
   format: GnuCashFormat = "xml",
 ): { format: GnuCashFormat; bytes: number } {
-  mkdirSync(dirname(path), { recursive: true });
+  const targetPath = resolve(path);
+  mkdirSync(dirname(targetPath), { recursive: true });
   if (format === "sqlite") {
-    const written = writeGnuCashSqlite(data, path);
+    const written = writeGnuCashSqlite(data, targetPath);
     return { format, bytes: written.bytes };
   }
   const xml = serializeGnuCashXml(data);
-  writeFileSync(path, xml, "utf8");
-  return { format, bytes: statSync(path).size };
+  const tmpPath = `${targetPath}.tmp-${process.pid}-${randomBytes(6).toString("hex")}`;
+  try {
+    writeFileSync(tmpPath, xml, { encoding: "utf8", mode: 0o600 });
+    renameSync(tmpPath, targetPath);
+    return { format, bytes: statSync(targetPath).size };
+  } catch (error) {
+    rmSync(tmpPath, { force: true });
+    if (error instanceof AccountingError) throw error;
+    throw new AccountingError(
+      "E_IMPORT_INVALID",
+      `failed to write GnuCash XML file: ${error instanceof Error ? error.message : String(error)}`,
+      undefined,
+      { cause: error },
+    );
+  }
 }
 
 export async function exportGnuCashFile(
