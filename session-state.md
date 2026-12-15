@@ -77,6 +77,15 @@
    - **Zero hand-rolled HTML:** All UI via `sure-factor` + `sure-ui`
      (`sure-store/components` catalog workflow); all print reports via
      `sure-document`; zero HTML sinks.
+   - **Code Mode first & Zero Black Boxes:** Aligned with
+     `sure-master/docs/CODE-MODE-RESEARCH.md` — plain ESM imports, bundled
+     `SKILL.md`, and `--agent` CLI (no context-draining MCP bloat; thin MCP
+     shim strictly opt-in). Every layer (schema, DB, WASM state machine, event
+     bus, UI catalog, report layout) stays 100% transparent to agents.
+   - **Simple by default, opt-in advanced modules:** Minimal Core GL SQLite
+     schema with zero WORM/backup/multi-company/MFA ceremony out of the box so
+     examples and agentic integrations work immediately; advanced features are
+     additive opt-in modules.
    - **`sure-master` governance:** Follow hub rules for doc sync, catalog
      updates, reuse audits, and `HUB-VER-001`..`004` package version hygiene.
 

@@ -51,9 +51,23 @@ To behave identically across **SQLite**, **Turso**, and **PostgreSQL** with
 
 ---
 
-## 3. Core Tables (Phase 3 & Phase 4A — General Ledger)
+## 3. Modular Schema Profiles — Simple Default + Opt-In Modules
 
-### 3.1 Multi-Company & Books
+To keep onboarding, examples, and agentic extensions fast and uncluttered, the
+schema is split into a **minimal Core GL profile (default)** plus **additive
+opt-in feature modules** (applied only when enabled):
+
+| Profile / Module | Default | Tables Included |
+|---|---|---|
+| **Core GL (`core`)** | **Enabled** | `books`, `commodities`, `accounts`, `transactions`, `splits`, `accounting_periods`, `metadata_slots` |
+| **Multi-Company (`multi-company`)** | Opt-in (`false`) | `companies` (in simple mode, `company_id = 'default'` implicitly without tenant setup) |
+| **Multi-User Auth, MFA & Locks (`auth`)** | Opt-in (`false`) | `users`, `user_mfa`, `company_memberships`, `sessions`, `resource_locks`, `audit_events` |
+| **WORM & Epoch Backups (`worm`)** | Opt-in (`false`) | `worm_archives`, `worm_backup_epochs`, `worm_backup_manifests`, `attachments` |
+| **Prices, Lots & Recurrences (`advanced-gl`)** | Opt-in (`false`) | `prices`, `lots`, `scheduled_transactions`, `recurrences` |
+| **AI Workflows (`ai`)** | Opt-in (`false`) | `ai_proposals` |
+| **Business Subledgers (`subledgers`)** | Opt-in (Phase 6B+) | `customers`, `vendors`, `employees`, `jobs`, `tax_tables`, `invoices`, `budgets`, `bank_statements`, … |
+
+### 3.1 Multi-Company (Opt-In) & Books (Core)
 - **`companies`**: `id`, `slug` (unique), `legal_name`, `tax_id_encrypted`,
   `base_currency_code` (ISO 4217), `fiscal_year_start_month` (`1..12`),
   `mfa_policy`, `sod_threshold_num`, `sod_threshold_denom`, `worm_enabled`,

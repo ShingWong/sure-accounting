@@ -42,6 +42,27 @@ spec-driven UI/documents** pattern established by `sure-mail`,
 
 ## 2. Core Principles
 
+0. **Simple by Default, Opt-In Advanced Modules, Code Mode First & Zero Black Boxes:**
+   - **Zero-friction default profile (`simple`):** Out of the box, `sure-accounting`
+     boots on embedded SQLite with a single default book, **no multi-company**,
+     **no WORM**, **no backup scheduling**, **no MFA/RBAC setup**, and **no
+     AI/Positronic dependency**. Minimal Core GL tables only — so examples,
+     local scripts, and integrations work in seconds.
+   - **Strictly opt-in advanced capabilities:** Multi-company tenancy,
+     multi-level RBAC/SoD/MFA + lease locks, S3 WORM + Hybrid PQC + Epoch DB
+     Backups (`@shing.wong/sure-worm`), PostgreSQL/Turso, `sure-mail`,
+     `sure-gentic`, and Positronic are additive, opt-in modules enabled only
+     when requested.
+   - **Code Mode first (per `sure-master/docs/CODE-MODE-RESEARCH.md`):**
+     Agents import plain ESM packages, inspect `SKILL.md` / JSON Schemas, or
+     invoke `--agent '<json>'` directly — zero context-draining MCP tool-list
+     bloat. A thin opt-in MCP adapter is available only for legacy MCP hosts.
+   - **Glass-box transparency:** Schema, SQL (`sure-store`), pure WASM state
+     machine (`core.wasm`), event bus/inspector (`sure-state`), UI catalog
+     (`sure-factor` + `sure-ui`), and report layouts (`sure-document`) are all
+     plain, inspectable data with zero hidden framework black boxes — making
+     agentic extension effortless.
+
 1. **Zero-I/O Accounting Core (`packages/core`):**
    - Compiled from AssemblyScript to `core.wasm` (ABI v1: `sure_version`,
      `sure_alloc`, `sure_init`, `sure_drain`, `sure_feed`), hosted via

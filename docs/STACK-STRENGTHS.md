@@ -45,17 +45,34 @@ lean, deterministic, sovereign, and **agent-first by design**.
 
 ---
 
-## 3. Why Agent-First Architecture Compounds Over Time
+## 3. Code Mode First, Simple by Default & Zero Black Boxes
 
-1. **Compact, deterministic contracts:** Agents spend context on business logic
-   and verification rather than fighting framework boilerplate or opaque APIs.
-2. **Generated code is a cache:** Adding a field or accounting rule updates the
+1. **Code Mode first — no context-draining MCP bloat:** Aligned with
+   `sure-master/docs/CODE-MODE-RESEARCH.md`, the Sure stack exposes plain
+   importable packages, progressive-disclosure `SKILL.md` guides, and compact
+   `--agent` CLI contracts rather than dumping dozens of MCP tool schemas into
+   every prompt. (A thin opt-in MCP shim stays strictly optional for legacy
+   MCP-only hosts.)
+2. **Simple by default, advanced on demand:** Out of the box, `sure-accounting`
+   runs on a minimal Core GL SQLite schema — **no multi-company, no WORM, no
+   backups, no MFA ceremony, no AI/Positronic required** — so examples and
+   integrations work in seconds. Multi-company, RBAC/MFA/locks, Hybrid PQC
+   WORM/backups, Postgres/Turso, mail, and AI/Positronic are clean additive
+   opt-in modules.
+3. **Zero black boxes (glass-box transparency):** From schema (`JSON Schema` /
+   `SchemaInfo`) to database (`sure-store` SQL) to state machine (`core.wasm`)
+   to event bus/inspector (`sure-state`) to UI catalog (`sure-factor` /
+   `sure-ui`) to print layouts (`sure-document`), **nothing is hidden from
+   agents**. Extending or integrating `sure-accounting` into another product
+   agentically is straightforward because every boundary is plain, inspectable
+   data.
+4. **Generated code is a cache:** Adding a field or accounting rule updates the
    model/catalog and regenerates UI, validation, sanitization, and store
    bindings cleanly.
-3. **Fail-closed machine envelopes (`E_*` + `--agent`):** Every CLI verb, WASM
+5. **Fail-closed machine envelopes (`E_*` + `--agent`):** Every CLI verb, WASM
    invariant, storage capability, report guard, and WORM check emits stable
    machine-readable diagnostics — allowing autonomous agents to detect, verify,
    and recover safely without silent corruption.
-4. **Upstream-first compounding:** Every Phase 2 improvement to `sure-store`,
+6. **Upstream-first compounding:** Every Phase 2 improvement to `sure-store`,
    `sure-state`, `sure-factor`, `sure-ui`, `sure-document`, `sure-worm`, and
    Positronic strengthens *every* application in the Sure ecosystem at once.

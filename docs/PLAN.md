@@ -118,7 +118,13 @@ core, multi-database host backend, auth/MFA/lock subsystems, and dual human +
     `MailPort`, `BrainPort`, `AiProviderPort`.
 - `packages/cli`:
   - `sure-accounting` executable (Node ≥ 22), supporting both human flags and
-    `--agent '<json>'` / `--agent -` / `--agent-stdin` envelopes.
+    `--agent '<json>'` / `--agent -` / `--agent-stdin` envelopes (**Code Mode
+    first**: bundled progressive-disclosure `SKILL.md` + plain ESM API +
+    `help.schema`; optional thin `mcp` shim strictly opt-in for legacy hosts).
+  - **Simple-by-default bootstrap:** `sure-accounting init` creates a minimal
+    Core GL SQLite book with zero WORM/backup/multi-company/MFA ceremony;
+    advanced modules (`--multi-company`, `--auth`, `--worm`, `--engine pg|turso`)
+    are cleanly enabled on demand.
   - Core commands: `doctor`, `init`, `db migrate`, `company create|list|use`,
     `user add|role|mfa-setup|login|logout`, `lock list|release`, `help.schema`.
 
