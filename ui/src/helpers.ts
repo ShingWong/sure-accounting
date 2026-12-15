@@ -1,0 +1,192 @@
+// SPDX-License-Identifier: MIT
+// Shared UI helpers using the shared safe DOM factory from @shing.wong/sure-ui.
+// No local DOM factory and no HTML sinks live here.
+
+import { h, replaceChildren, showNotification } from "@shing.wong/sure-ui";
+
+export type RationalWire = { num: string; denom: string };
+
+export function formatRational(value: RationalWire | undefined | null, decimals = 2): string {
+  if (!value) return "0.00";
+  let num: bigint;
+  let den: bigint;
+  try {
+    num = BigInt(value.num);
+    den = BigInt(value.denom);
+  } catch {
+    return "0.00";
+  }
+  if (den === 0n) return "0.00";
+  const negative = num < 0n;
+  const abs = negative ? -num : num;
+  const factor = 10n ** BigInt(decimals);
+  const whole = abs / den;
+  const frac = ((abs % den) * factor) / den;
+  const text = `${whole.toString()}.${frac.toString().padStart(decimals, "0")}`;
+  return negative ? `-${text}` : text;
+}
+
+export function formatDate(value: string | null | undefined): string {
+  return value ? value.slice(0, 10) : "";
+}
+
+export function section(title: string, ...children: Array<Node | string | null | undefined>): HTMLElement {
+  return h("section", { class: "sa-section" }, h("h2", null, title), ...children);
+}
+
+export function muted(text: string): HTMLElement {
+  return h("p", { class: "sa-muted" }, text);
+}
+
+export function errorLine(message: string): HTMLElement {
+  return h("p", { class: "sure-form__error", role: "alert" }, message);
+}
+
+export function notify(level: "error" | "success" | "info", message: string): void {
+  try {
+    showNotification({
+      id: `sa-${Date.now()}`,
+      mode: "toast",
+      level,
+      message,
+      duration: level === "error" ? 7000 : 3500,
+    });
+  } catch {
+    // notification runtime is optional in non-DOM tests
+  }
+}
+
+export interface FormController {
+  getValues: () => Record<string, string>;
+  setValues: (values: Record<string, string>) => void;
+  rerender: () => void;
+  setBusy: (busy: boolean) => void;
+}
+
+export function mountForm(
+  container: HTMLElement,
+  renderForm: (spec: any, options: any) => HTMLElement,
+  spec: any,
+  options: {
+    initial?: Record<string, string>;
+    submitLabel?: string;
+    onSubmit: (values: Record<string, string>) => Promise<void> | void;
+    onCancel?: () => void;
+  },
+): FormController {
+  let values: Record<string, string> = { ...(options.initial ?? {}) };
+  let errors: Record<string, string> = {};
+  let busy = false;
+
+  const render = (): void => {
+    const errorBox = h("div", { class: "sa-form-error", role: "status" });
+    const form = renderForm(spec, {
+      values,
+      errors,
+      busy,
+      ...(options.submitLabel ? { submitLabel: options.submitLabel } : {}),
+      validate: true,
+      onChange: (name: string, value: string) => {
+        values[name] = value;
+      },
+      onInvalid: (found: Record<string, string>) => {
+        errors = found;
+        render();
+      },
+      onSubmit: async (submitted: Record<string, string>) => {
+        values = { ...submitted };
+        errors = {};
+        busy = true;
+        render();
+        try {
+          await options.onSubmit(values);
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
+          notify("error", message);
+        } finally {
+          busy = false;
+          render();
+        }
+      },
+      ...(options.onCancel ? { onCancel: options.onCancel } : {}),
+    });
+    replaceChildren(container, form, errorBox);
+  };
+  render();
+  return {
+    getValues: () => ({ ...values }),
+    setValues(next: Record<string, string>) {
+      values = { ...next };
+      render();
+    },
+    rerender: render,
+    setBusy(next: boolean) {
+      busy = next;
+      render();
+    },
+  };
+}
+
+export function showConflictBanner(message: string): void {
+  let banner = document.getElementById("sa-conflict-banner");
+  if (!banner) {
+    banner = h("div", { id: "sa-conflict-banner", class: "sa-banner sa-banner--error", role: "alert" });
+    const app = document.getElementById("app");
+    if (app) app.prepend(banner);
+  }
+  banner.hidden = false;
+  banner.textContent = message;
+}
+
+export function clearConflictBanner(): void {
+  const banner = document.getElementById("sa-conflict-banner");
+  if (banner) {
+    banner.hidden = true;
+    banner.textContent = "";
+  }
+}
+
+export function isConflictError(error: unknown): boolean {
+  return Boolean(error && typeof error === "object" && (error as { status?: number }).status === 409);
+}
+
+export function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+export function field(name: string, label: string, extra: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    name,
+    label,
+    help: typeof extra.help === "string" ? extra.help : "",
+    group: null,
+    required: Boolean(extra.required),
+    control: extra.control ?? "text",
+    inputType: extra.inputType ?? "text",
+    type: extra.type ?? "text",
+    ...(extra.options ? { options: extra.options } : {}),
+    readOnly: false,
+    secret: false,
+    json: false,
+    validation: {
+      regex: extra.regex ?? null,
+      minLength: extra.minLength ?? null,
+      maxLength: extra.maxLength ?? null,
+    },
+    hints: {
+      placeholder: extra.placeholder ?? "",
+      help: typeof extra.help === "string" ? extra.help : "",
+      error: {},
+    },
+    sanitize: extra.sanitize ?? ["trim"],
+    source: null,
+  };
+}
+
+export function val(values: Record<string, string>, key: string): string {
+  return (values[key] ?? "").trim();
+}
+
+export function toBool(value: string): boolean {
+  return value === "true" || value === "1" || value === "on";
+}

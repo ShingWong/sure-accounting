@@ -52,3 +52,16 @@ In `--agent` mode, stdout emits `{ "ok": false, "code": "E_...", "error": "...",
 | `E_AI_DISABLED` | `host` | `503` | `1` | AI workflow requested while `sure-gentic` provider is disabled. |
 | `E_AI_POLICY_DENIED` | `host` | `403` | `3` | AI agent attempted a direct post or disallowed tool outside its policy allowlist. |
 | `E_IMPORT_INVALID` | `host` | `422` | `1` | GnuCash XML/SQLite import failed regular-file/64 MiB safety checks, XML DOCTYPE/character/attribute validation, schema/account/commodity/price/status/reversal validation, or double-entry balance validation (imports are atomic). |
+
+
+## HTTP / Web Host Notes (Phase 4B)
+
+- `sure-accounting serve` is a long-running human command; under `--agent` it
+  fails closed with `E_CLI_UNSUPPORTED` (exit 2).
+- The HTTP API maps `E_*` codes to `httpStatus` from the table above (validation
+  codes with CLI status `2` map to HTTP `400`). Cross-origin requests and
+  missing/invalid CSRF tokens fail closed with HTTP `403 E_AUTH_DENIED`;
+  non-loopback binds without `--allow-remote` and active auth fail closed at
+  startup (`E_CLI_ARGS` / `E_AUTH_DENIED`).
+- Concurrent optimistic writes return HTTP `409 E_CONFLICT`; the Web UI shows
+  the `Conflict detected (409)` banner and resyncs from the server.

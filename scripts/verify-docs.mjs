@@ -6,7 +6,7 @@ import { dirname, extname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const IGNORE_DIRS = new Set([".git", "node_modules", "dist", ".positronic"]);
+const IGNORE_DIRS = new Set([".git", "node_modules", "dist", ".positronic", "__pycache__"]);
 const SPDX_EXTS = new Set([".md", ".ts", ".mjs", ".js", ".yml", ".yaml"]);
 
 function walk(dir, out = []) {

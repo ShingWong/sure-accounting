@@ -93,8 +93,14 @@ export async function applySchema(driver: StoreDriver, options: SchemaOptions = 
   const modules = resolveModuleSelection(options);
   await ensureMetaTable(driver);
   const rendered = renderSchemaDdl(engine, options);
-  for (const statement of rendered.statements) {
-    await driver.execute(statement);
+  if (rendered.statements.length > 0) {
+    // One transaction batches DDL/seed fsyncs (SQLite/Turso) and keeps
+    // schema application atomic across all three engines.
+    await driver.withTransaction(async (tx) => {
+      for (const statement of rendered.statements) {
+        await tx.execute(statement);
+      }
+    });
   }
   await driver.schemaVersion(rendered.schemaVersion);
   return rendered;

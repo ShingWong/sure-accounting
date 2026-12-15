@@ -228,6 +228,24 @@ export const COMMAND_SCHEMA: Record<string, CommandInfo> = {
       "Lazily export the active book to standard GnuCash XML or SQLite format with exact rational values and GUID mapping.",
     flags: [...DB_FLAGS, "file", "format", "include-non-posted"],
   },
+  serve: {
+    summary:
+      "Start the server-hosted Web UI, JSON API and WebSocket push on a loopback-safe bind using sure-wasm-helper (long-running human command; not available under --agent).",
+    flags: [
+      "data-dir",
+      "db",
+      "engine",
+      ...SCHEMA_FLAGS,
+      "book-name",
+      "base-currency",
+      "host",
+      "port",
+      "ui-dir",
+      "no-open",
+      "allow-remote",
+    ],
+    defaults: { host: "127.0.0.1", port: "0", profile: "simple" },
+  },
   "help.schema": {
     summary: "Return this machine-readable command catalog and --agent envelope contract.",
     flags: [],

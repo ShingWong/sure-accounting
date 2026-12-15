@@ -9,6 +9,16 @@ before `sure-accounting` builds product code on top of them.
 This table captures the exact measured baseline as of 2026-12-15 and the
 targeted Phase 2 enhancements required.
 
+> **Phase 4B consumption note (2026-12-15):** the UI host consumes
+> `sure-factor@0.8.0`, `sure-ui@0.5.0`, `sure-state@0.2.0`, and
+> `sure-wasm-helper@0.2.0`. Upstream `sure-store` was extended with the
+> accounting catalog YAMLs and a packaged-host contract path
+> (`6018415`, `bdfd3dd`, `01e8a2d`; version `0.6.1`); npm publication is staged
+> awaiting registry approval, so the repo pins the exact built MIT tarball in
+> `vendor/shing.wong-sure-store-0.6.1.tgz` and records the commits in
+> `vendor/README.md`. Replace the `file:` dependency with `^0.6.1` once npm
+> approves the release.
+>
 > **Phase 3 consumption note (2026-12-15):** Phase 2 code is complete and the
 > published packages used by Phase 3 are `@shing.wong/sure-store@0.6.0`,
 > `@shing.wong/sure-state@0.2.0`, `@shing.wong/sure-ui@0.5.0`,

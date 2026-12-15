@@ -1,0 +1,1051 @@
+// SPDX-License-Identifier: MIT
+// Product screens composed from sure-factor generated components and sure-ui
+// layout classes. No screen builds HTML strings; every control is generated or
+// rendered through the shared safe DOM factory.
+
+import { h, replaceChildren } from "@shing.wong/sure-ui";
+import renderForm from "./generated/form.ts";
+import renderTable from "./generated/data-table.ts";
+import renderTreeTable from "./generated/tree-table.ts";
+import renderSplitLineEditor from "./generated/split-line-editor.ts";
+import renderApprovalBanner from "./generated/approval-banner.ts";
+import { api } from "./api.ts";
+import {
+  accountSpec,
+  coaApplySpec,
+  companySwitchSpec,
+  journalMetaSpec,
+  mfaCodeSpec,
+  periodOpenSpec,
+  registerQuerySpec,
+  roleSpec,
+  statusSpec,
+  trialBalanceSpec,
+  userCreateSpec,
+} from "./forms.ts";
+import { renderGnucashPanel } from "./gnucash-panel.ts";
+import {
+  clearConflictBanner,
+  errorMessage,
+  formatRational,
+  isConflictError,
+  mountForm,
+  muted,
+  notify,
+  section,
+  toBool,
+  val,
+  type RationalWire,
+} from "./helpers.ts";
+import type { AppStores, AccountItem, TransactionItem, PeriodItem } from "./stores.ts";
+
+export interface SessionData {
+  authActive: boolean;
+  authenticated: boolean;
+  mfaRequired?: boolean;
+  registrationOpen: boolean;
+  csrfToken: string;
+  user: { id: string; email: string; displayName: string; roles: string[]; mfaVerified: boolean } | null;
+  companies: Array<{ id: string; name: string; baseCurrency: string; roles: string[] }>;
+  activeCompanyId: string | null;
+  activeCompanyName: string | null;
+  activeBookId: string | null;
+  baseCurrency: string | null;
+  baseCurrencyId: string | null;
+  modules: Record<string, boolean>;
+  version: string;
+}
+
+export interface ScreenContext {
+  session: SessionData;
+  stores: AppStores;
+  onCleanup: (fn: () => void) => void;
+  navigate: (screen: string) => void;
+  logout: () => Promise<void>;
+  refreshSession: () => Promise<void>;
+  setActiveCompany: (companyId: string) => Promise<void>;
+  resync: (error: unknown, refresh: () => Promise<void>) => Promise<boolean>;
+}
+
+export interface ScreenHandle {
+  element: HTMLElement;
+}
+
+function todayIso(): string {
+  return new Date().toISOString().slice(0, 10);
+}
+
+function handleActionError(ctx: ScreenContext, error: unknown, refresh: () => Promise<void>): void {
+  if (isConflictError(error)) {
+    void ctx.resync(error, refresh);
+    return;
+  }
+  notify("error", errorMessage(error));
+}
+
+export function accountsScreen(ctx: ScreenContext): ScreenHandle {
+  const root = h("div", { class: "sa-screen" });
+  const coaHost = h("div");
+  const treeHost = h("div", { class: "sa-table-wrap" });
+  const detailHost = h("div");
+  const formHost = h("div");
+  const statusHost = h("p", { class: "sa-muted", role: "status" });
+  let selectedId: string | null = null;
+  let templates: Array<{ id: string; name: string; accountCount: number }> = [];
+  let coaForm: ReturnType<typeof mountForm> | null = null;
+  let accountForm: ReturnType<typeof mountForm> | null = null;
+
+  const accounts = () => ctx.stores.accounts.items as AccountItem[];
+
+  const parentRef = (account: AccountItem): string => {
+    if (!account.parentId) return "";
+    const parent = accounts().find((entry) => entry.id === account.parentId);
+    return parent ? parent.code || parent.id : "";
+  };
+
+  const renderCoaForm = (): void => {
+    coaForm = mountForm(coaHost, renderForm, coaApplySpec(templates), {
+      initial: { templateId: templates[0]?.id ?? "" },
+      submitLabel: "Apply COA",
+      onSubmit: async (values) => {
+        const result = await api<Record<string, unknown>>("/api/coa/apply", {
+          method: "POST",
+          body: { templateId: val(values, "templateId") },
+        });
+        statusHost.textContent = `Applied ${String(result.templateId)}: ${String(result.applied)} created, ${String(result.skipped)} already present.`;
+        notify("success", "Chart of accounts applied.");
+        clearConflictBanner();
+        await ctx.stores.accounts.fetch();
+      },
+    });
+  };
+
+  const renderTree = (): void => {
+    const rows = accounts().map((account) => ({
+      id: account.id,
+      parentId: account.parentId,
+      label: `${account.code ? `${account.code} ` : ""}${account.name}`,
+      code: account.code ?? "",
+      accountType: account.accountType,
+      normalBalance: account.normalBalance,
+      status: account.archived ? "archived" : account.placeholder ? "placeholder" : "active",
+      version: `v${account.version}`,
+    }));
+    replaceChildren(
+      treeHost,
+      renderTreeTable({
+        rows,
+        idKey: "id",
+        parentKey: "parentId",
+        labelKey: "label",
+        columns: [
+          { name: "label", label: "Account" },
+          { name: "code", label: "Code" },
+          { name: "accountType", label: "Type" },
+          { name: "normalBalance", label: "Normal" },
+          { name: "status", label: "Status" },
+          { name: "version", label: "Version" },
+        ],
+        emptyText: "No accounts yet — apply a COA template or add an account.",
+        onRowClick: (row: any) => {
+          selectedId = String(row.id);
+          renderDetailAndForm();
+        },
+      }),
+    );
+  };
+
+  const renderDetailAndForm = (): void => {
+    const selected = accounts().find((entry) => entry.id === selectedId) ?? null;
+    if (!selected) selectedId = null;
+    replaceChildren(detailHost);
+    if (selected) {
+      const banner = renderApprovalBanner({
+        title: `Selected account: ${selected.code ? `${selected.code} ` : ""}${selected.name}`,
+        message: `Type ${selected.accountType} · normal ${selected.normalBalance} · version ${selected.version}${selected.archived ? " · archived" : ""}`,
+        status: selected.archived ? "rejected" : "pending",
+        requester: `Account ${selected.id}`,
+        actions: selected.archived
+          ? [{ id: "clear", label: "Clear selection", kind: "neutral" }]
+          : [
+              { id: "archive", label: "Archive account", kind: "reject" },
+              { id: "clear", label: "Clear selection", kind: "neutral" },
+            ],
+        onAction: async (id: string) => {
+          if (id === "clear") {
+            selectedId = null;
+            renderDetailAndForm();
+            return;
+          }
+          if (id === "archive") {
+            try {
+              await api(`/api/accounts/${encodeURIComponent(selected.id)}/archive`, {
+                method: "POST",
+                body: { expectedVersion: selected.version },
+              });
+              clearConflictBanner();
+              notify("success", "Account archived.");
+              selectedId = null;
+              await ctx.stores.accounts.fetch();
+            } catch (error) {
+              handleActionError(ctx, error, async () => {
+                await ctx.stores.accounts.fetch();
+              });
+            }
+          }
+        },
+      });
+      replaceChildren(detailHost, banner);
+    }
+    const initial = selected
+      ? {
+          code: selected.code ?? "",
+          name: selected.name,
+          accountType: selected.accountType,
+          parent: parentRef(selected),
+          normalBalance: selected.normalBalance,
+          placeholder: selected.placeholder ? "true" : "false",
+          hidden: selected.hidden ? "true" : "false",
+          description: selected.description ?? "",
+        }
+      : {
+          code: "",
+          name: "",
+          accountType: "ASSET",
+          parent: "",
+          normalBalance: "DEBIT",
+          placeholder: "false",
+          hidden: "false",
+          description: "",
+        };
+    accountForm = mountForm(formHost, renderForm, accountSpec(accounts()), {
+      initial,
+      submitLabel: selected ? "Update account" : "Add account",
+      onSubmit: async (values) => {
+        const payload: Record<string, unknown> = {
+          code: val(values, "code") || null,
+          name: val(values, "name"),
+          accountType: val(values, "accountType"),
+          parent: val(values, "parent") || null,
+          normalBalance: val(values, "normalBalance") || undefined,
+          placeholder: toBool(val(values, "placeholder")),
+          hidden: toBool(val(values, "hidden")),
+          description: val(values, "description") || null,
+        };
+        try {
+          if (selected) {
+            await ctx.stores.accounts.update(selected.id, { ...payload, expectedVersion: selected.version });
+            notify("success", "Account updated.");
+          } else {
+            await ctx.stores.accounts.create(payload);
+            notify("success", "Account added.");
+          }
+          clearConflictBanner();
+          selectedId = null;
+          await ctx.stores.accounts.fetch();
+          renderAll();
+        } catch (error) {
+          if (isConflictError(error)) {
+            selectedId = null;
+            await ctx.resync(error, async () => {
+              await ctx.stores.accounts.fetch();
+              renderAll();
+            });
+            return;
+          }
+          notify("error", errorMessage(error));
+          throw error;
+        }
+      },
+    });
+  };
+
+  const renderAll = (): void => {
+    renderTree();
+    renderDetailAndForm();
+  };
+
+  const load = async (): Promise<void> => {
+    try {
+      const coa = await api<{ templates: Array<{ id: string; name: string; accountCount: number }> }>("/api/coa");
+      templates = coa.templates;
+      renderCoaForm();
+    } catch (error) {
+      notify("error", errorMessage(error));
+    }
+    renderAll();
+    if (accounts().length === 0) statusHost.textContent = "No accounts yet.";
+    else statusHost.textContent = `${accounts().length} accounts loaded.`;
+  };
+
+  const unsubscribe = ctx.stores.accounts.subscribe(() => {
+    renderTree();
+    renderDetailAndForm();
+  });
+  ctx.onCleanup(unsubscribe);
+
+  replaceChildren(
+    root,
+    section("Chart of accounts", treeHost, statusHost),
+    section("Account editor", detailHost, formHost),
+    section("Sample chart of accounts", coaHost),
+  );
+  void load();
+  return { element: root };
+}
+
+export function journalsScreen(ctx: ScreenContext): ScreenHandle {
+  const root = h("div", { class: "sa-screen" });
+  const composerHost = h("div");
+  const linesHost = h("div");
+  const listHost = h("div", { class: "sa-table-wrap" });
+  const detailHost = h("div");
+  const statusHost = h("p", { class: "sa-muted", role: "status" });
+  let selectedId: string | null = null;
+  let metaValues: Record<string, string> = {
+    postDate: todayIso(),
+    description: "",
+    num: "",
+    currency: ctx.session.baseCurrency ?? "USD",
+  };
+  let lines: Array<{ accountCode: string; memo?: string; debit: string | number; credit: string | number }> = [
+    { accountCode: "", memo: "", debit: "", credit: "" },
+    { accountCode: "", memo: "", debit: "", credit: "" },
+  ];
+
+  const transactions = () => ctx.stores.transactions.items as TransactionItem[];
+  const accounts = () => ctx.stores.accounts.items as AccountItem[];
+  const accountLabel = (accountId: string): string => {
+    const account = accounts().find((entry) => entry.id === accountId);
+    return account ? `${account.code ? `${account.code} ` : ""}${account.name}` : accountId;
+  };
+
+  const renderLines = (): void => {
+    replaceChildren(
+      linesHost,
+      renderSplitLineEditor({
+        lines,
+        currency: metaValues.currency,
+        onChange: (next: any[]) => {
+          lines = next.map((line) => ({ ...line }));
+        },
+        onSubmit: async (next: any[]) => {
+          lines = next.map((line) => ({ ...line }));
+          await saveDraft();
+        },
+      }),
+    );
+  };
+
+  const saveDraft = async (): Promise<void> => {
+    const splits = lines
+      .filter((line) => line.accountCode && line.accountCode.trim().length > 0)
+      .map((line) => ({
+        accountCode: line.accountCode.trim(),
+        memo: line.memo ?? "",
+        debit: line.debit,
+        credit: line.credit,
+      }));
+    if (splits.length < 2) {
+      notify("error", "Add at least two split lines with an account code.");
+      return;
+    }
+    try {
+      const result = await api<{ transaction: TransactionItem }>("/api/transactions/draft", {
+        method: "POST",
+        body: {
+          postDate: val(metaValues, "postDate") || todayIso(),
+          description: val(metaValues, "description") || null,
+          num: val(metaValues, "num") || null,
+          currency: val(metaValues, "currency") || undefined,
+          splits,
+        },
+      });
+      clearConflictBanner();
+      notify("success", `Draft ${result.transaction.id.slice(0, 8)} saved.`);
+      lines = [
+        { accountCode: "", memo: "", debit: "", credit: "" },
+        { accountCode: "", memo: "", debit: "", credit: "" },
+      ];
+      renderLines();
+      selectedId = result.transaction.id;
+      await ctx.stores.transactions.fetch();
+      renderListAndDetail();
+    } catch (error) {
+      handleActionError(ctx, error, async () => {
+        await ctx.stores.transactions.fetch();
+        renderListAndDetail();
+      });
+    }
+  };
+
+  const renderComposer = (): void => {
+    const formHost = h("div");
+    mountForm(formHost, renderForm, journalMetaSpec(), {
+      initial: metaValues,
+      submitLabel: "Save draft",
+      onSubmit: async (values) => {
+        metaValues = { ...metaValues, ...values };
+        await saveDraft();
+      },
+    });
+    replaceChildren(composerHost, formHost);
+    renderLines();
+  };
+
+  const renderListAndDetail = (): void => {
+    const rows = transactions().map((tx) => {
+      const first = tx.splits[0];
+      return {
+        id: tx.id,
+        postDate: tx.postDate,
+        num: tx.num ?? "",
+        description: tx.description ?? "",
+        status: tx.status,
+        amount: first ? formatRational(first.value) : "0.00",
+        version: `v${tx.version}`,
+      };
+    });
+    replaceChildren(
+      listHost,
+      renderTable({
+        columns: [
+          { name: "postDate", label: "Date" },
+          { name: "num", label: "Ref" },
+          { name: "description", label: "Description" },
+          { name: "status", label: "Status" },
+          { name: "amount", label: "Amount" },
+          { name: "version", label: "Version" },
+        ],
+        rows,
+        selectedId,
+        idKey: "id",
+        emptyText: "No journal entries yet.",
+        onRowClick: (row: any) => {
+          selectedId = String(row.id);
+          renderListAndDetail();
+        },
+      }) as HTMLElement,
+    );
+    const selected = transactions().find((entry) => entry.id === selectedId) ?? null;
+    if (!selected) {
+      replaceChildren(detailHost);
+      return;
+    }
+    const splitRows = selected.splits.map((split) => {
+      const value = { num: split.value.num.replace(/^-/, ""), denom: split.value.denom };
+      const debit = BigInt(split.value.num) >= 0n ? formatRational(value) : "";
+      const credit = BigInt(split.value.num) < 0n ? formatRational(value) : "";
+      return {
+        id: split.id,
+        account: accountLabel(split.accountId),
+        memo: split.memo ?? "",
+        debit,
+        credit,
+        reconcile: split.reconcileState,
+      };
+    });
+    const actions =
+      selected.status === "draft"
+        ? [
+            { id: "approve", label: "Approve", kind: "approve" },
+            { id: "void", label: "Void", kind: "reject" },
+          ]
+        : selected.status === "pending_approval"
+          ? [
+              { id: "post", label: "Post", kind: "approve" },
+              { id: "void", label: "Void", kind: "reject" },
+            ]
+          : selected.status === "posted"
+            ? [{ id: "reverse", label: "Reverse", kind: "neutral" }]
+            : [];
+    const banner = renderApprovalBanner({
+      title: `Journal ${selected.id.slice(0, 8)} · ${selected.status}`,
+      message: `${selected.postDate} — ${selected.description ?? "(no description)"} · version ${selected.version}`,
+      status: selected.status === "posted" ? "approved" : selected.status === "voided" ? "rejected" : "pending",
+      requester: `Created by ${selected.createdBy ?? "local"}${selected.approvedBy ? ` · approved by ${selected.approvedBy}` : ""}`,
+      actions,
+      onAction: async (actionId: string) => {
+        try {
+          await api(`/api/transactions/${encodeURIComponent(selected.id)}/${actionId}`, {
+            method: "POST",
+            body: { expectedVersion: selected.version },
+          });
+          clearConflictBanner();
+          notify("success", `Journal ${actionId} completed.`);
+          await ctx.stores.transactions.fetch();
+          renderListAndDetail();
+        } catch (error) {
+          handleActionError(ctx, error, async () => {
+            await ctx.stores.transactions.fetch();
+            renderListAndDetail();
+          });
+        }
+      },
+    });
+    const splitsTable = renderTable({
+      columns: [
+        { name: "account", label: "Account" },
+        { name: "memo", label: "Memo" },
+        { name: "debit", label: "Debit" },
+        { name: "credit", label: "Credit" },
+        { name: "reconcile", label: "Rec" },
+      ],
+      rows: splitRows,
+      idKey: "id",
+      emptyText: "No splits.",
+    });
+    replaceChildren(
+      detailHost,
+      banner,
+      h("div", { class: "sa-table-wrap" }, splitsTable),
+      muted(`Attachments: ${selected.attachments.length ? selected.attachments.join(", ") : "none"}`),
+    );
+  };
+
+  const unsubscribeTx = ctx.stores.transactions.subscribe(() => renderListAndDetail());
+  const unsubscribeAcc = ctx.stores.accounts.subscribe(() => renderListAndDetail());
+  ctx.onCleanup(unsubscribeTx);
+  ctx.onCleanup(unsubscribeAcc);
+
+  replaceChildren(
+    root,
+    section("Journal composer", composerHost, linesHost, statusHost),
+    section("Journals", listHost),
+    section("Selected journal", detailHost),
+  );
+  renderComposer();
+  renderListAndDetail();
+  statusHost.textContent = "Balanced lines create a draft; approve and post from the journal list.";
+  return { element: root };
+}
+
+export function registerScreen(ctx: ScreenContext): ScreenHandle {
+  const root = h("div", { class: "sa-screen" });
+  const formHost = h("div");
+  const resultHost = h("div");
+  const summaryHost = h("p", { class: "sa-muted", role: "status" });
+  const accounts = () => ctx.stores.accounts.items as AccountItem[];
+  const accountsReady = accounts().filter((account) => !account.archived && !account.placeholder);
+
+  const renderResult = (report: Record<string, any> | null): void => {
+    if (!report) {
+      replaceChildren(resultHost);
+      return;
+    }
+    const rows = (report.entries ?? []).map((entry: any, index: number) => ({
+      id: `${entry.splitId}-${index}`,
+      postDate: entry.postDate,
+      description: entry.description ?? "",
+      memo: entry.memo ?? "",
+      reconcile: entry.reconcileState,
+      amount: formatRational(entry.value),
+      running: formatRational(entry.runningBalance),
+      txId: entry.txId.slice(0, 8),
+    }));
+    const table = renderTable({
+      columns: [
+        { name: "postDate", label: "Date" },
+        { name: "txId", label: "Journal" },
+        { name: "description", label: "Description" },
+        { name: "memo", label: "Memo" },
+        { name: "reconcile", label: "Rec" },
+        { name: "amount", label: "Amount" },
+        { name: "running", label: "Running" },
+      ],
+      rows,
+      idKey: "id",
+      emptyText: "No register entries.",
+    });
+    summaryHost.textContent =
+      `${report.account?.code ?? ""} ${report.account?.name ?? ""} · opening ${formatRational(report.openingBalance)} · ` +
+      `closing ${formatRational(report.closingBalance)} · ${report.count} entries`;
+    replaceChildren(resultHost, h("div", { class: "sa-table-wrap" }, table));
+  };
+
+  mountForm(formHost, renderForm, registerQuerySpec(accountsReady), {
+    initial: { account: accountsReady[0]?.code || accountsReady[0]?.id || "", from: "", to: "" },
+    submitLabel: "Load register",
+    onSubmit: async (values) => {
+      const params = new URLSearchParams();
+      params.set("account", val(values, "account"));
+      if (val(values, "from")) params.set("from", val(values, "from"));
+      if (val(values, "to")) params.set("to", val(values, "to"));
+      try {
+        const report = await api<Record<string, any>>(`/api/register?${params.toString()}`);
+        renderResult(report);
+      } catch (error) {
+        notify("error", errorMessage(error));
+        throw error;
+      }
+    },
+  });
+
+  replaceChildren(root, section("Account register", formHost, summaryHost, resultHost));
+  return { element: root };
+}
+
+export function trialBalanceScreen(ctx: ScreenContext): ScreenHandle {
+  const root = h("div", { class: "sa-screen" });
+  const formHost = h("div");
+  const resultHost = h("div");
+  const summaryHost = h("p", { class: "sa-muted", role: "status" });
+
+  const renderResult = (report: Record<string, any> | null): void => {
+    if (!report) {
+      replaceChildren(resultHost);
+      return;
+    }
+    const rows = (report.accounts ?? []).map((account: any) => ({
+      id: account.accountId,
+      code: account.code ?? "",
+      name: account.name,
+      type: account.accountType,
+      normal: account.normalBalance,
+      debit: formatRational(account.debit),
+      credit: formatRational(account.credit),
+      balance: formatRational(account.balance),
+    }));
+    const table = renderTable({
+      columns: [
+        { name: "code", label: "Code" },
+        { name: "name", label: "Account" },
+        { name: "type", label: "Type" },
+        { name: "normal", label: "Normal" },
+        { name: "debit", label: "Debit" },
+        { name: "credit", label: "Credit" },
+        { name: "balance", label: "Balance" },
+      ],
+      rows,
+      idKey: "id",
+      emptyText: "No balances for the selected period.",
+    });
+    summaryHost.textContent =
+      `Trial balance${report.asOf ? ` as of ${report.asOf}` : ""} · ${report.balanced ? "BALANCED" : "UNBALANCED"} · ` +
+      `debit ${formatRational(report.totalDebit)} · credit ${formatRational(report.totalCredit)} · difference ${formatRational(report.difference)}`;
+    replaceChildren(
+      resultHost,
+      h("div", { class: "sa-table-wrap" }, table),
+      muted(`Total: ${formatRational(report.total)} across ${report.count} accounts.`),
+    );
+  };
+
+  mountForm(formHost, renderForm, trialBalanceSpec(), {
+    initial: { asOf: "", currency: ctx.session.baseCurrency ?? "USD", includeZero: "false", includePending: "false" },
+    submitLabel: "Run trial balance",
+    onSubmit: async (values) => {
+      const params = new URLSearchParams();
+      if (val(values, "asOf")) params.set("asOf", val(values, "asOf"));
+      if (val(values, "currency")) params.set("currency", val(values, "currency"));
+      if (toBool(val(values, "includeZero"))) params.set("includeZero", "true");
+      if (toBool(val(values, "includePending"))) params.set("includePending", "true");
+      try {
+        const report = await api<Record<string, any>>(`/api/trial-balance?${params.toString()}`);
+        renderResult(report);
+      } catch (error) {
+        notify("error", errorMessage(error));
+        throw error;
+      }
+    },
+  });
+
+  replaceChildren(root, section("Trial balance", formHost, summaryHost, resultHost));
+  return { element: root };
+}
+
+export function periodsScreen(ctx: ScreenContext): ScreenHandle {
+  const root = h("div", { class: "sa-screen" });
+  const openHost = h("div");
+  const listHost = h("div", { class: "sa-table-wrap" });
+  const detailHost = h("div");
+  const locksHost = h("div", { class: "sa-table-wrap" });
+  let selectedId: string | null = null;
+  const periods = () => ctx.stores.periods.items as PeriodItem[];
+
+  const renderListAndDetail = (): void => {
+    const rows = periods().map((period) => ({
+      id: period.id,
+      name: period.name,
+      startDate: period.startDate,
+      endDate: period.endDate,
+      status: period.status,
+      version: `v${period.version}`,
+    }));
+    replaceChildren(
+      listHost,
+      renderTable({
+        columns: [
+          { name: "name", label: "Period" },
+          { name: "startDate", label: "Start" },
+          { name: "endDate", label: "End" },
+          { name: "status", label: "Status" },
+          { name: "version", label: "Version" },
+        ],
+        rows,
+        idKey: "id",
+        selectedId,
+        emptyText: "No accounting periods yet.",
+        onRowClick: (row: any) => {
+          selectedId = String(row.id);
+          renderListAndDetail();
+        },
+      }) as HTMLElement,
+    );
+    const selected = periods().find((period) => period.id === selectedId) ?? null;
+    if (!selected) {
+      replaceChildren(detailHost);
+      return;
+    }
+    const actions =
+      selected.status === "open"
+        ? [
+            { id: "soft_closed", label: "Soft close", kind: "approve" },
+            { id: "hard_closed", label: "Hard close", kind: "approve" },
+          ]
+        : selected.status === "soft_closed"
+          ? [
+              { id: "hard_closed", label: "Hard close", kind: "approve" },
+              { id: "reopen", label: "Reopen", kind: "neutral" },
+            ]
+          : [{ id: "reopen", label: "Reopen", kind: "neutral" }];
+    const banner = renderApprovalBanner({
+      title: `Period ${selected.name} · ${selected.status}`,
+      message: `${selected.startDate} → ${selected.endDate} · version ${selected.version}`,
+      status: selected.status === "open" ? "pending" : "approved",
+      actions,
+      onAction: async (actionId: string) => {
+        try {
+          if (actionId === "reopen") {
+            await api(`/api/periods/${encodeURIComponent(selected.id)}/reopen`, {
+              method: "POST",
+              body: { expectedVersion: selected.version },
+            });
+          } else {
+            await api(`/api/periods/${encodeURIComponent(selected.id)}/close`, {
+              method: "POST",
+              body: { status: actionId, expectedVersion: selected.version },
+            });
+          }
+          clearConflictBanner();
+          notify("success", `Period ${actionId.replace("_", " ")}.`);
+          await ctx.stores.periods.fetch();
+          await refreshLocks();
+          renderListAndDetail();
+        } catch (error) {
+          handleActionError(ctx, error, async () => {
+            await ctx.stores.periods.fetch();
+            await refreshLocks();
+            renderListAndDetail();
+          });
+        }
+      },
+    });
+    replaceChildren(detailHost, banner);
+  };
+
+  const refreshLocks = async (): Promise<void> => {
+    try {
+      const data = await api<{ locks: Array<Record<string, any>> }>("/api/locks");
+      const rows = data.locks.map((lock) => ({
+        id: lock.key,
+        key: lock.key,
+        owner: lock.owner,
+        fence: lock.fenceToken,
+        expiresAt: new Date(lock.expiresAt).toISOString(),
+      }));
+      replaceChildren(
+        locksHost,
+        renderTable({
+          columns: [
+            { name: "key", label: "Lock key" },
+            { name: "owner", label: "Owner" },
+            { name: "fence", label: "Fence token" },
+            { name: "expiresAt", label: "Expires" },
+          ],
+          rows,
+          idKey: "id",
+          emptyText: "No active lease locks.",
+        }),
+      );
+    } catch (error) {
+      replaceChildren(locksHost, muted(errorMessage(error)));
+    }
+  };
+
+  mountForm(openHost, renderForm, periodOpenSpec(), {
+    initial: { name: "", startDate: "", endDate: "" },
+    submitLabel: "Open period",
+    onSubmit: async (values) => {
+      try {
+        await api("/api/periods", {
+          method: "POST",
+          body: {
+            name: val(values, "name"),
+            startDate: val(values, "startDate"),
+            endDate: val(values, "endDate"),
+          },
+        });
+        clearConflictBanner();
+        notify("success", "Accounting period opened.");
+        await ctx.stores.periods.fetch();
+        renderListAndDetail();
+      } catch (error) {
+        handleActionError(ctx, error, async () => {
+          await ctx.stores.periods.fetch();
+          renderListAndDetail();
+        });
+        throw error;
+      }
+    },
+  });
+
+  const unsubscribe = ctx.stores.periods.subscribe(() => renderListAndDetail());
+  ctx.onCleanup(unsubscribe);
+
+  replaceChildren(
+    root,
+    section("Open a period", openHost),
+    section("Accounting periods", listHost),
+    section("Selected period", detailHost),
+    section("Active locks", locksHost),
+  );
+  renderListAndDetail();
+  void refreshLocks();
+  return { element: root };
+}
+
+export function settingsScreen(ctx: ScreenContext): ScreenHandle {
+  const root = h("div", { class: "sa-screen" });
+  const themeHost = h("div");
+  const companyHost = h("div");
+  const mfaHost = h("div");
+  const usersHost = h("div");
+  const modulesHost = h("div");
+  const mfaResult = h("pre", { class: "sa-pre", role: "status" });
+  let selectedUserId: string | null = null;
+  let users: Array<Record<string, any>> = [];
+
+  const themeTarget = h("div", { id: "sa-theme-switcher" });
+  replaceChildren(themeHost, themeTarget);
+
+  if (ctx.session.companies.length > 1) {
+    mountForm(companyHost, renderForm, companySwitchSpec(ctx.session.companies), {
+      initial: { companyId: ctx.session.activeCompanyId ?? ctx.session.companies[0]!.id },
+      submitLabel: "Switch company",
+      onSubmit: async (values) => {
+        await ctx.setActiveCompany(val(values, "companyId"));
+      },
+    });
+  } else {
+    replaceChildren(companyHost, muted(`Active company: ${ctx.session.activeCompanyName ?? "Default"} (${ctx.session.activeCompanyId ?? "default"}).`));
+  }
+
+  const renderMfa = (): void => {
+    if (!ctx.session.authActive) {
+      replaceChildren(mfaHost, muted("MFA is available when the opt-in auth module is enabled."));
+      return;
+    }
+    const enrollBanner = renderApprovalBanner({
+      title: "TOTP MFA enrollment",
+      message: "Enroll an authenticator app, then confirm with a 6-digit code.",
+      status: "pending",
+      actions: [{ id: "enroll", label: "Enroll MFA", kind: "approve" }],
+      onAction: async (id: string) => {
+        if (id !== "enroll") return;
+        try {
+          const result = await api<{ secret: string; otpauthUri: string; recoveryCodes: string[] }>("/api/mfa/enroll", {
+            method: "POST",
+            body: {},
+          });
+          mfaResult.textContent = JSON.stringify(result, null, 2);
+          notify("success", "MFA enrollment started.");
+          renderMfaConfirm();
+        } catch (error) {
+          notify("error", errorMessage(error));
+        }
+      },
+    });
+    const confirmHost = h("div");
+    const disableHost = h("div");
+    const renderMfaConfirm = (): void => {
+      mountForm(confirmHost, renderForm, mfaCodeSpec("Confirm MFA enrollment"), {
+        initial: { code: "" },
+        submitLabel: "Confirm MFA",
+        onSubmit: async (values) => {
+          await api("/api/mfa/confirm", { method: "POST", body: { code: val(values, "code") } });
+          notify("success", "MFA enabled.");
+          await ctx.refreshSession();
+        },
+      });
+    };
+    renderMfaConfirm();
+    mountForm(disableHost, renderForm, mfaCodeSpec("Disable MFA"), {
+      initial: { code: "" },
+      submitLabel: "Disable MFA",
+      onSubmit: async (values) => {
+        await api("/api/mfa/disable", { method: "POST", body: { code: val(values, "code") } });
+        notify("success", "MFA disabled.");
+        await ctx.refreshSession();
+      },
+    });
+    replaceChildren(mfaHost, enrollBanner, mfaResult, confirmHost, disableHost);
+  };
+
+  const renderUsers = (): void => {
+    if (!ctx.session.authActive) {
+      replaceChildren(usersHost, muted("User management is enabled with the opt-in auth module."));
+      return;
+    }
+    const rows = users.map((user) => ({
+      id: user.id,
+      email: user.email,
+      displayName: user.displayName,
+      status: user.status,
+      roles: Array.isArray(user.roles) ? user.roles.join(", ") : "",
+      mfa: user.mfaEnabled ? "enabled" : "off",
+    }));
+    const table = renderTable({
+      columns: [
+        { name: "email", label: "Email" },
+        { name: "displayName", label: "Name" },
+        { name: "roles", label: "Roles" },
+        { name: "status", label: "Status" },
+        { name: "mfa", label: "MFA" },
+      ],
+      rows,
+      idKey: "id",
+      selectedId: selectedUserId,
+      emptyText: "No users.",
+      onRowClick: (row: any) => {
+        selectedUserId = String(row.id);
+        renderUsers();
+      },
+    }) as HTMLElement;
+    const createHost = h("div");
+    mountForm(createHost, renderForm, userCreateSpec(), {
+      initial: { email: "", password: "", displayName: "", role: "bookkeeper" },
+      submitLabel: "Create user",
+      onSubmit: async (values) => {
+        await api("/api/roster", {
+          method: "POST",
+          body: {
+            email: val(values, "email"),
+            password: val(values, "password"),
+            displayName: val(values, "displayName"),
+            role: val(values, "role"),
+          },
+        });
+        notify("success", "User created.");
+        await loadUsers();
+      },
+    });
+    const selected = users.find((user) => user.id === selectedUserId);
+    const roleHost = h("div");
+    const statusHost = h("div");
+    if (selected) {
+      mountForm(roleHost, renderForm, roleSpec(), {
+        initial: { role: Array.isArray(selected.roles) && selected.roles[0] ? selected.roles[0] : "bookkeeper" },
+        submitLabel: "Update role",
+        onSubmit: async (values) => {
+          try {
+            await api(`/api/roster/${encodeURIComponent(String(selected.id))}/role`, {
+              method: "PATCH",
+              body: { role: val(values, "role") },
+            });
+            clearConflictBanner();
+            notify("success", "Role updated.");
+            await loadUsers();
+          } catch (error) {
+            notify("error", errorMessage(error));
+            throw error;
+          }
+        },
+      });
+      mountForm(statusHost, renderForm, statusSpec(), {
+        initial: { status: String(selected.status ?? "active") },
+        submitLabel: "Update status",
+        onSubmit: async (values) => {
+          try {
+            await api(`/api/roster/${encodeURIComponent(String(selected.id))}/status`, {
+              method: "PATCH",
+              body: { status: val(values, "status") },
+            });
+            notify("success", "Status updated.");
+            await loadUsers();
+          } catch (error) {
+            notify("error", errorMessage(error));
+            throw error;
+          }
+        },
+      });
+    }
+    replaceChildren(
+      usersHost,
+      h("div", { class: "sa-table-wrap" }, table),
+      selected ? muted(`Selected user: ${selected.email}`) : muted("Select a user to change role or status."),
+      createHost,
+      selected ? roleHost : null,
+      selected ? statusHost : null,
+    );
+  };
+
+  const loadUsers = async (): Promise<void> => {
+    if (!ctx.session.authActive) {
+      renderUsers();
+      return;
+    }
+    try {
+      const data = await api<{ users: Array<Record<string, any>> }>("/api/roster");
+      users = data.users;
+    } catch (error) {
+      notify("error", errorMessage(error));
+      users = [];
+    }
+    renderUsers();
+  };
+
+  const modulesRows = Object.entries(ctx.session.modules).map(([name, enabled]) => ({
+    id: name,
+    module: name,
+    status: enabled ? "enabled" : "disabled",
+  }));
+  replaceChildren(
+    modulesHost,
+    renderTable({
+      columns: [
+        { name: "module", label: "Module" },
+        { name: "status", label: "Status" },
+      ],
+      rows: modulesRows,
+      idKey: "id",
+    }),
+  );
+
+  replaceChildren(
+    root,
+    section("Appearance", themeHost),
+    section("Company", companyHost),
+    section("Authentication & MFA", mfaHost),
+    section("Users & roles", usersHost),
+    section("Modules & integrations", modulesHost, muted("WORM, Mail and AI adapters stay opt-in and lazy-loaded.")),
+  );
+  renderMfa();
+  void loadUsers();
+  // Mount the shared sure-ui theme switcher once the host is in the DOM.
+  queueMicrotask(() => {
+    if (!themeTarget.isConnected) return;
+    void import("@shing.wong/sure-ui").then((ui) => {
+      ui.mountThemeSwitcher({
+        target: themeTarget,
+        label: "Theme",
+        storageKey: "sure-accounting-theme",
+        defaultTheme: "nord",
+      });
+    });
+  });
+  return { element: root };
+}
+
+export function gnucashScreen(_ctx: ScreenContext): ScreenHandle {
+  return { element: renderGnucashPanel(renderForm) };
+}

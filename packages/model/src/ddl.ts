@@ -34,11 +34,14 @@ export interface RenderedDdl {
   statements: string[];
 }
 
+let contractsCache: ReturnType<typeof loadContracts> | undefined;
+
 function engineContract(engine: SupportedEngine): EngineContract {
   if (!SUPPORTED_ENGINES.includes(engine)) {
     throw new Error(`unsupported database engine "${engine}"`);
   }
-  return getEngine(loadContracts(), engine);
+  if (!contractsCache) contractsCache = loadContracts();
+  return getEngine(contractsCache, engine);
 }
 
 export function quoteIdentifier(engine: SupportedEngine, name: string): string {

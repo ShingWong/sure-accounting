@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: MIT -->
 # @shing.wong/sure-accounting-cli
 
-**Status:** Phase 4A implemented (GL + COA + GnuCash CLI).
+**Status:** Phase 4B implemented (GL + COA + GnuCash CLI + `serve` Web UI host).
 
 Dual-mode command-line interface matching the Sure stack `--agent` contract
 (identical envelope semantics to `sure-agent-term`):
@@ -33,6 +33,7 @@ Dual-mode command-line interface matching the Sure stack `--agent` contract
 | `trial-balance` | Exact trial balance with as-of filter and zero-sum proof. |
 | `period list\|open\|close\|soft-close\|hard-close` | Accounting period lifecycle and closed-period enforcement. |
 | `gnucash import\|export` | Lazily loaded clean-room GnuCash XML/SQLite bridge. |
+| `serve` | Start the server-hosted Web UI + JSON API + WebSocket push on a loopback-safe bind (`--host`, `--port`, `--ui-dir`, `--no-open`, `--auth`; long-running human command; `--agent serve` fails `E_CLI_UNSUPPORTED`). |
 | `help.schema` | Machine-readable command catalog + envelope contract. |
 
 Bundled `SKILL.md` documents the agent workflow and is kept in sync with the

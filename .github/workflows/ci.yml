@@ -46,3 +46,26 @@ jobs:
       - run: npm run verify:skill
       - run: npm run security:check
       - run: npm run bench:cold
+      - run: npm run package:sea
+      - run: npm run bench:sea
+
+  e2e:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/checkout@v6
+        with:
+          repository: ShingWong/sure-web-testing
+          ref: d18a3de18528f43271096125b33d0108c0d5008a
+          path: .sure-web-testing
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "22"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: npm install --no-audit --no-fund
+      - run: npm run build
+      - run: python3 -m pip install playwright==1.58.0
+      - run: python3 -m playwright install --with-deps chromium
+      - run: SURE_WEB_TESTING_SRC=$PWD/.sure-web-testing/src python3 e2e/run_tests.py

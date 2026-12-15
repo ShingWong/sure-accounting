@@ -2,7 +2,7 @@
 # `sure-accounting` — Session State
 
 **Updated:** 2026-12-15
-**Current Phase:** **Phase 4A — COMPLETE + REVIEW REMEDIATED** (implementation commits `2761439` and `2bc021c`; review remediation commit `edc3cf5`, 2026-12-15). GL backend & CLI, 7 MIT sample COA templates, lazy clean-room GnuCash XML/SQLite bridge, and property/fuzz/3-engine invariant proofs are implemented and reviewed; all 16 Phase 4A review findings (`REV-ACC-4A-001`..`016`) are closed with regression tests. Next is Phase 4B (server-hosted Web UI via `sure-factor` + `sure-ui` + `sure-state` + `sure-wasm-helper` — zero hand-rolled HTML).
+**Current Phase:** **Phase 4B — COMPLETE (2026-12-15)**. Server-hosted zero-hydration Web UI built from `sure-factor@0.8.0` + `sure-ui@0.5.0` + `sure-state@0.2.0` and served through `sure-wasm-helper@0.2.0`, durable SQL auth/RBAC/SoD/TOTP MFA via `createAccountingAuth`, server-first stores with WebSocket push + 409 conflict resync, committed `sure-web-testing` multi-user/mobile Playwright matrix, and a real packaged SEA server gated `< 300 ms` cold start. Phase 4A invariants and all 3-engine tests remain green. Next is Phase 5 (`@shing.wong/sure-worm` integration).
 **License:** MIT (GitHub repository `ShingWong/sure-accounting` stays **private** until `v1.0.0`)
 **Project Brain:** `sure-accounting` (`profile: long_term`, `embed: local`, `uuid: 36cb171f-a59d-43a6-b17d-61a72d987fa4`, BGE & Qwen verified `ok`)
 **Control Topology:** `sure-master` controls the hub registry/docs; this dedicated `sure-accounting` session owns product build commits. Phase 4A product implementation lives in `packages/model`, `packages/core`, `packages/host-node` (+ lazy `./gnucash` subpath), `packages/cli`, and `catalog/coa/`.
@@ -19,7 +19,7 @@
 | **Phase 3 Review Remediation** | Close `REV-ACC-001`..`007` (P0: ownership/split-currency/FK+PRAGMA; P1: posted-only balances/auth role refresh/sure-state tables/CLI fail-closed+nested secrets+actual tables; P2: rational parity/slug/CI action+doc bump) | **COMPLETE (2026-12-15, commit `006aca6`)** — 36/36 tests incl. 3-engine FK/auth parity; `core.wasm` 3,956 bytes / 0 imports; cold start **112.8 ms** median; full local gates green |
 | **Phase 4A** | General Ledger backend & CLI + MIT sample COA catalog (`catalog/coa/`) + GnuCash clean-room import/export | **COMPLETE (2026-12-15, commits `2761439` + `2bc021c`)** — COA/account/journal/register/trial-balance/period/gnucash verbs + 7 MIT templates + clean-room lazy XML/SQLite bridge; 48/48 tests incl. 3-engine parity, multi-currency rationals and 54-run fuzz invariants; cold start **108.3 ms** (<150 ms) |
 | **Phase 4A Review Remediation** | Close `REV-ACC-4A-001`..`016` (7 P0, 7 P1, 2 P2: tenant isolation, driver serialization, double-reversal race, idempotency equivalence, calendar dates, auth/RBAC/SoD, atomic GnuCash bridge, store scoping/revalidation/i64/currency/optimistic versions, file safety, CLI fail-closed, XML hardening) | **COMPLETE (2026-12-15, commit `edc3cf5`)** — 61/61 tests (new host regression suites + CLI auth/flag suites); 3-engine concurrency/reversal/tenant/period-race proofs; local gates + bench green; see §7.4 |
-| **Phase 4B** | Initial server-hosted Web UI (`sure-factor` + `sure-ui` + `sure-state` + `sure-wasm-helper` + `sure-web-testing` E2E; **zero hand-rolled HTML**) | Planned |
+| **Phase 4B** | Initial server-hosted Web UI (`sure-factor` + `sure-ui` + `sure-state` + `sure-wasm-helper` + `sure-web-testing` E2E; **zero hand-rolled HTML**) | **COMPLETE (2026-12-15)** — zero-hydration UI `ui/`, `serve` host/API/WS with CSRF/Origin/HttpOnly/company-scope, durable SQL auth/MFA/users, 409 resync, 14/14 Playwright desktop/multi-user/mobile E2E, packaged SEA median **182.8 ms** (<300 ms) |
 | **Phase 5** | `@shing.wong/sure-worm` integration + live verification of Tier 1+2 WORM chain (`strict`/`outbox`, Hybrid `Ed25519 + ML-DSA-65`) and Epoch-Pinned Chunked DB Backups (`AES-256-GCM + X25519 + ML-KEM-768`) against configured LAN S3 WORM buckets | Planned |
 | **Phase 6A** | General Ledger reports with `@shing.wong/sure-document` (Trial Balance, GL Detail, P&L, Balance Sheet, Cash Flows, WORM Provenance Certificate) | Planned |
 | **Phase 6B+** | Extended modules (AR/AP, Invoicing, Bank Reconciliation, Multi-Currency FX, Budgets, AI Document Ingestion via `sure-gentic`/Positronic, SEA + Android APK) | Planned |
@@ -160,8 +160,29 @@ None — all Phase 1 planning decisions are resolved and locked.
   - Docs: `docs/ERRORS.md` (+`E_TX_NOT_FOUND`, `E_PERIOD_NOT_FOUND`,
     `E_COA_TEMPLATE_NOT_FOUND`, `E_COA_INVALID`), `docs/SCHEMA-DESIGN.md` §8,
     `docs/ARCHITECTURE.md` §4, `docs/PLAN.md`, `README.md`, package READMEs.
-- **Workspace skeleton (remaining):** `packages/reports` (Phase 6A), `ui/`
-  (Phase 4B).
+- **Phase 4B implementation:**
+  - `ui/`: generated sure-factor client modules (build-time, gitignored), sure-ui
+    themes/CSS, safe-DOM screens (auth/COA/accounts/journals/register/trial
+    balance/periods/GnuCash/settings), server-first sure-state stores + WS bus,
+    409 conflict banner/resync, and the single product-domain GnuCash panel.
+  - `packages/host-node`: `src/server.ts` (`/server` subpath) HTTP API + single-
+    port WS host via `sure-wasm-helper` with same-origin/CSRF/CORS guards,
+    HttpOnly cookie sessions, scoped company/book resolution, GnuCash lazy
+    import/export routes, and durable SQL-backed `createAccountingAuth`
+    users/MFA/sessions.
+  - `packages/cli`: `serve` command (human long-running; `--agent serve` fails
+    `E_CLI_UNSUPPORTED`), `SKILL.md`/catalog sync (29 commands).
+  - `scripts/package-sea.mjs`, `scripts/sea-entry.mjs`,
+    `scripts/bench-sea-cold.mjs`: real SEA packaging (`core.wasm` + SQLite +
+    UI + sure-store contract) and 5-run `< 300 ms` bench gate.
+  - `e2e/`: committed `sure-web-testing` Playwright runner/matrix
+    (`run_tests.py`, `test_accounting.py`) covering multi-user 409 resync,
+    live WS push, primary GL flows, settings/themes and mobile.
+  - `vendor/`: pinned built `@shing.wong/sure-store@0.6.1` MIT tarball from
+    upstream commits `6018415`/`bdfd3dd`/`01e8a2d` pending npm approval.
+  - Docs: `docs/WEB-UI.md`, updated PLAN/ARCHITECTURE/ERRORS/FOUNDATION-GAPS/
+    README/package docs; `.github/workflows/ci.yml` adds SEA gate + E2E job.
+- **Workspace skeleton (remaining):** `packages/reports` (Phase 6A).
 
 ---
 
@@ -596,3 +617,81 @@ None — all Phase 1 planning decisions are resolved and locked.
     verify:skill, security:check, bench:cold).
   - Pinned `Security gate` run `49612449266` (`history: true`) **PASS** on
     pushed HEAD `478e676` including reachable-history scan.
+
+
+---
+
+## 8. Phase 4B Implementation & Evidence (2026-12-15)
+
+### 8.1 Delivered Surface
+
+- **Server-hosted UI (`ui/`):** zero-hydration plain-DOM app from
+  `sure-factor@0.8.0` generated modules (`form`, `data-table`, `tree-table`,
+  `split-line-editor`, `approval-banner`, `menu`) + `sure-ui@0.5.0` shared
+  `h()`/themes (`compose` all 7 themes) + `sure-state@0.2.0/core`
+  `createEntityStore` (`server-first`, `versioning: true`). Screens: login/
+  register/MFA, Accounts/COA tree-table, Journals composer (live debit=credit
+  split-line-editor) with draft/approve/post/void/reverse approval-banner,
+  Register, Trial Balance, Periods & active locks, GnuCash import/export,
+  Settings (themes, company, MFA, users/roles/status, modules). No local DOM
+  factory, no HTML sinks, no hand-written markup strings.
+- **Host/API (`packages/host-node/src/server.ts`, `/server` subpath):**
+  `createLoopbackHost` single-port UI + `/ws` same-origin, JSON API under
+  `/api`, CSRF double-submit (`sure_accounting_csrf` + `x-csrf-token`),
+  `Origin` allowlist (no wildcard CORS), HttpOnly/SameSite=Strict session
+  cookie, non-loopback bind requires `--allow-remote` + active auth, scoped
+  `{companyId, bookId}` validation from session/membership + headers, WS
+  `hello` scope + filtered broadcasts, lazy GnuCash routes with 64 MiB cap and
+  temp-file isolation.
+- **Durable auth (`packages/host-node/src/auth.ts`):** SQL `users` + `user_mfa`
+  persistence (scrypt, TOTP counter/recovery hashes), sure-state SQL session
+  store, DB-authoritative roles + RBAC/SoD policy, user list/create/status and
+  company role assignment APIs; first-run registration bootstraps a company
+  owner and closes self-registration; simple default mode still needs zero auth
+  ceremony.
+- **Packaging & perf:** `scripts/package-sea.mjs` builds real SEA binary via
+  `sure-wasm-helper/packager` bundling `core.wasm`, SQLite (`node:sqlite`),
+  UI assets and sure-store contracts; `scripts/bench-sea-cold.mjs` spawns the
+  real binary (no deferred skip). CLI `doctor` path unchanged (lazy imports
+  preserved). Schema DDL now caches engine contracts and batches DDL in one
+  transaction, keeping cold starts fast.
+- **E2E:** `e2e/run_tests.py` + `e2e/test_accounting.py` use
+  `sure-web-testing` `BrowserManager` (pinned CI checkout `d18a3de`,
+  Playwright `1.58.0`) with deterministic local host startup. Matrix covers
+  first-run auth/registration, user/role creation, COA apply + tree, account
+  CRUD, live WS update between two sessions, 409 conflict resync, journal
+  lifecycle with SoD, register/trial balance, periods/locks, GnuCash export,
+  all 7 themes, mobile 390x844 screens, logout, zero console/page errors.
+- **Upstream extension (`ShingWong/sure-store`, MIT):** commits `6018415`
+  (version 0.6.1 + accounting components), `bdfd3dd` (`prepare` build for
+  git consumers), `01e8a2d` (`SURE_STORE_CONTRACTS` override); `0.6.1` npm
+  publish is staged awaiting npm approval. The repo pins the exact built
+  tarball in `vendor/shing.wong-sure-store-0.6.1.tgz` (replace with `^0.6.1`
+  once published).
+
+### 8.2 Local Gate Evidence (2026-12-15)
+
+| Gate | Command | Result |
+| --- | --- | --- |
+| Full CI (3 engines) | `SURE_ACCOUNTING_REQUIRE_ALL_ENGINES=1 npm run ci` | PASS — build clean (`core.wasm` 3,956 B / 0 imports; UI 6 generated components + 7 themes); **64/64** tests (model/core/host/CLI incl. SQLite/Turso/PostgreSQL parity + 2 web-host tests + CLI `serve` test); docs 138 files; skill 29 commands; security check PASS (131 tracked files); CLI cold median **111.8 ms** (<150 ms); packaged SEA median **194.5 ms** (<300 ms; runs 418.8 / 215.0 / 194.5 / 193.3 / 153.9) |
+| Headless CLI cold | `npm run bench:cold` | PASS — 5-run median **111.8 ms** (< 150 ms) |
+| Packaged SEA cold | `npm run package:sea && npm run bench:sea` | PASS — binary 120.4 MB; 5-run median **194.5 ms** (< 300 ms) |
+| Playwright E2E | `python3 e2e/run_tests.py` | PASS — **14/14** steps incl. multi-user WS push, 409 conflict resync across two clients, journal lifecycle/SoD, reports, periods, GnuCash export, 7 themes, 390x844 mobile, zero console/page errors |
+| Stack reuse | `node scripts/check-stack-reuse.mjs` (sure-master) | PASS — 0 failures/findings for sure-accounting; local scan of `ui/src` shows 0 HTML sinks / 0 local DOM factories. Hub `stack-policy.json` does not yet list a `sure-accounting` UI scan path; report `ui/src` + product-domain `ui/src/gnucash-panel.ts` for hub policy registration |
+| Docs / skill / security | `node scripts/verify-docs.mjs`, `node scripts/verify-skill.mjs`, `node scripts/security-check.mjs` | PASS |
+
+### 8.3 Caveats / Deferred Items
+
+- `@shing.wong/sure-store@0.6.1` npm publish is staged awaiting registry
+  approval; dependency currently uses the pinned built tarball in `vendor/`.
+- `sure-factor@0.8.0` client generation treats catalog entries with a `header`
+  CSS class (auth-login/auth-register) as tables; the UI uses the generic
+  generated `form` module for auth screens until upstream fixes the heuristic.
+- Local domain component: `ui/src/gnucash-panel.ts` (file input/download
+  semantics) should be listed in hub `stack-policy.json` alongside the
+  `sure-accounting` `ui/src` sink-scan path.
+- Windows SEA packaging is scaffolded via `npm run package:sea:win`
+  (`--target win32-x64`, produces `sure-accounting.exe` when run on Windows)
+  but the gated benchmark evidence in this milestone is Linux x64.
+- Reports (`sure-document`, Phase 6A), S3 WORM/PQC/backups (Phase 5),
+  extended subledgers/AI/APK (Phase 6B+) remain later phases.

@@ -215,6 +215,14 @@ by both humans and AI agents via CLI and API.
 
 ## Phase 4B — Initial Server-Hosted Web UI (Sure Stack)
 
+> **Status (2026-12-15): implemented and verified.** Server-hosted zero-hydration
+> UI (`ui/`) generated from `sure-factor@0.8.0` + `sure-ui@0.5.0`, served with
+> `sure-wasm-helper@0.2.0` (`serve` CLI command), durable auth/RBAC/MFA via
+> `createAccountingAuth` + `sure-state@0.2.0`, server-first stores with WS push
+> and 409 resync, committed `sure-web-testing` desktop/multi-user/mobile E2E
+> matrix, and packaged SEA cold start median well under 300 ms. See
+> `docs/WEB-UI.md` and `session-state.md` §8 for exact evidence.
+
 **Goal:** Deliver a clean, server-hosted multi-user Web UI built strictly from
 `sure-factor` + `sure-ui` + `sure-state` + `sure-wasm-helper`.
 

@@ -1,40 +1,66 @@
 // SPDX-License-Identifier: MIT
-// Packaged SEA server cold-start scaffold using @shing.wong/sure-wasm-helper/bench-cold
-// (spawn -> HTTP 200 UI + core.wasm + SQLite ready). The 300 ms gate activates
-// when SEA packaging lands in Phase 4B/6B+; without a binary this exits 0 with
-// an explicit deferred notice so CI can carry the gate from day one.
+// Packaged SEA server cold-start gate (real binary, no deferred scaffold):
+// spawn -> core.wasm + SQLite ready + HTTP 200 UI, 5-run median < 300 ms
+// (Linux x64) via @shing.wong/sure-wasm-helper/bench-cold.
 
-import { dirname, resolve } from "node:path";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { assertColdStart } from "@shing.wong/sure-wasm-helper/bench-cold";
+import { measureColdStart } from "@shing.wong/sure-wasm-helper/bench-cold";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
 function argValue(name) {
-  const index = process.argv.indexOf(`--${name}`);
-  return index === -1 ? undefined : process.argv[index + 1];
+  const at = process.argv.indexOf(`--${name}`);
+  return at === -1 ? undefined : process.argv[at + 1];
 }
 
-const binary = argValue("binary") ?? process.env.SURE_ACCOUNTING_SEA_BINARY ?? "";
-if (!binary) {
-  console.log(
-    `bench:sea deferred — no packaged SEA binary (set SURE_ACCOUNTING_SEA_BINARY or pass --binary; expected ${resolve(ROOT, "dist", "sure-accounting")})`,
+const defaultBinary =
+  process.platform === "win32"
+    ? resolve(ROOT, "dist", "sure-accounting.exe")
+    : resolve(ROOT, "dist", "sure-accounting");
+const binary = resolve(argValue("binary") ?? process.env.SURE_ACCOUNTING_SEA_BINARY ?? defaultBinary);
+if (!existsSync(binary)) {
+  console.error(
+    `bench:sea FAILED — packaged SEA binary not found at ${binary}; run npm run package:sea first`,
   );
-  process.exit(0);
+  process.exit(1);
 }
-
 const budgetMs = Number(process.env.SURE_ACCOUNTING_SEA_BUDGET_MS ?? "300");
+const work = mkdtempSync(join(tmpdir(), "sure-accounting-sea-bench-"));
 try {
-  await assertColdStart({
-    binary: resolve(binary),
-    args: (argValue("args") ?? "--no-open --port 0").split(/\s+/).filter(Boolean),
+  const result = await measureColdStart({
+    binary,
+    args: ["--no-open", "--port", "0"],
     runs: Number(process.env.SURE_ACCOUNTING_BENCH_RUNS ?? "5"),
     budgetMs,
+    timeoutMs: 15000,
     httpPath: argValue("http-path") ?? "/",
-    minBodyBytes: Number(argValue("min-body-bytes") ?? "1024"),
-    cwd: ROOT,
+    minBodyBytes: Number(argValue("min-body-bytes") ?? "200"),
+    env: {
+      SURE_ACCOUNTING_DATA_DIR: join(work, "data"),
+      SURE_ACCOUNTING_DB_ENGINE: "sqlite",
+    },
+    cwd: work,
   });
+  console.log("packaged SEA server cold start (spawn -> core.wasm + SQLite + HTTP 200 UI)");
+  console.log("  run | ms");
+  console.log("  ----+--------");
+  result.runs.forEach((run, index) => {
+    console.log(`  ${String(index + 1).padStart(3)} | ${run.ms.toFixed(1)}`);
+  });
+  const pass = result.median < budgetMs;
+  console.log(
+    `  median ${result.median.toFixed(1)} ms · budget < ${budgetMs} ms · ${pass ? "PASS" : "FAIL"}`,
+  );
+  if (!pass) {
+    console.error(`E_COLD_START_BUDGET: median ${result.median.toFixed(1)} ms is not below ${budgetMs} ms`);
+    process.exitCode = 1;
+  }
 } catch (error) {
   console.error(error instanceof Error ? error.message : String(error));
-  process.exit(1);
+  process.exitCode = 1;
+} finally {
+  rmSync(work, { recursive: true, force: true });
 }

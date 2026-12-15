@@ -11,6 +11,7 @@ Public contract and planning record for `sure-accounting`.
 - [Architecture](ARCHITECTURE.md) — layered architecture, zero-I/O WASM core,
   multi-DB `sure-store` layer, auth/RBAC/MFA, locking, `--agent` CLI, mail,
   optional AI/Positronic, and S3 WORM provenance.
+- [Web UI](WEB-UI.md) — server-hosted zero-hydration UI, catalog generation, HTTP/WS API, auth/tenant scope, SEA packaging and perf gates.
 - [Schema Design](SCHEMA-DESIGN.md) — clean-room MIT double-entry schema
   (inspired by GnuCash concepts), exact rational arithmetic, multi-company &
   WORM tables, and GnuCash import/export parity rules.

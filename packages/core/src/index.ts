@@ -145,6 +145,8 @@ export function scanCoreImports(bytes: Uint8Array | ArrayBuffer): WasmImport[] {
 }
 
 export function defaultCoreWasmPath(): string {
+  const fromEnv = process.env.SURE_APP_CORE_WASM ?? process.env.SURE_ACCOUNTING_CORE_WASM;
+  if (typeof fromEnv === "string" && fromEnv.trim().length > 0) return fromEnv;
   return fileURLToPath(new URL("./core.wasm", import.meta.url));
 }
 

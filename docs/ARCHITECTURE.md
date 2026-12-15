@@ -292,7 +292,8 @@ spec-driven UI/documents** pattern established by `sure-mail`,
   `SURE_ACCOUNTING_REQUIRE_ALL_ENGINES=1`). `scripts/bench-sea-cold.mjs` is the
   scaffold for the Phase 4B/6B+ `< 300 ms` SEA gate using
   `@shing.wong/sure-wasm-helper/bench-cold`.
-- **Upstream versions consumed:** `@shing.wong/sure-store` `^0.6.0`,
+- **Upstream versions consumed:** `@shing.wong/sure-store` `0.6.1` (pinned
+  built artifact from upstream commit `01e8a2d`; npm publish staged),
   `@shing.wong/sure-state` `^0.2.0`, `@shing.wong/sure-ui` `^0.5.0`,
   `@shing.wong/sure-factor` `^0.8.0`, `@shing.wong/sure-wasm-helper` `^0.2.0`,
   `@shing.wong/sure-document` `^0.2.2`.
@@ -330,3 +331,54 @@ spec-driven UI/documents** pattern established by `sure-mail`,
   `scripts/verify-skill.mjs` resolves multi-word command examples consistently
   with the CLI. `HEADLESS --agent doctor` remains on the tiny lazy path (budget
   `< 150 ms` 5-run median).
+
+
+## 5. Phase 4B Implementation Notes (2026-12-15)
+
+- **Server-hosted Web UI (`ui/` + `packages/host-node/src/server.ts`):** a
+  zero-hydration plain-DOM application built from `@shing.wong/sure-factor`
+  generated components (`form`, `data-table`, `tree-table`,
+  `split-line-editor`, `approval-banner`, `menu`) and `@shing.wong/sure-ui`'s
+  shared `h()` factory/seven themes. `ui/src/generated/` is generated at build
+  time and gitignored; no source file hand-writes HTML or defines a local DOM
+  factory. The only product-domain component is `ui/src/gnucash-panel.ts`
+  (GnuCash file selection semantics). See `docs/WEB-UI.md` for the complete
+  screen/API/WS contract.
+- **Hosting & security:** `sure-accounting serve` (long-running human command;
+  `--agent serve` fails with `E_CLI_UNSUPPORTED`) starts
+  `@shing.wong/sure-wasm-helper`'s `createLoopbackHost` in single-port mode
+  (static UI + `/ws` on the same loopback origin). API requests enforce
+  same-origin `Origin` checks, refuse wildcard CORS, require double-submit CSRF
+  (`sure_accounting_csrf` + `x-csrf-token`) on mutations, use `HttpOnly`
+  `SameSite=Strict` session cookies, and fail closed on non-loopback binds
+  without `--allow-remote` + active auth. Every query/mutation resolves
+  `{ companyId, bookId }` from the session + `x-company-id`/`x-book-id`,
+  validates membership/book ownership, and passes explicit scope to the Phase
+  4A store; WS hello handshakes carry the same scope and broadcasts filter by
+  company/book.
+- **Auth & durability:** `createAccountingAuth` now persists local users in the
+  `users` table (scrypt password hashes), MFA enrollment/counters/recovery
+  hashes in `user_mfa`, roles in `company_memberships`, and sessions through
+  `sure-state`'s SQL `SessionStore`; RBAC/SoD decisions come from the Phase 2
+  `createRbacPolicy` with authoritative DB role lookup. First-run registration
+  bootstraps a company owner and closes self-registration; company owners can
+  manage users/roles/status and enroll TOTP MFA with single-use recovery codes.
+- **Realtime & conflict resync:** `sure-state` `createEntityStore` runs
+  `server-first` with `versioning: true`; a native same-origin WebSocket push
+  feeds `applyPushEvent` / reload invalidation. Stale mutations receive HTTP
+  409 `E_CONFLICT`, show the persistent conflict banner and resync via
+  authoritative `fetch()` (covered by the two-client Playwright test).
+- **Packaging & performance:** `scripts/package-sea.mjs` builds the real SEA
+  binary with `sure-wasm-helper/packager` (server + `core.wasm` + SQLite +
+  built UI + `sure-store` contract JSON); `scripts/bench-sea-cold.mjs` runs the
+  5-run `< 300 ms` packaged cold-start gate in CI. `scripts/package-sea.mjs
+  --target win32-x64` / `npm run package:sea:win` is the Windows scaffold.
+  Schema DDL rendering caches the `sure-store` engine contract and applies DDL
+  in one transaction (SQLite fsync batching), keeping cold start fast.
+- **E2E & governance:** committed `e2e/` matrix uses `sure-web-testing`
+  (pinned `d18a3de`, Playwright `1.58.0`) covering first-run auth/user
+  management, COA/tree, account CRUD + live WS push + 409 resync across two
+  clients, journal draft/approve/post/void/reverse lifecycle with SoD, register
+  and balanced trial balance, periods/locks, GnuCash export, all 7 themes, and
+  a 390x844 mobile viewport. CI runs the same matrix alongside the 3-engine
+  parity/regression suite and packed-SEA benchmark.

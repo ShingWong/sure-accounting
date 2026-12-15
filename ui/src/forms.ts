@@ -1,0 +1,202 @@
+// SPDX-License-Identifier: MIT
+// FormSpec data (not markup) consumed by the sure-factor generated form
+// renderers. Field names map to the accounting catalog types.
+
+import { field } from "./helpers.ts";
+
+const ACCOUNT_TYPES = [
+  "ASSET", "BANK", "CASH", "RECEIVABLE", "LIABILITY", "CREDIT", "PAYABLE",
+  "EQUITY", "INCOME", "EXPENSE", "TRADING", "ROOT",
+];
+
+export function loginSpec(): Record<string, unknown> {
+  return {
+    id: "login",
+    title: "Sign in",
+    fields: [
+      field("email", "Email", { required: true, inputType: "email", type: "email", placeholder: "you@example.com" }),
+      field("password", "Password", { required: true, control: "password", inputType: "password", type: "password" }),
+    ],
+  };
+}
+
+export function registerSpec(): Record<string, unknown> {
+  return {
+    id: "register",
+    title: "Create owner account",
+    fields: [
+      field("displayName", "Display name", { type: "full-name" }),
+      field("email", "Email", { required: true, inputType: "email", type: "email", placeholder: "you@example.com" }),
+      field("password", "Password", { required: true, control: "password", inputType: "password", type: "password", help: "At least 8 characters with an uppercase letter and digit." }),
+    ],
+  };
+}
+
+export function mfaSpec(): Record<string, unknown> {
+  return {
+    id: "mfa",
+    title: "Two-factor verification",
+    fields: [
+      field("code", "Authenticator or recovery code", { required: true, type: "text", placeholder: "123456" }),
+    ],
+  };
+}
+
+export function accountSpec(accounts: Array<{ id: string; code: string | null; name: string }>): Record<string, unknown> {
+  const parentOptions = [""];
+  for (const account of accounts) {
+    if (account.archived) continue;
+    parentOptions.push(account.code || account.id);
+  }
+  return {
+    id: "account",
+    title: "Account",
+    fields: [
+      field("code", "Code", { type: "account-code", placeholder: "1000-01", sanitize: ["trim", "uppercase", "stripControl"] }),
+      field("name", "Name", { required: true, type: "text" }),
+      field("accountType", "Account type", { required: true, control: "select", options: ACCOUNT_TYPES }),
+      field("parent", "Parent account", { control: "select", options: parentOptions }),
+      field("normalBalance", "Normal balance", { control: "select", options: ["", "DEBIT", "CREDIT"] }),
+      field("placeholder", "Placeholder grouping", { control: "select", options: ["false", "true"] }),
+      field("hidden", "Hidden", { control: "select", options: ["false", "true"] }),
+      field("description", "Description", { control: "textarea", type: "text" }),
+    ],
+  };
+}
+
+export function coaApplySpec(templates: Array<{ id: string; name: string }>): Record<string, unknown> {
+  return {
+    id: "coa-apply",
+    title: "Apply sample chart of accounts",
+    fields: [
+      field("templateId", "Template", { required: true, control: "select", options: templates.map((t) => t.id) }),
+    ],
+  };
+}
+
+export function journalMetaSpec(): Record<string, unknown> {
+  return {
+    id: "journal-meta",
+    title: "Journal entry",
+    fields: [
+      field("postDate", "Post date", { required: true, inputType: "date", type: "date-iso" }),
+      field("description", "Description", { control: "textarea", type: "text" }),
+      field("num", "Reference", { type: "journal-ref", placeholder: "JE-2026-0001" }),
+      field("currency", "Currency", { type: "iso-currency", placeholder: "USD" }),
+    ],
+  };
+}
+
+export function periodOpenSpec(): Record<string, unknown> {
+  return {
+    id: "period-open",
+    title: "Open accounting period",
+    fields: [
+      field("name", "Period name", { required: true, type: "fiscal-period", placeholder: "2026-01" }),
+      field("startDate", "Start date", { required: true, inputType: "date", type: "date-iso" }),
+      field("endDate", "End date", { required: true, inputType: "date", type: "date-iso" }),
+    ],
+  };
+}
+
+export function registerQuerySpec(accounts: Array<{ code: string | null; id: string }>): Record<string, unknown> {
+  const accountOptions = accounts.map((account) => account.code || account.id);
+  return {
+    id: "register-query",
+    title: "Account register",
+    fields: [
+      accountOptions.length > 0
+        ? field("account", "Account", { required: true, control: "select", options: accountOptions })
+        : field("account", "Account code or id", { required: true, type: "account-code" }),
+      field("from", "From date", { inputType: "date", type: "date-iso" }),
+      field("to", "To date", { inputType: "date", type: "date-iso" }),
+    ],
+  };
+}
+
+export function trialBalanceSpec(): Record<string, unknown> {
+  return {
+    id: "trial-balance",
+    title: "Trial balance",
+    fields: [
+      field("asOf", "As of", { inputType: "date", type: "date-iso" }),
+      field("currency", "Currency filter", { type: "iso-currency", placeholder: "USD" }),
+      field("includeZero", "Include zero balances", { control: "select", options: ["false", "true"] }),
+      field("includePending", "Include pending", { control: "select", options: ["false", "true"] }),
+    ],
+  };
+}
+
+export function userCreateSpec(): Record<string, unknown> {
+  return {
+    id: "user-create",
+    title: "Create user",
+    fields: [
+      field("email", "Email", { required: true, inputType: "email", type: "email" }),
+      field("password", "Temporary password", { required: true, control: "password", inputType: "password", type: "password" }),
+      field("displayName", "Display name", { type: "full-name" }),
+      field("role", "Company role", {
+        required: true,
+        control: "select",
+        options: ["bookkeeper", "controller", "auditor", "ap_ar_clerk", "company_owner"],
+      }),
+    ],
+  };
+}
+
+export function roleSpec(): Record<string, unknown> {
+  return {
+    id: "user-role",
+    title: "Change role",
+    fields: [
+      field("role", "Company role", {
+        required: true,
+        control: "select",
+        options: ["bookkeeper", "controller", "auditor", "ap_ar_clerk", "company_owner", "agent_scoped", "system_admin"],
+      }),
+    ],
+  };
+}
+
+export function statusSpec(): Record<string, unknown> {
+  return {
+    id: "user-status",
+    title: "Change account status",
+    fields: [
+      field("status", "Status", { required: true, control: "select", options: ["active", "locked", "disabled"] }),
+    ],
+  };
+}
+
+export function mfaCodeSpec(title: string): Record<string, unknown> {
+  return {
+    id: "mfa-code",
+    title,
+    fields: [field("code", "Authenticator code", { required: true, type: "text", placeholder: "123456" })],
+  };
+}
+
+export function gnucashExportSpec(): Record<string, unknown> {
+  return {
+    id: "gnucash-export",
+    title: "Export GnuCash file",
+    fields: [
+      field("format", "Format", { required: true, control: "select", options: ["xml", "sqlite"] }),
+      field("includeNonPosted", "Include non-posted entries", { control: "select", options: ["false", "true"] }),
+    ],
+  };
+}
+
+export function companySwitchSpec(companies: Array<{ id: string; name: string }>): Record<string, unknown> {
+  return {
+    id: "company-switch",
+    title: "Active company",
+    fields: [
+      field("companyId", "Company", {
+        required: true,
+        control: "select",
+        options: companies.map((company) => company.id),
+      }),
+    ],
+  };
+}

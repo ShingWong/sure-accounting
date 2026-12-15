@@ -92,6 +92,9 @@ const VALUE_FLAGS = new Set([
   "period",
   "file",
   "format",
+  "host",
+  "port",
+  "ui-dir",
   "expected-version",
   "splits",
   "attachments",
@@ -115,6 +118,8 @@ const BOOL_FLAGS = new Set([
   "include-pending",
   "dry-run",
   "include-non-posted",
+  "no-open",
+  "allow-remote",
 ]);
 
 const COMMAND_ALIASES: Record<string, string> = {
@@ -157,6 +162,7 @@ commands:
   period list|open|close|soft-close|hard-close
                                  accounting period lifecycle
   gnucash import|export          clean-room GnuCash XML/SQLite bridge (lazy)
+  serve                          start the server-hosted Web UI + WebSocket (HTTP/WS)
   help.schema                    print the machine-readable command catalog
   --version                      print the version
   --help                         print this help
@@ -180,6 +186,10 @@ Common flags:
   --file <path> --format <xml|sqlite|auto>
                                  GnuCash bridge file and format
   --splits '<json>'              exact rational journal split lines
+  --host <addr> --port <n>       Web server bind (default 127.0.0.1:0 loopback)
+  --ui-dir <path>                built UI assets directory (default ui/dist)
+  --no-open                      do not open a browser
+  --allow-remote                 permit a non-loopback bind (requires auth)
 
 --agent envelope forms (stdout is exactly one JSON object; no prompts):
   sure-accounting --agent '{"command":"doctor"}'
@@ -506,7 +516,15 @@ async function commandDoctor(flags: Flags, ctx: Context): Promise<Record<string,
   if (!Number.isInteger(major) || major < 22) {
     throw new CliError("E_CLI_FAILED", `Node >= 22 is required (running ${process.version})`, 1);
   }
-  const wasmPath = fileURLToPath(import.meta.resolve("@shing.wong/sure-accounting-core/wasm"));
+  const envWasm = ctx.env.SURE_APP_CORE_WASM ?? ctx.env.SURE_ACCOUNTING_CORE_WASM;
+  let wasmPath: string;
+  if (envWasm && existsSync(envWasm)) {
+    wasmPath = envWasm;
+  } else if (typeof import.meta.resolve === "function") {
+    wasmPath = fileURLToPath(import.meta.resolve("@shing.wong/sure-accounting-core/wasm"));
+  } else {
+    wasmPath = fileURLToPath(new URL("../../core/dist/core.wasm", import.meta.url));
+  }
   if (!existsSync(wasmPath)) {
     throw new CliError("E_WASM_ABI_MISMATCH", `core.wasm not found at ${wasmPath}`, 1);
   }
@@ -552,8 +570,15 @@ async function commandDoctor(flags: Flags, ctx: Context): Promise<Record<string,
   if (effectLen > 0) {
     ping = JSON.parse(new TextDecoder().decode(new Uint8Array(memory.buffer, effectPtr, effectLen)));
   }
-  const contractUrl = import.meta.resolve("@shing.wong/sure-store/contracts");
-  const contract = JSON.parse(readFileSync(fileURLToPath(contractUrl), "utf8")) as { specVersion?: string };
+  let contractPath: string;
+  if (ctx.env.SURE_STORE_CONTRACTS && existsSync(ctx.env.SURE_STORE_CONTRACTS)) {
+    contractPath = ctx.env.SURE_STORE_CONTRACTS;
+  } else if (typeof import.meta.resolve === "function") {
+    contractPath = fileURLToPath(import.meta.resolve("@shing.wong/sure-store/contracts"));
+  } else {
+    contractPath = fileURLToPath(new URL("../../../vendor/engines.json", import.meta.url));
+  }
+  const contract = JSON.parse(readFileSync(contractPath, "utf8")) as { specVersion?: string };
   const spec = contract.specVersion ?? "unknown";
 
   function canResolve(specifier: string): boolean {
@@ -777,6 +802,63 @@ const GL_COMMANDS = new Set([
   "gnucash.export",
 ]);
 
+async function commandServe(flags: Flags, ctx: Context, stdout: (text: string) => void): Promise<number> {
+  const rawHost = flagString(flags, "host") ?? ctx.env.SURE_ACCOUNTING_HOST ?? "127.0.0.1";
+  const rawPort = flagString(flags, "port") ?? ctx.env.SURE_ACCOUNTING_PORT;
+  let port = 0;
+  if (rawPort !== undefined && rawPort !== "") {
+    if (!/^\d+$/.test(rawPort)) {
+      throw new CliError("E_CLI_ARGS", "--port must be an integer between 0 and 65535", 2);
+    }
+    port = Number(rawPort);
+    if (!Number.isInteger(port) || port < 0 || port > 65535) {
+      throw new CliError("E_CLI_ARGS", "--port must be an integer between 0 and 65535", 2);
+    }
+  }
+  const uiDir =
+    flagString(flags, "ui-dir") ??
+    ctx.env.SURE_ACCOUNTING_UI_DIR ??
+    ctx.env.SURE_APP_UI_DIR ??
+    fileURLToPath(new URL("../../../ui/dist", import.meta.url));
+  const target = dbTarget(flags, ctx.env);
+  if (target.path) mkdirSync(dirname(target.path), { recursive: true });
+  const moduleSelection = selectedModules(flags);
+  const baseCurrency = (flagString(flags, "base-currency") ?? "USD").toUpperCase();
+  if (!/^[A-Z]{3}$/.test(baseCurrency)) {
+    throw new CliError("E_CLI_ARGS", "--base-currency must be a 3-letter ISO 4217 code", 2);
+  }
+  const serverModule = await import("@shing.wong/sure-accounting-host-node/server");
+  const handle = await serverModule.startAccountingServer({
+    uiDir,
+    host: rawHost,
+    port,
+    noOpen: flagBool(flags, "no-open"),
+    allowRemote: flagBool(flags, "allow-remote"),
+    ...(target.path ? { path: target.path } : {}),
+    ...(target.connectionString ? { connectionString: target.connectionString } : {}),
+    engine: target.engine,
+    ...moduleSelection,
+    ...(flagString(flags, "book-name") !== undefined ? { bookName: flagString(flags, "book-name")! } : {}),
+    baseCurrency,
+    log: (message: string) => {
+      process.stderr.write(`${message}\n`);
+    },
+  });
+  stdout(`UI on ${handle.uiUrl}\n`);
+  stdout(`relay on ${handle.relayUrl}\n`);
+  await new Promise<void>((resolveClose) => {
+    let closing = false;
+    const shutdown = (): void => {
+      if (closing) return;
+      closing = true;
+      void handle.close().finally(() => resolveClose());
+    };
+    process.once("SIGINT", shutdown);
+    process.once("SIGTERM", shutdown);
+  });
+  return 0;
+}
+
 async function dispatch(name: string, flags: Flags, ctx: Context): Promise<Record<string, unknown>> {
   if (GL_COMMANDS.has(name)) {
     const { runGlCommand } = await import("./gl.js");
@@ -791,6 +873,8 @@ async function dispatch(name: string, flags: Flags, ctx: Context): Promise<Recor
       return commandDbMigrate(flags, ctx);
     case "db.status":
       return commandDbStatus(flags, ctx);
+    case "serve":
+      throw new CliError("E_CLI_UNSUPPORTED", "serve is a long-running command and is not available under --agent", 2);
     case "help.schema":
       return commandHelpSchema();
     default:
@@ -1063,6 +1147,9 @@ export async function main(argv: string[] = process.argv.slice(2), io: CliIo = {
       return 0;
     }
     assertFlagsAllowed(resolved.name, flags);
+    if (resolved.name === "serve") {
+      return await commandServe(flags, { json: false, env, inputs: {} }, stdout);
+    }
     const data = await dispatch(resolved.name, flags, { json: false, env, inputs: {} });
     stdout(`${humanOutput(resolved.name, data)}\n`);
     return 0;

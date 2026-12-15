@@ -82,6 +82,14 @@ test("human doctor and --version/--help work", (t) => {
   assert.match(help.stdout, /db migrate/);
 });
 
+test("serve is a human-only long-running command", () => {
+  const result = run(["--agent", JSON.stringify({ command: "serve" })]);
+  assert.equal(result.code, 2);
+  const body = parseAgent(result);
+  assert.equal(body.ok, false);
+  assert.equal(body.code, "E_CLI_UNSUPPORTED");
+});
+
 test("help.schema exposes the command catalog and envelope contract", (t) => {
   const result = run(["--agent", '{"command":"help.schema"}']);
   assert.equal(result.code, 0);

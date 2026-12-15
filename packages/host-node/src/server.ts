@@ -1,0 +1,1792 @@
+// SPDX-License-Identifier: MIT
+// Server-hosted Web UI + JSON/WS host. Built on @shing.wong/sure-wasm-helper's
+// createLoopbackHost (static asset serving + single-port WS) with same-origin
+// and CSRF enforcement, HttpOnly sessions, durable RBAC/MFA, and lazy opt-in
+// imports (GnuCash bridge is loaded only for its routes).
+
+import { randomBytes } from "node:crypto";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import type { IncomingMessage, ServerResponse } from "node:http";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import type { StoreDriver } from "@shing.wong/sure-store";
+import { AccountingError, type AccountingErrorCode } from "./errors.js";
+import { createAccountingAuth, type AccountingAuth, type RoleIdentity } from "./auth.js";
+import { placeholderFor } from "./driver.js";
+import { applySchema, initCoreBook, readSchemaVersionSafe, SCHEMA_VERSION } from "./schema.js";
+import { createAccountingStore, type AccountRecord, type PeriodRecord, type TransactionRecord, type SplitRecordInput } from "./store.js";
+import { openDriver, type OpenDriverOptions } from "./driver.js";
+import { listCoaTemplates, applyCoaTemplate } from "./coa.js";
+
+const SESSION_COOKIE = "sure_accounting_session";
+const CSRF_COOKIE = "sure_accounting_csrf";
+const SESSION_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+const MAX_JSON_BYTES = 2 * 1024 * 1024;
+const MAX_IMPORT_BYTES = 64 * 1024 * 1024;
+
+export interface AccountingServerOptions extends OpenDriverOptions {
+  uiDir: string;
+  host?: string;
+  port?: number;
+  noOpen?: boolean;
+  allowRemote?: boolean;
+  profile?: "simple" | "all";
+  modules?: readonly string[];
+  bookName?: string;
+  baseCurrency?: string;
+  dataDir?: string;
+  secureCookies?: boolean;
+  log?: (message: string) => void;
+}
+
+export interface AccountingServerHandle {
+  uiUrl: string;
+  relayUrl: string;
+  host: string;
+  port: number;
+  close(): Promise<void>;
+}
+
+interface WebSession {
+  token: string;
+  identity: RoleIdentity;
+  expiresAt: number;
+  mfaVerified?: boolean;
+}
+
+interface RequestContext {
+  req: IncomingMessage;
+  res: ServerResponse;
+  url: URL;
+  csrfToken: string;
+  session: WebSession | null;
+  authActive: boolean;
+  simpleMode: boolean;
+  scope?: { companyId: string; bookId: string; roles: string[] };
+}
+
+interface WsClient {
+  connectionId: string;
+  send: (payload: unknown) => void;
+  companyId: string | undefined;
+  bookId: string | undefined;
+}
+
+interface ServerState {
+  driver: StoreDriver;
+  store: ReturnType<typeof createAccountingStore>;
+  auth: AccountingAuth | null;
+  authActive: boolean;
+  modules: Record<string, boolean>;
+  companies: Array<{ id: string; name: string; baseCurrency: string }>;
+  coreInfo: { abiVersion: number; bytes: number; imports: number };
+  indexHtml: string;
+  uiIndexPath: string;
+  secureCookies: boolean;
+  wsClients: Set<WsClient>;
+  log: (message: string) => void;
+}
+
+function containerRoot(): string {
+  return resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "..");
+}
+
+function defaultUiDir(): string {
+  return join(containerRoot(), "ui", "dist");
+}
+
+function wireRational(value: { num: bigint; denom: bigint }): { num: string; denom: string } {
+  return { num: value.num.toString(), denom: value.denom.toString() };
+}
+
+function wireAccount(account: AccountRecord): Record<string, unknown> {
+  return {
+    id: account.id,
+    companyId: account.companyId,
+    bookId: account.bookId,
+    code: account.code,
+    name: account.name,
+    accountType: account.accountType,
+    commodityId: account.commodityId,
+    commodityScu: account.commodityScu.toString(),
+    nonStdScu: account.nonStdScu,
+    parentId: account.parentId,
+    description: account.description,
+    hidden: account.hidden,
+    placeholder: account.placeholder,
+    normalBalance: account.normalBalance,
+    archived: account.archived,
+    version: account.version,
+  };
+}
+
+function wireTransaction(tx: TransactionRecord): Record<string, unknown> {
+  return {
+    id: tx.id,
+    companyId: tx.companyId,
+    bookId: tx.bookId,
+    currencyId: tx.currencyId,
+    num: tx.num,
+    postDate: tx.postDate,
+    enterDate: tx.enterDate,
+    description: tx.description,
+    status: tx.status,
+    idempotencyKey: tx.idempotencyKey,
+    reversesTxId: tx.reversesTxId,
+    createdBy: tx.createdBy,
+    approvedBy: tx.approvedBy,
+    postedBy: tx.postedBy,
+    postedAt: tx.postedAt,
+    periodId: tx.periodId,
+    version: tx.version,
+    createdAt: tx.createdAt,
+    updatedAt: tx.updatedAt,
+    attachments: tx.attachments,
+    splits: tx.splits.map((split) => ({
+      id: split.id,
+      txId: split.txId,
+      accountId: split.accountId,
+      memo: split.memo,
+      action: split.action,
+      reconcileState: split.reconcileState,
+      reconcileDate: split.reconcileDate,
+      value: wireRational({ num: split.valueNum, denom: split.valueDenom }),
+      quantity: wireRational({ num: split.quantityNum, denom: split.quantityDenom }),
+      lineOrder: split.lineOrder,
+    })),
+  };
+}
+
+function wirePeriod(period: PeriodRecord): Record<string, unknown> {
+  return {
+    id: period.id,
+    companyId: period.companyId,
+    bookId: period.bookId,
+    name: period.name,
+    startDate: period.startDate,
+    endDate: period.endDate,
+    status: period.status,
+    closedBy: period.closedBy,
+    closedAt: period.closedAt,
+    closingTxId: period.closingTxId,
+    version: period.version,
+  };
+}
+
+function parseCookies(req: IncomingMessage): Record<string, string> {
+  const header = req.headers.cookie;
+  if (!header) return {};
+  const result: Record<string, string> = {};
+  for (const part of header.split(";")) {
+    const at = part.indexOf("=");
+    if (at <= 0) continue;
+    const key = part.slice(0, at).trim();
+    const raw = part.slice(at + 1).trim();
+    try {
+      result[key] = decodeURIComponent(raw);
+    } catch {
+      result[key] = raw;
+    }
+  }
+  return result;
+}
+
+function appendCookie(res: ServerResponse, name: string, value: string, options: {
+  maxAge?: number;
+  httpOnly?: boolean;
+  secure?: boolean;
+} = {}): void {
+  const parts = [`${name}=${encodeURIComponent(value)}`, "Path=/", "SameSite=Strict"];
+  if (options.maxAge !== undefined) parts.push(`Max-Age=${Math.max(0, Math.floor(options.maxAge))}`);
+  if (options.httpOnly) parts.push("HttpOnly");
+  if (options.secure) parts.push("Secure");
+  const existing = res.getHeader("set-cookie");
+  const list = existing === undefined ? [] : Array.isArray(existing) ? existing.map(String) : [String(existing)];
+  list.push(parts.join("; "));
+  res.setHeader("set-cookie", list);
+}
+
+function sendJson(res: ServerResponse, status: number, body: unknown, extraHeaders: Record<string, string> = {}): void {
+  if (res.headersSent) return;
+  const payload = JSON.stringify(body);
+  res.writeHead(status, {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store",
+    "x-content-type-options": "nosniff",
+    ...extraHeaders,
+  });
+  res.end(payload);
+}
+
+function sendError(res: ServerResponse, error: unknown): void {
+  if (res.headersSent) return;
+  if (error instanceof AccountingError) {
+    const status = error.httpStatus >= 400 ? error.httpStatus : error.code === "E_CLI_ARGS" || error.code === "E_CLI_AGENT" ? 400 : 500;
+    sendJson(res, status, {
+      ok: false,
+      code: error.code,
+      error: error.message,
+      ...(error.details !== undefined ? { details: error.details } : {}),
+    });
+    return;
+  }
+  if (error && typeof error === "object" && "code" in error) {
+    const raw = error as { code?: unknown; message?: unknown; details?: unknown; httpStatus?: unknown };
+    const code = String(raw.code ?? "");
+    if (code === "CONFLICT") {
+      sendJson(res, 409, { ok: false, code: "E_CONFLICT", error: String(raw.message ?? "conflict") });
+      return;
+    }
+    if (code.startsWith("E_")) {
+      const status = typeof raw.httpStatus === "number" && raw.httpStatus >= 400 ? raw.httpStatus : 400;
+      sendJson(res, status, {
+        ok: false,
+        code,
+        error: String(raw.message ?? code),
+        ...(raw.details !== undefined ? { details: raw.details } : {}),
+      });
+      return;
+    }
+  }
+  sendJson(res, 500, {
+    ok: false,
+    code: "E_CLI_FAILED",
+    error: error instanceof Error ? error.message : String(error),
+  });
+}
+
+async function readJsonBody(req: IncomingMessage, limit = MAX_JSON_BYTES): Promise<Record<string, unknown>> {
+  const chunks: Buffer[] = [];
+  let total = 0;
+  for await (const chunk of req) {
+    const buffer = Buffer.from(chunk as Buffer);
+    total += buffer.length;
+    if (total > limit) {
+      throw new AccountingError("E_CLI_ARGS", `request body exceeds ${limit} bytes`);
+    }
+    chunks.push(buffer);
+  }
+  if (total === 0) return {};
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+  } catch (error) {
+    throw new AccountingError("E_CLI_ARGS", `invalid JSON body: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    throw new AccountingError("E_CLI_ARGS", "request body must be a JSON object");
+  }
+  return parsed as Record<string, unknown>;
+}
+
+async function readRawBody(req: IncomingMessage, limit = MAX_IMPORT_BYTES): Promise<Buffer> {
+  const chunks: Buffer[] = [];
+  let total = 0;
+  for await (const chunk of req) {
+    const buffer = Buffer.from(chunk as Buffer);
+    total += buffer.length;
+    if (total > limit) {
+      throw new AccountingError("E_IMPORT_INVALID", `upload exceeds the ${limit} byte limit`);
+    }
+    chunks.push(buffer);
+  }
+  return Buffer.concat(chunks);
+}
+
+function asString(value: unknown, label: string, optional = false): string | undefined {
+  if (value === undefined || value === null) {
+    if (optional) return undefined;
+    throw new AccountingError("E_CLI_ARGS", `${label} is required`);
+  }
+  if (typeof value !== "string") throw new AccountingError("E_CLI_ARGS", `${label} must be a string`);
+  const trimmed = value.trim();
+  if (trimmed.length === 0 && !optional) throw new AccountingError("E_CLI_ARGS", `${label} is required`);
+  return trimmed;
+}
+
+function asOptionalString(value: unknown): string | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (typeof value !== "string") throw new AccountingError("E_CLI_ARGS", "value must be a string");
+  return value;
+}
+
+function parsePositiveInt(value: unknown, label: string): number | undefined {
+  if (value === undefined || value === null || value === "") return undefined;
+  const num = typeof value === "number" ? value : Number(String(value));
+  if (!Number.isInteger(num) || num < 0) throw new AccountingError("E_CLI_ARGS", `${label} must be a non-negative integer`);
+  return num;
+}
+
+function booleanValue(value: unknown): boolean {
+  if (typeof value === "boolean") return value;
+  if (typeof value === "number") return value !== 0;
+  if (typeof value === "string") return value === "true" || value === "1" || value.toLowerCase() === "yes";
+  return false;
+}
+
+function gcd(left: bigint, right: bigint): bigint {
+  let a = left < 0n ? -left : left;
+  let b = right < 0n ? -right : right;
+  while (b !== 0n) {
+    const next = a % b;
+    a = b;
+    b = next;
+  }
+  return a === 0n ? 1n : a;
+}
+
+function exactScalar(value: unknown, label: string): bigint {
+  if (typeof value === "bigint") return value;
+  if (typeof value === "number") {
+    if (!Number.isSafeInteger(value)) {
+      throw new AccountingError("E_CLI_ARGS", `${label} must be an exact safe integer, decimal string or rational`);
+    }
+    return BigInt(value);
+  }
+  if (typeof value === "string") {
+    const text = value.trim();
+    if (/^-?\d+$/.test(text)) return BigInt(text);
+  }
+  throw new AccountingError("E_CLI_ARGS", `${label} must be an exact integer`);
+}
+
+function parseRational(value: unknown, label: string): { num: bigint; denom: bigint } {
+  if (typeof value === "object" && value !== null && !Array.isArray(value)) {
+    const record = value as Record<string, unknown>;
+    const num = exactScalar(record.num, `${label}.num`);
+    const denom = exactScalar(record.denom ?? 1, `${label}.denom`);
+    return normalizeRationalParts(num, denom, label);
+  }
+  if (typeof value === "number") {
+    if (!Number.isSafeInteger(value)) {
+      throw new AccountingError("E_CLI_ARGS", `${label} must not use floating-point numbers; pass an exact decimal string`);
+    }
+    return { num: BigInt(value), denom: 1n };
+  }
+  if (typeof value === "bigint") return { num: value, denom: 1n };
+  if (typeof value === "string") {
+    const text = value.trim();
+    if (text === "") return { num: 0n, denom: 1n };
+    if (/^-?\d+$/.test(text)) return { num: BigInt(text), denom: 1n };
+    if (/^-?\d+\.\d+$/.test(text)) {
+      const negative = text.startsWith("-");
+      const unsigned = negative ? text.slice(1) : text;
+      const [whole, fraction] = unsigned.split(".");
+      const num = BigInt(`${whole}${fraction}`);
+      const denom = 10n ** BigInt(fraction!.length);
+      return normalizeRationalParts(negative ? -num : num, denom, label);
+    }
+    const slash = /^(-?\d+)\s*\/\s*(-?\d+)$/.exec(text);
+    if (slash) return normalizeRationalParts(BigInt(slash[1]!), BigInt(slash[2]!), label);
+  }
+  throw new AccountingError("E_CLI_ARGS", `${label} is not a valid exact rational amount`);
+}
+
+function normalizeRationalParts(num: bigint, denom: bigint, label: string): { num: bigint; denom: bigint } {
+  if (denom === 0n) throw new AccountingError("E_CLI_ARGS", `${label} denominator must be non-zero`);
+  let n = num;
+  let d = denom;
+  if (d < 0n) {
+    n = -n;
+    d = -d;
+  }
+  if (n === 0n) return { num: 0n, denom: 1n };
+  const divisor = gcd(n, d);
+  return { num: n / divisor, denom: d / divisor };
+}
+
+function isLoopbackHost(host: string): boolean {
+  const normalized = host.trim().toLowerCase();
+  return normalized === "127.0.0.1" || normalized === "localhost" || normalized === "::1" || normalized === "[::1]";
+}
+
+function sameOrigin(req: IncomingMessage): boolean {
+  const origin = req.headers.origin;
+  if (!origin) return true;
+  const protoHeader = req.headers["x-forwarded-proto"];
+  const proto = (Array.isArray(protoHeader) ? protoHeader[0] : protoHeader)?.split(",")[0]?.trim() || "http";
+  const host = req.headers.host;
+  if (!host) return false;
+  return origin === `${proto}://${host}`;
+}
+
+function contextUser(authActive: boolean, session: WebSession | null): {
+  id: string;
+  email: string;
+  displayName: string;
+  roles: string[];
+  mfaVerified: boolean;
+} | null {
+  if (!authActive) {
+    return {
+      id: "local",
+      email: "local@localhost",
+      displayName: "Local User",
+      roles: ["company_owner", "controller", "bookkeeper"],
+      mfaVerified: true,
+    };
+  }
+  if (!session) return null;
+  const metadata = session.identity.metadata ?? {};
+  return {
+    id: session.identity.id,
+    email: typeof metadata.email === "string" ? metadata.email : "",
+    displayName: typeof metadata.displayName === "string" ? metadata.displayName : "",
+    roles: session.identity.roles ?? [],
+    mfaVerified: session.mfaVerified !== false,
+  };
+}
+
+function listCompaniesFromDb(companies: Array<{ id: string; name: string; baseCurrency: string }>): Array<{ id: string; name: string; baseCurrency: string }> {
+  return companies.length > 0 ? companies : [{ id: "default", name: "Default Company", baseCurrency: "USD" }];
+}
+
+async function discoverCompanies(driver: StoreDriver, store: ReturnType<typeof createAccountingStore>): Promise<Array<{ id: string; name: string; baseCurrency: string }>> {
+  const result: Array<{ id: string; name: string; baseCurrency: string }> = [];
+  try {
+    const rows = await driver.query("SELECT id, legal_name, base_currency_code FROM companies WHERE status = 'active' ORDER BY legal_name, id");
+    for (const row of rows) {
+      result.push({
+        id: String(row.id),
+        name: String(row.legal_name ?? row.id),
+        baseCurrency: String(row.base_currency_code ?? "USD"),
+      });
+    }
+  } catch {
+    // multi-company module not enabled
+  }
+  if (result.length === 0) {
+    try {
+      const rows = await driver.query("SELECT DISTINCT company_id FROM books ORDER BY company_id");
+      for (const row of rows) {
+        const id = String(row.company_id);
+        const books = await store.listBooks(id);
+        let currency = "USD";
+        try {
+          currency = (await store.getDefaultCommodity(id)).mnemonic;
+        } catch {
+          // ignore missing commodity
+        }
+        result.push({ id, name: books[0]?.name ?? id, baseCurrency: currency });
+      }
+    } catch {
+      // ignore
+    }
+  }
+  return listCompaniesFromDb(result);
+}
+
+async function tableExists(driver: StoreDriver, table: string): Promise<boolean> {
+  try {
+    await driver.query(`SELECT 1 AS ok FROM ${table} LIMIT 0`);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function authenticate(req: IncomingMessage, state: ServerState): Promise<WebSession | null> {
+  if (!state.authActive || !state.auth) return null;
+  const cookies = parseCookies(req);
+  const token = cookies[SESSION_COOKIE];
+  if (!token) return null;
+  const session = await state.auth.getSession(token);
+  if (!session) return null;
+  return {
+    token,
+    identity: session.identity,
+    expiresAt: session.expiresAt,
+    ...(session.mfaVerified !== undefined ? { mfaVerified: session.mfaVerified } : {}),
+  };
+}
+
+function roleOptions(authActive: boolean, roles: string[]): { actorRoles?: string[] } {
+  return authActive ? { actorRoles: roles } : {};
+}
+
+async function requireAuthorized(
+  state: ServerState,
+  ctx: RequestContext,
+  action: string,
+  companyId: string,
+  extra: { creatorId?: string | null; resource?: string } = {},
+): Promise<void> {
+  if (!state.authActive || !state.auth || !ctx.session) return;
+  if (ctx.session.mfaVerified === false) {
+    throw new AccountingError("E_MFA_REQUIRED", "MFA verification is required before this action");
+  }
+  await state.auth.authorize(ctx.session.identity, action, {
+    companyId,
+    ...(extra.creatorId ? { creatorId: extra.creatorId } : {}),
+    ...(extra.resource ? { resource: extra.resource } : {}),
+  });
+}
+
+async function resolveScope(state: ServerState, ctx: RequestContext): Promise<{ companyId: string; bookId: string; roles: string[] }> {
+  if (ctx.scope) return ctx.scope;
+  const requestedCompany = (ctx.req.headers["x-company-id"] as string | undefined)?.trim();
+  const requestedBook = (ctx.req.headers["x-book-id"] as string | undefined)?.trim();
+  const companies = await discoverCompanies(state.driver, state.store);
+  let companyId: string | undefined;
+  if (state.authActive && state.auth && ctx.session) {
+    const memberships: Array<{ companyId: string; roles: string[] }> = [];
+    for (const company of companies) {
+      const roles = await state.auth.rolesFor(ctx.session.identity.id, company.id);
+      const user = await state.auth.listUsers(company.id);
+      const isAdmin = user.some((entry) => entry.id === ctx.session!.identity.id && entry.isSystemAdmin);
+      if (roles.length > 0 || isAdmin) {
+        memberships.push({ companyId: company.id, roles: isAdmin && !roles.includes("system_admin") ? [...roles, "system_admin"] : roles });
+      }
+    }
+    if (requestedCompany) {
+      const match = memberships.find((entry) => entry.companyId === requestedCompany);
+      if (!match) throw new AccountingError("E_COMPANY_NOT_FOUND", `company "${requestedCompany}" is not available to this user`);
+      companyId = match.companyId;
+    } else {
+      companyId = memberships[0]?.companyId;
+    }
+    if (!companyId) {
+      throw new AccountingError("E_COMPANY_NOT_FOUND", "no company membership is available to this user");
+    }
+  } else {
+    companyId = requestedCompany || companies[0]?.id || "default";
+    if (!companies.some((entry) => entry.id === companyId)) {
+      throw new AccountingError("E_COMPANY_NOT_FOUND", `company "${companyId}" does not exist`);
+    }
+  }
+  let bookId: string;
+  if (requestedBook) {
+    const book = await state.store.getBook(requestedBook, companyId);
+    if (!book) throw new AccountingError("E_COMPANY_NOT_FOUND", `book "${requestedBook}" does not exist in company "${companyId}"`);
+    bookId = book.id;
+  } else {
+    const book = await state.store.getBook(undefined, companyId);
+    if (!book) throw new AccountingError("E_COMPANY_NOT_FOUND", `no active book found for company "${companyId}"`);
+    bookId = book.id;
+  }
+  let roles: string[] = [];
+  if (state.authActive && state.auth && ctx.session) {
+    roles = await state.auth.rolesFor(ctx.session.identity.id, companyId);
+    const users = await state.auth.listUsers(companyId);
+    if (users.some((entry) => entry.id === ctx.session!.identity.id && entry.isSystemAdmin) && !roles.includes("system_admin")) {
+      roles.push("system_admin");
+    }
+  } else {
+    roles = [];
+  }
+  const scope = { companyId, bookId, roles };
+  ctx.scope = scope;
+  return scope;
+}
+
+function broadcast(state: ServerState, payload: {
+  entityType: string;
+  type: string;
+  entity?: Record<string, unknown>;
+  companyId: string;
+  bookId?: string;
+}): void {
+  const message = {
+    entityType: payload.entityType,
+    type: payload.type,
+    ...(payload.entity ? { entity: payload.entity } : {}),
+    ...(payload.bookId ? { bookId: payload.bookId } : {}),
+    companyId: payload.companyId,
+  };
+  for (const client of state.wsClients) {
+    if (client.companyId && client.companyId !== payload.companyId) continue;
+    if (payload.bookId && client.bookId && client.bookId !== payload.bookId) continue;
+    try {
+      client.send(message);
+    } catch {
+      // socket closed; close handler cleans up
+    }
+  }
+}
+
+async function parseUiSplits(
+  state: ServerState,
+  bookId: string,
+  companyId: string,
+  input: unknown,
+): Promise<SplitRecordInput[]> {
+  if (!Array.isArray(input)) throw new AccountingError("E_CLI_ARGS", "splits/lines must be an array");
+  const splits: SplitRecordInput[] = [];
+  for (let index = 0; index < input.length; index += 1) {
+    const raw = input[index];
+    if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+      throw new AccountingError("E_CLI_ARGS", `splits[${index}] must be an object`);
+    }
+    const line = raw as Record<string, unknown>;
+    const accountRef = asString(line.accountId ?? line.accountCode ?? line.account, `splits[${index}].account`);
+    const account = await state.store.resolveAccount(bookId, accountRef!, companyId);
+    if (!account) {
+      throw new AccountingError("E_ACCOUNT_NOT_FOUND", `account "${accountRef}" does not exist in the active book`);
+    }
+    const debitRaw = line.debit;
+    const creditRaw = line.credit;
+    const debit = debitRaw === undefined || debitRaw === null || debitRaw === "" ? { num: 0n, denom: 1n } : parseRational(debitRaw, `splits[${index}].debit`);
+    const credit = creditRaw === undefined || creditRaw === null || creditRaw === "" ? { num: 0n, denom: 1n } : parseRational(creditRaw, `splits[${index}].credit`);
+    if (debit.num < 0n || credit.num < 0n) {
+      throw new AccountingError("E_CLI_ARGS", `splits[${index}] debit/credit must be non-negative`);
+    }
+    if (debit.num !== 0n && credit.num !== 0n) {
+      throw new AccountingError("E_CLI_ARGS", `splits[${index}] cannot set both debit and credit`);
+    }
+    const value = credit.num !== 0n ? { num: -credit.num, denom: credit.denom } : debit;
+    if (value.num === 0n) continue;
+    const memo = asOptionalString(line.memo);
+    splits.push({
+      accountId: account.id,
+      valueNum: value.num,
+      valueDenom: value.denom,
+      quantityNum: value.num,
+      quantityDenom: value.denom,
+      ...(memo !== undefined ? { memo } : {}),
+      lineOrder: index,
+    });
+  }
+  if (splits.length < 2) throw new AccountingError("E_UNBALANCED_TX", "transaction requires at least two non-zero splits");
+  return splits;
+}
+
+function parseStatusList(value: unknown): string[] | undefined {
+  if (value === undefined || value === null || value === "") return undefined;
+  if (Array.isArray(value)) return value.map(String).map((item) => item.trim()).filter(Boolean);
+  return String(value).split(",").map((item) => item.trim()).filter(Boolean);
+}
+
+async function sessionPayload(
+  state: ServerState,
+  ctx: RequestContext,
+): Promise<Record<string, unknown>> {
+  const user = contextUser(state.authActive, ctx.session);
+  if (state.authActive && !user) {
+    return {
+      authActive: true,
+      authenticated: false,
+      registrationOpen: await registrationOpen(state),
+      csrfToken: ctx.csrfToken,
+      modules: state.modules,
+      version: "0.1.0-alpha.0",
+    };
+  }
+  if (state.authActive && ctx.session?.mfaVerified === false) {
+    return {
+      authActive: true,
+      authenticated: false,
+      mfaRequired: true,
+      registrationOpen: false,
+      user: user ? { email: user.email, displayName: user.displayName } : null,
+      csrfToken: ctx.csrfToken,
+      modules: state.modules,
+      version: "0.1.0-alpha.0",
+    };
+  }
+  const companies = await discoverCompanies(state.driver, state.store);
+  const available: Array<{ id: string; name: string; baseCurrency: string; roles: string[] }> = [];
+  if (state.authActive && state.auth && ctx.session) {
+    for (const company of companies) {
+      const roles = await state.auth.rolesFor(ctx.session.identity.id, company.id);
+      if (roles.length > 0) available.push({ ...company, roles });
+    }
+  } else {
+    for (const company of companies) available.push({ ...company, roles: ["company_owner", "controller", "bookkeeper"] });
+  }
+  const requestedCompany = (ctx.req.headers["x-company-id"] as string | undefined)?.trim();
+  const activeCompany = available.find((entry) => entry.id === requestedCompany) ?? available[0];
+  let activeCompanyId = activeCompany?.id ?? null;
+  let activeBookId: string | null = null;
+  let activeCompanyName = activeCompany?.name ?? null;
+  let baseCurrency = activeCompany?.baseCurrency ?? null;
+  let baseCurrencyId: string | null = null;
+  if (activeCompanyId) {
+    const book = await state.store.getBook(undefined, activeCompanyId);
+    if (book) {
+      activeBookId = book.id;
+      activeCompanyName = activeCompany?.name ?? book.name;
+      try {
+        const commodity = await state.store.getDefaultCommodity(activeCompanyId);
+        baseCurrency = commodity.mnemonic;
+        baseCurrencyId = commodity.id;
+      } catch {
+        // ignore missing commodity
+      }
+    }
+  }
+  return {
+    authActive: state.authActive,
+    authenticated: true,
+    registrationOpen: false,
+    csrfToken: ctx.csrfToken,
+    user,
+    companies: available,
+    activeCompanyId,
+    activeCompanyName,
+    activeBookId,
+    baseCurrency,
+    baseCurrencyId,
+    modules: state.modules,
+    version: "0.1.0-alpha.0",
+  };
+}
+
+async function registrationOpen(state: ServerState): Promise<boolean> {
+  if (!state.authActive) return false;
+  try {
+    const rows = await state.driver.query("SELECT COUNT(*) AS count FROM users");
+    const count = Number(rows[0]?.count ?? 0);
+    return count === 0;
+  } catch {
+    return false;
+  }
+}
+
+async function handleRequest(state: ServerState, req: IncomingMessage, res: ServerResponse): Promise<boolean> {
+  const url = new URL(req.url ?? "/", `http://${req.headers.host ?? "127.0.0.1"}`);
+  if (!url.pathname.startsWith("/api")) return false;
+
+  // Same-origin only; never emit CORS wildcard headers.
+  if (!sameOrigin(req)) {
+    sendJson(res, 403, { ok: false, code: "E_AUTH_DENIED", error: "cross-origin request refused" });
+    return true;
+  }
+  if (req.method === "OPTIONS") {
+    res.writeHead(204, { allow: "GET, HEAD, POST, PATCH, DELETE, OPTIONS" });
+    res.end();
+    return true;
+  }
+
+  let cookies = parseCookies(req);
+  let csrfToken = cookies[CSRF_COOKIE];
+  if (!csrfToken) {
+    csrfToken = randomBytes(24).toString("hex");
+    appendCookie(res, CSRF_COOKIE, csrfToken, {
+      maxAge: SESSION_MAX_AGE_MS / 1000,
+      secure: state.secureCookies,
+    });
+    cookies = { ...cookies, [CSRF_COOKIE]: csrfToken };
+  }
+  const session = await authenticate(req, state);
+  const ctx: RequestContext = {
+    req,
+    res,
+    url,
+    csrfToken,
+    session,
+    authActive: state.authActive,
+    simpleMode: !state.authActive,
+  };
+
+  const method = req.method ?? "GET";
+  const mutating = method === "POST" || method === "PATCH" || method === "PUT" || method === "DELETE";
+  if (mutating) {
+    const headerToken = req.headers["x-csrf-token"];
+    const supplied = Array.isArray(headerToken) ? headerToken[0] : headerToken;
+    if (!supplied || supplied !== csrfToken) {
+      sendJson(res, 403, { ok: false, code: "E_AUTH_DENIED", error: "missing or invalid CSRF token" });
+      return true;
+    }
+    const contentType = req.headers["content-type"] ?? "";
+    if (url.pathname !== "/api/gnucash/import" && !contentType.toLowerCase().startsWith("application/json")) {
+      sendJson(res, 415, { ok: false, code: "E_CLI_ARGS", error: "Content-Type must be application/json" });
+      return true;
+    }
+  }
+
+  try {
+    const path = url.pathname;
+
+    if (method === "GET" && path === "/api/health") {
+      sendJson(res, 200, {
+        ok: true,
+        service: "sure-accounting",
+        core: state.coreInfo,
+        db: { engine: state.driver.engineName },
+        authActive: state.authActive,
+        ui: true,
+      });
+      return true;
+    }
+
+    if (method === "GET" && path === "/api/auth/status") {
+      sendJson(res, 200, {
+        ok: true,
+        data: {
+          authActive: state.authActive,
+          registrationOpen: await registrationOpen(state),
+          csrfToken,
+          modules: state.modules,
+          version: "0.1.0-alpha.0",
+        },
+      });
+      return true;
+    }
+
+    if (method === "GET" && path === "/api/session") {
+      sendJson(res, 200, { ok: true, data: await sessionPayload(state, ctx) });
+      return true;
+    }
+
+    if (method === "POST" && path === "/api/auth/register") {
+      if (!state.auth || !state.authActive) {
+        throw new AccountingError("E_AUTH_DENIED", "auth is not enabled for this instance");
+      }
+      if (!(await registrationOpen(state))) {
+        throw new AccountingError("E_AUTH_DENIED", "registration is closed; ask a company owner to create a user");
+      }
+      const body = await readJsonBody(req);
+      const email = asString(body.email, "email");
+      const password = asString(body.password, "password");
+      const displayName = asOptionalString(body.displayName);
+      const registered = await state.auth.register(email!, password!);
+      const ownerRole = body.role === undefined ? "company_owner" : asString(body.role, "role");
+      if (!["company_owner", "controller", "bookkeeper", "auditor"].includes(ownerRole!)) {
+        throw new AccountingError("E_CLI_ARGS", "role must be company_owner, controller, bookkeeper or auditor");
+      }
+      await state.auth.assignRole({
+        companyId: asOptionalString(body.companyId) ?? (await discoverCompanies(state.driver, state.store))[0]?.id ?? "default",
+        userId: registered.identity.id,
+        role: ownerRole as never,
+      });
+      if (displayName) {
+        await state.driver.execute(
+          `UPDATE users SET display_name = ${placeholderFor(state.driver, 1)} WHERE id = ${placeholderFor(state.driver, 2)}`,
+          [displayName, registered.identity.id],
+        );
+      }
+      appendCookie(res, SESSION_COOKIE, registered.token, {
+        maxAge: SESSION_MAX_AGE_MS / 1000,
+        httpOnly: true,
+        secure: state.secureCookies,
+      });
+      ctx.session = {
+        token: registered.token,
+        identity: registered.identity,
+        expiresAt: registered.expiresAt,
+        mfaVerified: registered.mfaVerified ?? true,
+      };
+      sendJson(res, 200, { ok: true, data: await sessionPayload(state, ctx) });
+      return true;
+    }
+
+    if (method === "POST" && path === "/api/auth/login") {
+      if (!state.auth || !state.authActive) {
+        sendJson(res, 200, { ok: true, data: await sessionPayload(state, ctx) });
+        return true;
+      }
+      const body = await readJsonBody(req);
+      const email = asString(body.email, "email");
+      const password = asString(body.password, "password");
+      const mfaCode = asOptionalString(body.mfaCode);
+      const recoveryCode = asOptionalString(body.recoveryCode);
+      const loggedIn = await state.auth.login(
+        email!,
+        password!,
+        {
+          ...(mfaCode ? { code: mfaCode } : {}),
+          ...(recoveryCode ? { recoveryCode } : {}),
+        },
+      );
+      appendCookie(res, SESSION_COOKIE, loggedIn.token, {
+        maxAge: SESSION_MAX_AGE_MS / 1000,
+        httpOnly: true,
+        secure: state.secureCookies,
+      });
+      ctx.session = {
+        token: loggedIn.token,
+        identity: loggedIn.identity,
+        expiresAt: loggedIn.expiresAt,
+        mfaVerified: loggedIn.mfaVerified ?? true,
+      };
+      sendJson(res, 200, { ok: true, data: await sessionPayload(state, ctx) });
+      return true;
+    }
+
+    if (method === "POST" && path === "/api/auth/mfa/verify") {
+      if (!state.auth || !state.authActive) throw new AccountingError("E_AUTH_DENIED", "auth is not enabled");
+      if (!ctx.session) throw new AccountingError("E_AUTH_UNAUTHENTICATED", "login is required");
+      const body = await readJsonBody(req);
+      const code = asString(body.code, "code");
+      const methodRaw = body.method;
+      const verifyMethod = methodRaw === "recovery" ? "recovery" : methodRaw === "totp" ? "totp" : undefined;
+      await state.auth.verifyMfa(ctx.session.token, code!, verifyMethod ? { method: verifyMethod } : {});
+      const refreshed = await state.auth.getSession(ctx.session.token);
+      if (refreshed) {
+        ctx.session = {
+          token: ctx.session.token,
+          identity: refreshed.identity,
+          expiresAt: refreshed.expiresAt,
+          ...(refreshed.mfaVerified !== undefined ? { mfaVerified: refreshed.mfaVerified } : {}),
+        };
+      }
+      sendJson(res, 200, { ok: true, data: await sessionPayload(state, ctx) });
+      return true;
+    }
+
+    if (method === "POST" && path === "/api/auth/logout") {
+      if (state.auth && ctx.session) await state.auth.logout(ctx.session.token);
+      appendCookie(res, SESSION_COOKIE, "", { maxAge: 0, httpOnly: true, secure: state.secureCookies });
+      ctx.session = null;
+      sendJson(res, 200, { ok: true, data: await sessionPayload(state, ctx) });
+      return true;
+    }
+
+    // Everything below requires an authenticated session in auth mode.
+    if (state.authActive) {
+      if (!ctx.session) throw new AccountingError("E_AUTH_UNAUTHENTICATED", "login is required");
+      if (ctx.session.mfaVerified === false) {
+        throw new AccountingError("E_MFA_REQUIRED", "MFA verification is required");
+      }
+    }
+    const scope = await resolveScope(state, ctx);
+
+    if (method === "GET" && path === "/api/coa") {
+      sendJson(res, 200, { ok: true, data: { templates: listCoaTemplates() } });
+      return true;
+    }
+    if (method === "POST" && path === "/api/coa/apply") {
+      const body = await readJsonBody(req);
+      const template = asString(body.templateId ?? body.template, "templateId");
+      await requireAuthorized(state, ctx, "coa:apply", scope.companyId);
+      const result = await applyCoaTemplate(state.store, template!, {
+        bookId: scope.bookId,
+        companyId: scope.companyId,
+      });
+      const accounts = await state.store.listAccounts(scope.bookId, { companyId: scope.companyId, includeArchived: true });
+      broadcast(state, { entityType: "account", type: "reload", companyId: scope.companyId, bookId: scope.bookId });
+      sendJson(res, 200, { ok: true, data: { ...result, accounts: accounts.map(wireAccount) } });
+      return true;
+    }
+
+    if (method === "GET" && path === "/api/accounts") {
+      await requireAuthorized(state, ctx, "account:read", scope.companyId);
+      const includeArchived = url.searchParams.get("includeArchived") !== "false";
+      const accounts = await state.store.listAccounts(scope.bookId, {
+        companyId: scope.companyId,
+        includeArchived,
+      });
+      sendJson(res, 200, { ok: true, data: { accounts: accounts.map(wireAccount) } });
+      return true;
+    }
+    if (method === "POST" && path === "/api/accounts") {
+      const body = await readJsonBody(req);
+      await requireAuthorized(state, ctx, "account:manage", scope.companyId);
+      const commodityId = asOptionalString(body.commodityId) ?? (await state.store.getDefaultCommodity(scope.companyId)).id;
+      const parentRef = asOptionalString(body.parentId ?? body.parent);
+      let parentId: string | null = null;
+      if (parentRef) {
+        const parent = await state.store.resolveAccount(scope.bookId, parentRef, scope.companyId);
+        if (!parent) throw new AccountingError("E_ACCOUNT_NOT_FOUND", `parent account "${parentRef}" does not exist`);
+        parentId = parent.id;
+      }
+      const created = await state.store.createAccount({
+        companyId: scope.companyId,
+        bookId: scope.bookId,
+        code: asOptionalString(body.code) ?? null,
+        name: asString(body.name, "name")!,
+        accountType: asString(body.accountType ?? body.type, "accountType")!,
+        commodityId,
+        ...(body.commodityScu !== undefined ? { commodityScu: String(body.commodityScu) } : {}),
+        parentId,
+        description: asOptionalString(body.description) ?? null,
+        hidden: body.hidden === undefined ? false : booleanValue(body.hidden),
+        placeholder: body.placeholder === undefined ? false : booleanValue(body.placeholder),
+        ...(asOptionalString(body.normalBalance) ? { normalBalance: asOptionalString(body.normalBalance)! } : {}),
+      });
+      const wire = wireAccount(created);
+      broadcast(state, { entityType: "account", type: "created", entity: wire, companyId: scope.companyId, bookId: scope.bookId });
+      sendJson(res, 200, { ok: true, data: { account: wire } });
+      return true;
+    }
+
+    const accountMatch = /^\/api\/accounts\/([^/]+)(?:\/(archive))?$/.exec(path);
+    if (accountMatch) {
+      const accountId = decodeURIComponent(accountMatch[1]!);
+      if (method === "GET" && !accountMatch[2]) {
+        await requireAuthorized(state, ctx, "account:read", scope.companyId);
+        const existing = await state.store.getAccount(accountId, { companyId: scope.companyId, bookId: scope.bookId });
+        if (!existing) throw new AccountingError("E_ACCOUNT_NOT_FOUND", `account "${accountId}" does not exist`);
+        sendJson(res, 200, { ok: true, data: { account: wireAccount(existing) } });
+        return true;
+      }
+      if (method === "PATCH" && !accountMatch[2]) {
+        const body = await readJsonBody(req);
+        await requireAuthorized(state, ctx, "account:manage", scope.companyId);
+        const existing = await state.store.getAccount(accountId, { companyId: scope.companyId, bookId: scope.bookId });
+        if (!existing) throw new AccountingError("E_ACCOUNT_NOT_FOUND", `account "${accountId}" does not exist`);
+        let parentId: string | null | undefined;
+        if (body.parentId !== undefined || body.parent !== undefined) {
+          const raw = body.parentId ?? body.parent;
+          if (raw === null || raw === "" || raw === "none") parentId = null;
+          else {
+            const parent = await state.store.resolveAccount(scope.bookId, String(raw), scope.companyId);
+            if (!parent) throw new AccountingError("E_ACCOUNT_NOT_FOUND", `parent account "${String(raw)}" does not exist`);
+            parentId = parent.id;
+          }
+        }
+        const expectedVersion = parsePositiveInt(body.expectedVersion, "expectedVersion");
+        const updated = await state.store.updateAccount({
+          id: existing.id,
+          companyId: scope.companyId,
+          bookId: scope.bookId,
+          ...(body.code !== undefined ? { code: body.code === null ? null : String(body.code) } : {}),
+          ...(body.name !== undefined ? { name: asString(body.name, "name")! } : {}),
+          ...(body.accountType !== undefined || body.type !== undefined
+            ? { accountType: asString(body.accountType ?? body.type, "accountType")! }
+            : {}),
+          ...(body.description !== undefined ? { description: body.description === null ? null : String(body.description) } : {}),
+          ...(body.normalBalance !== undefined ? { normalBalance: asString(body.normalBalance, "normalBalance")! } : {}),
+          ...(body.hidden !== undefined ? { hidden: booleanValue(body.hidden) } : {}),
+          ...(body.placeholder !== undefined ? { placeholder: booleanValue(body.placeholder) } : {}),
+          ...(parentId !== undefined ? { parentId } : {}),
+          ...(expectedVersion !== undefined ? { expectedVersion } : {}),
+        });
+        const wire = wireAccount(updated);
+        broadcast(state, { entityType: "account", type: "updated", entity: wire, companyId: scope.companyId, bookId: scope.bookId });
+        sendJson(res, 200, { ok: true, data: { account: wire } });
+        return true;
+      }
+      if (method === "POST" && accountMatch[2] === "archive") {
+        const body = await readJsonBody(req);
+        await requireAuthorized(state, ctx, "account:manage", scope.companyId);
+        const existing = await state.store.getAccount(accountId, { companyId: scope.companyId, bookId: scope.bookId });
+        if (!existing) throw new AccountingError("E_ACCOUNT_NOT_FOUND", `account "${accountId}" does not exist`);
+        const expectedVersion = parsePositiveInt(body.expectedVersion, "expectedVersion");
+        const archived = await state.store.archiveAccount(existing.id, {
+          companyId: scope.companyId,
+          bookId: scope.bookId,
+          ...(expectedVersion !== undefined ? { expectedVersion } : {}),
+        });
+        const wire = wireAccount(archived);
+        broadcast(state, { entityType: "account", type: "updated", entity: wire, companyId: scope.companyId, bookId: scope.bookId });
+        sendJson(res, 200, { ok: true, data: { account: wire } });
+        return true;
+      }
+    }
+
+    if (method === "GET" && path === "/api/transactions") {
+      await requireAuthorized(state, ctx, "journal:read", scope.companyId);
+      const statuses = parseStatusList(url.searchParams.get("statuses") ?? undefined);
+      const limitRaw = url.searchParams.get("limit");
+      const limit = limitRaw ? parsePositiveInt(limitRaw, "limit") : 100;
+      const transactions = await state.store.listTransactions(scope.bookId, {
+        companyId: scope.companyId,
+        ...(statuses ? { statuses } : {}),
+        ...(limit !== undefined ? { limit } : {}),
+      });
+      sendJson(res, 200, { ok: true, data: { transactions: transactions.map(wireTransaction) } });
+      return true;
+    }
+
+    if (method === "POST" && path === "/api/transactions/draft") {
+      const body = await readJsonBody(req);
+      await requireAuthorized(state, ctx, "journal:draft", scope.companyId);
+      const currencyRef = asOptionalString(body.currency);
+      const commodity = currencyRef
+        ? await state.store.getCommodity(currencyRef, scope.companyId)
+        : await state.store.getDefaultCommodity(scope.companyId);
+      if (!commodity) throw new AccountingError("E_COMPANY_NOT_FOUND", `currency "${currencyRef}" does not exist`);
+      const splits = await parseUiSplits(state, scope.bookId, scope.companyId, body.splits ?? body.lines);
+      const created = await state.store.createTransaction({
+        companyId: scope.companyId,
+        bookId: scope.bookId,
+        currencyId: commodity.id,
+        postDate: asOptionalString(body.postDate) ?? new Date().toISOString().slice(0, 10),
+        description: asOptionalString(body.description) ?? null,
+        num: asOptionalString(body.num) ?? null,
+        status: "draft",
+        idempotencyKey: asOptionalString(body.idempotencyKey) ?? null,
+        createdBy: ctx.session?.identity.id ?? "local",
+        splits,
+      });
+      const wire = wireTransaction(created);
+      broadcast(state, { entityType: "transaction", type: "created", entity: wire, companyId: scope.companyId, bookId: scope.bookId });
+      sendJson(res, 200, { ok: true, data: { transaction: wire } });
+      return true;
+    }
+
+    const txActionMatch = /^\/api\/transactions\/([^/]+)(?:\/(approve|post|reverse|void))?$/.exec(path);
+    if (txActionMatch) {
+      const txId = decodeURIComponent(txActionMatch[1]!);
+      const action = txActionMatch[2];
+      if (method === "GET" && !action) {
+        await requireAuthorized(state, ctx, "journal:read", scope.companyId);
+        const tx = await state.store.getTransaction(txId, { companyId: scope.companyId, bookId: scope.bookId });
+        if (!tx) throw new AccountingError("E_TX_NOT_FOUND", `transaction "${txId}" does not exist`);
+        sendJson(res, 200, { ok: true, data: { transaction: wireTransaction(tx) } });
+        return true;
+      }
+      if (method === "PATCH" && !action) {
+        const body = await readJsonBody(req);
+        const existing = await state.store.getTransaction(txId, { companyId: scope.companyId, bookId: scope.bookId });
+        if (!existing) throw new AccountingError("E_TX_NOT_FOUND", `transaction "${txId}" does not exist`);
+        await requireAuthorized(state, ctx, "journal:draft", scope.companyId, { creatorId: existing.createdBy });
+        const expectedVersion = parsePositiveInt(body.expectedVersion, "expectedVersion");
+        const splits = body.splits !== undefined || body.lines !== undefined
+          ? await parseUiSplits(state, scope.bookId, scope.companyId, body.splits ?? body.lines)
+          : undefined;
+        const updated = await state.store.updateDraft(
+          existing.id,
+          {
+            ...(body.description !== undefined ? { description: body.description === null ? null : String(body.description) } : {}),
+            ...(body.num !== undefined ? { num: body.num === null ? null : String(body.num) } : {}),
+            ...(body.postDate !== undefined ? { postDate: asString(body.postDate, "postDate")! } : {}),
+            ...(splits ? { splits } : {}),
+            ...(expectedVersion !== undefined ? { expectedVersion } : {}),
+          },
+          { companyId: scope.companyId, bookId: scope.bookId },
+        );
+        const wire = wireTransaction(updated);
+        broadcast(state, { entityType: "transaction", type: "updated", entity: wire, companyId: scope.companyId, bookId: scope.bookId });
+        sendJson(res, 200, { ok: true, data: { transaction: wire } });
+        return true;
+      }
+      if (method === "POST" && action) {
+        const body = await readJsonBody(req);
+        const existing = await state.store.getTransaction(txId, { companyId: scope.companyId, bookId: scope.bookId });
+        if (!existing) throw new AccountingError("E_TX_NOT_FOUND", `transaction "${txId}" does not exist`);
+        if (action === "approve") {
+          await requireAuthorized(state, ctx, "journal:approve", scope.companyId, { creatorId: existing.createdBy });
+          const expectedVersion = parsePositiveInt(body.expectedVersion, "expectedVersion");
+          const approved = await state.store.approveTransaction(existing.id, {
+            companyId: scope.companyId,
+            bookId: scope.bookId,
+            approvedBy: ctx.session?.identity.id ?? null,
+            ...roleOptions(state.authActive, scope.roles),
+            ...(expectedVersion !== undefined ? { expectedVersion } : {}),
+          });
+          const wire = wireTransaction(approved);
+          broadcast(state, { entityType: "transaction", type: "updated", entity: wire, companyId: scope.companyId, bookId: scope.bookId });
+          sendJson(res, 200, { ok: true, data: { transaction: wire } });
+          return true;
+        }
+        if (action === "post") {
+          await requireAuthorized(state, ctx, "journal:post", scope.companyId, { creatorId: existing.createdBy });
+          const expectedVersion = parsePositiveInt(body.expectedVersion, "expectedVersion");
+          const posted = await state.store.postTransaction(existing.id, {
+            companyId: scope.companyId,
+            bookId: scope.bookId,
+            postedBy: ctx.session?.identity.id ?? null,
+            ...roleOptions(state.authActive, scope.roles),
+            ...(expectedVersion !== undefined ? { expectedVersion } : {}),
+          });
+          const wire = wireTransaction(posted);
+          broadcast(state, { entityType: "transaction", type: "updated", entity: wire, companyId: scope.companyId, bookId: scope.bookId });
+          sendJson(res, 200, { ok: true, data: { transaction: wire } });
+          return true;
+        }
+        if (action === "reverse") {
+          await requireAuthorized(state, ctx, "journal:post", scope.companyId, { creatorId: existing.createdBy });
+          const reversal = await state.store.reverseTransaction(existing.id, {
+            companyId: scope.companyId,
+            bookId: scope.bookId,
+            ...(asOptionalString(body.postDate) ? { postDate: asOptionalString(body.postDate)! } : {}),
+            ...(asOptionalString(body.description) ? { description: asOptionalString(body.description)! } : {}),
+            idempotencyKey: asOptionalString(body.idempotencyKey) ?? null,
+            createdBy: ctx.session?.identity.id ?? null,
+            postedBy: ctx.session?.identity.id ?? null,
+            ...roleOptions(state.authActive, scope.roles),
+          });
+          broadcast(state, { entityType: "transaction", type: "created", entity: wireTransaction(reversal), companyId: scope.companyId, bookId: scope.bookId });
+          sendJson(res, 200, { ok: true, data: { transaction: wireTransaction(reversal) } });
+          return true;
+        }
+        if (action === "void") {
+          await requireAuthorized(state, ctx, "journal:draft", scope.companyId, { creatorId: existing.createdBy });
+          const expectedVersion = parsePositiveInt(body.expectedVersion, "expectedVersion");
+          const voided = await state.store.voidTransaction(existing.id, {
+            companyId: scope.companyId,
+            bookId: scope.bookId,
+            actor: ctx.session?.identity.id ?? null,
+            ...roleOptions(state.authActive, scope.roles),
+            ...(expectedVersion !== undefined ? { expectedVersion } : {}),
+          });
+          const wire = wireTransaction(voided);
+          broadcast(state, { entityType: "transaction", type: "updated", entity: wire, companyId: scope.companyId, bookId: scope.bookId });
+          sendJson(res, 200, { ok: true, data: { transaction: wire } });
+          return true;
+        }
+      }
+    }
+
+    if (method === "GET" && path === "/api/register") {
+      await requireAuthorized(state, ctx, "report:read", scope.companyId);
+      const accountRef = url.searchParams.get("account");
+      if (!accountRef) throw new AccountingError("E_CLI_ARGS", "account query parameter is required");
+      const statuses = parseStatusList(url.searchParams.get("statuses") ?? undefined);
+      const report = await state.store.getRegister({
+        bookId: scope.bookId,
+        companyId: scope.companyId,
+        account: accountRef,
+        ...(statuses ? { statuses } : {}),
+        ...(url.searchParams.get("from") ? { fromDate: url.searchParams.get("from")! } : {}),
+        ...(url.searchParams.get("to") ? { toDate: url.searchParams.get("to")! } : {}),
+        ...(url.searchParams.get("reconcile") ? { reconcileState: url.searchParams.get("reconcile")! } : {}),
+      });
+      sendJson(res, 200, {
+        ok: true,
+        data: {
+          account: wireAccount(report.account),
+          fromDate: report.fromDate,
+          toDate: report.toDate,
+          reconcileState: report.reconcileState,
+          openingBalance: wireRational(report.openingBalance),
+          closingBalance: wireRational(report.closingBalance),
+          count: report.entries.length,
+          entries: report.entries.map((entry) => ({
+            splitId: entry.splitId,
+            txId: entry.txId,
+            accountId: entry.accountId,
+            postDate: entry.postDate,
+            description: entry.description,
+            num: entry.num,
+            txStatus: entry.txStatus,
+            memo: entry.memo,
+            action: entry.action,
+            reconcileState: entry.reconcileState,
+            value: wireRational(entry.value),
+            quantity: wireRational(entry.quantity),
+            runningBalance: wireRational(entry.runningBalance),
+          })),
+        },
+      });
+      return true;
+    }
+
+    if (method === "GET" && path === "/api/trial-balance") {
+      await requireAuthorized(state, ctx, "report:read", scope.companyId);
+      const statusesParam = parseStatusList(url.searchParams.get("statuses") ?? undefined);
+      const includePending = url.searchParams.get("includePending") === "true";
+      const statuses = statusesParam ?? (includePending ? ["posted", "posting_pending_worm"] : ["posted"]);
+      const currencyRef = url.searchParams.get("currency");
+      let currencyId: string | undefined;
+      if (currencyRef) {
+        const commodity = await state.store.getCommodity(currencyRef, scope.companyId);
+        if (!commodity) throw new AccountingError("E_COMPANY_NOT_FOUND", `commodity "${currencyRef}" does not exist`);
+        currencyId = commodity.id;
+      }
+      const report = await state.store.trialBalanceReport({
+        bookId: scope.bookId,
+        companyId: scope.companyId,
+        ...(currencyId ? { currencyId } : {}),
+        asOf: url.searchParams.get("asOf") ?? null,
+        statuses,
+        includeZero: url.searchParams.get("includeZero") === "true",
+      });
+      sendJson(res, 200, {
+        ok: true,
+        data: {
+          bookId: report.bookId,
+          asOf: report.asOf,
+          statuses: report.statuses,
+          accounts: report.accounts.map((account) => ({
+            accountId: account.accountId,
+            code: account.code,
+            name: account.name,
+            accountType: account.accountType,
+            normalBalance: account.normalBalance,
+            currencyId: account.currencyId,
+            balance: wireRational(account.value),
+            debit: wireRational(account.debit),
+            credit: wireRational(account.credit),
+          })),
+          count: report.accounts.length,
+          total: wireRational(report.total),
+          totalDebit: wireRational(report.totalDebit),
+          totalCredit: wireRational(report.totalCredit),
+          difference: wireRational(report.difference),
+          balanced: report.balanced,
+        },
+      });
+      return true;
+    }
+
+    if (method === "GET" && path === "/api/periods") {
+      await requireAuthorized(state, ctx, "period:read", scope.companyId);
+      const periods = await state.store.listPeriods(scope.bookId, scope.companyId);
+      sendJson(res, 200, { ok: true, data: { periods: periods.map(wirePeriod) } });
+      return true;
+    }
+    if (method === "POST" && path === "/api/periods") {
+      const body = await readJsonBody(req);
+      const reopen = booleanValue(body.reopen);
+      await requireAuthorized(state, ctx, reopen ? "period:reopen" : "period:open", scope.companyId);
+      const expectedVersion = parsePositiveInt(body.expectedVersion, "expectedVersion");
+      const opened = await state.store.openPeriod({
+        companyId: scope.companyId,
+        bookId: scope.bookId,
+        name: asString(body.name, "name")!,
+        startDate: asString(body.startDate, "startDate")!,
+        endDate: asString(body.endDate, "endDate")!,
+        reopen,
+        actor: ctx.session?.identity.id ?? null,
+        ...roleOptions(state.authActive, scope.roles),
+        ...(expectedVersion !== undefined ? { expectedVersion } : {}),
+      });
+      const { created, ...period } = opened;
+      const wire = wirePeriod(period as PeriodRecord);
+      broadcast(state, { entityType: "period", type: created ? "created" : "updated", entity: wire, companyId: scope.companyId, bookId: scope.bookId });
+      sendJson(res, 200, { ok: true, data: { period: wire, created } });
+      return true;
+    }
+    const periodMatch = /^\/api\/periods\/([^/]+)\/(close|reopen)$/.exec(path);
+    if (periodMatch && method === "POST") {
+      const periodId = decodeURIComponent(periodMatch[1]!);
+      const action = periodMatch[2];
+      const body = await readJsonBody(req);
+      const period = await state.store.getPeriod(periodId, { companyId: scope.companyId, bookId: scope.bookId });
+      if (!period) throw new AccountingError("E_PERIOD_NOT_FOUND", `period "${periodId}" does not exist`);
+      if (action === "close") {
+        const statusRaw = String(body.status ?? "hard_closed");
+        if (statusRaw !== "soft_closed" && statusRaw !== "hard_closed") {
+          throw new AccountingError("E_CLI_ARGS", "status must be soft_closed or hard_closed");
+        }
+        await requireAuthorized(
+          state,
+          ctx,
+          statusRaw === "soft_closed" ? "period:soft-close" : "period:hard-close",
+          scope.companyId,
+        );
+        const expectedVersion = parsePositiveInt(body.expectedVersion, "expectedVersion");
+        const closed = await state.store.closePeriod({
+          companyId: scope.companyId,
+          bookId: scope.bookId,
+          periodId: period.id,
+          status: statusRaw,
+          actor: ctx.session?.identity.id ?? null,
+          ...roleOptions(state.authActive, scope.roles),
+          ...(expectedVersion !== undefined ? { expectedVersion } : {}),
+        });
+        const wire = wirePeriod(closed);
+        broadcast(state, { entityType: "period", type: "updated", entity: wire, companyId: scope.companyId, bookId: scope.bookId });
+        sendJson(res, 200, { ok: true, data: { period: wire } });
+        return true;
+      }
+      await requireAuthorized(state, ctx, "period:reopen", scope.companyId);
+      const expectedVersion = parsePositiveInt(body.expectedVersion, "expectedVersion");
+      const reopened = await state.store.openPeriod({
+        companyId: scope.companyId,
+        bookId: scope.bookId,
+        name: period.name,
+        startDate: period.startDate,
+        endDate: period.endDate,
+        reopen: true,
+        actor: ctx.session?.identity.id ?? null,
+        ...roleOptions(state.authActive, scope.roles),
+        ...(expectedVersion !== undefined ? { expectedVersion } : {}),
+      });
+      const { created: _created, ...periodRecord } = reopened;
+      const wire = wirePeriod(periodRecord as PeriodRecord);
+      broadcast(state, { entityType: "period", type: "updated", entity: wire, companyId: scope.companyId, bookId: scope.bookId });
+      sendJson(res, 200, { ok: true, data: { period: wire } });
+      return true;
+    }
+
+    if (method === "GET" && path === "/api/locks") {
+      await requireAuthorized(state, ctx, "period:read", scope.companyId);
+      let locks: Array<Record<string, unknown>> = [];
+      if (await tableExists(state.driver, "sure_state_leases")) {
+        const now = Date.now();
+        const rows = await state.driver.query(
+          `SELECT lock_key, owner_id, fence_token, acquired_at, expires_at FROM sure_state_leases WHERE expires_at > ${placeholderFor(state.driver, 1)} ORDER BY lock_key`,
+          [now],
+        );
+        locks = rows.map((row) => ({
+          key: String(row.lock_key),
+          owner: String(row.owner_id),
+          fenceToken: Number(row.fence_token),
+          acquiredAt: Number(row.acquired_at),
+          expiresAt: Number(row.expires_at),
+        }));
+      }
+      sendJson(res, 200, { ok: true, data: { locks } });
+      return true;
+    }
+
+    if (path === "/api/roster") {
+      if (!state.auth || !state.authActive) {
+        sendJson(res, 200, { ok: true, data: { users: [] } });
+        return true;
+      }
+      if (method === "GET") {
+        await requireAuthorized(state, ctx, "user:manage", scope.companyId);
+        const users = await state.auth.listUsers(scope.companyId);
+        sendJson(res, 200, { ok: true, data: { users } });
+        return true;
+      }
+      if (method === "POST") {
+        const body = await readJsonBody(req);
+        await requireAuthorized(state, ctx, "user:manage", scope.companyId);
+        const email = asString(body.email, "email");
+        const password = asString(body.password, "password");
+        const displayName = asOptionalString(body.displayName);
+        const role = asString(body.role, "role") ?? "bookkeeper";
+        if (!["system_admin", "company_owner", "controller", "bookkeeper", "ap_ar_clerk", "auditor", "agent_scoped"].includes(role)) {
+          throw new AccountingError("E_CLI_ARGS", `unknown role "${role}"`);
+        }
+        const user = await state.auth.createUser(email!, password!, displayName);
+        await state.auth.assignRole({
+          companyId: asOptionalString(body.companyId) ?? scope.companyId,
+          userId: user.id,
+          role: role as never,
+        });
+        const users = await state.auth.listUsers(scope.companyId);
+        sendJson(res, 200, { ok: true, data: { user: users.find((entry) => entry.id === user.id) ?? user } });
+        return true;
+      }
+    }
+
+    const userMatch = /^\/api\/roster\/([^/]+)\/(role|status)$/.exec(path);
+    if (userMatch && method === "PATCH") {
+      if (!state.auth || !state.authActive) throw new AccountingError("E_AUTH_DENIED", "auth is not enabled");
+      const userId = decodeURIComponent(userMatch[1]!);
+      const body = await readJsonBody(req);
+      if (userMatch[2] === "role") {
+        await requireAuthorized(state, ctx, "role:grant", scope.companyId);
+        const role = asString(body.role, "role");
+        await state.auth.assignRole({
+          companyId: asOptionalString(body.companyId) ?? scope.companyId,
+          userId,
+          role: role as never,
+        });
+      } else {
+        await requireAuthorized(state, ctx, "user:manage", scope.companyId);
+        const status = asString(body.status, "status");
+        if (status !== "active" && status !== "locked" && status !== "disabled") {
+          throw new AccountingError("E_CLI_ARGS", "status must be active, locked or disabled");
+        }
+        await state.auth.setUserStatus(userId, status);
+      }
+      const users = await state.auth.listUsers(scope.companyId);
+      sendJson(res, 200, { ok: true, data: { user: users.find((entry) => entry.id === userId) ?? null } });
+      return true;
+    }
+
+    if (method === "POST" && path === "/api/mfa/enroll") {
+      if (!state.auth || !state.authActive || !ctx.session) throw new AccountingError("E_AUTH_DENIED", "auth is not enabled");
+      const enrollment = await state.auth.enrollMfa(ctx.session.token);
+      sendJson(res, 200, { ok: true, data: enrollment });
+      return true;
+    }
+    if (method === "POST" && path === "/api/mfa/confirm") {
+      if (!state.auth || !state.authActive || !ctx.session) throw new AccountingError("E_AUTH_DENIED", "auth is not enabled");
+      const body = await readJsonBody(req);
+      await state.auth.confirmMfa(ctx.session.token, asString(body.code, "code")!);
+      sendJson(res, 200, { ok: true, data: await sessionPayload(state, ctx) });
+      return true;
+    }
+    if (method === "POST" && path === "/api/mfa/disable") {
+      if (!state.auth || !state.authActive || !ctx.session) throw new AccountingError("E_AUTH_DENIED", "auth is not enabled");
+      const body = await readJsonBody(req);
+      await state.auth.disableMfa(ctx.session.token, asString(body.code, "code")!);
+      sendJson(res, 200, { ok: true, data: await sessionPayload(state, ctx) });
+      return true;
+    }
+
+    if (method === "GET" && path === "/api/gnucash/export") {
+      await requireAuthorized(state, ctx, "report:export", scope.companyId);
+      const formatRaw = (url.searchParams.get("format") ?? "xml").toLowerCase();
+      if (!["xml", "sqlite", "auto"].includes(formatRaw)) throw new AccountingError("E_CLI_ARGS", "format must be xml, sqlite or auto");
+      const includeNonPosted = url.searchParams.get("includeNonPosted") === "true";
+      const work = await mkdtemp(join(tmpdir(), "sure-accounting-export-"));
+      try {
+        const gnc = await import("./gnucash/index.js");
+        const ext = formatRaw === "sqlite" ? ".sqlite" : formatRaw === "xml" ? ".gnucash" : ".gnucash";
+        const target = join(work, `export${ext}`);
+        const result = await gnc.exportGnuCashFile(state.store, {
+          path: target,
+          format: formatRaw as "xml" | "sqlite" | "auto",
+          bookId: scope.bookId,
+          companyId: scope.companyId,
+          includeNonPosted,
+        });
+        const bytes = await readFile(target);
+        res.writeHead(200, {
+          "content-type": result.format === "sqlite" ? "application/vnd.sqlite3" : "application/xml; charset=utf-8",
+          "content-disposition": `attachment; filename="sure-accounting-export.${result.format === "sqlite" ? "sqlite" : "gnucash"}"`,
+          "content-length": String(bytes.length),
+          "cache-control": "no-store",
+          "x-sure-export-format": result.format,
+          "x-sure-export-accounts": String(result.accounts),
+          "x-sure-export-transactions": String(result.transactions),
+          "x-sure-export-splits": String(result.splits),
+          "x-sure-export-commodities": String(result.commodities),
+        });
+        res.end(bytes);
+      } finally {
+        await rm(work, { recursive: true, force: true });
+      }
+      return true;
+    }
+
+    if (method === "POST" && path === "/api/gnucash/import") {
+      await requireAuthorized(state, ctx, "bank:import", scope.companyId);
+      const formatRaw = String(req.headers["x-gnucash-format"] ?? "auto").toLowerCase();
+      if (!["xml", "sqlite", "auto"].includes(formatRaw)) throw new AccountingError("E_CLI_ARGS", "x-gnucash-format must be xml, sqlite or auto");
+      const dryRun = String(req.headers["x-gnucash-dry-run"] ?? "") === "true";
+      const filename = String(req.headers["x-gnucash-filename"] ?? "import.gnucash").replace(/[^A-Za-z0-9._-]/g, "_");
+      const ext = formatRaw === "sqlite" || /\.sqlite3?$/i.test(filename) ? ".sqlite" : ".gnucash";
+      const body = await readRawBody(req);
+      if (body.length === 0) throw new AccountingError("E_IMPORT_INVALID", "import body is empty");
+      const work = await mkdtemp(join(tmpdir(), "sure-accounting-import-"));
+      try {
+        const target = join(work, `upload${ext}`);
+        await writeFile(target, body, { mode: 0o600 });
+        const gnc = await import("./gnucash/index.js");
+        const result = await gnc.importGnuCashFile(state.store, {
+          path: target,
+          format: formatRaw as "xml" | "sqlite" | "auto",
+          bookId: scope.bookId,
+          companyId: scope.companyId,
+          dryRun,
+        });
+        if (!dryRun) {
+          broadcast(state, { entityType: "account", type: "reload", companyId: scope.companyId, bookId: scope.bookId });
+          broadcast(state, { entityType: "transaction", type: "reload", companyId: scope.companyId, bookId: scope.bookId });
+        }
+        sendJson(res, 200, { ok: true, data: { ...result, bytes: body.length } });
+      } finally {
+        await rm(work, { recursive: true, force: true });
+      }
+      return true;
+    }
+
+    sendJson(res, 404, { ok: false, code: "E_CLI_UNSUPPORTED", error: `unknown API route ${method} ${path}` });
+    return true;
+  } catch (error) {
+    sendError(res, error);
+    return true;
+  }
+}
+
+export async function startAccountingServer(options: AccountingServerOptions): Promise<AccountingServerHandle> {
+  const host = options.host ?? "127.0.0.1";
+  if (!isLoopbackHost(host) && !options.allowRemote) {
+    throw new AccountingError("E_CLI_ARGS", "refusing to bind a non-loopback address without --allow-remote");
+  }
+  const uiDir = options.uiDir ? resolve(options.uiDir) : defaultUiDir();
+  const uiIndexPath = join(uiDir, "index.html");
+  const indexHtml = await readFile(uiIndexPath, "utf8");
+  const driver = await openDriver(options);
+  const store = createAccountingStore(driver);
+  let needsInit = false;
+  try {
+    const rows = await driver.query("SELECT id FROM books LIMIT 1");
+    if (rows.length === 0) needsInit = true;
+  } catch {
+    needsInit = true;
+  }
+  const selection: { profile?: "simple" | "all"; modules?: readonly string[] } = {
+    ...(options.profile ? { profile: options.profile } : {}),
+    ...(options.modules && options.modules.length > 0 ? { modules: options.modules } : {}),
+  };
+  if (selection.modules?.length || selection.profile === "all") {
+    await initCoreBook(driver, {
+      ...selection,
+      ...(options.bookName ? { bookName: options.bookName } : {}),
+      ...(options.baseCurrency ? { baseCurrency: options.baseCurrency } : {}),
+    });
+  } else if (needsInit) {
+    await initCoreBook(driver, {
+      profile: "simple",
+      ...(options.bookName ? { bookName: options.bookName } : {}),
+      ...(options.baseCurrency ? { baseCurrency: options.baseCurrency } : {}),
+    });
+  } else {
+    let version = 0;
+    try {
+      version = await readSchemaVersionSafe(driver);
+    } catch {
+      version = 0;
+    }
+    if (version < SCHEMA_VERSION) await applySchema(driver, {});
+  }
+  const [hasUsers, hasSessions, hasCompanies, hasWorm, hasPrices, hasAi] = await Promise.all([
+    tableExists(driver, "users"),
+    tableExists(driver, "sure_state_sessions"),
+    tableExists(driver, "companies"),
+    tableExists(driver, "worm_archives"),
+    tableExists(driver, "prices"),
+    tableExists(driver, "ai_proposals"),
+  ]);
+  const authActive = hasUsers && hasSessions;
+  if (!isLoopbackHost(host) && !authActive) {
+    await driver.close();
+    throw new AccountingError("E_AUTH_DENIED", "a non-loopback bind requires the auth schema module and session authentication");
+  }
+  const auth = authActive ? await createAccountingAuth({ driver }) : null;
+  const coreModule = await import("@shing.wong/sure-accounting-core");
+  const wasmPath = coreModule.defaultCoreWasmPath();
+  const bytes = await readFile(wasmPath);
+  const core = coreModule.loadCore(new Uint8Array(bytes));
+  core.ping();
+  const companies = await discoverCompanies(driver, store);
+  const log = options.log ?? ((message: string) => console.warn(message));
+  const modules: Record<string, boolean> = {
+    core: true,
+    "multi-company": hasCompanies,
+    auth: authActive,
+    worm: hasWorm,
+    "advanced-gl": hasPrices,
+    ai: hasAi,
+    mail: Boolean(process.env.SURE_ACCOUNTING_MAIL_ENABLED === "1"),
+    gnucash: true,
+  };
+  const state: ServerState = {
+    driver,
+    store,
+    auth,
+    authActive,
+    modules,
+    companies,
+    coreInfo: { abiVersion: core.abiVersion, bytes: bytes.length, imports: core.imports.length },
+    indexHtml,
+    uiIndexPath,
+    secureCookies: Boolean(options.secureCookies),
+    wsClients: new Set(),
+    log,
+  };
+  const helper = await import("@shing.wong/sure-wasm-helper/loopback-host");
+  let hostHandle: { uiUrl: string; relayUrl: string; uiPort: number; close(): Promise<void> };
+  try {
+    hostHandle = await helper.createLoopbackHost({
+      appName: "sure-accounting",
+      uiDir,
+      ...(options.host ? { host: options.host } : {}),
+      port: options.port ?? 0,
+      relayPort: false,
+      noOpen: options.noOpen ?? true,
+      openBrowser: false,
+      log,
+      async onHttp(req, res) {
+        const url = new URL(req.url ?? "/", `http://${req.headers.host ?? "127.0.0.1"}`);
+        if (url.pathname.startsWith("/api")) {
+          return handleRequest(state, req, res);
+        }
+        if (!sameOrigin(req)) {
+          res.writeHead(403, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
+          res.end(JSON.stringify({ ok: false, code: "E_AUTH_DENIED", error: "cross-origin request refused" }));
+          return true;
+        }
+        if (req.method === "GET" && url.pathname === "/favicon.ico") {
+          res.writeHead(204, { "cache-control": "public, max-age=3600" });
+          res.end();
+          return true;
+        }
+        if (req.method === "GET" && url.pathname === "/") {
+          res.writeHead(200, {
+            "content-type": "text/html; charset=utf-8",
+            "cache-control": "no-store",
+            "x-content-type-options": "nosniff",
+            "referrer-policy": "no-referrer",
+            "x-frame-options": "DENY",
+            "cross-origin-opener-policy": "same-origin",
+            "cross-origin-embedder-policy": "require-corp",
+            "content-security-policy": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' ws: wss:; base-uri 'none'; frame-ancestors 'none'",
+          });
+          res.end(indexHtml);
+          return true;
+        }
+        return false;
+      },
+      async onWsUpgrade(req) {
+        if (!sameOrigin(req)) return { reject: true, status: 403, reason: "cross-origin websocket refused" };
+        const url = new URL(req.url ?? "/", `http://${req.headers.host ?? "127.0.0.1"}`);
+        if (url.pathname !== "/ws") return { reject: true, status: 404, reason: "not found" };
+        if (!state.authActive) {
+          return { context: { connectionId: randomBytes(8).toString("hex"), session: null } };
+        }
+        const session = await authenticate(req, state);
+        if (!session) return { reject: true, status: 401, reason: "authentication required" };
+        if (session.mfaVerified === false) return { reject: true, status: 401, reason: "MFA required" };
+        return { context: { connectionId: randomBytes(8).toString("hex"), session } };
+      },
+      async onWsMessage(info) {
+        const context = info.context as { connectionId: string; session: WebSession | null } | undefined;
+        if (!context) return;
+        if (typeof info.data === "object" && info.data !== null && (info.data as Record<string, unknown>).type === "hello") {
+          const hello = info.data as Record<string, unknown>;
+          let companyId = typeof hello.companyId === "string" && hello.companyId ? hello.companyId : undefined;
+          let bookId = typeof hello.bookId === "string" && hello.bookId ? hello.bookId : undefined;
+          if (state.authActive && state.auth && context.session) {
+            const companies = await discoverCompanies(state.driver, state.store);
+            const rolesList: Array<{ companyId: string; roles: string[] }> = [];
+            for (const company of companies) {
+              const roles = await state.auth.rolesFor(context.session.identity.id, company.id);
+              const users = await state.auth.listUsers(company.id);
+              const isAdmin = users.some((entry) => entry.id === context.session!.identity.id && entry.isSystemAdmin);
+              if (roles.length > 0 || isAdmin) rolesList.push({ companyId: company.id, roles });
+            }
+            if (!companyId) companyId = rolesList[0]?.companyId;
+            if (!companyId || !rolesList.some((entry) => entry.companyId === companyId)) {
+              info.send({ ok: false, code: "E_COMPANY_NOT_FOUND", error: "company not available to this session" });
+              return;
+            }
+            if (!bookId) {
+              const book = await state.store.getBook(undefined, companyId);
+              bookId = book?.id;
+            } else {
+              const book = await state.store.getBook(bookId, companyId);
+              if (!book) {
+                info.send({ ok: false, code: "E_COMPANY_NOT_FOUND", error: "book not available to this session" });
+                return;
+              }
+            }
+          } else if (!companyId) {
+            companyId = (await discoverCompanies(state.driver, state.store))[0]?.id ?? "default";
+            const book = await state.store.getBook(undefined, companyId);
+            bookId = book?.id;
+          }
+          let existing: WsClient | undefined;
+          for (const client of state.wsClients) {
+            if (client.connectionId === context.connectionId) existing = client;
+          }
+          if (existing) {
+            existing.send = info.send;
+            existing.companyId = companyId;
+            existing.bookId = bookId;
+          } else {
+            state.wsClients.add({
+              connectionId: context.connectionId,
+              send: info.send,
+              companyId,
+              bookId,
+            });
+          }
+          info.send({ ok: true, type: "hello-ack", companyId, bookId });
+          return;
+        }
+        if (typeof info.data === "object" && info.data !== null && (info.data as Record<string, unknown>).type === "ping") {
+          info.send({ ok: true, type: "pong" });
+        }
+      },
+      onWsClose(info) {
+        const context = info.context as { connectionId?: string } | undefined;
+        if (!context?.connectionId) return;
+        for (const client of state.wsClients) {
+          if (client.connectionId === context.connectionId) state.wsClients.delete(client);
+        }
+      },
+    });
+  } catch (error) {
+    await driver.close().catch(() => undefined);
+    throw error;
+  }
+  const resolvedPort = options.port && options.port > 0 ? options.port : hostHandle.uiPort;
+  const uiUrl = `http://${host === "0.0.0.0" ? "127.0.0.1" : host}:${hostHandle.uiPort}/`;
+  const relayUrl = `ws://${host === "0.0.0.0" ? "127.0.0.1" : host}:${hostHandle.uiPort}/ws`;
+  return {
+    uiUrl,
+    relayUrl,
+    host,
+    port: resolvedPort,
+    async close() {
+      await hostHandle.close();
+      await driver.close();
+    },
+  };
+}
+
+export { defaultUiDir, isLoopbackHost };

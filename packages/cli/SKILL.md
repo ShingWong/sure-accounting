@@ -116,6 +116,7 @@ export live in a separate lazy module loaded only by `gnucash import` /
 | `period.hard-close` | Hard-close a period; all postings reject with `E_PERIOD_CLOSED`. |
 | `gnucash.import` | Lazily import GnuCash XML or SQLite accounts, commodities, transactions/splits and prices. |
 | `gnucash.export` | Lazily export accounts/transactions/splits/prices to GnuCash XML or SQLite. |
+| `serve` | Start the server-hosted Web UI, JSON API and WebSocket push on a loopback-safe bind (`--host`, `--port`, `--ui-dir`; long-running human command; `--agent serve` fails with `E_CLI_UNSUPPORTED`). |
 | `help.schema` | Return the machine-readable command catalog and envelope contract. |
 
 ## Examples

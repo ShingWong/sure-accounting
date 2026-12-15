@@ -1,0 +1,431 @@
+# SPDX-License-Identifier: MIT
+"""Committed sure-web-testing browser matrix for sure-accounting Phase 4B.
+
+The runner owns host startup/teardown; this module drives the real UI through
+sure-web-testing's BrowserManager (primary session) and independent Playwright
+browser contexts for the second/third clients and mobile viewport. No named
+password literals are stored here: the runner generates them at runtime.
+"""
+
+from __future__ import annotations
+
+import base64
+import datetime
+import hashlib
+import hmac
+import json
+import os
+import struct
+import time
+
+UI_URL = os.environ["SURE_ACCOUNTING_E2E_UI_URL"]
+OWNER_EMAIL = os.environ["SURE_ACCOUNTING_E2E_OWNER_EMAIL"]
+OWNER_PASSWORD = os.environ["SURE_ACCOUNTING_E2E_OWNER_PASSWORD"]
+CONTROLLER_EMAIL = os.environ["SURE_ACCOUNTING_E2E_CONTROLLER_EMAIL"]
+CONTROLLER_PASSWORD = os.environ["SURE_ACCOUNTING_E2E_CONTROLLER_PASSWORD"]
+WORK = os.environ.get("SURE_ACCOUNTING_E2E_WORK", "")
+
+
+def _ok(result: dict, what: str) -> dict:
+    if result.get("status") != "ok":
+        raise AssertionError(f"{what}: {result.get('error', result)}")
+    return result
+
+
+def _poll(fn, predicate=bool, timeout: float = 12.0, interval: float = 0.1, message: str = ""):
+    deadline = time.time() + timeout
+    last = None
+    while time.time() < deadline:
+        try:
+            last = fn()
+            if predicate(last):
+                return last
+        except Exception as error:  # noqa: BLE001 - retry transient DOM states
+            last = error
+        time.sleep(interval)
+    raise AssertionError(f"{message or 'condition not met'} (last={last!r})")
+
+
+def _body(page) -> str:
+    return page.inner_text("body")
+
+
+def _wait_body(page, needle: str, timeout: float = 12.0) -> str:
+    return _poll(lambda: _body(page), lambda text: needle in text, timeout=timeout, message=f"body never contained {needle!r}")
+
+
+def _click_nav(page, label: str) -> None:
+    page.locator("#sa-nav button", has_text=label).first.click()
+    page.wait_for_timeout(120)
+
+
+def _submit(page, form_title: str, button_text: str | None = None) -> None:
+    form = page.locator(f'form[aria-label="{form_title}"]').first
+    form.wait_for(state="visible", timeout=10000)
+    button = form.locator('button[type="submit"]').first
+    if button_text:
+        button = form.locator("button", has_text=button_text).first
+    button.click()
+
+
+def _wait_form_value(page, selector: str, expected: str, timeout: float = 10.0) -> None:
+    _poll(
+        lambda: page.locator(selector).first.input_value(),
+        lambda value: value == expected,
+        timeout=timeout,
+        message=f"{selector} never became {expected!r}",
+    )
+
+
+def _no_horizontal_overflow(page) -> bool:
+    return page.evaluate("() => document.documentElement.scrollWidth <= window.innerWidth + 1")
+
+
+def _totp(secret_b32: str, timestamp: float | None = None) -> str:
+    cleaned = secret_b32.strip().upper().replace("=", "")
+    pad = "=" * ((8 - len(cleaned) % 8) % 8)
+    key = base64.b32decode(cleaned + pad)
+    counter = int((timestamp if timestamp is not None else time.time()) // 30)
+    digest = hmac.new(key, struct.pack(">Q", counter), hashlib.sha1).digest()
+    offset = digest[-1] & 0x0F
+    code = (struct.unpack(">I", digest[offset:offset + 4])[0] & 0x7FFFFFFF) % 1_000_000
+    return f"{code:06d}"
+
+
+def _login(page, email: str, password: str) -> None:
+    page.goto(UI_URL, wait_until="load")
+    _poll(lambda: page.locator('form[aria-label="Sign in"]').count(), bool, timeout=15, message="login form did not appear")
+    page.fill('form[aria-label="Sign in"] #field-email', email)
+    page.fill('form[aria-label="Sign in"] #field-password', password)
+    _submit(page, "Sign in")
+    _poll(lambda: page.locator("#sa-nav").count(), bool, timeout=20, message="app shell did not open")
+
+
+def run_all_tests(mgr) -> list[tuple[str, str, str]]:
+    results: list[tuple[str, str, str]] = []
+    errors: list[str] = []
+
+    def track(page, name: str, ignore: tuple[str, ...] = ()) -> None:
+        page.on("pageerror", lambda err: errors.append(f"{name}: {err}"))
+        def on_console(msg) -> None:
+            if msg.type == "error" and not any(needle in msg.text for needle in ignore):
+                errors.append(f"{name} console: {msg.text}")
+        page.on("console", on_console)
+
+    def step(name: str, fn) -> None:
+        print(f"\n  -- {name} --")
+        try:
+            detail = fn()
+            results.append((name, "PASS", "" if detail is None else str(detail)))
+            print(f"  PASS {name}")
+        except Exception as error:  # noqa: BLE001
+            results.append((name, "FAIL", str(error)))
+            print(f"  FAIL {name}: {error}")
+
+    _ok(mgr.launch(headless=True, viewport={"width": 1280, "height": 900}), "launch")
+    page = mgr.get_page()
+    track(page, "owner")
+    browser = page.context.browser
+    extra_contexts = []
+    page_b = None
+
+    def new_context(viewport: dict | None = None, block_ws: bool = False):
+        context = browser.new_context(viewport=viewport or {"width": 1280, "height": 900})
+        if block_ws:
+            context.add_init_script(
+                """
+                window.WebSocket = class DisabledWebSocket {
+                  constructor() { throw new Error('websocket disabled by 409 test'); }
+                };
+                """
+            )
+        extra_contexts.append(context)
+        return context
+
+    def auth_load() -> str:
+        _ok(mgr.goto(UI_URL), "goto")
+        _poll(lambda: page.locator("form").count(), bool, timeout=15, message="auth forms did not render")
+        return UI_URL
+
+    step("load login view", auth_load)
+
+    def register_owner() -> str:
+        page.locator(".sa-auth button", has_text="Register").first.click()
+        _poll(lambda: page.locator('form[aria-label="Create owner account"]').count(), bool, timeout=10, message="register form")
+        page.fill('#field-displayName', "Owner")
+        page.fill('#field-email', OWNER_EMAIL)
+        page.fill('#field-password', OWNER_PASSWORD)
+        _submit(page, "Create owner account")
+        _poll(lambda: page.locator("#sa-nav").count(), bool, timeout=20, message="app shell after register")
+        _wait_body(page, OWNER_EMAIL)
+        _poll(lambda: page.locator("#sa-connection-status").inner_text(), lambda text: text == "Live", timeout=10, message="websocket live")
+        return "first-run owner registered; session cookie + WS connected"
+
+    step("register first-run owner", register_owner)
+
+    def apply_coa() -> str:
+        _poll(lambda: page.locator('form[aria-label="Apply sample chart of accounts"]').count(), bool, timeout=12, message="coa form")
+        page.select_option('form[aria-label="Apply sample chart of accounts"] #field-templateId', "us-small-business-gaap")
+        _submit(page, "Apply sample chart of accounts")
+        _wait_body(page, "Applied us-small-business-gaap")
+        _wait_body(page, "Business Checking")
+        _wait_body(page, "Service Revenue")
+        return "MIT COA template applied; tree-table rendered"
+
+    step("apply COA and render tree-table", apply_coa)
+
+    def add_and_update_account() -> str:
+        page.fill('form[aria-label="Account"] #field-code', "1990")
+        page.fill('form[aria-label="Account"] #field-name', "E2E Petty Cash")
+        page.select_option('form[aria-label="Account"] #field-accountType', "CASH")
+        page.fill('form[aria-label="Account"] #field-description', "Till drawer")
+        _submit(page, "Account")
+        _wait_body(page, "E2E Petty Cash")
+        page.locator(".sure-tree-table__row", has_text="E2E Petty Cash").first.click()
+        _wait_form_value(page, 'form[aria-label="Account"] #field-name', "E2E Petty Cash")
+        page.fill('form[aria-label="Account"] #field-name', "E2E Petty Cash Updated")
+        _submit(page, "Account")
+        _wait_body(page, "E2E Petty Cash Updated")
+        return "account added and version-fenced update persisted"
+
+    step("account CRUD via generated form + tree", add_and_update_account)
+
+    def settings_users_and_themes() -> str:
+        _click_nav(page, "Settings")
+        _wait_body(page, "Users & roles")
+        theme_names = ["nord", "forest", "dracula", "dark", "positronic", "vision-system", "vision-atkinson"]
+        for theme in theme_names:
+            page.select_option("#sure-theme-switcher", theme)
+            _poll(
+                lambda: page.evaluate("() => document.getElementById('sure-ui-theme')?.dataset.sureTheme"),
+                lambda value, theme=theme: value == theme,
+                timeout=3,
+                message=f"theme {theme}",
+            )
+        page.select_option("#sure-theme-switcher", "nord")
+        page.fill('form[aria-label="Create user"] #field-email', CONTROLLER_EMAIL)
+        page.fill('form[aria-label="Create user"] #field-password', CONTROLLER_PASSWORD)
+        page.fill('form[aria-label="Create user"] #field-displayName', "Controller")
+        page.select_option('form[aria-label="Create user"] #field-role', "controller")
+        _submit(page, "Create user")
+        _wait_body(page, CONTROLLER_EMAIL)
+        _wait_body(page, "TOTP MFA enrollment")
+        return "7 sure-ui themes switched; controller user created via settings"
+
+    step("settings themes and user management", settings_users_and_themes)
+
+    def live_websocket_update() -> str:
+        nonlocal page_b
+        context_b = new_context()
+        page_b = context_b.new_page()
+        track(page_b, "controller")
+        _login(page_b, CONTROLLER_EMAIL, CONTROLLER_PASSWORD)
+        _wait_body(page_b, "E2E Petty Cash Updated")
+        # Both clients are on Accounts; owner renames and controller sees the
+        # push without a reload.
+        page.locator("#sa-nav button", has_text="Accounts").first.click()
+        page.wait_for_timeout(150)
+        page.locator(".sure-tree-table__row", has_text="E2E Petty Cash Updated").first.click()
+        _wait_form_value(page, 'form[aria-label="Account"] #field-name', "E2E Petty Cash Updated")
+        page.fill('form[aria-label="Account"] #field-name', "E2E Sync Target")
+        _submit(page, "Account")
+        _wait_body(page, "E2E Sync Target")
+        _poll(lambda: _body(page_b), lambda text: "E2E Sync Target" in text, timeout=8, message="controller did not receive live WS push")
+        return "second session received account update live via WebSocket"
+
+    step("live WebSocket push between two sessions", live_websocket_update)
+
+    def conflict_409_resync() -> str:
+        context_c = new_context(block_ws=True)
+        page_c = context_c.new_page()
+        track(page_c, "stale-client", ignore=("status of 409",))
+        _login(page_c, CONTROLLER_EMAIL, CONTROLLER_PASSWORD)
+        _wait_body(page_c, "E2E Sync Target")
+        page_c.locator(".sure-tree-table__row", has_text="E2E Sync Target").first.click()
+        _wait_form_value(page_c, 'form[aria-label="Account"] #field-name', "E2E Sync Target")
+        # Owner advances the account version while the third client has no WS.
+        page.locator("#sa-nav button", has_text="Accounts").first.click()
+        page.wait_for_timeout(150)
+        page.locator(".sure-tree-table__row", has_text="E2E Sync Target").first.click()
+        _wait_form_value(page, 'form[aria-label="Account"] #field-name', "E2E Sync Target")
+        page.fill('form[aria-label="Account"] #field-name', "E2E Conflict Final")
+        _submit(page, "Account")
+        _wait_body(page, "E2E Conflict Final")
+        # Stale client submits with the previous expectedVersion -> 409.
+        page_c.fill('form[aria-label="Account"] #field-name', "E2E Conflict Loser")
+        _submit(page_c, "Account")
+        _poll(lambda: page_c.locator("#sa-conflict-banner").is_visible(), bool, timeout=10, message="conflict banner")
+        _wait_body(page_c, "Conflict detected (409)")
+        _wait_body(page_c, "E2E Conflict Final")
+        page_c.close()
+        return "stale client got 409 E_CONFLICT, banner shown and server-first resync applied"
+
+    step("409 conflict detection and resync", conflict_409_resync)
+
+    def journal_lifecycle() -> str:
+        _click_nav(page_b, "Journals")
+        _wait_body(page_b, "Journal composer")
+        today = datetime.date.today().isoformat()
+        page_b.fill('form[aria-label="Journal entry"] #field-description', "E2E Service Sale")
+        page_b.fill('form[aria-label="Journal entry"] #field-num', "JE-E2E-1")
+        page_b.fill('form[aria-label="Journal entry"] #field-postDate', today)
+        editor = page_b.locator('form[aria-label="Journal lines"]')
+        editor.wait_for(state="visible", timeout=10000)
+        rows = editor.locator("tbody tr")
+        rows.nth(0).locator("input").nth(0).fill("1010")
+        rows.nth(0).locator("input").nth(2).fill("250.50")
+        rows.nth(1).locator("input").nth(0).fill("4020")
+        rows.nth(1).locator("input").nth(3).fill("250.50")
+        _poll(lambda: _body(page_b), lambda text: "Balanced" in text, timeout=5, message="split editor never balanced")
+        _submit(page_b, "Journal entry", "Save draft")
+        _wait_body(page_b, "E2E Service Sale")
+        _poll(lambda: _body(page_b), lambda text: "draft" in text, timeout=8, message="draft status")
+        # Owner approves and posts the controller's draft (SoD creator != approver).
+        _click_nav(page, "Journals")
+        _wait_body(page, "E2E Service Sale")
+        page.locator(".sure-table__row", has_text="E2E Service Sale").first.click()
+        _wait_body(page, "Journal ")
+        _poll(lambda: page.locator('section[role="region"] button', has_text="Approve").count(), bool, timeout=8, message="approve action")
+        page.locator('section[role="region"] button', has_text="Approve").first.click()
+        _wait_body(page, "pending_approval")
+        _poll(lambda: page.locator('section[role="region"] button', has_text="Post").count(), bool, timeout=8, message="post action")
+        page.locator('section[role="region"] button', has_text="Post").first.click()
+        _wait_body(page, "posted")
+        # Second draft is voided by its creator.
+        _click_nav(page_b, "Journals")
+        page_b.fill('form[aria-label="Journal entry"] #field-description', "E2E Void Me")
+        page_b.fill('form[aria-label="Journal entry"] #field-num', "JE-E2E-2")
+        page_b.fill('form[aria-label="Journal entry"] #field-postDate', today)
+        editor_b = page_b.locator('form[aria-label="Journal lines"]')
+        rows_b = editor_b.locator("tbody tr")
+        rows_b.nth(0).locator("input").nth(0).fill("1010")
+        rows_b.nth(0).locator("input").nth(2).fill("10.00")
+        rows_b.nth(1).locator("input").nth(0).fill("4020")
+        rows_b.nth(1).locator("input").nth(3).fill("10.00")
+        _poll(lambda: _body(page_b), lambda text: "Balanced" in text, timeout=5, message="second split editor balanced")
+        _submit(page_b, "Journal entry", "Save draft")
+        _wait_body(page_b, "E2E Void Me")
+        page_b.locator(".sure-table__row", has_text="E2E Void Me").first.click()
+        _poll(lambda: page_b.locator('section[role="region"] button', has_text="Void").count(), bool, timeout=8, message="void action")
+        page_b.locator('section[role="region"] button', has_text="Void").first.click()
+        _wait_body(page_b, "voided")
+        # Owner reverses the posted entry.
+        _click_nav(page, "Journals")
+        page.locator(".sure-table__row", has_text="E2E Service Sale").first.click()
+        _poll(lambda: page.locator('section[role="region"] button', has_text="Reverse").count(), bool, timeout=8, message="reverse action")
+        page.locator('section[role="region"] button', has_text="Reverse").first.click()
+        _poll(lambda: _body(page), lambda text: "Reversal of E2E Service Sale" in text, timeout=10, message="reversal row")
+        return "draft -> approve -> post -> void -> reverse lifecycle across two users"
+
+    step("journal draft/approve/post/void/reverse", journal_lifecycle)
+
+    def reports() -> str:
+        _click_nav(page, "Register")
+        _wait_body(page, "Account register")
+        page.select_option('form[aria-label="Account register"] #field-account', "1010")
+        _submit(page, "Account register")
+        _wait_body(page, "E2E Service Sale")
+        _wait_body(page, "closing")
+        _click_nav(page, "Trial Balance")
+        _wait_body(page, "Trial balance")
+        page.fill('form[aria-label="Trial balance"] #field-currency', "USD")
+        _submit(page, "Trial balance")
+        _wait_body(page, "BALANCED")
+        _wait_body(page, "debit 0.00")
+        _wait_body(page, "credit 0.00")
+        return "register and trial balance balanced after reversal (net zero)"
+
+    step("register and trial balance", reports)
+
+    def periods() -> str:
+        _click_nav(page, "Periods")
+        _wait_body(page, "Open accounting period")
+        page.fill('form[aria-label="Open accounting period"] #field-name', "2026-01")
+        page.fill('form[aria-label="Open accounting period"] #field-startDate', "2026-01-01")
+        page.fill('form[aria-label="Open accounting period"] #field-endDate', "2026-01-31")
+        _submit(page, "Open accounting period")
+        _wait_body(page, "2026-01")
+        page.locator(".sure-table__row", has_text="2026-01").first.click()
+        _poll(lambda: page.locator('section[role="region"] button', has_text="Hard close").count(), bool, timeout=8, message="hard close action")
+        page.locator('section[role="region"] button', has_text="Hard close").first.click()
+        _wait_body(page, "hard_closed")
+        _poll(lambda: page.locator('section[role="region"] button', has_text="Reopen").count(), bool, timeout=8, message="reopen action")
+        page.locator('section[role="region"] button', has_text="Reopen").first.click()
+        _wait_body(page, "open")
+        _wait_body(page, "Active locks")
+        return "period opened, hard-closed and reopened; active lock inspector rendered"
+
+    step("periods and locks", periods)
+
+    def gnucash() -> str:
+        _click_nav(page, "GnuCash")
+        _wait_body(page, "GnuCash import / export")
+        _wait_body(page, "Import GnuCash XML or SQLite")
+        _submit(page, "Export GnuCash file")
+        _wait_body(page, "Exported")
+        return "GnuCash lazy export downloaded through the UI"
+
+    step("GnuCash screen", gnucash)
+
+    def mobile_matrix() -> str:
+        context_m = new_context(viewport={"width": 390, "height": 844})
+        page_m = context_m.new_page()
+        track(page_m, "mobile")
+        _login(page_m, OWNER_EMAIL, OWNER_PASSWORD)
+        _wait_body(page_m, "E2E Conflict Final")
+        if not _no_horizontal_overflow(page_m):
+            raise AssertionError("accounts screen overflows horizontally on mobile")
+        _click_nav(page_m, "Journals")
+        _wait_body(page_m, "Journal composer")
+        if not _no_horizontal_overflow(page_m):
+            raise AssertionError("journals screen overflows horizontally on mobile")
+        _click_nav(page_m, "Register")
+        _wait_body(page_m, "Account register")
+        page_m.select_option('form[aria-label="Account register"] #field-account', "1010")
+        _submit(page_m, "Account register")
+        _wait_body(page_m, "E2E Service Sale")
+        _click_nav(page_m, "Trial Balance")
+        _wait_body(page_m, "Trial balance")
+        _submit(page_m, "Trial balance")
+        _wait_body(page_m, "BALANCED")
+        _click_nav(page_m, "Periods")
+        _wait_body(page_m, "2026-01")
+        _click_nav(page_m, "Settings")
+        _wait_body(page_m, "Appearance")
+        if not _no_horizontal_overflow(page_m):
+            raise AssertionError("settings screen overflows horizontally on mobile")
+        page_m.close()
+        return "390x844 mobile: accounts, journals, register, trial balance, periods, settings"
+
+    step("mobile viewport GL screens", mobile_matrix)
+
+    def logout_step() -> str:
+        _click_nav(page, "Sign out")
+        _poll(lambda: page.locator('form[aria-label="Sign in"]').count(), bool, timeout=12, message="login form after logout")
+        cookie_names = page.evaluate("() => document.cookie")
+        if "sure_accounting_session" in cookie_names:
+            raise AssertionError("session cookie must be HttpOnly and unreadable from JS")
+        return "logout cleared the HttpOnly session and returned to login"
+
+    step("logout", logout_step)
+
+    if errors:
+        results.append(("browser console/page errors", "FAIL", "; ".join(errors[:5])))
+    else:
+        results.append(("browser console/page errors", "PASS", "zero page/console errors"))
+
+    for context in extra_contexts:
+        try:
+            context.close()
+        except Exception:  # noqa: BLE001
+            pass
+    return results
+
+
+def print_summary(results: list[tuple[str, str, str]]) -> bool:
+    print("\nsummary")
+    for name, status, detail in results:
+        print(f"  {status:4} {name}{(': ' + detail) if detail else ''}")
+    failed = [item for item in results if item[1] != "PASS"]
+    print(f"  {len(results) - len(failed)}/{len(results)} passed")
+    return len(failed) == 0

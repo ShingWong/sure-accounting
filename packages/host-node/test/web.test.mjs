@@ -1,0 +1,295 @@
+// SPDX-License-Identifier: MIT
+// Host HTTP/WS API tests: CSRF/Origin protection, auth sessions + MFA, RBAC/SoD,
+// optimistic 409 conflicts, tenant/company isolation and static UI delivery.
+
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { generateTotp } from "@shing.wong/sure-state";
+import {
+  createAccountingAuth,
+  initCoreBook,
+  openDriver,
+} from "../dist/index.js";
+import { startAccountingServer } from "../dist/server.js";
+
+const here = dirname(fileURLToPath(import.meta.url));
+const UI_DIR = resolve(here, "..", "..", "..", "ui", "dist");
+
+function tempDir(t) {
+  const dir = mkdtempSync(join(tmpdir(), "sure-accounting-web-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+function client(base) {
+  const jar = {};
+  function cookie() {
+    return Object.entries(jar).map(([key, value]) => `${key}=${value}`).join("; ");
+  }
+  function saveCookies(response) {
+    const raw =
+      typeof response.headers.getSetCookie === "function"
+        ? response.headers.getSetCookie()
+        : response.headers.get("set-cookie")
+          ? [response.headers.get("set-cookie")]
+          : [];
+    for (const line of raw) {
+      const [pair] = line.split(";");
+      const at = pair.indexOf("=");
+      if (at > 0) jar[pair.slice(0, at)] = pair.slice(at + 1);
+    }
+  }
+  async function request(path, options = {}) {
+    const method = options.method ?? "GET";
+    const headers = { origin: base, ...(options.headers ?? {}) };
+    if (Object.keys(jar).length > 0) headers.cookie = cookie();
+    if (method !== "GET") {
+      if (options.csrf !== false) headers["x-csrf-token"] = jar.sure_accounting_csrf ?? "";
+      if (options.body !== undefined) headers["content-type"] = "application/json";
+    }
+    const response = await fetch(base + path, {
+      method,
+      headers,
+      ...(options.body !== undefined ? { body: JSON.stringify(options.body) } : {}),
+    });
+    saveCookies(response);
+    const text = await response.text();
+    let body;
+    try {
+      body = JSON.parse(text);
+    } catch {
+      body = text;
+    }
+    return { status: response.status, headers: response.headers, body };
+  }
+  return { request, jar };
+}
+
+test("web host: simple mode CSRF/Origin guards, account 409 and UI assets", async (t) => {
+  const dir = tempDir(t);
+  const handle = await startAccountingServer({
+    uiDir: UI_DIR,
+    path: join(dir, "simple.db"),
+    port: 0,
+    noOpen: true,
+  });
+  t.after(() => handle.close());
+  const base = handle.uiUrl.replace(/\/$/, "");
+  const c = client(base);
+
+  const health = await c.request("/api/health");
+  assert.equal(health.status, 200);
+  assert.equal(health.body.core.imports, 0);
+  assert.equal(health.body.db.engine, "sqlite");
+
+  const root = await fetch(`${base}/`);
+  assert.equal(root.status, 200);
+  assert.match(await root.text(), /sure-accounting/);
+  assert.equal(root.headers.get("access-control-allow-origin"), null);
+
+  const session = await c.request("/api/session");
+  assert.equal(session.status, 200);
+  assert.equal(session.body.data.authenticated, true);
+  assert.equal(session.body.data.authActive, false);
+  assert.ok(session.body.data.csrfToken.length >= 16);
+
+  // Missing CSRF token fails closed; cross-origin request fails closed.
+  const noCsrf = await c.request("/api/accounts", {
+    method: "POST",
+    body: { name: "Blocked", accountType: "ASSET" },
+    csrf: false,
+  });
+  assert.equal(noCsrf.status, 403);
+  const crossOrigin = await c.request("/api/session", {
+    headers: { origin: "http://evil.example" },
+  });
+  assert.equal(crossOrigin.status, 403);
+  assert.equal(crossOrigin.body.code, "E_AUTH_DENIED");
+
+  const created = await c.request("/api/accounts", {
+    method: "POST",
+    body: { code: "1000", name: "Cash", accountType: "ASSET" },
+  });
+  assert.equal(created.status, 200, JSON.stringify(created.body));
+  const account = created.body.data.account;
+  const updated = await c.request(`/api/accounts/${account.id}`, {
+    method: "PATCH",
+    body: { name: "Cash Updated", expectedVersion: 1 },
+  });
+  assert.equal(updated.status, 200);
+  assert.equal(updated.body.data.account.version, 2);
+  const stale = await c.request(`/api/accounts/${account.id}`, {
+    method: "PATCH",
+    body: { name: "Stale", expectedVersion: 1 },
+  });
+  assert.equal(stale.status, 409);
+  assert.equal(stale.body.code, "E_CONFLICT");
+  assert.equal(stale.body.details.currentVersion, 2);
+});
+
+test("web host: auth sessions, MFA, RBAC/SoD and company isolation", async (t) => {
+  const dir = tempDir(t);
+  const dbPath = join(dir, "auth.db");
+  // Pre-seed a two-company database and a user scoped only to company-a.
+  const setupDriver = await openDriver({ engine: "sqlite", path: dbPath });
+  const password = `Web-${Math.random().toString(36).slice(2)}A1`;
+  let existingUserId;
+  try {
+    await initCoreBook(setupDriver, {
+      modules: ["auth", "multi-company"],
+      companyId: "company-a",
+      legalName: "Company A",
+    });
+    await initCoreBook(setupDriver, {
+      companyId: "company-b",
+      legalName: "Company B",
+    });
+    const auth = await createAccountingAuth({ driver: setupDriver });
+    const registered = await auth.register("scoped@example.com", password);
+    existingUserId = registered.identity.id;
+    await auth.assignRole({ companyId: "company-a", userId: existingUserId, role: "company_owner" });
+  } finally {
+    await setupDriver.close();
+  }
+
+  const handle = await startAccountingServer({
+    uiDir: UI_DIR,
+    path: dbPath,
+    port: 0,
+    noOpen: true,
+  });
+  t.after(() => handle.close());
+  const base = handle.uiUrl.replace(/\/$/, "");
+  const owner = client(base);
+  await owner.request("/api/session");
+  const login = await owner.request("/api/auth/login", {
+    method: "POST",
+    body: { email: "scoped@example.com", password },
+  });
+  assert.equal(login.status, 200, JSON.stringify(login.body));
+  assert.equal(login.body.data.authenticated, true);
+  assert.equal(login.body.data.activeCompanyId, "company-a");
+
+  // Company isolation survives through the UI/API channel.
+  const ownCompany = await owner.request("/api/accounts?includeArchived=true", {
+    headers: { "x-company-id": "company-a" },
+  });
+  assert.equal(ownCompany.status, 200);
+  const foreignCompany = await owner.request("/api/accounts?includeArchived=true", {
+    headers: { "x-company-id": "company-b" },
+  });
+  assert.equal(foreignCompany.status, 404);
+  assert.equal(foreignCompany.body.code, "E_COMPANY_NOT_FOUND");
+
+  // MFA enrollment, recovery-code login and second-user RBAC + SoD.
+  const enroll = await owner.request("/api/mfa/enroll", { method: "POST", body: {} });
+  assert.equal(enroll.status, 200, JSON.stringify(enroll.body));
+  const secret = enroll.body.data.secret;
+  const code = generateTotp(secret);
+  const confirm = await owner.request("/api/mfa/confirm", { method: "POST", body: { code } });
+  assert.equal(confirm.status, 200, JSON.stringify(confirm.body));
+  await owner.request("/api/auth/logout", { method: "POST", body: {} });
+  const pendingLogin = await owner.request("/api/auth/login", {
+    method: "POST",
+    body: { email: "scoped@example.com", password },
+  });
+  assert.equal(pendingLogin.status, 200);
+  assert.equal(pendingLogin.body.data.authenticated, false);
+  assert.equal(pendingLogin.body.data.mfaRequired, true);
+
+  const owner2 = client(base);
+  await owner2.request("/api/session");
+  const mfaLogin = await owner2.request("/api/auth/login", {
+    method: "POST",
+    body: { email: "scoped@example.com", password, recoveryCode: enroll.body.data.recoveryCodes[0] },
+  });
+  assert.equal(mfaLogin.status, 200);
+  assert.equal(mfaLogin.body.data.authenticated, true);
+
+  // Owner (controller) creates a bookkeeper user; bookkeeper cannot manage accounts.
+  const bookPw = `Book-${Math.random().toString(36).slice(2)}A1`;
+  const createUser = await owner2.request("/api/roster", {
+    method: "POST",
+    body: { email: "book@example.com", password: bookPw, role: "bookkeeper", companyId: "company-a" },
+  });
+  assert.equal(createUser.status, 200, JSON.stringify(createUser.body));
+  const book = client(base);
+  await book.request("/api/session");
+  const bookLogin = await book.request("/api/auth/login", {
+    method: "POST",
+    body: { email: "book@example.com", password: bookPw },
+  });
+  assert.equal(bookLogin.status, 200);
+  assert.equal(bookLogin.body.data.authenticated, true);
+  const denied = await book.request("/api/accounts", {
+    method: "POST",
+    body: { code: "1100", name: "Denied", accountType: "ASSET" },
+    headers: { "x-company-id": "company-a" },
+  });
+  assert.equal(denied.status, 403);
+  assert.equal(denied.body.code, "E_AUTH_DENIED");
+
+  // Bookkeeper drafts; controller approves and posts (creator != approver).
+  const accounts = await owner2.request("/api/accounts?includeArchived=true", {
+    headers: { "x-company-id": "company-a" },
+  });
+  const baseAccounts = accounts.body.data.accounts;
+  const commodity = (await owner2.request("/api/session", { headers: { "x-company-id": "company-a" } })).body.data.baseCurrencyId;
+  assert.ok(commodity);
+  const cash = await owner2.request("/api/accounts", {
+    method: "POST",
+    headers: { "x-company-id": "company-a" },
+    body: { code: "1010", name: "Cash", accountType: "ASSET" },
+  });
+  const income = await owner2.request("/api/accounts", {
+    method: "POST",
+    headers: { "x-company-id": "company-a" },
+    body: { code: "4020", name: "Income", accountType: "INCOME" },
+  });
+  assert.equal(cash.status, 200, JSON.stringify(cash.body));
+  assert.equal(income.status, 200, JSON.stringify(income.body));
+  assert.ok(baseAccounts.length >= 0);
+
+  const draft = await book.request("/api/transactions/draft", {
+    method: "POST",
+    headers: { "x-company-id": "company-a" },
+    body: {
+      postDate: "2026-01-15",
+      description: "Web draft",
+      splits: [
+        { accountCode: "1010", debit: "10.00" },
+        { accountCode: "4020", credit: "10.00" },
+      ],
+    },
+  });
+  assert.equal(draft.status, 200, JSON.stringify(draft.body));
+  const tx = draft.body.data.transaction;
+  const approve = await owner2.request(`/api/transactions/${tx.id}/approve`, {
+    method: "POST",
+    headers: { "x-company-id": "company-a" },
+    body: { expectedVersion: tx.version },
+  });
+  assert.equal(approve.status, 200, JSON.stringify(approve.body));
+  const approved = approve.body.data.transaction;
+  const posted = await owner2.request(`/api/transactions/${tx.id}/post`, {
+    method: "POST",
+    headers: { "x-company-id": "company-a" },
+    body: { expectedVersion: approved.version },
+  });
+  assert.equal(posted.status, 200, JSON.stringify(posted.body));
+  assert.equal(posted.body.data.transaction.status, "posted");
+
+  // Third user cannot register after bootstrap.
+  const anon = client(base);
+  await anon.request("/api/session");
+  const registerClosed = await anon.request("/api/auth/register", {
+    method: "POST",
+    body: { email: "late@example.com", password: bookPw },
+  });
+  assert.equal(registerClosed.status, 403);
+  assert.equal(registerClosed.body.code, "E_AUTH_DENIED");
+});

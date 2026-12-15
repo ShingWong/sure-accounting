@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: MIT -->
 # @shing.wong/sure-accounting-host-node
 
-**Status:** Phase 4A implemented (GL backend + COA + lazy GnuCash bridge).
+**Status:** Phase 4B implemented (GL backend + COA + lazy GnuCash bridge + Web host).
 
 Host application layer over the zero-I/O core and the published Sure stack
 (`@shing.wong/sure-store` 0.6.0, `@shing.wong/sure-state` 0.2.0):
@@ -34,10 +34,17 @@ Host application layer over the zero-I/O core and the published Sure stack
   commodities, transactions/splits, prices, reversal links and GUID/slot
   mapping; imported via dynamic import only when a `gnucash.*` verb runs.
 - **Lazy opt-in auth, MFA, RBAC/SoD & lease locks** (`createAccountingAuth`,
-  `createAccountingLeaseLocks`): `createSimpleAuth`, TOTP MFA with recovery
-  codes, declarative hierarchical `createRbacPolicy` with separation-of-duties
-  constraints, SQL-persisted sessions, and `LeaseLockManager` with atomic SQL
-  leases. `@shing.wong/sure-state` is imported only inside those factories.
+  `createAccountingLeaseLocks`): durable SQL `users`/`user_mfa` persistence
+  with scrypt hashes, TOTP MFA with single-use recovery codes, declarative
+  hierarchical `createRbacPolicy` with separation-of-duties constraints,
+  SQL-persisted sessions, and `LeaseLockManager` with atomic SQL leases.
+  `@shing.wong/sure-state` is imported only inside those factories.
+- **Web host** (`@shing.wong/sure-accounting-host-node/server`):
+  `startAccountingServer` serves the built UI + JSON API + same-origin
+  WebSocket push through `@shing.wong/sure-wasm-helper`'s single-port loopback
+  host with CSRF/Origin guards, HttpOnly sessions, scoped company/book
+  isolation, 409 conflict resync and lazy GnuCash import/export routes. See
+  `docs/WEB-UI.md`.
 - **Pluggable ports + deterministic offline fakes**: `WormArchivePort`
   (`createFakeWormPort`), `MailPort` (`createFakeMailPort`), `BrainPort`
   (`createFakeBrainPort`), `AiProviderPort` (`createFakeAiPort`), plus a lazy
