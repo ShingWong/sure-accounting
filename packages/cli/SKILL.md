@@ -74,7 +74,25 @@ export live in a separate lazy module loaded only by `gnucash import` /
      requires a controller/company_owner/system_admin role.
    - Mixed-currency trial balances require `--currency <ISO4217>`; otherwise
      they fail closed with `E_CLI_ARGS`.
-10. **Amounts are exact rationals.** Split lines accept decimal strings
+10. **WORM archival is opt-in, lazy and mode-aware.** With `worm_enabled=false`
+    (the default simple profile) nothing loads `@shing.wong/sure-worm` and no
+    WORM ceremony runs. Per-company `worm_mode`:
+    - `strict` (server default): posting writes a `posting_pending_worm` row
+      with a reserved seqNo/entryHash in DB, writes the immutable Object Lock
+      object, then promotes to `posted`; `worm sync` recovers interrupted
+      pending writes idempotently.
+    - `outbox` (local/offline default): posting commits `posted` plus a
+      pending WORM outbox row in one ACID transaction; flush with `worm sync`.
+      A hard zero-pending gate refuses `period close` / `period year-end-close`
+      / `worm export-proof` with `E_WORM_PENDING_BLOCKED` while pending > 0.
+    Every entry is signed with hybrid Ed25519 + ML-DSA-65 and linked by SHA-256
+    hash chain. `worm verify` supports `--s3-only` and DB-vs-S3 (detects local
+    tampering) and checks Object Lock retention. `worm backup` creates
+    epoch-pinned chunked encrypted backups (AES-256-GCM + X25519 + ML-KEM-768)
+    with signed chain-anchored manifests; `worm restore <id> --replay` restores
+    and replays verified post-snapshot WORM events using the offline backup
+    secret key (the live host keeps only the public key).
+11. **Amounts are exact rationals.** Split lines accept decimal strings
     (`"100.50"`), rational strings (`"100/3"`), or raw
     `valueNum`/`valueDenom` exact integers. `splits` is an array of objects:
     `{ "account": "1010", "debit": "100.50", "memo": "..." }` (or `credit`,
@@ -114,6 +132,13 @@ export live in a separate lazy module loaded only by `gnucash import` /
 | `period.close` | Close a period as `hard_closed` (default) or `soft_closed` via `--mode`. |
 | `period.soft-close` | Soft-close a period; postings require controller/company_owner. |
 | `period.hard-close` | Hard-close a period; all postings reject with `E_PERIOD_CLOSED`. |
+| `period.year-end-close` | Close a fiscal period with generated closing entries into retained earnings; WORM outbox gate applies. |
+| `worm.status` | Report WORM config/mode/backend/head/pending count and key ids. |
+| `worm.sync` | Flush pending/failed outbox entries to S3 Object Lock and promote strict pending postings. |
+| `worm.verify` | Verify hash chain + both hybrid signatures from S3 only or DB-vs-S3 (with retention). |
+| `worm.export-proof` | Export a verifiable provenance proof for a transaction GUID. |
+| `worm.backup` | Create epoch-pinned chunked encrypted DB backup (`full`/`incremental`). |
+| `worm.restore` | Restore a signed manifest in one step and optionally `--replay` post-snapshot events. |
 | `gnucash.import` | Lazily import GnuCash XML or SQLite accounts, commodities, transactions/splits and prices. |
 | `gnucash.export` | Lazily export accounts/transactions/splits/prices to GnuCash XML or SQLite. |
 | `serve` | Start the server-hosted Web UI, JSON API and WebSocket push on a loopback-safe bind (`--host`, `--port`, `--ui-dir`, `--allow-remote`, `--secure-cookies`, `--trust-proxy`; long-running human command; `--agent serve` fails with `E_CLI_UNSUPPORTED`). |
@@ -162,6 +187,16 @@ sure-accounting --agent '{"command":"period.soft-close","args":{"db":"./data/acc
 sure-accounting --agent '{"command":"period.hard-close","args":{"db":"./data/accounting.db","name":"2026-01"}}'
 sure-accounting --agent '{"command":"period.close","args":{"db":"./data/accounting.db","name":"2026-01","mode":"hard_closed"}}'
 
+# WORM archival, proofs, epoch backups and restore/replay
+sure-accounting worm status --db ./data/accounting.db
+sure-accounting worm verify --db ./data/accounting.db --full
+sure-accounting worm export-proof <tx-id> --db ./data/accounting.db
+sure-accounting --agent '{"command":"worm.backup","args":{"db":"./data/accounting.db","mode":"full","granularity":"monthly"}}'
+sure-accounting worm restore <manifest-id> --replay --db ./data/accounting.db --backup-secret-key ./offline-backup-secret.json
+
+# Period year-end close (closing entries + WORM zero-pending gate)
+sure-accounting --agent '{"command":"period.year-end-close","args":{"db":"./data/accounting.db","name":"2026-12"}}'
+
 # GnuCash clean-room bridge (lazy-loaded)
 sure-accounting --agent '{"command":"gnucash.export","args":{"db":"./data/accounting.db","file":"./data/export.gnucash","format":"xml"}}'
 sure-accounting --agent '{"command":"gnucash.import","args":{"db":"./data/accounting.db","file":"./data/export.gnucash","format":"auto"}}'
@@ -208,4 +243,5 @@ command), `E_CLI_ARGS` (bad flag/unknown key/invalid split), `E_WASM_ABI_MISMATC
 `E_PERIOD_NOT_FOUND`, `E_ACCOUNT_NOT_FOUND`, `E_COA_TEMPLATE_NOT_FOUND`,
 `E_COA_INVALID`, `E_IMPORT_INVALID`, `E_CONFLICT`, `E_LOCK_HELD`,
 `E_AUTH_DENIED`, `E_MFA_INVALID`, `E_MFA_REQUIRED`, `E_MFA_CONFIG`,
-`E_RATE_LIMITED`.
+`E_RATE_LIMITED`, `E_WORM_WRITE_FAILED`, `E_WORM_VERIFY_FAILED`,
+`E_WORM_PENDING_BLOCKED`, `E_WORM_BACKUP_FAILED`.

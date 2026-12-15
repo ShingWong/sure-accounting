@@ -15,6 +15,8 @@ import type { LoadedCore } from "@shing.wong/sure-accounting-core";
 import { AccountingError } from "./errors.js";
 import { placeholderFor } from "./driver.js";
 import { boolParam, newId, readBool } from "./schema.js";
+import { createHash } from "node:crypto";
+import type { ResolvedWormConfig, WormRuntime, WormStoreOptions } from "./worm.js";
 
 export interface SplitRecordInput {
   accountId: string;
@@ -164,6 +166,66 @@ export interface TransactionRecord {
 export interface StoreScope {
   companyId?: string;
   bookId?: string;
+}
+
+export interface AccountingStoreOptions {
+  /** Opt-in injected WORM backend/key overrides; env config is used by default. */
+  worm?: WormStoreOptions;
+}
+
+export interface WormEventRecordInput {
+  companyId?: string;
+  bookId?: string;
+  eventType: string;
+  objId?: string | null;
+  payload: unknown;
+  provenance?: unknown;
+  actor?: string | null;
+  actorRole?: string | null;
+  actorRoles?: readonly string[] | null;
+  occurredAt?: string;
+  now?: () => Date;
+}
+
+export interface SealAttachmentInput {
+  companyId?: string;
+  bookId: string;
+  objType?: string;
+  objId?: string | null;
+  filename: string;
+  mimeType?: string;
+  bytes: Uint8Array;
+  source?: "upload" | "mail" | "cli";
+  createdBy?: string | null;
+  now?: () => Date;
+}
+
+export interface UpdateWormPolicyInput {
+  companyId?: string;
+  bookId?: string;
+  enabled?: boolean;
+  mode?: "strict" | "outbox";
+  bucket?: string | null;
+  prefix?: string | null;
+  lockMode?: "COMPLIANCE" | "GOVERNANCE" | null;
+  retentionDays?: number | null;
+  backupPolicy?: Record<string, unknown> | null;
+  actor?: string | null;
+  now?: () => Date;
+}
+
+export interface YearEndCloseInput {
+  companyId?: string;
+  bookId?: string;
+  periodId?: string;
+  name?: string;
+  date?: string;
+  closingAccountId?: string | null;
+  actor?: string | null;
+  actorRole?: string | null;
+  actorRoles?: readonly string[] | null;
+  expectedVersion?: number;
+  now?: () => Date;
 }
 
 export interface UpdateDraftInput {
@@ -377,6 +439,18 @@ const ACCOUNTING_ROLES = new Set([
 const ISO_DATE = /^(\d{4})-(\d{2})-(\d{2})$/;
 const SHA256_HEX = /^[0-9a-f]{64}$/;
 const ZERO: RationalAmount = { num: 0n, denom: 1n };
+
+function parseJsonColumn(value: unknown): unknown {
+  if (value === null || value === undefined) return null;
+  if (typeof value === "string") {
+    try {
+      return JSON.parse(value);
+    } catch {
+      return null;
+    }
+  }
+  return value;
+}
 const ALLOWED_CREATE_STATUSES = new Set([
   "draft",
   "pending_approval",
@@ -558,9 +632,186 @@ interface PreparedSplit {
 export class AccountingStore {
   readonly driver: StoreDriver;
   private corePromise: Promise<LoadedCore> | undefined;
+  private wormTablePromise: Promise<boolean> | undefined;
+  private readonly wormOptions: WormStoreOptions | undefined;
 
-  constructor(driver: StoreDriver) {
+  constructor(driver: StoreDriver, options: AccountingStoreOptions = {}) {
     this.driver = driver;
+    this.wormOptions = options.worm;
+  }
+
+  private wormRuntime(): WormRuntime {
+    return {
+      driver: this.driver,
+      ...(this.wormOptions !== undefined ? { options: this.wormOptions } : {}),
+    };
+  }
+
+  private async hasWormTables(): Promise<boolean> {
+    if (!this.wormTablePromise) {
+      this.wormTablePromise = this.driver
+        .query("SELECT 1 AS ok FROM worm_archives LIMIT 0")
+        .then(() => true)
+        .catch(() => false);
+    }
+    return this.wormTablePromise;
+  }
+
+  private async resolveWormConfig(
+    companyId: string,
+    bookId: string,
+    executor?: StoreExecutor,
+  ): Promise<{ worm: typeof import("./worm.js"); config: ResolvedWormConfig } | null> {
+    if (!(await this.hasWormTables())) return null;
+    const worm = await import("./worm.js");
+    const config = executor
+      ? await worm.resolveWormConfigWithExecutor(executor, this.wormRuntime(), companyId, bookId)
+      : await worm.resolveWormConfig(this.wormRuntime(), companyId, bookId);
+    return { worm, config };
+  }
+
+  private async flushStrictWorm(companyId: string, bookId: string): Promise<void> {
+    const worm = await import("./worm.js");
+    await worm.flushPendingWorm(this.wormRuntime(), { companyId, bookId });
+  }
+
+  txPostedPayload(tx: TransactionRecord): Record<string, unknown> {
+    return {
+      txId: tx.id,
+      txGuid: tx.id,
+      companyId: tx.companyId,
+      bookId: tx.bookId,
+      currencyId: tx.currencyId,
+      num: tx.num,
+      postDate: tx.postDate,
+      enterDate: tx.enterDate,
+      description: tx.description,
+      status: "posted",
+      idempotencyKey: tx.idempotencyKey,
+      reversesTxId: tx.reversesTxId,
+      createdBy: tx.createdBy,
+      approvedBy: tx.approvedBy,
+      postedBy: tx.postedBy,
+      postedAt: tx.postedAt,
+      periodId: tx.periodId,
+      version: tx.version,
+      createdAt: tx.createdAt,
+      updatedAt: tx.updatedAt,
+      attachments: [...tx.attachments],
+      splits: tx.splits.map((split) => ({
+        id: split.id,
+        txId: split.txId,
+        accountId: split.accountId,
+        memo: split.memo,
+        action: split.action,
+        reconcileState: split.reconcileState,
+        reconcileDate: split.reconcileDate,
+        value: { num: split.valueNum.toString(), denom: split.valueDenom.toString() },
+        quantity: { num: split.quantityNum.toString(), denom: split.quantityDenom.toString() },
+        lineOrder: split.lineOrder,
+      })),
+    };
+  }
+
+  private txProvenance(tx: TransactionRecord, roles: readonly string[] = []): Record<string, unknown> {
+    return {
+      createdBy: tx.createdBy ? { userId: tx.createdBy, authMethod: roles.length > 0 ? "session" : "local" } : null,
+      approvedBy: tx.approvedBy ? { userId: tx.approvedBy, authMethod: "session" } : null,
+      postedBy: tx.postedBy ? { userId: tx.postedBy, role: roles[0] ?? null, authMethod: roles.length > 0 ? "session" : "local" } : null,
+      sourceAttachments: tx.attachments.map((sha256) => ({
+        sha256,
+        s3Key: `blobs/sha256/${sha256.slice(0, 2)}/${sha256.slice(2, 4)}/${sha256}`,
+      })),
+      aiLineage: null,
+    };
+  }
+
+  private accountSnapshot(account: AccountRecord): Record<string, unknown> {
+    return {
+      id: account.id,
+      companyId: account.companyId,
+      bookId: account.bookId,
+      code: account.code,
+      name: account.name,
+      accountType: account.accountType,
+      commodityId: account.commodityId,
+      commodityScu: account.commodityScu.toString(),
+      nonStdScu: account.nonStdScu,
+      parentId: account.parentId,
+      description: account.description,
+      hidden: account.hidden,
+      placeholder: account.placeholder,
+      normalBalance: account.normalBalance,
+      archived: account.archived,
+      version: account.version,
+    };
+  }
+
+  private periodSnapshot(period: PeriodRecord): Record<string, unknown> {
+    return {
+      id: period.id,
+      companyId: period.companyId,
+      bookId: period.bookId,
+      name: period.name,
+      startDate: period.startDate,
+      endDate: period.endDate,
+      status: period.status,
+      closedBy: period.closedBy,
+      closedAt: period.closedAt,
+      closingTxId: period.closingTxId,
+      version: period.version,
+    };
+  }
+
+  private async appendWormEvent(
+    input: WormEventRecordInput,
+    options: { config?: ResolvedWormConfig; executor?: StoreExecutor } = {},
+  ): Promise<{ id: string; seqNo: number; entryHash: string } | null> {
+    const companyId = input.companyId ?? "default";
+    let bookId = input.bookId;
+    if (!bookId) {
+      const book = await this.getBook(undefined, companyId);
+      if (!book) return null;
+      bookId = book.id;
+    }
+    let resolved = options.config ? { worm: await import("./worm.js"), config: options.config } : null;
+    if (!resolved && !options.executor) resolved = await this.resolveWormConfig(companyId, bookId);
+    if (!resolved) return null;
+    const { worm, config } = resolved;
+    if (!config.enabled) return null;
+    if (options.executor) {
+      const appended = await worm.appendWormEventWithExecutor(options.executor, this.wormRuntime(), config, {
+        companyId,
+        bookId,
+        eventType: input.eventType,
+        objId: input.objId ?? null,
+        payload: input.payload,
+        provenance: input.provenance ?? null,
+        ...(input.occurredAt ? { occurredAt: input.occurredAt } : {}),
+        ...(input.now ? { now: input.now } : {}),
+      });
+      if (!appended) return null;
+      return { id: appended.id, seqNo: appended.seqNo, entryHash: appended.entry.entryHash };
+    }
+    let appended: import("./worm.js").AppendedWormEvent | null = null;
+    await this.driver.withTransaction(async (tx) => {
+      appended = await worm.appendWormEventWithExecutor(tx, this.wormRuntime(), config, {
+        companyId,
+        bookId: bookId!,
+        eventType: input.eventType,
+        objId: input.objId ?? null,
+        payload: input.payload,
+        provenance: input.provenance ?? null,
+        ...(input.occurredAt ? { occurredAt: input.occurredAt } : {}),
+        ...(input.now ? { now: input.now } : {}),
+      });
+    });
+    const finalAppended = appended as import("./worm.js").AppendedWormEvent | null;
+    if (finalAppended && config.mode === "strict") {
+      await this.flushStrictWorm(companyId, bookId);
+    }
+    if (!finalAppended) return null;
+    return { id: finalAppended.id, seqNo: finalAppended.seqNo, entryHash: finalAppended.entry.entryHash };
   }
 
   private async core(): Promise<LoadedCore> {
@@ -887,7 +1138,7 @@ export class AccountingStore {
       }
       throw error;
     }
-    return {
+    const record: AccountRecord = {
       id,
       companyId,
       bookId: input.bookId,
@@ -905,6 +1156,15 @@ export class AccountingStore {
       archived: Boolean(input.archived),
       version: 1,
     };
+    await this.appendWormEvent({
+      companyId,
+      bookId: input.bookId,
+      eventType: "account.mutated",
+      objId: record.id,
+      payload: { action: "created", account: this.accountSnapshot(record) },
+      occurredAt: timestamp,
+    });
+    return record;
   }
 
   async getAccount(accountId: string, scope: StoreScope = {}): Promise<AccountRecord | null> {
@@ -1114,6 +1374,14 @@ export class AccountingStore {
       bookId: existing.bookId,
     });
     if (!updated) throw new AccountingError("E_ACCOUNT_NOT_FOUND", `account "${existing.id}" disappeared`);
+    await this.appendWormEvent({
+      companyId: existing.companyId,
+      bookId: existing.bookId,
+      eventType: "account.mutated",
+      objId: updated.id,
+      payload: { action: "updated", account: this.accountSnapshot(updated) },
+      occurredAt: timestamp,
+    });
     return updated;
   }
 
@@ -1155,6 +1423,14 @@ export class AccountingStore {
       bookId: existing.bookId,
     });
     if (!updated) throw new AccountingError("E_ACCOUNT_NOT_FOUND", `account "${existing.id}" disappeared`);
+    await this.appendWormEvent({
+      companyId: existing.companyId,
+      bookId: existing.bookId,
+      eventType: "account.mutated",
+      objId: updated.id,
+      payload: { action: "archived", account: this.accountSnapshot(updated) },
+      occurredAt: timestamp,
+    });
     return updated;
   }
 
@@ -1481,6 +1757,7 @@ export class AccountingStore {
       roles: readonly string[];
       skipIdempotencyCheck?: boolean;
     },
+    wormContext: { worm: typeof import("./worm.js"); config: ResolvedWormConfig } | null = null,
   ): Promise<TransactionRecord> {
     assertIsoDate(input.postDate, "postDate");
     const ph = (index: number) => placeholderFor(tx as never, index);
@@ -1569,6 +1846,11 @@ export class AccountingStore {
       requireApprovalRole(context.roles, "posting journal");
     }
 
+    const wormActive = Boolean(wormContext?.config.enabled);
+    const actualStatus =
+      context.status === "posted" && wormActive && wormContext!.config.mode === "strict"
+        ? "posting_pending_worm"
+        : context.status;
     const postedBy =
       input.postedBy ?? (context.status === "posted" ? input.createdBy ?? null : null);
     const postedAt = input.postedAt ?? (context.status === "posted" ? context.timestamp : null);
@@ -1581,7 +1863,7 @@ export class AccountingStore {
       input.postDate,
       context.enterDate,
       input.description ?? null,
-      context.status,
+      actualStatus,
       context.idempotencyKey,
       input.reversesTxId ?? null,
       input.createdBy ?? null,
@@ -1659,7 +1941,7 @@ export class AccountingStore {
         slotValues as never[],
       );
     }
-    return {
+    const record: TransactionRecord = {
       id: context.id,
       companyId: context.companyId,
       bookId: input.bookId,
@@ -1668,7 +1950,7 @@ export class AccountingStore {
       postDate: input.postDate,
       enterDate: context.enterDate,
       description: input.description ?? null,
-      status: context.status,
+      status: actualStatus,
       idempotencyKey: context.idempotencyKey,
       reversesTxId: input.reversesTxId ?? null,
       createdBy: input.createdBy ?? null,
@@ -1681,7 +1963,50 @@ export class AccountingStore {
       updatedAt: context.timestamp,
       attachments: [...attachments],
       splits,
-    } satisfies TransactionRecord;
+    };
+    if (wormActive && context.status === "posted") {
+      const logicalRecord: TransactionRecord = { ...record, status: "posted" };
+      await wormContext!.worm.appendWormEventWithExecutor(
+        tx,
+        this.wormRuntime(),
+        wormContext!.config,
+        {
+          companyId: context.companyId,
+          bookId: input.bookId,
+          eventType: "tx.posted",
+          objId: context.id,
+          payload: this.txPostedPayload(logicalRecord),
+          provenance: this.txProvenance(logicalRecord, context.roles),
+          occurredAt: context.timestamp,
+        },
+      );
+      for (const sha of attachments) {
+        await wormContext!.worm.appendWormEventWithExecutor(
+          tx,
+          this.wormRuntime(),
+          wormContext!.config,
+          {
+            companyId: context.companyId,
+            bookId: input.bookId,
+            eventType: "attachment.sealed",
+            objId: context.id,
+            payload: {
+              attachmentId: `${context.id}:${sha}`,
+              txId: context.id,
+              sha256: sha,
+              contentAddress: `blobs/sha256/${sha.slice(0, 2)}/${sha.slice(2, 4)}/${sha}`,
+              s3Key: `blobs/sha256/${sha.slice(0, 2)}/${sha.slice(2, 4)}/${sha}`,
+              objType: "transaction",
+              objId: context.id,
+              referenceOnly: true,
+            },
+            provenance: this.txProvenance(logicalRecord, context.roles),
+            occurredAt: context.timestamp,
+          },
+        );
+      }
+    }
+    return record;
   }
 
   async createTransaction(input: CreateTransactionInput): Promise<TransactionRecord> {
@@ -1707,20 +2032,44 @@ export class AccountingStore {
     const core = await this.core();
     const prepared = this.prepareSplits(input.splits);
     const attachments = normalizeAttachments(input.attachments);
-
+    const hasWorm = await this.hasWormTables();
+    let strictWormPending = false;
+    let created: TransactionRecord;
     try {
-      return await this.driver.withTransaction((tx) =>
-        this.createTransactionInExecutor(tx, core, input, prepared, attachments, {
-          id,
-          companyId,
-          status,
-          idempotencyKey,
-          explicitId,
-          enterDate,
-          timestamp,
-          roles,
-        }),
-      );
+      created = await this.driver.withTransaction(async (tx) => {
+        let wormContext: { worm: typeof import("./worm.js"); config: ResolvedWormConfig } | null = null;
+        if (hasWorm) {
+          const worm = await import("./worm.js");
+          const config = await worm.resolveWormConfigWithExecutor(
+            tx,
+            this.wormRuntime(),
+            companyId,
+            input.bookId,
+          );
+          if (config.enabled) {
+            wormContext = { worm, config };
+            if (status === "posted" && config.mode === "strict") strictWormPending = true;
+          }
+        }
+        return this.createTransactionInExecutor(
+          tx,
+          core,
+          input,
+          prepared,
+          attachments,
+          {
+            id,
+            companyId,
+            status,
+            idempotencyKey,
+            explicitId,
+            enterDate,
+            timestamp,
+            roles,
+          },
+          wormContext,
+        );
+      });
     } catch (error) {
       if (isUniqueViolation(error)) {
         if (idempotencyKey) {
@@ -1756,6 +2105,12 @@ export class AccountingStore {
       }
       throw error;
     }
+    if (strictWormPending && created.status === "posting_pending_worm") {
+      await this.flushStrictWorm(companyId, input.bookId);
+      const posted = await this.getTransaction(created.id, { companyId, bookId: input.bookId });
+      return posted ?? { ...created, status: "posted" };
+    }
+    return created;
   }
 
   async getTransaction(txId: string, scope: StoreScope = {}): Promise<TransactionRecord | null> {
@@ -2021,6 +2376,9 @@ export class AccountingStore {
     const now = options.now ?? (() => new Date());
     const timestamp = now().toISOString();
     const core = await this.core();
+    const hasWorm = await this.hasWormTables();
+    let strictWormPending = false;
+    let resolvedScope: { companyId: string; bookId: string } | null = null;
     await this.driver.withTransaction(async (tx) => {
       const existing = await this.getTransactionWithExecutor(tx, txId, scope);
       if (!existing) {
@@ -2074,10 +2432,24 @@ export class AccountingStore {
         lineOrder: split.lineOrder,
       }));
       await this.validateSplitsWithExecutor(tx, core, existing.bookId, existing.companyId, prepared);
+      let wormContext: { worm: typeof import("./worm.js"); config: ResolvedWormConfig } | null = null;
+      if (hasWorm) {
+        const worm = await import("./worm.js");
+        const config = await worm.resolveWormConfigWithExecutor(
+          tx,
+          this.wormRuntime(),
+          existing.companyId,
+          existing.bookId,
+        );
+        if (config.enabled) wormContext = { worm, config };
+      }
+      const targetStatus =
+        wormContext && wormContext.config.mode === "strict" ? "posting_pending_worm" : "posted";
+      if (targetStatus === "posting_pending_worm") strictWormPending = true;
       const expectedVersion = options.expectedVersion ?? existing.version;
       const result = await tx.execute(
         `UPDATE transactions SET status = ${ph(1)}, posted_by = ${ph(2)}, approved_by = ${ph(3)}, posted_at = ${ph(4)}, period_id = ${ph(5)}, updated_at = ${ph(6)}, version = version + 1 WHERE id = ${ph(7)} AND version = ${ph(8)} AND status IN ('draft', 'pending_approval')`,
-        ["posted", postedBy, approvedBy, timestamp, periodId, timestamp, existing.id, expectedVersion],
+        [targetStatus, postedBy, approvedBy, timestamp, periodId, timestamp, existing.id, expectedVersion],
       );
       if (result.affectedRows === 0) {
         const currentStatus = (
@@ -2091,7 +2463,63 @@ export class AccountingStore {
         }
         throw new AccountingError("E_CONFLICT", "transaction changed concurrently; re-fetch and retry");
       }
+      resolvedScope = { companyId: existing.companyId, bookId: existing.bookId };
+      if (wormContext) {
+        const logicalRecord: TransactionRecord = {
+          ...existing,
+          status: "posted",
+          postedBy,
+          approvedBy,
+          postedAt: timestamp,
+          periodId,
+          updatedAt: timestamp,
+          version: existing.version + 1,
+        };
+        await wormContext.worm.appendWormEventWithExecutor(
+          tx,
+          this.wormRuntime(),
+          wormContext.config,
+          {
+            companyId: existing.companyId,
+            bookId: existing.bookId,
+            eventType: "tx.posted",
+            objId: existing.id,
+            payload: this.txPostedPayload(logicalRecord),
+            provenance: this.txProvenance(logicalRecord, roles),
+            occurredAt: timestamp,
+          },
+        );
+        for (const sha of existing.attachments) {
+          await wormContext.worm.appendWormEventWithExecutor(
+            tx,
+            this.wormRuntime(),
+            wormContext.config,
+            {
+              companyId: existing.companyId,
+              bookId: existing.bookId,
+              eventType: "attachment.sealed",
+              objId: existing.id,
+              payload: {
+                attachmentId: `${existing.id}:${sha}`,
+                txId: existing.id,
+                sha256: sha,
+                contentAddress: `blobs/sha256/${sha.slice(0, 2)}/${sha.slice(2, 4)}/${sha}`,
+                s3Key: `blobs/sha256/${sha.slice(0, 2)}/${sha.slice(2, 4)}/${sha}`,
+                objType: "transaction",
+                objId: existing.id,
+                referenceOnly: true,
+              },
+              provenance: this.txProvenance(logicalRecord, roles),
+              occurredAt: timestamp,
+            },
+          );
+        }
+      }
     });
+    const flushScope = resolvedScope as { companyId: string; bookId: string } | null;
+    if (strictWormPending && flushScope) {
+      await this.flushStrictWorm(flushScope.companyId, flushScope.bookId);
+    }
     const updated = await this.getTransaction(txId, scope);
     if (!updated) throw new AccountingError("E_TX_NOT_FOUND", `transaction "${txId}" disappeared`);
     return updated;
@@ -2106,8 +2534,11 @@ export class AccountingStore {
     const core = await this.core();
     const now = options.now ?? (() => new Date());
     const timestamp = now().toISOString();
+    const hasWorm = await this.hasWormTables();
+    let strictPendingScope: { companyId: string; bookId: string; txId: string } | null = null;
+    let reversal: TransactionRecord;
     try {
-      return await this.driver.withTransaction(async (tx) => {
+      reversal = await this.driver.withTransaction(async (tx) => {
         const original = await this.getTransactionWithExecutor(tx, txId, scope);
         if (!original) {
           throw new AccountingError("E_TX_NOT_FOUND", `transaction "${txId}" does not exist`);
@@ -2196,14 +2627,26 @@ export class AccountingStore {
             { originalTxId: original.id, reversalTxId: String(existingReversal[0].id) },
           );
         }
-        return await this.createTransactionInExecutor(
+        let wormContext: { worm: typeof import("./worm.js"); config: ResolvedWormConfig } | null = null;
+        if (hasWorm) {
+          const worm = await import("./worm.js");
+          const config = await worm.resolveWormConfigWithExecutor(
+            tx,
+            this.wormRuntime(),
+            original.companyId,
+            original.bookId,
+          );
+          if (config.enabled) wormContext = { worm, config };
+        }
+        const reversalId = newId();
+        const created = await this.createTransactionInExecutor(
           tx,
           core,
           reversalInput,
           prepared,
           [],
           {
-            id: newId(),
+            id: reversalId,
             companyId: original.companyId,
             status: "posted",
             idempotencyKey: options.idempotencyKey ?? null,
@@ -2213,7 +2656,12 @@ export class AccountingStore {
             roles,
             skipIdempotencyCheck: true,
           },
+          wormContext,
         );
+        if (created.status === "posting_pending_worm") {
+          strictPendingScope = { companyId: original.companyId, bookId: original.bookId, txId: created.id };
+        }
+        return created;
       });
     } catch (error) {
       if (isUniqueViolation(error)) {
@@ -2226,6 +2674,16 @@ export class AccountingStore {
       }
       throw error;
     }
+    if (strictPendingScope) {
+      const pendingScope: { companyId: string; bookId: string; txId: string } = strictPendingScope;
+      await this.flushStrictWorm(pendingScope.companyId, pendingScope.bookId);
+      const posted = await this.getTransaction(pendingScope.txId, {
+        companyId: pendingScope.companyId,
+        bookId: pendingScope.bookId,
+      });
+      if (posted) return posted;
+    }
+    return reversal;
   }
 
   async voidTransaction(
@@ -2246,7 +2704,7 @@ export class AccountingStore {
         currentVersion: existing.version,
       });
     }
-    rolesOf(options);
+    const roles = rolesOf(options);
     if (existing.status === "voided") return existing;
     if (IMMUTABLE_STATUSES.has(existing.status)) {
       throw new AccountingError(
@@ -2263,17 +2721,76 @@ export class AccountingStore {
     const now = options.now ?? (() => new Date());
     const timestamp = now().toISOString();
     const expectedVersion = options.expectedVersion ?? existing.version;
-    const result = await this.driver.execute(
-      `UPDATE transactions SET status = ${this.ph(1)}, updated_at = ${this.ph(2)}, version = version + 1 WHERE id = ${this.ph(3)} AND version = ${this.ph(4)} AND status IN ('draft', 'pending_approval')`,
-      ["voided", timestamp, existing.id, expectedVersion],
-    );
-    if (result.affectedRows === 0) {
-      const current = await this.getTransaction(existing.id, scope);
-      if (current && IMMUTABLE_STATUSES.has(current.status)) {
-        throw new AccountingError("E_TX_IMMUTABLE", `transaction "${existing.id}" is ${current.status}`);
+    const hasWorm = await this.hasWormTables();
+    let strictWorm = false;
+    if (hasWorm) {
+      const worm = await import("./worm.js");
+      const config = await worm.resolveWormConfig(this.wormRuntime(), existing.companyId, existing.bookId);
+      if (config.enabled) {
+        await this.driver.withTransaction(async (tx) => {
+          const ph = (index: number) => placeholderFor(tx as never, index);
+          const result = await tx.execute(
+            `UPDATE transactions SET status = ${ph(1)}, updated_at = ${ph(2)}, version = version + 1 WHERE id = ${ph(3)} AND version = ${ph(4)} AND status IN ('draft', 'pending_approval')`,
+            ["voided", timestamp, existing.id, expectedVersion],
+          );
+          if (result.affectedRows === 0) {
+            throw new AccountingError("E_CONFLICT", "transaction changed concurrently; re-fetch and retry");
+          }
+          const voidedRecord: TransactionRecord = {
+            ...existing,
+            status: "voided",
+            updatedAt: timestamp,
+            version: existing.version + 1,
+          };
+          await worm.appendWormEventWithExecutor(tx, this.wormRuntime(), config, {
+            companyId: existing.companyId,
+            bookId: existing.bookId,
+            eventType: "tx.voided",
+            objId: existing.id,
+            payload: {
+              txId: existing.id,
+              txGuid: existing.id,
+              companyId: existing.companyId,
+              bookId: existing.bookId,
+              postDate: existing.postDate,
+              previousStatus: existing.status,
+              status: "voided",
+              actor: options.actor ?? null,
+              voidedAt: timestamp,
+              transaction: this.txPostedPayload({ ...voidedRecord, status: "posted" }),
+            },
+            provenance: {
+              actor: options.actor ?? null,
+              roles,
+              authMethod: roles.length > 0 ? "session" : "local",
+            },
+            occurredAt: timestamp,
+          });
+        });
+        if (config.mode === "strict") strictWorm = true;
+      } else {
+        const result = await this.driver.execute(
+          `UPDATE transactions SET status = ${this.ph(1)}, updated_at = ${this.ph(2)}, version = version + 1 WHERE id = ${this.ph(3)} AND version = ${this.ph(4)} AND status IN ('draft', 'pending_approval')`,
+          ["voided", timestamp, existing.id, expectedVersion],
+        );
+        if (result.affectedRows === 0) {
+          throw new AccountingError("E_CONFLICT", "transaction changed concurrently; re-fetch and retry");
+        }
       }
-      throw new AccountingError("E_CONFLICT", "transaction changed concurrently; re-fetch and retry");
+    } else {
+      const result = await this.driver.execute(
+        `UPDATE transactions SET status = ${this.ph(1)}, updated_at = ${this.ph(2)}, version = version + 1 WHERE id = ${this.ph(3)} AND version = ${this.ph(4)} AND status IN ('draft', 'pending_approval')`,
+        ["voided", timestamp, existing.id, expectedVersion],
+      );
+      if (result.affectedRows === 0) {
+        const current = await this.getTransaction(existing.id, scope);
+        if (current && IMMUTABLE_STATUSES.has(current.status)) {
+          throw new AccountingError("E_TX_IMMUTABLE", `transaction "${existing.id}" is ${current.status}`);
+        }
+        throw new AccountingError("E_CONFLICT", "transaction changed concurrently; re-fetch and retry");
+      }
     }
+    if (strictWorm) await this.flushStrictWorm(existing.companyId, existing.bookId);
     const updated = await this.getTransaction(existing.id, scope);
     if (!updated) throw new AccountingError("E_TX_NOT_FOUND", `transaction "${existing.id}" disappeared`);
     return updated;
@@ -2636,9 +3153,30 @@ export class AccountingStore {
     const roles = rolesOf(input);
     const now = input.now ?? (() => new Date());
     const timestamp = now().toISOString();
+    const hasWorm = await this.hasWormTables();
+    let strictFlushScope: { companyId: string; bookId: string } | null = null;
+    let openedPeriod: PeriodRecord & { created: boolean };
     try {
-      return await this.driver.withTransaction(async (tx) => {
+      openedPeriod = await this.driver.withTransaction(async (tx) => {
         const ph = (index: number) => placeholderFor(tx as never, index);
+        let wormContext: { worm: typeof import("./worm.js"); config: ResolvedWormConfig } | null | undefined;
+        const getWormContext = async () => {
+          if (wormContext === undefined) {
+            if (!hasWorm) {
+              wormContext = null;
+            } else {
+              const worm = await import("./worm.js");
+              const config = await worm.resolveWormConfigWithExecutor(
+                tx,
+                this.wormRuntime(),
+                bookCompanyId,
+                bookId,
+              );
+              wormContext = config.enabled ? { worm, config } : null;
+            }
+          }
+          return wormContext;
+        };
         const bookClauses: string[] = [];
         const bookParams: string[] = [];
         if (input.bookId) {
@@ -2735,7 +3273,21 @@ export class AccountingStore {
           if (!updatedRows[0]) {
             throw new AccountingError("E_PERIOD_NOT_FOUND", `period "${existing.id}" disappeared`);
           }
-          return { ...this.periodFromRow(updatedRows[0]), created: false };
+          const reopened = this.periodFromRow(updatedRows[0]);
+          const wormCtx = await getWormContext();
+          if (wormCtx) {
+            await wormCtx.worm.appendWormEventWithExecutor(tx, this.wormRuntime(), wormCtx.config, {
+              companyId: bookCompanyId,
+              bookId,
+              eventType: "period.reopened",
+              objId: reopened.id,
+              payload: { action: "reopened", period: this.periodSnapshot(reopened) },
+              provenance: { actor: input.actor ?? null, roles, authMethod: roles.length > 0 ? "session" : "local" },
+              occurredAt: timestamp,
+            });
+            if (wormCtx.config.mode === "strict") strictFlushScope = { companyId: bookCompanyId, bookId };
+          }
+          return { ...reopened, created: false };
         }
         const overlapRows = await tx.query(
           `SELECT id, name FROM accounting_periods WHERE book_id = ${ph(1)} AND start_date <= ${ph(2)} AND end_date >= ${ph(3)} LIMIT 1`,
@@ -2786,7 +3338,21 @@ export class AccountingStore {
         if (!createdRows[0]) {
           throw new AccountingError("E_PERIOD_NOT_FOUND", `period "${id}" was not created`);
         }
-        return { ...this.periodFromRow(createdRows[0]), created: true };
+        const createdPeriod = this.periodFromRow(createdRows[0]);
+        const wormCtx = await getWormContext();
+        if (wormCtx) {
+          await wormCtx.worm.appendWormEventWithExecutor(tx, this.wormRuntime(), wormCtx.config, {
+            companyId: bookCompanyId,
+            bookId,
+            eventType: "period.opened",
+            objId: createdPeriod.id,
+            payload: { action: "opened", period: this.periodSnapshot(createdPeriod) },
+            provenance: { actor: input.actor ?? null, roles, authMethod: roles.length > 0 ? "session" : "local" },
+            occurredAt: timestamp,
+          });
+          if (wormCtx.config.mode === "strict") strictFlushScope = { companyId: bookCompanyId, bookId };
+        }
+        return { ...createdPeriod, created: true };
       });
     } catch (error) {
       if (isUniqueViolation(error)) {
@@ -2796,6 +3362,11 @@ export class AccountingStore {
       }
       throw error;
     }
+    if (strictFlushScope) {
+      const scope: { companyId: string; bookId: string } = strictFlushScope;
+      await this.flushStrictWorm(scope.companyId, scope.bookId);
+    }
+    return openedPeriod;
   }
 
   async closePeriod(input: ClosePeriodInput): Promise<PeriodRecord> {
@@ -2843,9 +3414,219 @@ export class AccountingStore {
     const now = input.now ?? (() => new Date());
     const timestamp = now().toISOString();
     const expectedVersion = input.expectedVersion ?? period.version;
+    const hasWorm = await this.hasWormTables();
+    let wormContext: { worm: typeof import("./worm.js"); config: ResolvedWormConfig } | null = null;
+    if (hasWorm) {
+      const worm = await import("./worm.js");
+      const config = await worm.resolveWormConfig(this.wormRuntime(), period.companyId, period.bookId);
+      if (config.enabled) {
+        await worm.assertWormCloseGate(this.wormRuntime(), config, period.bookId, "period close");
+        wormContext = { worm, config };
+      }
+    }
+    const updatedRecord: PeriodRecord = {
+      ...period,
+      status: input.status,
+      closedBy: input.actor ?? period.closedBy,
+      closedAt: timestamp,
+      version: period.version + 1,
+    };
+    if (wormContext) {
+      await this.driver.withTransaction(async (tx) => {
+        const ph = (index: number) => placeholderFor(tx as never, index);
+        const result = await tx.execute(
+          `UPDATE accounting_periods SET status = ${ph(1)}, closed_by = ${ph(2)}, closed_at = ${ph(3)}, version = version + 1 WHERE id = ${ph(4)} AND version = ${ph(5)}`,
+          [input.status, input.actor ?? period!.closedBy, timestamp, period!.id, expectedVersion],
+        );
+        if (result.affectedRows === 0) {
+          throw new AccountingError("E_CONFLICT", "period changed concurrently; re-fetch and retry");
+        }
+        await wormContext.worm.appendWormEventWithExecutor(tx, this.wormRuntime(), wormContext.config, {
+          companyId: period!.companyId,
+          bookId: period!.bookId,
+          eventType: input.status === "soft_closed" ? "period.soft_closed" : "period.hard_closed",
+          objId: period!.id,
+          payload: {
+            action: input.status === "soft_closed" ? "soft_closed" : "hard_closed",
+            period: this.periodSnapshot(updatedRecord),
+          },
+          provenance: {
+            actor: input.actor ?? null,
+            roles,
+            authMethod: roles.length > 0 ? "session" : "local",
+          },
+          occurredAt: timestamp,
+        });
+      });
+      if (wormContext.config.mode === "strict") {
+        await this.flushStrictWorm(period.companyId, period.bookId);
+      }
+    } else {
+      const result = await this.driver.execute(
+        `UPDATE accounting_periods SET status = ${this.ph(1)}, closed_by = ${this.ph(2)}, closed_at = ${this.ph(3)}, version = version + 1 WHERE id = ${this.ph(4)} AND version = ${this.ph(5)}`,
+        [input.status, input.actor ?? period.closedBy, timestamp, period.id, expectedVersion],
+      );
+      if (result.affectedRows === 0) {
+        throw new AccountingError("E_CONFLICT", "period changed concurrently; re-fetch and retry");
+      }
+    }
+    const updated = await this.getPeriod(period.id, {
+      companyId: period.companyId,
+      bookId: period.bookId,
+    });
+    if (!updated) throw new AccountingError("E_PERIOD_NOT_FOUND", `period "${period.id}" disappeared`);
+    return updated;
+  }
+
+  async yearEndClose(input: YearEndCloseInput): Promise<{ period: PeriodRecord; closingTransaction: TransactionRecord | null }> {
+    const roles = rolesOf(input);
+    requireApprovalRole(roles, "closing accounting period at year-end");
+    const companyIdInput = input.companyId;
+    let period: PeriodRecord | null = null;
+    if (input.periodId) {
+      period = await this.getPeriod(input.periodId, {
+        ...(input.bookId !== undefined ? { bookId: input.bookId } : {}),
+        ...(companyIdInput !== undefined ? { companyId: companyIdInput } : {}),
+      });
+    } else {
+      const book = await this.getBook(input.bookId, companyIdInput);
+      if (!book) throw new AccountingError("E_COMPANY_NOT_FOUND", "no active book found");
+      if (input.name) {
+        const rows = await this.driver.query(
+          `SELECT * FROM accounting_periods WHERE book_id = ${this.ph(1)} AND name = ${this.ph(2)}`,
+          [book.id, input.name],
+        );
+        if (rows[0]) period = this.periodFromRow(rows[0]);
+      } else if (input.date) {
+        period = await this.findPeriodForDate(book.id, input.date, book.companyId);
+      }
+    }
+    if (!period) throw new AccountingError("E_PERIOD_NOT_FOUND", "accounting period not found");
+    if (period.status === "hard_closed") {
+      throw new AccountingError("E_CONFLICT", `period "${period.name}" is already hard_closed`);
+    }
+    if (period.status !== "open" && period.status !== "soft_closed") {
+      throw new AccountingError("E_CONFLICT", `period "${period.name}" cannot be year-end closed from ${period.status}`);
+    }
+    if (input.expectedVersion !== undefined && period.version !== input.expectedVersion) {
+      throw new AccountingError("E_CONFLICT", "period version mismatch; re-fetch and retry", {
+        expectedVersion: input.expectedVersion,
+        currentVersion: period.version,
+      });
+    }
+    const hasWorm = await this.hasWormTables();
+    if (hasWorm) {
+      const worm = await import("./worm.js");
+      const config = await worm.resolveWormConfig(this.wormRuntime(), period.companyId, period.bookId);
+      if (config.enabled) {
+        await worm.assertWormCloseGate(this.wormRuntime(), config, period.bookId, "period year-end-close");
+      }
+    }
+    const now = input.now ?? (() => new Date());
+    const timestamp = now().toISOString();
+    let retained: AccountRecord | null = null;
+    if (input.closingAccountId) {
+      retained = await this.resolveAccount(period.bookId, input.closingAccountId, period.companyId);
+      if (!retained) {
+        throw new AccountingError("E_ACCOUNT_NOT_FOUND", `closing account "${input.closingAccountId}" does not exist`);
+      }
+      if (retained.accountType !== "EQUITY" || retained.archived || retained.placeholder) {
+        throw new AccountingError("E_CLI_ARGS", "closing account must be an active non-placeholder EQUITY account");
+      }
+    } else {
+      const equity = await this.listAccounts(period.bookId, {
+        companyId: period.companyId,
+        accountType: "EQUITY",
+      });
+      retained =
+        equity.find((account) => !account.placeholder && /retained earnings/i.test(account.name)) ??
+        equity.find((account) => !account.placeholder && (account.code === "3900" || account.code === "3020" || account.code === "3030")) ??
+        null;
+      if (!retained) {
+        const commodity = await this.getDefaultCommodity(period.companyId);
+        const takenCodes = new Set(
+          (await this.listAccounts(period.bookId, { companyId: period.companyId, includeArchived: true }))
+            .map((account) => account.code)
+            .filter((code): code is string => Boolean(code)),
+        );
+        let code = "3900";
+        for (let offset = 0; takenCodes.has(code) && offset < 100; offset += 1) {
+          code = String(3900 + offset);
+        }
+        retained = await this.createAccount({
+          companyId: period.companyId,
+          bookId: period.bookId,
+          code,
+          name: "Retained Earnings",
+          accountType: "EQUITY",
+          commodityId: commodity.id,
+          normalBalance: "CREDIT",
+          ...(input.now ? { now: input.now } : {}),
+        });
+      }
+    }
+    const core = await this.core();
+    const report = await this.trialBalanceReport({
+      bookId: period.bookId,
+      companyId: period.companyId,
+      asOf: period.endDate,
+      statuses: ["posted"],
+      includeZero: false,
+    });
+    const pnl = report.accounts.filter(
+      (account) => (account.accountType === "INCOME" || account.accountType === "EXPENSE") && account.value.num !== 0n,
+    );
+    let total: RationalAmount = ZERO;
+    for (const account of pnl) total = core.add(total, account.value);
+    let closingTransaction: TransactionRecord | null = null;
+    if (pnl.length > 0) {
+      const splits: SplitRecordInput[] = [];
+      for (const account of pnl) {
+        const closing = { num: negateExact(account.value.num), denom: account.value.denom };
+        splits.push({
+          accountId: account.accountId,
+          valueNum: closing.num,
+          valueDenom: closing.denom,
+          quantityNum: closing.num,
+          quantityDenom: closing.denom,
+          memo: `Year-end close ${period.name}`,
+        });
+      }
+      if (total.num !== 0n) {
+        splits.push({
+          accountId: retained.id,
+          valueNum: total.num,
+          valueDenom: total.denom,
+          quantityNum: total.num,
+          quantityDenom: total.denom,
+          memo: `Year-end close ${period.name} retained earnings`,
+        });
+      }
+      if (splits.length >= 2) {
+        const commodity = await this.getDefaultCommodity(period.companyId);
+        closingTransaction = await this.createTransaction({
+          companyId: period.companyId,
+          bookId: period.bookId,
+          currencyId: commodity.id,
+          postDate: period.endDate,
+          description: `Year-end close ${period.name}`,
+          num: `YE-${period.name}`,
+          status: "posted",
+          idempotencyKey: `year-end-close:${period.companyId}:${period.bookId}:${period.name}`,
+          createdBy: input.actor ?? null,
+          approvedBy: input.actor ?? null,
+          postedBy: input.actor ?? null,
+          ...(input.actorRole ? { actorRole: input.actorRole } : {}),
+          actorRoles: roles,
+          splits,
+          ...(input.now ? { now: input.now } : {}),
+        });
+      }
+    }
+    const expectedVersion = input.expectedVersion ?? period.version;
     const result = await this.driver.execute(
-      `UPDATE accounting_periods SET status = ${this.ph(1)}, closed_by = ${this.ph(2)}, closed_at = ${this.ph(3)}, version = version + 1 WHERE id = ${this.ph(4)} AND version = ${this.ph(5)}`,
-      [input.status, input.actor ?? period.closedBy, timestamp, period.id, expectedVersion],
+      `UPDATE accounting_periods SET status = ${this.ph(1)}, closed_by = ${this.ph(2)}, closed_at = ${this.ph(3)}, closing_tx_id = ${this.ph(4)}, version = version + 1 WHERE id = ${this.ph(5)} AND version = ${this.ph(6)} AND status IN ('open', 'soft_closed')`,
+      ["hard_closed", input.actor ?? null, timestamp, closingTransaction?.id ?? null, period.id, expectedVersion],
     );
     if (result.affectedRows === 0) {
       throw new AccountingError("E_CONFLICT", "period changed concurrently; re-fetch and retry");
@@ -2855,10 +3636,496 @@ export class AccountingStore {
       bookId: period.bookId,
     });
     if (!updated) throw new AccountingError("E_PERIOD_NOT_FOUND", `period "${period.id}" disappeared`);
-    return updated;
+    await this.appendWormEvent({
+      companyId: period.companyId,
+      bookId: period.bookId,
+      eventType: "period.year_end_closed",
+      objId: period.id,
+      payload: {
+        action: "year_end_closed",
+        period: this.periodSnapshot(updated),
+        closingTransactionId: closingTransaction?.id ?? null,
+        closingTransaction: closingTransaction ? this.txPostedPayload(closingTransaction) : null,
+        retainedEarningsAccountId: retained.id,
+        netIncome: { num: total.num.toString(), denom: total.denom.toString() },
+        pnlAccountIds: pnl.map((account) => account.accountId),
+      },
+      provenance: {
+        actor: input.actor ?? null,
+        roles,
+        authMethod: roles.length > 0 ? "session" : "local",
+      },
+      occurredAt: timestamp,
+      ...(input.now ? { now: input.now } : {}),
+    });
+    return { period: updated, closingTransaction };
+  }
+
+  private async resolveWormBookScope(scope: { companyId?: string; bookId?: string } = {}): Promise<{
+    companyId: string;
+    bookId: string;
+  }> {
+    const book = await this.getBook(scope.bookId, scope.companyId);
+    if (!book) {
+      throw new AccountingError("E_COMPANY_NOT_FOUND", "no active book found");
+    }
+    return { companyId: book.companyId, bookId: book.id };
+  }
+
+  async recordWormEvent(input: WormEventRecordInput): Promise<{ id: string; seqNo: number; entryHash: string } | null> {
+    const companyId = input.companyId ?? "default";
+    const book = await this.getBook(input.bookId, companyId);
+    if (!book) throw new AccountingError("E_COMPANY_NOT_FOUND", "no active book found");
+    return this.appendWormEvent({
+      ...input,
+      companyId: book.companyId,
+      bookId: book.id,
+    });
+  }
+
+  async wormStatus(scope: { companyId?: string; bookId?: string } = {}): Promise<Record<string, unknown>> {
+    const resolved = await this.resolveWormBookScope(scope);
+    const worm = await import("./worm.js");
+    return worm.wormStatus(this.wormRuntime(), resolved);
+  }
+
+  async wormSync(scope: { companyId?: string; bookId?: string } = {}): Promise<Record<string, unknown>> {
+    const resolved = await this.resolveWormBookScope(scope);
+    if (!(await this.hasWormTables())) {
+      return { synced: 0, failed: 0, entries: [], head: { seqNo: 0, hash: "0".repeat(64) } };
+    }
+    const worm = await import("./worm.js");
+    const result = await worm.flushPendingWorm(this.wormRuntime(), resolved);
+    const status = await worm.wormStatus(this.wormRuntime(), resolved);
+    return { ...result, head: status.head, pending: status.pending };
+  }
+
+  async recoverPendingWorm(scope: { companyId?: string; bookId?: string } = {}): Promise<Record<string, unknown>> {
+    return this.wormSync(scope);
+  }
+
+  async wormVerify(
+    scope: { companyId?: string; bookId?: string } = {},
+    options: {
+      mode?: "s3-only" | "db-vs-s3";
+      s3Only?: boolean;
+      full?: boolean;
+      checkRetention?: boolean;
+      checkLastModified?: boolean;
+      now?: () => Date;
+    } = {},
+  ): Promise<Record<string, unknown>> {
+    const resolved = await this.resolveWormBookScope(scope);
+    const worm = await import("./worm.js");
+    const mode: "s3-only" | "db-vs-s3" = options.s3Only || options.mode === "s3-only" ? "s3-only" : "db-vs-s3";
+    const checkRetention = options.checkRetention ?? options.full ?? true;
+    const checkLastModified = options.checkLastModified ?? options.full ?? false;
+    const report = await worm.verifyWormChain(this.wormRuntime(), {
+      ...resolved,
+      mode,
+      checkRetention,
+      checkLastModified,
+    });
+    if (mode === "db-vs-s3" && report.ok) {
+      const lib = await import("@shing.wong/sure-worm");
+      const ph = (index: number) => placeholderFor(this.driver, index);
+      const rows = await this.driver.query(
+        `SELECT * FROM worm_archives WHERE company_id = ${ph(1)} AND book_id = ${ph(2)} AND event_type = 'tx.posted' ORDER BY seq_no`,
+        [resolved.companyId, resolved.bookId],
+      );
+      let checked = 0;
+      for (const row of rows) {
+        const entry = parseJsonColumn(row.entry_json) as import("@shing.wong/sure-worm").WormEntry | null;
+        if (!entry) {
+          report.errors.push({ code: "E_DB_MISMATCH", seqNo: Number(row.seq_no), message: "missing canonical entry" });
+          continue;
+        }
+        const txId =
+          (row.obj_id == null ? null : String(row.obj_id)) ??
+          String((entry.payload as Record<string, unknown> | null)?.txId ?? "");
+        const tx = txId ? await this.getTransaction(txId, resolved) : null;
+        if (!tx) {
+          report.errors.push({
+            code: "E_DB_MISMATCH",
+            seqNo: entry.seqNo,
+            message: `ledger transaction ${txId} referenced by WORM entry is missing`,
+          });
+          continue;
+        }
+        const expected = this.txPostedPayload({ ...tx, status: "posted" });
+        const actual = entry.payload;
+        const stable = (value: unknown): unknown => {
+          if (Array.isArray(value)) return value.map(stable);
+          if (value && typeof value === "object") {
+            const out: Record<string, unknown> = {};
+            for (const [key, child] of Object.entries(value as Record<string, unknown>)) {
+              if (key === "version" || key === "updatedAt") continue;
+              out[key] = stable(child);
+            }
+            return out;
+          }
+          return value;
+        };
+        if (lib.canonicalJson(stable(expected)) !== lib.canonicalJson(stable(actual))) {
+          report.errors.push({
+            code: "E_DB_MISMATCH",
+            seqNo: entry.seqNo,
+            message: `ledger transaction ${txId} differs from its WORM payload`,
+          });
+        }
+        checked += 1;
+      }
+      if (report.errors.length > 0) report.ok = false;
+      if (report.ok) {
+        const timestamp = (options.now ?? (() => new Date()))().toISOString();
+        await this.driver.execute(
+          `UPDATE worm_archives SET status = ${ph(1)}, verified_at = ${ph(2)} WHERE company_id = ${ph(3)} AND book_id = ${ph(4)} AND status = 'archived'`,
+          ["verified", timestamp, resolved.companyId, resolved.bookId],
+        );
+      }
+      if (!report.ok) {
+        throw new AccountingError("E_WORM_VERIFY_FAILED", "WORM verification failed", {
+          report: { ...report, ledgerChecked: checked },
+        });
+      }
+      return { ...report, ledgerChecked: checked } as unknown as Record<string, unknown>;
+    }
+    if (!report.ok) {
+      throw new AccountingError("E_WORM_VERIFY_FAILED", "WORM verification failed", { report });
+    }
+    return report as unknown as Record<string, unknown>;
+  }
+
+  async wormExportProof(
+    scope: { companyId?: string; bookId?: string } = {},
+    txGuid: string,
+  ): Promise<Record<string, unknown>> {
+    const resolved = await this.resolveWormBookScope(scope);
+    const worm = await import("./worm.js");
+    return worm.exportWormProof(this.wormRuntime(), { ...resolved, txGuid });
+  }
+
+  async wormBackup(input: {
+    companyId?: string;
+    bookId?: string;
+    mode?: "full" | "incremental" | "baseline";
+    granularity?: "monthly" | "weekly";
+    date?: string | Date;
+    retentionDays?: number;
+    lockMode?: "COMPLIANCE" | "GOVERNANCE";
+    chunkSize?: number;
+    backupId?: string;
+    now?: () => Date;
+  }): Promise<Record<string, unknown>> {
+    const resolved = await this.resolveWormBookScope(input);
+    const worm = await import("./worm.js");
+    return worm.createWormBackup(this.wormRuntime(), {
+      ...resolved,
+      ...(input.mode ? { mode: input.mode } : {}),
+      ...(input.granularity ? { granularity: input.granularity } : {}),
+      ...(input.date !== undefined ? { date: input.date } : {}),
+      ...(input.retentionDays !== undefined ? { retentionDays: input.retentionDays } : {}),
+      ...(input.lockMode ? { lockMode: input.lockMode } : {}),
+      ...(input.chunkSize !== undefined ? { chunkSize: input.chunkSize } : {}),
+      ...(input.backupId ? { backupId: input.backupId } : {}),
+      ...(input.now ? { now: input.now } : {}),
+    });
+  }
+
+  async wormRestore(input: {
+    manifestId: string;
+    replay?: boolean;
+    companyId?: string;
+    bookId?: string;
+    secretKeyPath?: string | null;
+    verifyKeyPath?: string | null;
+    now?: () => Date;
+  }): Promise<Record<string, unknown>> {
+    const worm = await import("./worm.js");
+    return worm.restoreWormBackup(this.wormRuntime(), {
+      manifestId: input.manifestId,
+      ...(input.replay !== undefined ? { replay: input.replay } : {}),
+      ...(input.companyId ? { companyId: input.companyId } : {}),
+      ...(input.bookId ? { bookId: input.bookId } : {}),
+      ...(input.secretKeyPath ? { secretKeyPath: input.secretKeyPath } : {}),
+      ...(input.verifyKeyPath ? { verifyKeyPath: input.verifyKeyPath } : {}),
+      ...(input.now ? { now: input.now } : {}),
+    });
+  }
+
+  async updateWormPolicy(input: UpdateWormPolicyInput): Promise<Record<string, unknown>> {
+    const companyId = input.companyId ?? (input.bookId ? (await this.getBook(input.bookId))?.companyId : undefined);
+    if (!companyId) throw new AccountingError("E_COMPANY_NOT_FOUND", "companyId or bookId is required");
+    const book = await this.getBook(input.bookId, companyId);
+    if (!book) throw new AccountingError("E_COMPANY_NOT_FOUND", "no active book found");
+    const hasWorm = await this.hasWormTables();
+    if (!hasWorm) {
+      throw new AccountingError("E_WORM_BACKUP_FAILED", "WORM module is not installed in this database");
+    }
+    const worm = await import("./worm.js");
+    const previous = await worm.resolveWormConfig(this.wormRuntime(), companyId, book.id);
+    const columns: string[] = [];
+    const params: Array<string | number | boolean | null> = [];
+    const ph = (index: number) => placeholderFor(this.driver, index);
+    const set = (column: string, value: string | number | boolean | null): void => {
+      params.push(value);
+      columns.push(`${column} = ${ph(params.length)}`);
+    };
+    if (input.enabled !== undefined) set("worm_enabled", boolParam(this.driver, input.enabled));
+    if (input.mode !== undefined) set("worm_mode", input.mode);
+    if (input.bucket !== undefined) set("worm_bucket", input.bucket);
+    if (input.prefix !== undefined) set("worm_prefix", input.prefix);
+    if (input.lockMode !== undefined) set("worm_lock_mode", input.lockMode);
+    if (input.retentionDays !== undefined) set("worm_retention_days", input.retentionDays);
+    if (input.backupPolicy !== undefined) {
+      set("worm_backup_policy_json", input.backupPolicy === null ? null : JSON.stringify(input.backupPolicy));
+    }
+    let updated = previous;
+    if (columns.length > 0) {
+      const timestamp = (input.now ?? (() => new Date()))().toISOString();
+      params.push(timestamp);
+      columns.push(`updated_at = ${ph(params.length)}`);
+      params.push(companyId);
+      const companyMark = ph(params.length);
+      try {
+        await this.driver.execute(
+          `UPDATE companies SET ${columns.join(", ")}, version = version + 1 WHERE id = ${companyMark}`,
+          params as never[],
+        );
+      } catch (error) {
+        throw new AccountingError("E_WORM_BACKUP_FAILED", `failed to update WORM policy: ${error instanceof Error ? error.message : String(error)}`, undefined, { cause: error });
+      }
+      updated = await worm.resolveWormConfig(this.wormRuntime(), companyId, book.id);
+    }
+    const effective = updated.enabled ? updated : { ...previous, enabled: true };
+    const summary = (config: ResolvedWormConfig) => ({
+      enabled: config.enabled,
+      mode: config.mode,
+      bucket: config.bucket,
+      prefix: config.prefix,
+      lockMode: config.lockMode,
+      retentionDays: config.retentionDays,
+      backupPolicy: config.backupPolicy,
+    });
+    await this.appendWormEvent(
+      {
+        companyId,
+        bookId: book.id,
+        eventType: "policy.changed",
+        objId: companyId,
+        payload: { previous: summary(previous), next: summary(updated) },
+        provenance: {
+          actor: input.actor ?? null,
+          authMethod: input.actor ? "session" : "local",
+        },
+        ...(input.now ? { now: input.now } : {}),
+      },
+      { config: effective },
+    );
+    const status = await worm.wormStatus(this.wormRuntime(), { companyId, bookId: book.id });
+    return { policy: summary(updated), status };
+  }
+
+  async rotateWormSigningKey(scope: { companyId?: string; bookId?: string } = {}): Promise<Record<string, unknown>> {
+    const resolved = await this.resolveWormBookScope(scope);
+    const worm = await import("./worm.js");
+    const config = await worm.resolveWormConfig(this.wormRuntime(), resolved.companyId, resolved.bookId);
+    if (!config.enabled) throw new AccountingError("E_WORM_BACKUP_FAILED", "WORM is not enabled for this company");
+    const rotated = await worm.rotateWormSigningKey(this.wormRuntime(), config);
+    const event = await this.appendWormEvent(
+      {
+        companyId: resolved.companyId,
+        bookId: resolved.bookId,
+        eventType: "key.rotated",
+        objId: rotated.newKeyId,
+        payload: {
+          algorithm: "Ed25519+ML-DSA-65",
+          previousKeyId: rotated.previousKeyId,
+          newKeyId: rotated.newKeyId,
+          newPublicKey: rotated.newPublicKey,
+        },
+        provenance: { authMethod: "local", operation: "key.rotation" },
+      },
+      { config },
+    );
+    return {
+      previousKeyId: rotated.previousKeyId,
+      newKeyId: rotated.newKeyId,
+      event,
+    };
+  }
+
+  async recordAiDecision(input: {
+    companyId?: string;
+    bookId?: string;
+    proposalId?: string;
+    model: string;
+    skillVersion: string;
+    sourceAttachmentSha256?: string | null;
+    proposalHash: string;
+    humanEdits?: unknown;
+    approver?: string | null;
+    mfaVerified?: boolean;
+    actor?: string | null;
+  }): Promise<{ id: string; seqNo: number; entryHash: string } | null> {
+    const companyId = input.companyId ?? "default";
+    const book = await this.getBook(input.bookId, companyId);
+    if (!book) throw new AccountingError("E_COMPANY_NOT_FOUND", "no active book found");
+    return this.appendWormEvent({
+      companyId: book.companyId,
+      bookId: book.id,
+      eventType: "ai.decision_sealed",
+      objId: input.proposalId ?? null,
+      payload: {
+        proposalId: input.proposalId ?? null,
+        model: input.model,
+        skillVersion: input.skillVersion,
+        sourceAttachmentSha256: input.sourceAttachmentSha256 ?? null,
+        proposalHash: input.proposalHash,
+        humanEdits: input.humanEdits ?? null,
+        approver: input.approver ?? null,
+        mfaVerified: Boolean(input.mfaVerified),
+      },
+      provenance: {
+        actor: input.actor ?? input.approver ?? null,
+        approver: input.approver ? { userId: input.approver, mfaVerified: Boolean(input.mfaVerified) } : null,
+      },
+    });
+  }
+
+  async sealSubledgerDocument(input: {
+    companyId?: string;
+    bookId?: string;
+    documentType: string;
+    documentId: string;
+    payload: unknown;
+    actor?: string | null;
+  }): Promise<{ id: string; seqNo: number; entryHash: string } | null> {
+    if (!/^[a-z0-9][a-z0-9._-]*$/.test(input.documentType)) {
+      throw new AccountingError("E_CLI_ARGS", "documentType must match ^[a-z0-9][a-z0-9._-]*$");
+    }
+    const companyId = input.companyId ?? "default";
+    const book = await this.getBook(input.bookId, companyId);
+    if (!book) throw new AccountingError("E_COMPANY_NOT_FOUND", "no active book found");
+    return this.appendWormEvent({
+      companyId: book.companyId,
+      bookId: book.id,
+      eventType: `subledger.${input.documentType}`,
+      objId: input.documentId,
+      payload: {
+        documentType: input.documentType,
+        documentId: input.documentId,
+        ...(input.payload && typeof input.payload === "object" && !Array.isArray(input.payload)
+          ? (input.payload as Record<string, unknown>)
+          : { data: input.payload }),
+      },
+      provenance: { actor: input.actor ?? null },
+    });
+  }
+
+  async sealAttachment(input: SealAttachmentInput): Promise<Record<string, unknown>> {
+    const companyId = input.companyId ?? (await this.getBook(input.bookId))?.companyId;
+    if (!companyId) throw new AccountingError("E_COMPANY_NOT_FOUND", "no active book found");
+    const book = await this.getBook(input.bookId, companyId);
+    if (!book) throw new AccountingError("E_COMPANY_NOT_FOUND", "no active book found");
+    const now = input.now ?? (() => new Date());
+    const timestamp = now().toISOString();
+    if (!(input.bytes instanceof Uint8Array)) {
+      throw new AccountingError("E_CLI_ARGS", "attachment bytes must be a Uint8Array");
+    }
+    const sha256 = createHash("sha256").update(Buffer.from(input.bytes)).digest("hex");
+    const contentAddress = `blobs/sha256/${sha256.slice(0, 2)}/${sha256.slice(2, 4)}/${sha256}`;
+    const id = newId();
+    const hasWorm = await this.hasWormTables();
+    let wormContext: { worm: typeof import("./worm.js"); config: ResolvedWormConfig } | null = null;
+    let blob: Awaited<ReturnType<typeof import("./worm.js").putWormBlob>> | null = null;
+    if (hasWorm) {
+      const worm = await import("./worm.js");
+      const config = await worm.resolveWormConfig(this.wormRuntime(), companyId, book.id);
+      if (config.enabled) {
+        wormContext = { worm, config };
+        blob = await worm.putWormBlob(this.wormRuntime(), config, contentAddress, input.bytes);
+      }
+    }
+    const values: Array<string | number | bigint | null> = [
+      id,
+      companyId,
+      input.objType ?? "transaction",
+      input.objId ?? null,
+      input.filename,
+      input.mimeType ?? "application/octet-stream",
+      BigInt(input.bytes.length),
+      sha256,
+      contentAddress,
+      blob ? contentAddress : null,
+      input.source ?? "cli",
+      input.createdBy ?? null,
+      timestamp,
+    ];
+    const ph = (index: number) => this.ph(index + 1);
+    try {
+      await this.driver.execute(
+        `INSERT INTO attachments (id, company_id, obj_type, obj_id, filename, mime_type, byte_size, sha256, storage_uri, worm_key, source, created_by, created_at) VALUES (${values.map((_, index) => ph(index)).join(", ")})`,
+        values as never[],
+      );
+    } catch (error) {
+      throw new AccountingError(
+        "E_WORM_WRITE_FAILED",
+        `failed to record attachment: ${error instanceof Error ? error.message : String(error)}`,
+        undefined,
+        { cause: error },
+      );
+    }
+    const record: Record<string, unknown> = {
+      id,
+      attachmentId: id,
+      companyId,
+      objType: input.objType ?? "transaction",
+      objId: input.objId ?? null,
+      filename: input.filename,
+      mimeType: input.mimeType ?? "application/octet-stream",
+      byteSize: input.bytes.length,
+      sha256,
+      storageUri: contentAddress,
+      contentAddress,
+      wormKey: blob ? contentAddress : null,
+      source: input.source ?? "cli",
+      createdBy: input.createdBy ?? null,
+      createdAt: timestamp,
+    };
+    let event: { id: string; seqNo: number; entryHash: string } | null = null;
+    if (wormContext) {
+      event = await this.appendWormEvent(
+        {
+          companyId,
+          bookId: book.id,
+          eventType: "attachment.sealed",
+          objId: id,
+          payload: {
+            ...record,
+            s3Key: contentAddress,
+            s3Bucket: blob?.bucket ?? null,
+            s3Etag: blob?.etag ?? null,
+            retentionMode: blob?.retentionMode ?? null,
+            retainUntil: blob?.retainUntil ?? null,
+          },
+          provenance: { actor: input.createdBy ?? null },
+          occurredAt: timestamp,
+          now,
+        },
+        { config: wormContext.config },
+      );
+    }
+    return {
+      attachment: record,
+      sealed: Boolean(wormContext),
+      wormKey: blob ? contentAddress : null,
+      s3: blob,
+      event,
+    };
   }
 }
 
-export function createAccountingStore(driver: StoreDriver): AccountingStore {
-  return new AccountingStore(driver);
+export function createAccountingStore(driver: StoreDriver, options: AccountingStoreOptions = {}): AccountingStore {
+  return new AccountingStore(driver, options);
 }

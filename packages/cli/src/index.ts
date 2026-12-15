@@ -98,6 +98,19 @@ const VALUE_FLAGS = new Set([
   "expected-version",
   "splits",
   "attachments",
+  "tx-guid",
+  "manifest-id",
+  "backup-secret-key",
+  "verify-key",
+  "granularity",
+  "epoch",
+  "retention-days",
+  "chunk-size",
+  "backup-id",
+  "lock-mode",
+  "closing-account",
+  "closing-account-id",
+  "secret-key-path",
 ]);
 
 const BOOL_FLAGS = new Set([
@@ -122,6 +135,11 @@ const BOOL_FLAGS = new Set([
   "allow-remote",
   "secure-cookies",
   "trust-proxy",
+  "replay",
+  "s3-only",
+  "full",
+  "check-retention",
+  "check-last-modified",
 ]);
 
 const COMMAND_ALIASES: Record<string, string> = {
@@ -137,6 +155,8 @@ const COMMAND_ALIASES: Record<string, string> = {
   "period.hard.close": "period.hard-close",
   "period.softclose": "period.soft-close",
   "period.hardclose": "period.hard-close",
+  "period.yearendclose": "period.year-end-close",
+  "period.yearend-close": "period.year-end-close",
   "trial.balance": "trial-balance",
   trial_balance: "trial-balance",
   trialbalance: "trial-balance",
@@ -161,8 +181,10 @@ commands:
                                  balanced journal lifecycle
   register <account>             account register with running balance
   trial-balance                  exact trial balance (debits == credits)
-  period list|open|close|soft-close|hard-close
+  period list|open|close|soft-close|hard-close|year-end-close
                                  accounting period lifecycle
+  worm status|sync|verify|export-proof|backup|restore
+                                 S3 WORM chain, hybrid PQC proofs & epoch backups
   gnucash import|export          clean-room GnuCash XML/SQLite bridge (lazy)
   serve                          start the server-hosted Web UI + WebSocket (HTTP/WS)
   help.schema                    print the machine-readable command catalog
@@ -365,6 +387,10 @@ const ONE_POSITIONAL_COMMANDS = new Set([
   "period.close",
   "period.soft-close",
   "period.hard-close",
+  "period.year-end-close",
+  "worm.export-proof",
+  "worm.backup",
+  "worm.restore",
 ]);
 
 function assertPositionals(command: string, flags: Flags): void {
@@ -682,6 +708,10 @@ async function commandInit(flags: Flags, ctx: Context): Promise<Record<string, u
   const host = await import("@shing.wong/sure-accounting-host-node");
   const bookName = flagString(flags, "book-name");
   const legalName = flagString(flags, "legal-name");
+  const requestedModules =
+    moduleSelection.modules ??
+    (moduleSelection.profile === "all" ? ["multi-company", "auth", "worm", "advanced-gl", "ai"] : []);
+  const wormRequested = requestedModules.includes("worm") || flagBool(flags, "worm");
   const result = await host.initAccountingHost({
     engine: target.engine,
     ...(target.path ? { path: target.path } : {}),
@@ -689,6 +719,7 @@ async function commandInit(flags: Flags, ctx: Context): Promise<Record<string, u
     ...moduleSelection,
     ...(bookName !== undefined ? { bookName } : {}),
     ...(legalName !== undefined ? { legalName } : {}),
+    ...(wormRequested ? { wormEnabled: true, wormMode: "outbox" as const } : {}),
     baseCurrency,
   });
   return {
@@ -806,8 +837,18 @@ const GL_COMMANDS = new Set([
   "period.close",
   "period.soft-close",
   "period.hard-close",
+  "period.year-end-close",
   "gnucash.import",
   "gnucash.export",
+]);
+
+const WORM_COMMANDS = new Set([
+  "worm.status",
+  "worm.sync",
+  "worm.verify",
+  "worm.export-proof",
+  "worm.backup",
+  "worm.restore",
 ]);
 
 async function commandServe(flags: Flags, ctx: Context, stdout: (text: string) => void): Promise<number> {
@@ -879,7 +920,7 @@ async function commandServe(flags: Flags, ctx: Context, stdout: (text: string) =
 }
 
 async function dispatch(name: string, flags: Flags, ctx: Context): Promise<Record<string, unknown>> {
-  if (GL_COMMANDS.has(name)) {
+  if (GL_COMMANDS.has(name) || WORM_COMMANDS.has(name)) {
     const { runGlCommand } = await import("./gl.js");
     return runGlCommand(name, flags, ctx);
   }
@@ -1025,11 +1066,43 @@ function humanOutput(command: string, data: Record<string, unknown>): string {
       .map((period) => `${String(period.name)} ${String(period.startDate)}..${String(period.endDate)} [${String(period.status)}]`)
       .join("\n");
   }
+  if (command === "period.year-end-close") {
+    const period = data.period as Record<string, unknown> | undefined;
+    const tx = data.closingTransaction as Record<string, unknown> | null | undefined;
+    return [
+      `period ${String(period?.name ?? "")} ${String(period?.startDate ?? "")}..${String(period?.endDate ?? "")} [${String(period?.status ?? "")}]`,
+      tx ? `closing transaction ${String(tx.id)} (${String(tx.description ?? "")})` : "no closing transaction needed",
+    ].join("\n");
+  }
   if (command.startsWith("period.")) {
     const period = data.period as Record<string, unknown> | undefined;
     if (period) {
       return `period ${String(period.name)} ${String(period.startDate)}..${String(period.endDate)} [${String(period.status)}]`;
     }
+  }
+  if (command === "worm.status") {
+    return [
+      `WORM ${data.enabled ? "enabled" : "disabled"}${data.mode ? ` (${String(data.mode)})` : ""} · backend ${String(data.backend ?? "none")} · entries ${String(data.entries ?? 0)} · pending ${String(data.pending ?? 0)}`,
+      data.head ? `head seq ${String((data.head as Record<string, unknown>).seqNo)} ${String((data.head as Record<string, unknown>).hash)}` : "",
+      data.bucket ? `bucket ${String(data.bucket)} · prefix ${String(data.prefix ?? "")} · lock ${String(data.lockMode ?? "")}` : "",
+    ]
+      .filter(Boolean)
+      .join("\n");
+  }
+  if (command === "worm.sync") {
+    return `WORM sync: ${String(data.synced ?? 0)} archived, ${String(data.failed ?? 0)} failed, pending ${String(data.pending ?? 0)}`;
+  }
+  if (command === "worm.verify") {
+    return `WORM verify (${String(data.mode)}) ${data.ok ? "OK" : "FAILED"} · s3 ${String(data.s3Count ?? 0)} · db ${String(data.dbCount ?? "n/a")} · head seq ${String(data.headSeqNo ?? 0)}`;
+  }
+  if (command === "worm.backup") {
+    return `WORM backup ${String(data.manifestId)} · epoch ${String(data.epochKey)} · ${String(data.mode)} · retainUntil ${String(data.retainUntil)} · chunks ${String(data.totalChunks)} (uploaded ${String(data.uploadedChunks)}, deduped ${String(data.dedupedChunks)})`;
+  }
+  if (command === "worm.restore") {
+    return `WORM restore ${String(data.manifestId)} · ${String(data.chunksRestored ?? 0)} chunks · ${String(data.bytes ?? 0)} bytes${data.replay ? ` · replayed ${String((data.replay as Record<string, unknown>).replayed ?? 0)} events` : ""}`;
+  }
+  if (command === "worm.export-proof") {
+    return JSON.stringify(data, null, 2);
   }
   return JSON.stringify(data, null, 2);
 }

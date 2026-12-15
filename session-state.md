@@ -2,7 +2,7 @@
 # `sure-accounting` — Session State
 
 **Updated:** 2026-12-15
-**Current Phase:** **Phase 4B + Review Remediation — COMPLETE (2026-12-15)**. Server-hosted zero-hydration Web UI built from `sure-factor@0.8.1` + `sure-ui@0.5.0` + `sure-state@0.2.0` and served through `sure-wasm-helper@0.2.0`, durable SQL auth/RBAC/SoD/TOTP MFA via `createAccountingAuth`, server-first stores with WebSocket push + 409 conflict resync, committed `sure-web-testing` multi-user/mobile Playwright matrix, and a real packaged SEA server gated `< 300 ms` cold start. All 25 Phase 4B review findings `REV-ACC-4B-001`..`025` are closed with regression tests (see §9), `vendor/` is removed in favour of published `@shing.wong/sure-store@^0.6.1`, and Phase 4A invariants + all 3-engine tests remain green. Next is Phase 5 (`@shing.wong/sure-worm` integration).
+**Current Phase:** **Phase 5 — COMPLETE (2026-12-15)**. Published `@shing.wong/sure-worm@^0.1.1` integrated strictly lazily (default 7-table Core GL and `worm_enabled=false` never load PQC code): Tier 1 + Tier 2 WORM events, hybrid `Ed25519 + ML-DSA-65` signatures + SHA-256 chain, per-company `strict` crash-safe two-phase postings and `outbox` ordered flush with hard `E_WORM_PENDING_BLOCKED` gates, `period year-end-close` closing entries, epoch-pinned chunked encrypted backups (`AES-256-GCM + X25519 + ML-KEM-768`, public-key-only live host, signed chain-anchored manifests) and one-step `worm restore --replay`, WORM CLI verbs + Web UI screen, guardrail cleanups (roster P1 + split-line-editor submit label via published `sure-factor@0.8.2`), 3-engine offline tests and passing opt-in live LAN S3 Object Lock suite. Phase 4A/4B invariants and all prior gates remain green (see §10).
 **License:** MIT (GitHub repository `ShingWong/sure-accounting` stays **private** until `v1.0.0`)
 **Project Brain:** `sure-accounting` (`profile: long_term`, `embed: local`, `uuid: 36cb171f-a59d-43a6-b17d-61a72d987fa4`, BGE & Qwen verified `ok`)
 **Control Topology:** `sure-master` controls the hub registry/docs; this dedicated `sure-accounting` session owns product build commits. Phase 4A product implementation lives in `packages/model`, `packages/core`, `packages/host-node` (+ lazy `./gnucash` subpath), `packages/cli`, and `catalog/coa/`.
@@ -21,7 +21,7 @@
 | **Phase 4A Review Remediation** | Close `REV-ACC-4A-001`..`016` (7 P0, 7 P1, 2 P2: tenant isolation, driver serialization, double-reversal race, idempotency equivalence, calendar dates, auth/RBAC/SoD, atomic GnuCash bridge, store scoping/revalidation/i64/currency/optimistic versions, file safety, CLI fail-closed, XML hardening) | **COMPLETE (2026-12-15, commit `edc3cf5`)** — 61/61 tests (new host regression suites + CLI auth/flag suites); 3-engine concurrency/reversal/tenant/period-race proofs; local gates + bench green; see §7.4 |
 | **Phase 4B** | Initial server-hosted Web UI (`sure-factor` + `sure-ui` + `sure-state` + `sure-wasm-helper` + `sure-web-testing` E2E; **zero hand-rolled HTML**) | **COMPLETE (2026-12-15)** — zero-hydration UI `ui/`, `serve` host/API/WS with CSRF/Origin/HttpOnly/company-scope, durable SQL auth/MFA/users, 409 resync, 14/14 Playwright desktop/multi-user/mobile E2E, packaged SEA median **182.8 ms** (<300 ms) |
 | **Phase 4B Review Remediation** | Close `REV-ACC-4B-001`..`025` (11 P0, 10 P1, 4 P2: tenant-scoped RBAC/roster, session revocation, encrypted TOTP, GnuCash import auth, DNS rebinding/trustProxy, atomic remote-safe bootstrap, SEA COA assets, React-style form resync, exact BigInt split editor, PG register + published sure-store, rate limiting/MFA policy/WS lifecycle/locks/secure cookies/O(1) auth lookups/UI fixes/isolated SEA bench, CSRF/session rotation/MFA anti-replay, error redaction, startup edges, UI polish) | **COMPLETE (2026-12-15)** — see §9 for per-finding fixes and exact gate evidence |
-| **Phase 5** | `@shing.wong/sure-worm` integration + live verification of Tier 1+2 WORM chain (`strict`/`outbox`, Hybrid `Ed25519 + ML-DSA-65`) and Epoch-Pinned Chunked DB Backups (`AES-256-GCM + X25519 + ML-KEM-768`) against configured LAN S3 WORM buckets | Planned |
+| **Phase 5** | `@shing.wong/sure-worm` integration + live verification of Tier 1+2 WORM chain (`strict`/`outbox`, Hybrid `Ed25519 + ML-DSA-65`) and Epoch-Pinned Chunked DB Backups (`AES-256-GCM + X25519 + ML-KEM-768`) against configured LAN S3 WORM buckets | **COMPLETE (2026-12-15)** — lazy sure-worm 0.1.1 integration, Tier 1+2 events, strict/outbox gates, year-end close, encrypted epoch backups + restore/replay, CLI/UI, 3-engine offline tests, live LAN S3 suite PASS; see §10 |
 | **Phase 6A** | General Ledger reports with `@shing.wong/sure-document` (Trial Balance, GL Detail, P&L, Balance Sheet, Cash Flows, WORM Provenance Certificate) | Planned |
 | **Phase 6B+** | Extended modules (AR/AP, Invoicing, Bank Reconciliation, Multi-Currency FX, Budgets, AI Document Ingestion via `sure-gentic`/Positronic, SEA + Android APK) | Planned |
 
@@ -868,3 +868,141 @@ None — all Phase 1 planning decisions are resolved and locked.
     password string literal) after the pinned history gate flagged the literal
     in the reachable blob; the old commit/blob is no longer reachable on
     `origin/main` and both CI + Security gate are green on the pushed HEAD.
+
+
+---
+
+## 10. Phase 5 Implementation & Evidence (2026-12-15)
+
+### 10.1 Delivered Surface
+
+- **Lazy sure-worm integration (`packages/host-node/src/worm.ts`):** declared
+  as `@shing.wong/sure-accounting-host-node/worm` and dynamically imported only
+  when the `worm` schema module exists and company `worm_enabled = true`.
+  Default simple init remains exactly 7 Core GL tables; `worm_enabled=false`
+  companies emit no entries and load zero sure-worm/PQC code (verified by the
+  CLI loader-hook tests and replay/status tests).
+- **Hybrid PQC chain & Tier 1 + Tier 2 events:** canonical `WormEntry` sealed
+  with sure-worm `sealEntry` (`Ed25519 + ML-DSA-65` `signatures[]`, SHA-256
+  `prevEntryHash`/`entryHash`, monotonic `seqNo`), stored in
+  `worm_archives.entry_json` with chain head mirrored on
+  `books.worm_seq_no`/`worm_head_hash`. Emitted events:
+  - Tier 1: `tx.posted` (inline post, draft post, reversals, closing entries),
+    `tx.voided`, `period.opened|soft_closed|hard_closed|reopened|year_end_closed`,
+    content-addressed `attachment.sealed` (`blobs/sha256/<ab>/<cd>/<sha256>`
+    real blob upload via `store.sealAttachment`, plus reference-only events for
+    transaction attachment digests).
+  - Tier 2: `account.mutated` (create/update/archive), `coa.applied`,
+    `subledger.*` (`store.sealSubledgerDocument`), `policy.changed`
+    (`store.updateWormPolicy`), `key.rotated` (`store.rotateWormSigningKey`,
+    file-backed keyring with old-public-key verification), and
+    `ai.decision_sealed` (`store.recordAiDecision`).
+- **Modes & gates:**
+  - `strict` (server default): DB commits `posting_pending_worm` + reserved
+    seqNo/entryHash -> idempotent S3/mock/FS Object Lock write ->
+    `posted`; crash interruption resumes via `worm sync`, including
+    crash-after-put-before-promote (`alreadyPresent` path).
+  - `outbox` (local/offline default): ACID commit of `posted` + pending
+    `worm_archives` row, ordered `worm sync`; hard zero-pending gate
+    `E_WORM_PENDING_BLOCKED` on `period close`, `period year-end-close` and
+    `worm export-proof`.
+  - `period year-end-close` (`store.yearEndClose`, CLI, API
+    `POST /api/periods/:id/year-end-close`, UI action): generates balanced
+    closing entries zeroing INCOME/EXPENSE into Retained Earnings
+    (auto-creates `3900` when absent), sets period `hard_closed` +
+    `closing_tx_id`, records `period.year_end_closed` with closing-entry
+    snapshot, enforces role/version/closed-period and WORM gate rules.
+- **Verification & proof:** `worm verify` (`--s3-only`, default DB-vs-S3,
+  `--full` retention + Last-Modified ordering) checks contiguous seqNo, hash
+  links, both hybrid signatures, DB row columns vs canonical entry, S3 vs DB
+  comparison, and live ledger transaction payload equality to detect local
+  tampering; `worm export-proof <tx>` returns signed entry/signature/S3
+  retention evidence.
+- **Epoch-pinned encrypted backups (`store.wormBackup` / `store.wormRestore`):**
+  deterministic logical JSON snapshot across SQLite/Turso/PostgreSQL (all
+  tables, stable reference tables serialized before mutable journal/WORM tail
+  for fixed-size chunk dedup; restore orders self-referential accounts and
+  reversals parent-first). sure-worm creates UTC weekly/monthly epochs with
+  uniform per-epoch `retainUntil`, AES-256-GCM + X25519 + ML-KEM-768 wrapped
+  DEKs, fixed-size dedup chunks, and hybrid-signed chain-anchored manifests;
+  live host needs only `backup-public-key.json` (secret key moved offline).
+  `worm restore <manifest> [--replay]` verifies signature/chunks, decrypts
+  offline, restores all tables, and replays verified post-snapshot events
+  (`tx.posted`, `tx.voided`, `account.mutated`, `coa.applied`, `period.*`,
+  `attachment.sealed`) while updating archive rows/head.
+- **CLI & Web UI:** `worm status|sync|verify|export-proof|backup|restore` in
+  human and `--agent` modes (36 catalog commands, `SKILL.md` synced), plus
+  `period year-end-close`; generated Sure catalog `WORM` screen
+  (`ui/src/screens.ts` `wormScreen`) with status summary, pending outbox table,
+  sync, verify, proof, backup and restore controls using generated
+  `form`/`data-table`/`approval-banner` + sure-ui `h()`, server-first status
+  store, WS `worm` reload broadcasts scoped to `worm:verify`, and RBAC-gated
+  `/api/worm/*` routes (auditor verify/status, owner configure/backup/restore).
+- **Guardrail cleanups:**
+  - Roster P1 (`packages/host-node/src/server.ts` PATCH roster): authorization
+    now runs before target/membership inspection; single-company owner cannot
+    globally lock/disable a user who also has memberships in another company
+    (only `system_admin` can). Regression tests in
+    `worm-server.test.mjs`.
+  - Split-line-editor P2: upstream `@shing.wong/sure-factor` patched (commit
+    `c5f0d62` on branch `fix/split-line-submit-label`, PR #50, npm `0.8.2`
+    published and consumed via `^0.8.2`) to support `options.submitLabel`
+    defaulting to catalog `submitLabel.en`; journal composer now renders
+    "Save draft" from generated output, no hand-edited generated files.
+- **Schema/docs:** `worm_archives` adds nullable `occurred_at` + `entry_json`
+  columns; docs updated (`PLAN`, `ARCHITECTURE`, `SCHEMA-DESIGN`, `ERRORS`,
+  `STACK-STRENGTHS`, `WEB-UI`, `README`, `e2e/README`, `.env.example`,
+  `.gitignore` includes `.env.local`/`.minio.env`/`*.db`/`.positronic/`).
+
+### 10.2 Exact Gate Evidence (local, 2026-12-15)
+
+- `SURE_ACCOUNTING_REQUIRE_ALL_ENGINES=1 npm run ci` **PASS** (exit 0):
+  - build clean (`core.wasm` 3,956 B / 0 imports; UI 6 generated components +
+    7 themes from `sure-factor@0.8.2` with native `submitLabel` override);
+  - **104/104** tests pass, 0 fail, 0 skipped locally (includes new
+    SQLite/Turso/PostgreSQL WORM outbox/strict/backup/year-end suites,
+    mock-S3 + FS tamper tests, WORM server API/RBAC/P1 roster tests, WORM CLI
+    + lazy-import tests, and live LAN S3 test);
+  - `verify:docs` OK (145 files), `verify:skill` OK (36 commands),
+    `security:check` OK;
+  - `bench:cold` 5-run median **81.5 ms** (<150 ms; runs 121.0 / 81.5 / 79.8 /
+    81.4 / 82.1);
+  - packaged SEA **120.8 MB**, `bench:sea` 5-run median **280.2 ms** (<300 ms;
+    runs 2245.3 / 263.8 / 241.1 / 280.2 / 401.1) with isolated cache + fresh
+    SQLite DB per run;
+  - `smoke:sea` PASS outside checkout (COA GET/apply, accounts/UI paths,
+    GnuCash export/import dry-run without temp-path leak, packaged `coa` CLI
+    human + `--agent`).
+- `python3 e2e/run_tests.py` **PASS — 18/18** (incl. WORM UI status strict /
+  sync / full verify / proof export / encrypted backup / restore, draft label
+  "Save draft", mobile 390x844 WORM overflow check, zero console/page errors).
+- `node scripts/check-stack-reuse.mjs` sure-accounting **0 findings**
+  (storage conformant, UI scan clean, no local DOM factory/HTML sinks).
+- **Live LAN S3 Object Lock suite:** `worm-live.test.mjs` **PASS (1/1)** against
+  the configured LAN MinIO bucket via gitignored `.env.local` (endpoint,
+  bucket, credentials redacted; never printed/logged/committed). Verified:
+  SigV4 writes with checksum + Object Lock retention; `GetObjectRetention`
+  mode/date; rejected overwrite (412) and rejected retained-version delete
+  (versioned delete marker semantics observed for plain DELETE; retained
+  version delete refused); both hybrid signatures verified; strict
+  `posting_pending_worm` failure + resume; outbox `E_WORM_PENDING_BLOCKED`;
+  S3-only stays green while DB-vs-S3 detects local tampering; epoch-pinned
+  full + incremental encrypted backups with offline private-key restore + replay
+  of post-backup transactions. In CI/without credentials the live test skips
+  cleanly (reported as skipped, never counted as pass).
+
+### 10.3 Caveats / Deferred
+
+- Live S3 evidence is local-only and opt-in (`SURE_ACCOUNTING_WORM_LIVE=1`);
+  CI has no LAN bucket credentials and reports the test as skipped.
+- DB backup snapshots use a deterministic portable logical JSON format (not a
+  raw engine file copy) so the same manifest restores on SQLite/Turso/
+  PostgreSQL; very large databases would use more CPU to serialize.
+- Fixed-size dedup chunks are from sure-worm; stable-table-first snapshot
+  ordering improves daily dedup but insert-heavy early table changes can shift
+  later chunk boundaries (content-defined chunking remains a sure-worm future
+  enhancement).
+- `worm restore --replay` needs explicit `companyId`/`bookId` when a snapshot
+  contains multiple books (single-book snapshots infer automatically).
+- Upstream sure-factor PR #50 is open for review but npm `0.8.2` is already
+  published and consumed; sure-worm 0.1.1 required no upstream changes.

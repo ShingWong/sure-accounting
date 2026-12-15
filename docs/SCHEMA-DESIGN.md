@@ -156,8 +156,10 @@ opt-in feature modules** (applied only when enabled):
   `book_id`), `event_type` (`tx.posted | tx.voided | period.* |
   attachment.sealed | account.mutated | coa.applied | policy.changed |
   key.rotated | ai.decision_sealed | subledger.*`), `obj_id`, `payload_sha256`,
-  `prev_entry_hash`, `entry_hash`, `signatures_json` (crypto-agile array:
-  `ed25519` + `ml-dsa-65`), `s3_bucket`, `s3_key`, `s3_version_id`, `s3_etag`,
+  `prev_entry_hash`, `entry_hash`, `occurred_at`, `entry_json` (canonical
+  `WormEntry` with payload/provenance/signatures for exact S3 write and
+  DB-vs-S3 verification), `signatures_json` (crypto-agile array: `ed25519` +
+  `ml-dsa-65`), `s3_bucket`, `s3_key`, `s3_version_id`, `s3_etag`,
   `s3_last_modified`, `retention_mode`, `retain_until`, `status`
   (`pending | archived | verified | failed`), `last_error`, `archived_at`,
   `verified_at`.
@@ -312,3 +314,31 @@ DDL and `SchemaInfo`:
     transactions (`--include-non-posted` opts in).
 - **Additional error codes:** `E_TX_NOT_FOUND`, `E_PERIOD_NOT_FOUND`,
   `E_COA_TEMPLATE_NOT_FOUND`, and `E_COA_INVALID` (see `docs/ERRORS.md`).
+
+
+## 9. Phase 5 WORM & Backup Schema Notes (2026-12-15)
+
+- `worm_archives` adds nullable `occurred_at` and `entry_json` columns so the
+  exact signed canonical `WormEntry` (including payload, provenance and hybrid
+  signatures) can be written idempotently to S3 and compared byte-for-byte in
+  `worm verify` DB-vs-S3 mode. Chain heads continue to live on
+  `books.worm_seq_no` / `books.worm_head_hash`; row insertion and head advance
+  occur in the same transaction as the ledger mutation (outbox/`strict`
+  pending) or posting transition.
+- `worm_backup_epochs` records one uniform `retain_until = epochEnd +
+  retentionDays` per UTC weekly/monthly epoch; `worm_backup_manifests` records
+  the signed manifest key, hybrid signatures, per-stream WORM anchor,
+  plaintext/ciphertext digests, chunk counts, retention and verification
+  timestamp. Snapshot restoration deletes/reinserts all present tables in
+  dependency order (parents before children for `accounts.parent_id` and
+  `transactions.reverses_tx_id`).
+- `companies.worm_mode` (`strict | outbox`), `worm_enabled`, `worm_bucket`,
+  `worm_prefix`, `worm_lock_mode`, `worm_retention_days` and
+  `worm_backup_policy_json` remain the per-company policy source; `worm_*`
+  schema module stays opt-in so the default Core GL profile remains exactly 7
+  tables when `worm_enabled=false`.
+- `period.year-end-close` writes a posted closing transaction (with a unique
+  `year-end-close:<company>:<book>:<period>` idempotency key), sets
+  `accounting_periods.status='hard_closed'` and `closing_tx_id`, and records
+  `period.year_end_closed` containing the closing transaction snapshot and
+  retained-earnings account id.

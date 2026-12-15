@@ -321,7 +321,7 @@ export async function applyCoaTemplate(
   const timestamp = now().toISOString();
   const driver = store.driver;
 
-  return driver.withTransaction(async (tx) => {
+  const result = await driver.withTransaction(async (tx) => {
     const ph = (index: number) => placeholderFor(tx as never, index);
     const bookClauses: string[] = [];
     const bookParams: string[] = [];
@@ -506,4 +506,51 @@ export async function applyCoaTemplate(
       accounts,
     };
   });
+  try {
+    const resolvedCompanyId = (await store.getBook(result.bookId))?.companyId ?? options.companyId ?? "default";
+    const allAccounts = await store.listAccounts(result.bookId, {
+      companyId: resolvedCompanyId,
+      includeArchived: true,
+    });
+    const resultIds = new Set(result.accounts.map((account) => account.id));
+    const snapshots = allAccounts
+      .filter((account) => resultIds.has(account.id))
+      .map((account) => ({
+        id: account.id,
+        companyId: account.companyId,
+        bookId: account.bookId,
+        code: account.code,
+        name: account.name,
+        accountType: account.accountType,
+        commodityId: account.commodityId,
+        commodityScu: account.commodityScu.toString(),
+        nonStdScu: account.nonStdScu,
+        parentId: account.parentId,
+        description: account.description,
+        hidden: account.hidden,
+        placeholder: account.placeholder,
+        normalBalance: account.normalBalance,
+        archived: account.archived,
+        version: account.version,
+      }));
+    await store.recordWormEvent({
+      companyId: resolvedCompanyId,
+      bookId: result.bookId,
+      eventType: "coa.applied",
+      objId: result.templateId,
+      payload: {
+        templateId: result.templateId,
+        templateName: result.templateName,
+        applied: result.applied,
+        skipped: result.skipped,
+        accounts: snapshots,
+      },
+      occurredAt: timestamp,
+      ...(options.now ? { now: options.now } : {}),
+    });
+  } catch (error) {
+    if (error instanceof AccountingError) throw error;
+    throw error;
+  }
+  return result;
 }

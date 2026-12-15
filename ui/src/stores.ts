@@ -87,10 +87,12 @@ export function createStores(pushBus: PushBus) {
   let accounts: ReturnType<typeof buildAccountStore> | undefined;
   let transactions: ReturnType<typeof buildTransactionStore> | undefined;
   let periods: ReturnType<typeof buildPeriodStore> | undefined;
+  let worm: ReturnType<typeof buildWormStore> | undefined;
   accounts = buildAccountStore(pushBus, () => accounts!.fetch());
   transactions = buildTransactionStore(pushBus, () => transactions!.fetch());
   periods = buildPeriodStore(pushBus, () => periods!.fetch());
-  return { accounts, transactions, periods };
+  worm = buildWormStore(pushBus, () => worm!.fetch());
+  return { accounts, transactions, periods, worm };
 }
 
 function buildAccountStore(pushBus: PushBus, reload: () => Promise<void>) {
@@ -165,3 +167,33 @@ function buildPeriodStore(pushBus: PushBus, reload: () => Promise<void>) {
 }
 
 export type AppStores = ReturnType<typeof createStores>;
+
+function buildWormStore(pushBus: PushBus, reload: () => Promise<void>) {
+  let store: any;
+  store = createEntityStore<Record<string, any>>({
+    name: "worm",
+    sync: "server-first",
+    versioning: false,
+    api: {
+      list: async () => {
+        const status = await api<Record<string, unknown>>("/api/worm/status");
+        return [{ id: "worm-status", ...status }];
+      },
+      getById: async (id) => {
+        const items = (await api<Record<string, unknown>>("/api/worm/status")) as Record<string, any>;
+        return { id, ...items };
+      },
+      create: async () => {
+        throw new Error("worm status is read-only");
+      },
+      update: async () => {
+        throw new Error("worm status is read-only");
+      },
+      remove: async () => {
+        throw new Error("worm status is read-only");
+      },
+    },
+    onSubscribe: (handler) => withReload(pushBus, "worm", reload, handler),
+  });
+  return store;
+}

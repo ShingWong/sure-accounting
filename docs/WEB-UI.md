@@ -6,11 +6,12 @@ the Sure stack:
 
 - `@shing.wong/sure-wasm-helper@0.2.0` (`createLoopbackHost`) serves the static
   UI, the single-port same-origin WebSocket channel and the HTTP API;
-- `@shing.wong/sure-factor@0.8.1` generates every generic control module at
+- `@shing.wong/sure-factor@0.8.2` generates every generic control module at
   build time (`form`, `data-table`, `menu`, `tree-table`, `split-line-editor`,
   `approval-banner`) into `ui/src/generated/` (gitignored, never hand-edited);
   its `split-line-editor` uses exact BigInt decimal string parsing (no float
-  math) and supports 3-decimal ISO currencies like KWD/BHD;
+  math), supports 3-decimal ISO currencies like KWD/BHD, and accepts a
+  `submitLabel` override (the journal composer renders "Save draft");
 - `@shing.wong/sure-ui@0.5.0` supplies the shared safe DOM factory
   (`h()`/`el()`), seven themes and notifications;
 - `@shing.wong/sure-state@0.2.0/core` supplies `createEntityStore` with
@@ -69,7 +70,8 @@ MFA verification revokes the pre-MFA session after 5 failed codes.
 | Journals | generated `form`, `split-line-editor`, `data-table`, `approval-banner` | live debit=credit balance gate, draft, approve, post, void, reverse, attachment metadata count |
 | Register | generated `form`, generated `data-table` | account running balance with date filters |
 | Trial Balance | generated `form`, generated `data-table` | exact rational debit/credit columns, balanced proof, currency/as-of/include-zero/pending |
-| Periods & Locks | generated `form`, `data-table`, `approval-banner` | open, soft/hard close, reopen; active lease-lock inspector |
+| Periods & Locks | generated `form`, `data-table`, `approval-banner` | open, soft/hard close, year-end close (closing entries), reopen; active lease-lock inspector |
+| WORM | generated `form`, `data-table`, `approval-banner`, `sure-ui h()` | WORM status/mode/head/pending, sync, DB-vs-S3/S3-only verify, transaction proof export, encrypted epoch backup, restore + replay; server-first status store with WS `worm` reload push |
 | GnuCash | generated `form` + product-domain `ui/src/gnucash-panel.ts` | lazy clean-room XML/SQLite export download and import file upload (dry-run supported) |
 | Settings | sure-ui `mountThemeSwitcher` + generated `form`/`data-table`/`approval-banner` | all 7 themes, company switch, TOTP MFA enroll/confirm/disable, users/roles/status, module status |
 
@@ -103,6 +105,8 @@ The response envelope is `{ ok: true, data }` or
 | `GET /api/register`, `GET /api/trial-balance` | exact register and trial-balance reports |
 | `GET/POST /api/periods`, `POST /api/periods/:id/{close,reopen}`, `GET /api/locks` | period lifecycle and company-scoped active lease locks (unfiltered only for `system_admin`) |
 | `GET /api/gnucash/export`, `POST /api/gnucash/import` | lazy clean-room GnuCash bridge (64 MiB cap, temp-file isolation; import requires `account:manage` + `journal:post`, passes actor roles into period/SoD gates, omits temp path) |
+| `POST /api/periods/:id/year-end-close` | year-end closing entries into retained earnings with period/WORM-gate rules |
+| `GET /api/worm/status`, `POST /api/worm/sync`, `POST /api/worm/verify`, `GET /api/worm/proof/:tx`, `POST /api/worm/backup`, `POST /api/worm/restore`, `PATCH /api/worm/policy` | WORM status/sync/verify/proof/encrypted epoch backup/restore+replay/policy, company-scoped and RBAC-gated (`worm:verify`, `worm:configure`, `backup:run`) |
 
 Every data request resolves `{ companyId, bookId }` from the authenticated
 identity and optional `x-company-id` / `x-book-id` headers using indexed

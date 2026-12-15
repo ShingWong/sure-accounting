@@ -400,3 +400,65 @@ spec-driven UI/documents** pattern established by `sure-mail`,
   verify/disable, all 7 themes, and a 390x844 mobile viewport. CI runs the same
   matrix alongside the 3-engine parity/regression suite, isolated SEA smoke and
   packed-SEA benchmark.
+
+
+## 6. Phase 5 Implementation Notes (2026-12-15)
+
+- **Lazy sure-worm integration (`packages/host-node/src/worm.ts`):** exported as
+  the lazy subpath `@shing.wong/sure-accounting-host-node/worm` and dynamically
+  imported only after a company has `worm_enabled=true` and the `worm` schema
+  module is installed. Default 7-table Core GL boot and worm-disabled companies
+  never load `@shing.wong/sure-worm`/PQC code (loader-hook test proves it).
+- **Tier 1 + Tier 2 WORM events:** `tx.posted`, `tx.voided`, `period.opened` /
+  `soft_closed` / `hard_closed` / `reopened` / `year_end_closed`, content-
+  addressed `attachment.sealed` (`blobs/sha256/<ab>/<cd>/<sha256>`), plus
+  `account.mutated`, `coa.applied`, `subledger.*`, `policy.changed`,
+  `key.rotated`, and `ai.decision_sealed`. Every entry carries crypto-agile
+  `signatures[]` with **both** Ed25519 and ML-DSA-65 and links by SHA-256
+  `prevEntryHash`/`entryHash` (canonical `WormEntry` stored in
+  `worm_archives.entry_json`; chain head mirrored to `books.worm_seq_no` /
+  `worm_head_hash`).
+- **Per-company `worm_mode`:** `strict` (server default) commits
+  `posting_pending_worm` + reserved seqNo/entryHash in DB, writes the immutable
+  S3/mock WORM object (`If-None-Match: *`, checksum, Object Lock retention),
+  then promotes to `posted`; interruption is resumed idempotently by
+  `worm sync` (including crash-after-put-before-promote). `outbox`
+  (local/offline default) commits `posted` + a pending `worm_archives` row in
+  the same ACID transaction and flushes in `seqNo` order; `period close`,
+  `period year-end-close`, and `worm export-proof` fail closed with
+  `E_WORM_PENDING_BLOCKED` while pending > 0.
+- **Verification & proofs:** `worm verify` verifies contiguous seqNo, hash
+  links, both hybrid signatures, Object Lock retention/Last-Modified ordering,
+  and DB-vs-S3 plus live ledger payload equality (detecting local archive or
+  transaction tampering); `worm export-proof <tx>` returns signed entry,
+  signature, and S3 retention evidence.
+- **Epoch-pinned encrypted backups:** `worm backup` snapshots all present
+  tables deterministically to canonical bytes and uses sure-worm
+  `createBackup` (UTC weekly/monthly epochs; uniform per-epoch `retainUntil`;
+  AES-256-GCM content keys wrapped with X25519 + ML-KEM-768; hybrid-signed
+  chain-anchored manifests; fixed-size deduplicated chunks). The live host
+  needs only `backup-public-key.json`; the secret key stays offline.
+  `worm restore <manifest> [--replay]` verifies the manifest signature, chunk
+  hashes, and offline decryption, restores all tables (self-referential
+  account hierarchy / reversal ordering preserved), and replays verified
+  post-snapshot WORM events (`tx.posted`, `tx.voided`, `account.mutated`,
+  `coa.applied`, `period.*`, `attachment.sealed`).
+- **Period year-end close:** `period.year-end-close` generates a linked
+  closing entry zeroing INCOME/EXPENSE balances into Retained Earnings
+  (auto-creating `3900 Retained Earnings` when absent), enforces privileged
+  role, closed-period, optimistic-version and WORM outbox gate rules, and
+  records `period.year_end_closed` provenance with the closing transaction.
+- **CLI & Web UI:** `worm status|sync|verify|export-proof|backup|restore` in
+  human and `--agent` modes (`COMMAND_SCHEMA` + `SKILL.md` drift-gated); the
+  `WORM` Web UI screen uses generated sure-factor forms/tables and
+  sure-ui `h()` with no HTML sinks, server-first status fetch, WS `worm`
+  reload broadcasts scoped to `worm:verify` roles, and API routes
+  `/api/worm/{status,sync,verify,proof,backup,restore,policy}` with
+  `worm:verify` / `worm:configure` / `backup:run` RBAC.
+- **Guardrail cleanups:** the Phase 4B roster P1 edge case now authorizes
+  before target/membership inspection and blocks a single-company owner from
+  globally locking/disabling a user with memberships in another company
+  (`system_admin` only). `split-line-editor` consumes published
+  `@shing.wong/sure-factor@0.8.2` which adds the `submitLabel` override; the
+  draft composer label reads "Save draft" from generated output (no
+  hand-edited generated files).

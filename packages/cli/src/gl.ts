@@ -570,6 +570,120 @@ export async function runGlCommand(
   try {
     const { host, store } = opened;
 
+    if (name.startsWith("worm.")) {
+      if (name === "worm.restore") {
+        if (flags.positional.length > 1) {
+          throw new CliError("E_CLI_ARGS", "worm restore accepts at most one manifest id positional", 2);
+        }
+        const manifestId = flagString(flags, "manifest-id") ?? flags.positional[0];
+        if (!manifestId) throw new CliError("E_CLI_ARGS", "worm restore requires a manifest id", 2);
+        const requestedBookId = flagString(flags, "book-id");
+        const requestedCompanyId = flagString(flags, "company-id");
+        const existingBook = await store
+          .getBook(requestedBookId, requestedCompanyId)
+          .catch(() => null);
+        const adminCompanyId = existingBook?.companyId ?? requestedCompanyId ?? "default";
+        await authorizeGl(host, opened.driver, flags, ctx, "backup:run", adminCompanyId);
+        const result = await store.wormRestore({
+          manifestId,
+          replay: flagBool(flags, "replay"),
+          ...(requestedCompanyId ? { companyId: requestedCompanyId } : {}),
+          ...(requestedBookId ? { bookId: requestedBookId } : {}),
+          secretKeyPath: flagString(flags, "backup-secret-key") ?? null,
+          verifyKeyPath: flagString(flags, "verify-key") ?? null,
+        });
+        return result;
+      }
+      const { book, companyId } = await resolveBook(store, flags);
+      if (name === "worm.status") {
+        await authorizeGl(host, opened.driver, flags, ctx, "worm:verify", companyId);
+        return await store.wormStatus({ companyId, bookId: book.id });
+      }
+      if (name === "worm.sync") {
+        await authorizeGl(host, opened.driver, flags, ctx, "worm:configure", companyId);
+        return await store.wormSync({ companyId, bookId: book.id });
+      }
+      if (name === "worm.verify") {
+        await authorizeGl(host, opened.driver, flags, ctx, "worm:verify", companyId);
+        const modeRaw = flagString(flags, "mode");
+        if (modeRaw && modeRaw !== "s3-only" && modeRaw !== "db-vs-s3") {
+          throw new CliError("E_CLI_ARGS", "worm verify --mode must be s3-only or db-vs-s3", 2);
+        }
+        return await store.wormVerify(
+          { companyId, bookId: book.id },
+          {
+            ...(modeRaw ? { mode: modeRaw as "s3-only" | "db-vs-s3" } : {}),
+            s3Only: flagBool(flags, "s3-only"),
+            full: flagBool(flags, "full"),
+            ...(flags.values.has("check-retention")
+              ? { checkRetention: flagBool(flags, "check-retention") }
+              : {}),
+            ...(flags.values.has("check-last-modified")
+              ? { checkLastModified: flagBool(flags, "check-last-modified") }
+              : {}),
+          },
+        );
+      }
+      if (name === "worm.export-proof") {
+        if (flags.positional.length > 1) {
+          throw new CliError("E_CLI_ARGS", "worm export-proof accepts at most one transaction id positional", 2);
+        }
+        await authorizeGl(host, opened.driver, flags, ctx, "worm:verify", companyId);
+        const txGuid = flagString(flags, "tx-guid") ?? flagString(flags, "id") ?? flags.positional[0];
+        if (!txGuid) throw new CliError("E_CLI_ARGS", "worm export-proof requires a transaction id", 2);
+        return await store.wormExportProof({ companyId, bookId: book.id }, txGuid);
+      }
+      if (name === "worm.backup") {
+        await authorizeGl(host, opened.driver, flags, ctx, "backup:run", companyId);
+        if (flags.positional.length > 1) {
+          throw new CliError("E_CLI_ARGS", "worm backup accepts at most one mode positional", 2);
+        }
+        const modeRawRaw = (flags.positional[0] ?? flagString(flags, "mode") ?? "incremental").toLowerCase();
+        const modeRaw =
+          modeRawRaw === "full" || modeRawRaw === "baseline"
+            ? "full"
+            : modeRawRaw === "incremental"
+              ? "incremental"
+              : null;
+        if (!modeRaw) throw new CliError("E_CLI_ARGS", "worm backup mode must be full or incremental", 2);
+        const granularityRaw = (flagString(flags, "granularity") ?? flagString(flags, "epoch"))?.toLowerCase();
+        if (granularityRaw && granularityRaw !== "monthly" && granularityRaw !== "weekly") {
+          throw new CliError("E_CLI_ARGS", "worm backup granularity must be monthly or weekly", 2);
+        }
+        const retentionRaw = flagString(flags, "retention-days");
+        let retentionDays: number | undefined;
+        if (retentionRaw !== undefined) {
+          if (!/^\d+$/.test(retentionRaw.trim())) {
+            throw new CliError("E_CLI_ARGS", "--retention-days must be a non-negative integer", 2);
+          }
+          retentionDays = Number(retentionRaw.trim());
+        }
+        const chunkRaw = flagString(flags, "chunk-size");
+        let chunkSize: number | undefined;
+        if (chunkRaw !== undefined) {
+          if (!/^\d+$/.test(chunkRaw.trim()) || Number(chunkRaw) < 1) {
+            throw new CliError("E_CLI_ARGS", "--chunk-size must be a positive integer", 2);
+          }
+          chunkSize = Number(chunkRaw.trim());
+        }
+        const lockModeRaw = flagString(flags, "lock-mode");
+        if (lockModeRaw && lockModeRaw !== "COMPLIANCE" && lockModeRaw !== "GOVERNANCE") {
+          throw new CliError("E_CLI_ARGS", "--lock-mode must be COMPLIANCE or GOVERNANCE", 2);
+        }
+        return await store.wormBackup({
+          companyId,
+          bookId: book.id,
+          mode: modeRaw,
+          ...(granularityRaw ? { granularity: granularityRaw as "monthly" | "weekly" } : {}),
+          ...(flagString(flags, "date") ? { date: flagString(flags, "date")! } : {}),
+          ...(retentionDays !== undefined ? { retentionDays } : {}),
+          ...(chunkSize !== undefined ? { chunkSize } : {}),
+          ...(flagString(flags, "backup-id") ? { backupId: flagString(flags, "backup-id")! } : {}),
+          ...(lockModeRaw ? { lockMode: lockModeRaw as "COMPLIANCE" | "GOVERNANCE" } : {}),
+        });
+      }
+    }
+
     if (name === "coa.apply") {
       if (flags.positional.length > 1) {
         throw new CliError("E_CLI_ARGS", "coa apply accepts at most one template positional", 2);
@@ -1099,6 +1213,39 @@ export async function runGlCommand(
         ...(expectedVersion !== undefined ? { expectedVersion } : {}),
       });
       return { period: wirePeriod(closed) };
+    }
+
+    if (name === "period.year-end-close") {
+      const { book, companyId } = await resolveBook(store, flags);
+      if (flags.positional.length > 1) {
+        throw new CliError("E_CLI_ARGS", "period year-end-close accepts at most one period name positional", 2);
+      }
+      const periodId = flagString(flags, "id") ?? flagString(flags, "period");
+      const nameArg = flagString(flags, "name") ?? flags.positional[0];
+      const date = flagString(flags, "date");
+      if (!periodId && !nameArg && !date) {
+        throw new CliError("E_CLI_ARGS", "period year-end-close requires --id, --name, --date or a period positional", 2);
+      }
+      const auth = await authorizeGl(host, opened.driver, flags, ctx, "period:year-end-close", companyId);
+      const expectedVersion = parsePositiveInt(
+        flagString(flags, "expected-version"),
+        "--expected-version",
+      );
+      const result = await store.yearEndClose({
+        companyId,
+        bookId: book.id,
+        ...(periodId ? { periodId } : {}),
+        ...(nameArg ? { name: nameArg } : {}),
+        ...(date ? { date } : {}),
+        closingAccountId: flagString(flags, "closing-account") ?? flagString(flags, "closing-account-id") ?? null,
+        actor: auth ? auth.identity.id : flagString(flags, "actor") ?? null,
+        ...authRoleOptions(auth, flags),
+        ...(expectedVersion !== undefined ? { expectedVersion } : {}),
+      });
+      return {
+        period: wirePeriod(result.period),
+        closingTransaction: result.closingTransaction ? wireTransaction(result.closingTransaction) : null,
+      };
     }
 
     if (name === "gnucash.import" || name === "gnucash.export") {

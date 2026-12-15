@@ -22,6 +22,10 @@ import {
   statusSpec,
   trialBalanceSpec,
   userCreateSpec,
+  wormBackupSpec,
+  wormProofSpec,
+  wormRestoreSpec,
+  wormVerifySpec,
 } from "./forms.ts";
 import { renderGnucashPanel } from "./gnucash-panel.ts";
 import {
@@ -371,6 +375,7 @@ export function journalsScreen(ctx: ScreenContext): ScreenHandle {
       renderSplitLineEditor({
         lines,
         currency: metaValues.currency,
+        submitLabel: "Save draft",
         onChange: (next: any[]) => {
           lines = next.map((line) => ({ ...line }));
         },
@@ -754,10 +759,12 @@ export function periodsScreen(ctx: ScreenContext): ScreenHandle {
         ? [
             { id: "soft_closed", label: "Soft close", kind: "approve" },
             { id: "hard_closed", label: "Hard close", kind: "approve" },
+            { id: "year_end_close", label: "Year-end close", kind: "approve" },
           ]
         : selected.status === "soft_closed"
           ? [
               { id: "hard_closed", label: "Hard close", kind: "approve" },
+              { id: "year_end_close", label: "Year-end close", kind: "approve" },
               { id: "reopen", label: "Reopen", kind: "neutral" },
             ]
           : [{ id: "reopen", label: "Reopen", kind: "neutral" }];
@@ -773,6 +780,11 @@ export function periodsScreen(ctx: ScreenContext): ScreenHandle {
               method: "POST",
               body: { expectedVersion: selected.version },
             });
+          } else if (actionId === "year_end_close") {
+            await api(`/api/periods/${encodeURIComponent(selected.id)}/year-end-close`, {
+              method: "POST",
+              body: { expectedVersion: selected.version },
+            });
           } else {
             await api(`/api/periods/${encodeURIComponent(selected.id)}/close`, {
               method: "POST",
@@ -780,8 +792,9 @@ export function periodsScreen(ctx: ScreenContext): ScreenHandle {
             });
           }
           clearConflictBanner();
-          notify("success", `Period ${actionId.replace("_", " ")}.`);
+          notify("success", `Period ${actionId.replace(/_/g, " ")}.`);
           await ctx.stores.periods.fetch();
+          await ctx.stores.transactions.fetch();
           await refreshLocks();
           renderListAndDetail();
         } catch (error) {
@@ -1094,4 +1107,205 @@ export function settingsScreen(ctx: ScreenContext): ScreenHandle {
 
 export function gnucashScreen(_ctx: ScreenContext): ScreenHandle {
   return { element: renderGnucashPanel(renderForm) };
+}
+
+export function wormScreen(ctx: ScreenContext): ScreenHandle {
+  const root = h("div", { class: "sa-screen" });
+  const summaryHost = h("div", { class: "sa-table-wrap" });
+  const pendingHost = h("div", { class: "sa-table-wrap" });
+  const syncHost = h("div");
+  const verifyHost = h("div");
+  const proofHost = h("div");
+  const backupHost = h("div");
+  const restoreHost = h("div");
+  const resultHost = h("pre", { class: "sa-pre", role: "status" });
+
+  const currentStatus = (): Record<string, any> | null => {
+    const items = ctx.stores.worm.items as Array<Record<string, any>>;
+    return items[0] ?? null;
+  };
+
+  const renderStatus = (): void => {
+    const status = currentStatus();
+    if (!status) {
+      replaceChildren(summaryHost, muted("Loading WORM status…"));
+      replaceChildren(pendingHost);
+      return;
+    }
+    if (!status.installed) {
+      replaceChildren(summaryHost, muted("WORM module is not enabled for this book (worm_enabled=false keeps the minimal Core GL profile untouched)."));
+      replaceChildren(pendingHost);
+      return;
+    }
+    const rows = [
+      { id: "enabled", field: "Enabled", value: status.enabled ? "yes" : "no" },
+      { id: "mode", field: "Mode", value: String(status.mode ?? "") },
+      { id: "backend", field: "Backend", value: String(status.backend ?? "") },
+      { id: "bucket", field: "Bucket / prefix", value: `${String(status.bucket ?? "(local)")} / ${String(status.prefix ?? "")}` },
+      { id: "lock", field: "Object Lock", value: `${String(status.lockMode ?? "")} · ${String(status.retentionDays ?? 0)} days` },
+      { id: "pending", field: "Pending outbox", value: String(status.pending ?? 0) },
+      { id: "entries", field: "Archived entries", value: String(status.archived ?? 0) },
+      { id: "head", field: "Chain head", value: `seq ${String(status.head?.seqNo ?? 0)} · ${String(status.head?.hash ?? "").slice(0, 16)}…` },
+      { id: "key", field: "Signing key", value: String(status.signingKeyId ?? "") },
+      { id: "backupKey", field: "Backup public key", value: String(status.backupKeyId ?? "(not generated yet)") },
+      { id: "blocked", field: "Outbox gate", value: status.pendingBlocked ? "blocked until synced" : "ready" },
+    ];
+    replaceChildren(
+      summaryHost,
+      renderTable({
+        columns: [
+          { name: "field", label: "Property" },
+          { name: "value", label: "Value" },
+        ],
+        rows,
+        idKey: "id",
+      }) as HTMLElement,
+    );
+    const pendingRows = Array.isArray(status.pendingItems)
+      ? status.pendingItems.map((item: any) => ({
+          id: item.id,
+          seqNo: item.seqNo,
+          eventType: item.eventType,
+          objId: item.objId ?? "",
+          status: item.status,
+          lastError: item.lastError ?? "",
+        }))
+      : [];
+    replaceChildren(
+      pendingHost,
+      renderTable({
+        columns: [
+          { name: "seqNo", label: "Seq" },
+          { name: "eventType", label: "Event" },
+          { name: "objId", label: "Object" },
+          { name: "status", label: "Status" },
+          { name: "lastError", label: "Last error" },
+        ],
+        rows: pendingRows,
+        idKey: "id",
+        emptyText: "No pending WORM outbox items.",
+      }) as HTMLElement,
+    );
+  };
+
+  const refreshStatus = async (): Promise<void> => {
+    try {
+      await ctx.stores.worm.fetch();
+    } catch (error) {
+      notify("error", errorMessage(error));
+    }
+    renderStatus();
+  };
+
+  const syncBanner = renderApprovalBanner({
+    title: "Outbox flush",
+    message: "Flush pending WORM outbox entries in seqNo order to Object Lock storage and recover strict pending postings.",
+    status: "pending",
+    actions: [{ id: "sync", label: "Sync pending", kind: "approve" }],
+    onAction: async (actionId: string) => {
+      if (actionId !== "sync") return;
+      try {
+        const result = await api<Record<string, unknown>>("/api/worm/sync", { method: "POST", body: {} });
+        resultHost.textContent = JSON.stringify(result, null, 2);
+        notify("success", `WORM sync: ${String(result.synced ?? 0)} archived.`);
+        await refreshStatus();
+      } catch (error) {
+        notify("error", errorMessage(error));
+      }
+    },
+  });
+  replaceChildren(syncHost, syncBanner);
+
+  mountForm(verifyHost, renderForm, wormVerifySpec(), {
+    initial: { wormVerifyMode: "db-vs-s3", wormVerifyRetention: "true" },
+    submitLabel: "Verify WORM",
+    onSubmit: async (values) => {
+      const result = await api<Record<string, unknown>>("/api/worm/verify", {
+        method: "POST",
+        body: {
+          mode: val(values, "wormVerifyMode"),
+          checkRetention: toBool(val(values, "wormVerifyRetention")),
+        },
+      });
+      resultHost.textContent = JSON.stringify(result, null, 2);
+      notify("success", "WORM chain verified.");
+      await refreshStatus();
+    },
+  });
+
+  mountForm(proofHost, renderForm, wormProofSpec(), {
+    initial: { wormProofTx: "" },
+    submitLabel: "Export proof",
+    onSubmit: async (values) => {
+      const txId = val(values, "wormProofTx");
+      const proof = await api<Record<string, unknown>>(`/api/worm/proof/${encodeURIComponent(txId)}`);
+      resultHost.textContent = JSON.stringify(proof, null, 2);
+      notify("success", "WORM provenance proof exported.");
+    },
+  });
+
+  mountForm(backupHost, renderForm, wormBackupSpec(), {
+    initial: { wormBackupMode: "incremental", wormBackupGranularity: "monthly", wormBackupDate: "", wormBackupRetentionDays: "2555" },
+    submitLabel: "Create backup",
+    onSubmit: async (values) => {
+      const retention = val(values, "wormBackupRetentionDays");
+      const result = await api<Record<string, unknown>>("/api/worm/backup", {
+        method: "POST",
+        body: {
+          mode: val(values, "wormBackupMode"),
+          granularity: val(values, "wormBackupGranularity"),
+          ...(val(values, "wormBackupDate") ? { date: val(values, "wormBackupDate") } : {}),
+          ...(retention ? { retentionDays: Number(retention) } : {}),
+        },
+      });
+      resultHost.textContent = JSON.stringify(result, null, 2);
+      notify("success", `WORM backup ${String(result.manifestId ?? "")} created.`);
+      await refreshStatus();
+    },
+  });
+
+  mountForm(restoreHost, renderForm, wormRestoreSpec(), {
+    initial: { wormRestoreManifest: "", wormRestoreReplay: "false" },
+    submitLabel: "Restore backup",
+    onSubmit: async (values) => {
+      const result = await api<Record<string, unknown>>("/api/worm/restore", {
+        method: "POST",
+        body: {
+          manifestId: val(values, "wormRestoreManifest"),
+          replay: toBool(val(values, "wormRestoreReplay")),
+        },
+      });
+      resultHost.textContent = JSON.stringify(result, null, 2);
+      notify("success", "WORM backup restored.");
+      await ctx.stores.accounts.fetch();
+      await ctx.stores.transactions.fetch();
+      await ctx.stores.periods.fetch();
+      await refreshStatus();
+    },
+  });
+
+  const unsubscribe = ctx.stores.worm.subscribe(() => renderStatus());
+  ctx.onCleanup(unsubscribe);
+
+  const enabled = Boolean(ctx.session.modules.worm);
+  const controls = enabled
+    ? [
+        section("WORM outbox", syncHost),
+        section("Verify chain", verifyHost),
+        section("Export transaction proof", proofHost),
+        section("Create encrypted epoch backup", backupHost),
+        section("Restore backup + replay", restoreHost),
+      ]
+    : [muted("Enable the opt-in worm schema module (--worm) to configure WORM archival and backups.")];
+
+  replaceChildren(
+    root,
+    section("WORM archival", summaryHost, muted("S3 Object Lock + hybrid Ed25519/ML-DSA-65 hash chain (lazy-loaded sure-worm).")),
+    section("Pending outbox", pendingHost),
+    ...controls,
+    section("Operation result", resultHost),
+  );
+  renderStatus();
+  void refreshStatus();
+  return { element: root };
 }

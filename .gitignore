@@ -10,6 +10,7 @@ data/
 .env
 .env.local
 .env.*.local
+.minio.env
 
 # Local package caches
 *.tgz

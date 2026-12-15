@@ -18,6 +18,7 @@ import { applySchema, initCoreBook, readSchemaVersionSafe, SCHEMA_VERSION } from
 import { createAccountingStore, type AccountRecord, type PeriodRecord, type TransactionRecord, type SplitRecordInput } from "./store.js";
 import { openDriver, type OpenDriverOptions } from "./driver.js";
 import { listCoaTemplates, applyCoaTemplate } from "./coa.js";
+import type { WormStoreOptions } from "./worm.js";
 
 const SESSION_COOKIE = "sure_accounting_session";
 const CSRF_COOKIE = "sure_accounting_csrf";
@@ -41,6 +42,7 @@ export interface AccountingServerOptions extends OpenDriverOptions {
   bootstrapSecret?: string;
   adminEmail?: string;
   adminPassword?: string;
+  worm?: WormStoreOptions;
   log?: (message: string) => void;
 }
 
@@ -787,6 +789,12 @@ async function broadcast(state: ServerState, payload: {
       }
       if (payload.entityType === "period") {
         const allowed = await state.auth.can(session.identity, "period:read", {
+          companyId: client.companyId,
+        });
+        if (!allowed) continue;
+      }
+      if (payload.entityType === "worm") {
+        const allowed = await state.auth.can(session.identity, "worm:verify", {
           companyId: client.companyId,
         });
         if (!allowed) continue;
@@ -1595,13 +1603,44 @@ async function handleRequest(state: ServerState, req: IncomingMessage, res: Serv
       sendJson(res, 200, { ok: true, data: { period: wire, created } });
       return true;
     }
-    const periodMatch = /^\/api\/periods\/([^/]+)\/(close|reopen)$/.exec(path);
+    const periodMatch = /^\/api\/periods\/([^/]+)\/(close|reopen|year-end-close)$/.exec(path);
     if (periodMatch && method === "POST") {
       const periodId = decodeURIComponent(periodMatch[1]!);
       const action = periodMatch[2];
       const body = await readJsonBody(req);
       const period = await state.store.getPeriod(periodId, { companyId: scope.companyId, bookId: scope.bookId });
       if (!period) throw new AccountingError("E_PERIOD_NOT_FOUND", `period "${periodId}" does not exist`);
+      if (action === "year-end-close") {
+        await requireAuthorized(state, ctx, "period:year-end-close", scope.companyId);
+        const expectedVersion = parsePositiveInt(body.expectedVersion, "expectedVersion");
+        const closed = await state.store.yearEndClose({
+          companyId: scope.companyId,
+          bookId: scope.bookId,
+          periodId: period.id,
+          actor: ctx.session?.identity.id ?? null,
+          ...roleOptions(state.authActive, scope.roles),
+          ...(expectedVersion !== undefined ? { expectedVersion } : {}),
+        });
+        const wire = wirePeriod(closed.period);
+        await broadcast(state, { entityType: "period", type: "updated", entity: wire, companyId: scope.companyId, bookId: scope.bookId });
+        if (closed.closingTransaction) {
+          await broadcast(state, {
+            entityType: "transaction",
+            type: "created",
+            entity: wireTransaction(closed.closingTransaction),
+            companyId: scope.companyId,
+            bookId: scope.bookId,
+          });
+        }
+        sendJson(res, 200, {
+          ok: true,
+          data: {
+            period: wire,
+            closingTransaction: closed.closingTransaction ? wireTransaction(closed.closingTransaction) : null,
+          },
+        });
+        return true;
+      }
       if (action === "close") {
         const statusRaw = String(body.status ?? "hard_closed");
         if (statusRaw !== "soft_closed" && statusRaw !== "hard_closed") {
@@ -1745,6 +1784,10 @@ async function handleRequest(state: ServerState, req: IncomingMessage, res: Serv
       const userId = decodeURIComponent(userMatch[1]!);
       const body = await readJsonBody(req);
       const isSystemAdminActor = scope.roles.includes("system_admin");
+      const membershipAction = userMatch[2] === "role" ? "role:grant" : "user:manage";
+      // Authorize before inspecting the target user or their memberships so an
+      // unprivileged caller cannot probe cross-company roster existence/scope.
+      await requireAuthorized(state, ctx, membershipAction, scope.companyId);
       const target = await state.auth.getUser(userId);
       if (!target) {
         throw new AccountingError("E_AUTH_DENIED", "target user does not exist");
@@ -1757,11 +1800,20 @@ async function handleRequest(state: ServerState, req: IncomingMessage, res: Serv
       if (!isSystemAdminActor && targetIsSystemAdmin) {
         throw new AccountingError("E_AUTH_DENIED", "only system_admin can modify a system_admin user");
       }
-      if (!isSystemAdminActor && userMatch[2] === "status" && !isTargetMember) {
-        throw new AccountingError("E_AUTH_DENIED", "user is not a member of this company");
+      if (!isSystemAdminActor && userMatch[2] === "status") {
+        if (!isTargetMember) {
+          throw new AccountingError("E_AUTH_DENIED", "user is not a member of this company");
+        }
+        // User status is account-global. A single-company owner must never be
+        // able to lock/disable a user who also belongs to another company.
+        if (targetMemberships.some((entry) => entry.companyId !== scope.companyId)) {
+          throw new AccountingError(
+            "E_AUTH_DENIED",
+            "user also belongs to another company; only system_admin can change global account status",
+          );
+        }
       }
       if (userMatch[2] === "role") {
-        await requireAuthorized(state, ctx, "role:grant", scope.companyId);
         const requestedCompany = asOptionalString(body.companyId);
         const targetCompanyId = requestedCompany ?? scope.companyId;
         if (targetCompanyId !== scope.companyId) {
@@ -1790,7 +1842,6 @@ async function handleRequest(state: ServerState, req: IncomingMessage, res: Serv
         });
         invalidateWsClients(state, (client) => client.userId === userId, "role changed");
       } else {
-        await requireAuthorized(state, ctx, "user:manage", scope.companyId);
         const status = asString(body.status, "status");
         if (status !== "active" && status !== "locked" && status !== "disabled") {
           throw new AccountingError("E_CLI_ARGS", "status must be active, locked or disabled");
@@ -1841,6 +1892,137 @@ async function handleRequest(state: ServerState, req: IncomingMessage, res: Serv
       const body = await readJsonBody(req);
       await state.auth.disableMfa(ctx.session.token, asString(body.code, "code")!);
       sendJson(res, 200, { ok: true, data: await sessionPayload(state, ctx) });
+      return true;
+    }
+
+    if (method === "GET" && path === "/api/worm/status") {
+      await requireAuthorized(state, ctx, "worm:verify", scope.companyId);
+      const status = await state.store.wormStatus({ companyId: scope.companyId, bookId: scope.bookId });
+      sendJson(res, 200, { ok: true, data: status });
+      return true;
+    }
+    if (method === "POST" && path === "/api/worm/sync") {
+      await requireAuthorized(state, ctx, "worm:configure", scope.companyId);
+      const result = await state.store.wormSync({ companyId: scope.companyId, bookId: scope.bookId });
+      await broadcast(state, { entityType: "worm", type: "reload", companyId: scope.companyId, bookId: scope.bookId });
+      sendJson(res, 200, { ok: true, data: result });
+      return true;
+    }
+    if (method === "POST" && path === "/api/worm/verify") {
+      await requireAuthorized(state, ctx, "worm:verify", scope.companyId);
+      const body = await readJsonBody(req);
+      const modeRaw = asOptionalString(body.mode);
+      if (modeRaw && modeRaw !== "s3-only" && modeRaw !== "db-vs-s3") {
+        throw new AccountingError("E_CLI_ARGS", "mode must be s3-only or db-vs-s3");
+      }
+      const result = await state.store.wormVerify(
+        { companyId: scope.companyId, bookId: scope.bookId },
+        {
+          ...(modeRaw ? { mode: modeRaw as "s3-only" | "db-vs-s3" } : {}),
+          s3Only: booleanValue(body.s3Only),
+          full: booleanValue(body.full),
+          ...(body.checkRetention !== undefined ? { checkRetention: booleanValue(body.checkRetention) } : {}),
+          ...(body.checkLastModified !== undefined ? { checkLastModified: booleanValue(body.checkLastModified) } : {}),
+        },
+      );
+      sendJson(res, 200, { ok: true, data: result });
+      return true;
+    }
+    if (method === "GET" && (path === "/api/worm/proof" || path.startsWith("/api/worm/proof/"))) {
+      await requireAuthorized(state, ctx, "worm:verify", scope.companyId);
+      const txGuid =
+        path === "/api/worm/proof"
+          ? url.searchParams.get("tx") ?? url.searchParams.get("txGuid") ?? ""
+          : decodeURIComponent(path.slice("/api/worm/proof/".length));
+      if (!txGuid) throw new AccountingError("E_CLI_ARGS", "transaction id is required");
+      const proof = await state.store.wormExportProof(
+        { companyId: scope.companyId, bookId: scope.bookId },
+        txGuid,
+      );
+      sendJson(res, 200, { ok: true, data: proof });
+      return true;
+    }
+    if (method === "POST" && path === "/api/worm/backup") {
+      await requireAuthorized(state, ctx, "backup:run", scope.companyId);
+      const body = await readJsonBody(req);
+      const modeRaw = asOptionalString(body.mode);
+      if (modeRaw && !["full", "incremental", "baseline"].includes(modeRaw)) {
+        throw new AccountingError("E_CLI_ARGS", "mode must be full or incremental");
+      }
+      const granularityRaw = asOptionalString(body.granularity ?? body.epoch);
+      if (granularityRaw && granularityRaw !== "monthly" && granularityRaw !== "weekly") {
+        throw new AccountingError("E_CLI_ARGS", "granularity must be monthly or weekly");
+      }
+      const retentionDaysRaw = body.retentionDays;
+      const result = await state.store.wormBackup({
+        companyId: scope.companyId,
+        bookId: scope.bookId,
+        ...(modeRaw ? { mode: modeRaw as "full" | "incremental" | "baseline" } : {}),
+        ...(granularityRaw ? { granularity: granularityRaw as "monthly" | "weekly" } : {}),
+        ...(asOptionalString(body.date) ? { date: asOptionalString(body.date)! } : {}),
+        ...(retentionDaysRaw !== undefined && retentionDaysRaw !== null
+          ? { retentionDays: Number(retentionDaysRaw) }
+          : {}),
+        ...(body.lockMode === "COMPLIANCE" || body.lockMode === "GOVERNANCE"
+          ? { lockMode: body.lockMode }
+          : {}),
+        ...(body.chunkSize !== undefined ? { chunkSize: Number(body.chunkSize) } : {}),
+        ...(asOptionalString(body.backupId) ? { backupId: asOptionalString(body.backupId)! } : {}),
+      });
+      await broadcast(state, { entityType: "worm", type: "reload", companyId: scope.companyId, bookId: scope.bookId });
+      sendJson(res, 200, { ok: true, data: result });
+      return true;
+    }
+    if (method === "POST" && path === "/api/worm/restore") {
+      await requireAuthorized(state, ctx, "backup:run", scope.companyId);
+      const body = await readJsonBody(req);
+      const manifestId = asString(body.manifestId, "manifestId");
+      const replay = booleanValue(body.replay);
+      const result = await state.store.wormRestore({
+        manifestId: manifestId!,
+        replay,
+        companyId: scope.companyId,
+        bookId: scope.bookId,
+      });
+      await broadcast(state, { entityType: "worm", type: "reload", companyId: scope.companyId, bookId: scope.bookId });
+      await broadcast(state, { entityType: "account", type: "reload", companyId: scope.companyId, bookId: scope.bookId });
+      await broadcast(state, { entityType: "transaction", type: "reload", companyId: scope.companyId, bookId: scope.bookId });
+      await broadcast(state, { entityType: "period", type: "reload", companyId: scope.companyId, bookId: scope.bookId });
+      sendJson(res, 200, { ok: true, data: result });
+      return true;
+    }
+    if (method === "PATCH" && path === "/api/worm/policy") {
+      await requireAuthorized(state, ctx, "worm:configure", scope.companyId);
+      const body = await readJsonBody(req);
+      const modeRaw = asOptionalString(body.mode);
+      if (modeRaw && modeRaw !== "strict" && modeRaw !== "outbox") {
+        throw new AccountingError("E_CLI_ARGS", "mode must be strict or outbox");
+      }
+      const result = await state.store.updateWormPolicy({
+        companyId: scope.companyId,
+        bookId: scope.bookId,
+        ...(body.enabled !== undefined ? { enabled: booleanValue(body.enabled) } : {}),
+        ...(modeRaw ? { mode: modeRaw as "strict" | "outbox" } : {}),
+        ...(body.bucket !== undefined ? { bucket: asOptionalString(body.bucket) ?? null } : {}),
+        ...(body.prefix !== undefined ? { prefix: asOptionalString(body.prefix) ?? null } : {}),
+        ...(body.lockMode !== undefined
+          ? { lockMode: body.lockMode === "COMPLIANCE" || body.lockMode === "GOVERNANCE" ? body.lockMode : null }
+          : {}),
+        ...(body.retentionDays !== undefined
+          ? { retentionDays: body.retentionDays === null ? null : Number(body.retentionDays) }
+          : {}),
+        ...(body.backupPolicy !== undefined
+          ? {
+              backupPolicy:
+                body.backupPolicy && typeof body.backupPolicy === "object" && !Array.isArray(body.backupPolicy)
+                  ? (body.backupPolicy as Record<string, unknown>)
+                  : null,
+            }
+          : {}),
+        actor: ctx.session?.identity.id ?? null,
+      });
+      await broadcast(state, { entityType: "worm", type: "reload", companyId: scope.companyId, bookId: scope.bookId });
+      sendJson(res, 200, { ok: true, data: result });
       return true;
     }
 
@@ -1944,7 +2126,11 @@ export async function startAccountingServer(options: AccountingServerOptions): P
     | { uiUrl: string; relayUrl: string; uiPort: number; close(): Promise<void> }
     | undefined;
   try {
-    const store = createAccountingStore(driver);
+    const wormOptions: WormStoreOptions = {
+      ...(options.worm ?? {}),
+      ...(options.worm?.defaultMode ? {} : { defaultMode: "strict" }),
+    };
+    const store = createAccountingStore(driver, { worm: wormOptions });
     let needsInit = false;
     try {
       const rows = await driver.query("SELECT id FROM books LIMIT 1");
@@ -1956,11 +2142,19 @@ export async function startAccountingServer(options: AccountingServerOptions): P
       ...(options.profile ? { profile: options.profile } : {}),
       ...(options.modules && options.modules.length > 0 ? { modules: options.modules } : {}),
     };
+    const wormRequested =
+      selection.profile === "all" || Boolean(selection.modules?.includes("worm"));
     if (selection.modules?.length || selection.profile === "all") {
       await initCoreBook(driver, {
         ...selection,
         ...(options.bookName ? { bookName: options.bookName } : {}),
         ...(options.baseCurrency ? { baseCurrency: options.baseCurrency } : {}),
+        ...(wormRequested
+          ? {
+              wormEnabled: options.worm?.enabled ?? true,
+              wormMode: options.worm?.defaultMode ?? options.worm?.mode ?? "strict",
+            }
+          : {}),
       });
     } else if (needsInit) {
       await initCoreBook(driver, {

@@ -467,6 +467,8 @@ export const TABLES: readonly TableSpec[] = [
       T("payload_sha256"),
       T("prev_entry_hash", { nullable: true }),
       T("entry_hash"),
+      T("occurred_at", { nullable: true }),
+      JSONT("entry_json", { nullable: true }),
       JSONT("signatures_json", { nullable: true }),
       T("s3_bucket", { nullable: true }),
       T("s3_key", { nullable: true }),

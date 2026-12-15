@@ -36,6 +36,8 @@ export interface InitOptions extends SchemaOptions {
   slug?: string;
   baseCurrency?: string;
   legalName?: string;
+  wormEnabled?: boolean;
+  wormMode?: "strict" | "outbox";
   now?: () => Date;
 }
 
@@ -212,8 +214,8 @@ export async function initCoreBook(driver: StoreDriver, options: InitOptions = {
             "off",
             0n,
             1n,
-            t(false),
-            "outbox",
+            t(options.wormEnabled ?? false),
+            options.wormMode ?? "outbox",
             "active",
             1,
             timestamp,

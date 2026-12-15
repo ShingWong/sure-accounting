@@ -67,3 +67,25 @@ In `--agent` mode, stdout emits `{ "ok": false, "code": "E_...", "error": "...",
   startup (`E_CLI_ARGS` / `E_AUTH_DENIED`).
 - Concurrent optimistic writes return HTTP `409 E_CONFLICT`; the Web UI shows
   the `Conflict detected (409)` banner and resyncs from the server.
+
+
+## WORM / Backup Notes (Phase 5)
+
+- `E_WORM_PENDING_BLOCKED` (HTTP 409, CLI exit 1) is returned by period
+  `close`, `period year-end-close`, and `worm export-proof` when an outbox-mode
+  company has pending/failed WORM rows; details include `pending` and
+  `operation`. Run `worm sync` (or `recoverPendingWorm`) first.
+- `E_WORM_WRITE_FAILED` wraps S3/mock/FS write failures, missing S3 settings,
+  and idempotent flush failures; in `strict` mode the transaction remains
+  `posting_pending_worm` with a resumable pending archive row. Retry with
+  `worm sync` (recovery recognizes an identical existing immutable object as
+  already archived and promotes to `posted`).
+- `E_WORM_VERIFY_FAILED` includes `details.report` with per-entry error codes
+  (`E_CHAIN_*`, `E_SIG_*`, `E_DB_MISMATCH`, `E_DB_MISSING_S3`,
+  `E_S3_MISSING_DB`, `E_RETENTION_*`, `E_LAST_MODIFIED_ORDER`) and is raised by
+  `worm verify`, proof export on corrupt/tampered chains, or DB-vs-S3 ledger
+  payload mismatch.
+- `E_WORM_BACKUP_FAILED` covers epoch/backup creation, manifest signature/hash
+  verification, chunk decryption/hash mismatches, wrong recipient key, missing
+  offline backup secret key, snapshot restore failures, and replay failures.
+  `details.replay` reports replay progress when post-snapshot replay fails.

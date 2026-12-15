@@ -334,6 +334,9 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
         rows.nth(1).locator("input").nth(0).fill("4020")
         rows.nth(1).locator("input").nth(3).fill("250.50")
         _poll(lambda: _body(page_b), lambda text: "Balanced" in text, timeout=5, message="split editor never balanced")
+        submit_label = page_b.locator('form[aria-label="Journal lines"] button[type="submit"]').first.inner_text().strip()
+        if submit_label != "Save draft":
+            raise AssertionError(f"split-line editor submit label was {submit_label!r}, expected 'Save draft'")
         _submit(page_b, "Journal entry", "Save draft")
         _wait_body(page_b, "E2E Service Sale")
         _poll(lambda: _body(page_b), lambda text: "draft" in text, timeout=8, message="draft status")
@@ -465,6 +468,68 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
 
     step("periods and locks", periods)
 
+    def worm_ui() -> str:
+        _click_nav(page, "WORM")
+        _wait_body(page, "WORM archival")
+        _wait_body(page, "WORM outbox")
+        _poll(lambda: _body(page), lambda text: "Mode" in text and "strict" in text, timeout=10, message="WORM status did not load strict mode")
+        page.locator('section[role="region"] button', has_text="Sync pending").first.click()
+        _poll(
+            lambda: page.locator("pre.sa-pre").first.inner_text(),
+            lambda text: "\"synced\"" in text,
+            timeout=15,
+            message="WORM sync result not rendered",
+        )
+        _submit(page, "Verify WORM chain", "Verify WORM")
+        _poll(
+            lambda: page.locator("pre.sa-pre").first.inner_text(),
+            lambda text: "\"ok\": true" in text and "\"mode\": \"db-vs-s3\"" in text,
+            timeout=25,
+            message="WORM verify result not rendered",
+        )
+        posted_txs = page.evaluate(
+            "async () => { const r = await fetch('/api/transactions?status=posted'); "
+            "const j = await r.json(); return (j.data?.transactions ?? []).map((t) => ({id: t.id, description: t.description})); }"
+        )
+        target = next((tx for tx in posted_txs if tx.get("description") == "E2E Service Sale"), None)
+        if target is None:
+            target = next((tx for tx in posted_txs if tx.get("description")), None)
+        if target is None:
+            raise AssertionError("no posted transaction available for WORM proof export")
+        page.fill('form[aria-label="Export WORM proof"] #field-wormProofTx', target["id"])
+        _submit(page, "Export WORM proof", "Export proof")
+        _poll(
+            lambda: page.locator("pre.sa-pre").first.inner_text(),
+            lambda text: "\"verified\": true" in text and "tx.posted" in text,
+            timeout=20,
+            message="WORM proof not rendered",
+        )
+        page.select_option('form[aria-label="Create WORM backup"] #field-wormBackupMode', "full")
+        page.select_option('form[aria-label="Create WORM backup"] #field-wormBackupGranularity', "monthly")
+        page.fill('form[aria-label="Create WORM backup"] #field-wormBackupDate', "2026-12-15")
+        page.fill('form[aria-label="Create WORM backup"] #field-wormBackupRetentionDays', "30")
+        _submit(page, "Create WORM backup", "Create backup")
+        backup_text = _poll(
+            lambda: page.locator("pre.sa-pre").first.inner_text(),
+            lambda text: "manifestId" in text and "epoch-2026-12" in text,
+            timeout=30,
+            message="WORM backup result not rendered",
+        )
+        backup = json.loads(backup_text)
+        page.fill('form[aria-label="Restore WORM backup"] #field-wormRestoreManifest', backup["manifestId"])
+        page.select_option('form[aria-label="Restore WORM backup"] #field-wormRestoreReplay', "false")
+        _submit(page, "Restore WORM backup", "Restore backup")
+        _poll(
+            lambda: page.locator("pre.sa-pre").first.inner_text(),
+            lambda text: "\"restored\": true" in text,
+            timeout=30,
+            message="WORM restore result not rendered",
+        )
+        _wait_body(page, "WORM archival")
+        return "WORM screen: status strict, sync, full verify, proof export, encrypted backup and restore"
+
+    step("WORM archival UI flows", worm_ui)
+
     def gnucash() -> str:
         _click_nav(page, "GnuCash")
         _wait_body(page, "GnuCash import / export")
@@ -590,6 +655,10 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
         _wait_body(page_m, "BALANCED")
         _click_nav(page_m, "Periods")
         _wait_body(page_m, "2026-01")
+        _click_nav(page_m, "WORM")
+        _wait_body(page_m, "WORM archival")
+        if not _no_horizontal_overflow(page_m):
+            raise AssertionError("WORM screen overflows horizontally on mobile")
         _click_nav(page_m, "Settings")
         _wait_body(page_m, "Appearance")
         if not _no_horizontal_overflow(page_m):

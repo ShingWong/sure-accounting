@@ -36,7 +36,11 @@
       "types": "./dist/server.d.ts",
       "import": "./dist/server.js"
     },
-    "./package.json": "./package.json"
+    "./package.json": "./package.json",
+    "./worm": {
+      "types": "./dist/worm.d.ts",
+      "import": "./dist/worm.js"
+    }
   },
   "files": [
     "dist"
@@ -50,7 +54,8 @@
     "@shing.wong/sure-accounting-core": "*",
     "@shing.wong/sure-state": "^0.2.0",
     "@shing.wong/sure-store": "^0.6.1",
-    "@shing.wong/sure-wasm-helper": "^0.2.0"
+    "@shing.wong/sure-wasm-helper": "^0.2.0",
+    "@shing.wong/sure-worm": "^0.1.1"
   },
   "optionalDependencies": {
     "@tursodatabase/database": "^0.8.3",

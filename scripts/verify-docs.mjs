@@ -8,10 +8,22 @@ import { fileURLToPath } from "node:url";
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const IGNORE_DIRS = new Set([".git", "node_modules", "dist", ".positronic", "__pycache__"]);
 const SPDX_EXTS = new Set([".md", ".ts", ".mjs", ".js", ".yml", ".yaml"]);
+const IGNORE_FILES = new Set([".minio.env"]);
+
+function ignoredFile(entry) {
+  return (
+    IGNORE_FILES.has(entry) ||
+    entry.startsWith(".env") ||
+    entry.startsWith(".DS_Store") ||
+    /\.(db|sqlite|sqlite3)(-wal|-shm)?$/.test(entry) ||
+    /\.tgz$/.test(entry)
+  );
+}
 
 function walk(dir, out = []) {
   for (const entry of readdirSync(dir)) {
     if (IGNORE_DIRS.has(entry)) continue;
+    if (ignoredFile(entry)) continue;
     const full = join(dir, entry);
     const st = statSync(full);
     if (st.isDirectory()) walk(full, out);

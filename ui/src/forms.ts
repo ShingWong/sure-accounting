@@ -202,3 +202,66 @@ export function companySwitchSpec(companies: Array<{ id: string; name: string }>
     ],
   };
 }
+
+export function wormVerifySpec(): Record<string, unknown> {
+  return {
+    id: "worm-verify",
+    title: "Verify WORM chain",
+    fields: [
+      field("wormVerifyMode", "Verification mode", {
+        required: true,
+        control: "select",
+        options: ["db-vs-s3", "s3-only"],
+      }),
+      field("wormVerifyRetention", "Check Object Lock retention", {
+        control: "select",
+        options: ["true", "false"],
+      }),
+    ],
+  };
+}
+
+export function wormProofSpec(): Record<string, unknown> {
+  return {
+    id: "worm-proof-export",
+    title: "Export WORM proof",
+    fields: [
+      field("wormProofTx", "Transaction GUID", { required: true, type: "text", placeholder: "transaction id" }),
+    ],
+  };
+}
+
+export function wormBackupSpec(): Record<string, unknown> {
+  return {
+    id: "worm-backup",
+    title: "Create WORM backup",
+    fields: [
+      field("wormBackupMode", "Backup mode", {
+        required: true,
+        control: "select",
+        options: ["incremental", "full"],
+      }),
+      field("wormBackupGranularity", "Epoch granularity", {
+        required: true,
+        control: "select",
+        options: ["monthly", "weekly"],
+      }),
+      field("wormBackupDate", "Backup date (UTC)", { inputType: "date", type: "date-iso" }),
+      field("wormBackupRetentionDays", "Retention days", { type: "integer", placeholder: "2555" }),
+    ],
+  };
+}
+
+export function wormRestoreSpec(): Record<string, unknown> {
+  return {
+    id: "worm-restore",
+    title: "Restore WORM backup",
+    fields: [
+      field("wormRestoreManifest", "Manifest id", { required: true, type: "text" }),
+      field("wormRestoreReplay", "Replay post-snapshot events", {
+        control: "select",
+        options: ["false", "true"],
+      }),
+    ],
+  };
+}

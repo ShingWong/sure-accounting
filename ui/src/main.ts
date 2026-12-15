@@ -17,6 +17,7 @@ import {
   registerScreen,
   settingsScreen,
   trialBalanceScreen,
+  wormScreen,
   type ScreenContext,
   type ScreenHandle,
   type SessionData,
@@ -194,6 +195,8 @@ function buildScreen(name: string, ctx: ScreenContext): ScreenHandle {
       return periodsScreen(ctx);
     case "gnucash":
       return gnucashScreen(ctx);
+    case "worm":
+      return wormScreen(ctx);
     case "settings":
       return settingsScreen(ctx);
     default:
@@ -235,6 +238,7 @@ function navItems(): Array<Record<string, unknown>> {
     { id: "trial-balance", label: "Trial Balance", title: "Trial balance", active: currentScreen === "trial-balance" },
     { id: "periods", label: "Periods", title: "Accounting periods & locks", active: currentScreen === "periods" },
     { id: "gnucash", label: "GnuCash", title: "GnuCash import/export", active: currentScreen === "gnucash" },
+    { id: "worm", label: "WORM", title: "WORM archival & backups", active: currentScreen === "worm" },
     { id: "settings", label: "Settings", title: "Settings & users", active: currentScreen === "settings" },
     { id: "logout", label: "Sign out", title: "Sign out", align: "end", dividerBefore: true },
   ];

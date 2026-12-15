@@ -218,6 +218,67 @@ export const COMMAND_SCHEMA: Record<string, CommandInfo> = {
     summary: "Hard-close an accounting period; all postings by any role are rejected with E_PERIOD_CLOSED.",
     flags: [...DB_FLAGS, "id", "period", "name", "date", "actor", "role", "expected-version"],
   },
+  "period.year-end-close": {
+    summary:
+      "Close a fiscal period at year-end with generated closing entries that zero income/expense accounts into retained earnings; enforced by period rules and the WORM outbox zero-pending gate.",
+    flags: [
+      ...DB_FLAGS,
+      "id",
+      "period",
+      "name",
+      "date",
+      "closing-account",
+      "actor",
+      "role",
+      "expected-version",
+    ],
+  },
+  "worm.status": {
+    summary:
+      "Report per-company WORM configuration, backend, chain head, pending outbox count and signing/backup key ids (lazy sure-worm).",
+    flags: [...DB_FLAGS],
+  },
+  "worm.sync": {
+    summary:
+      "Flush pending/failed WORM outbox entries in seqNo order to S3 Object Lock and promote strict posting_pending_worm transactions to posted.",
+    flags: [...DB_FLAGS, "actor", "role"],
+  },
+  "worm.verify": {
+    summary:
+      "Verify the SHA-256 WORM hash chain and hybrid Ed25519 + ML-DSA-65 signatures from S3 only or against the local DB (detects local tampering and missing objects).",
+    flags: [...DB_FLAGS, "mode", "s3-only", "full", "check-retention", "check-last-modified"],
+  },
+  "worm.export-proof": {
+    summary:
+      "Export a verifiable WORM provenance proof (hybrid signatures, chain link, S3 retention receipt) for a posted/voided transaction GUID.",
+    flags: [...DB_FLAGS, "tx-guid", "id"],
+  },
+  "worm.backup": {
+    summary:
+      "Create an epoch-pinned chunked encrypted DB backup (AES-256-GCM + X25519 + ML-KEM-768, signed chain-anchored manifest) as full/baseline or incremental.",
+    flags: [
+      ...DB_FLAGS,
+      "mode",
+      "granularity",
+      "epoch",
+      "date",
+      "retention-days",
+      "chunk-size",
+      "backup-id",
+      "lock-mode",
+    ],
+  },
+  "worm.restore": {
+    summary:
+      "Restore a signed encrypted DB backup manifest in one step (offline hybrid private key) and optionally replay verified post-snapshot WORM events.",
+    flags: [
+      ...DB_FLAGS,
+      "manifest-id",
+      "backup-secret-key",
+      "verify-key",
+      "replay",
+    ],
+  },
   "gnucash.import": {
     summary:
       "Lazily import GnuCash XML (.gnucash) or SQLite accounts, commodities, transactions/splits and prices with exact rational validation.",

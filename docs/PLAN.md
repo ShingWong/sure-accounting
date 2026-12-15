@@ -262,6 +262,18 @@ by both humans and AI agents via CLI and API.
 
 ## Phase 5 — S3 WORM Archival, Hybrid PQC Provenance & Epoch DB Backups
 
+> **Status (2026-12-15): implemented and verified.** Consumes published
+> `@shing.wong/sure-worm@^0.1.1` strictly lazily: minimal 7-table Core GL
+> default boot and `worm_enabled=false` companies never import PQC code.
+> Tier 1 + Tier 2 event coverage, per-company `strict`/`outbox` modes with
+> crash recovery and the `E_WORM_PENDING_BLOCKED` close/year-end/proof gate,
+> `period year-end-close` closing entries, epoch-pinned encrypted chunked
+> backups with public-key-only host custody and `worm restore --replay`,
+> WORM CLI verbs and Web UI screens, and offline SQLite/Turso/PostgreSQL
+> tests are complete. The opt-in live LAN S3 Object Lock suite passed against
+> the configured bucket (endpoint/credentials redacted). See
+> `session-state.md` §10 for exact evidence.
+
 **Goal:** Integrate the new upstream MIT package **`@shing.wong/sure-worm`**
 and live-verify immutable Transaction WORM (Tier 1 + Tier 2), Hybrid PQC
 authenticity, and Epoch-Pinned Chunked DB Backups against the configured LAN

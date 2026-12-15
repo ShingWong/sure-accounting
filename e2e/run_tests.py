@@ -158,6 +158,10 @@ def main() -> int:
             "SURE_ACCOUNTING_DATA_DIR": str(work / "data"),
             "SURE_ACCOUNTING_DB_ENGINE": "sqlite",
             "SURE_ACCOUNTING_MFA_KEY": secrets.token_hex(32),
+            "SURE_ACCOUNTING_WORM_SIMULATOR": "fs",
+            "SURE_ACCOUNTING_WORM_STORE_DIR": str(work / "worm-store"),
+            "SURE_ACCOUNTING_WORM_KEY_DIR": str(work / "worm-keys"),
+            "SURE_ACCOUNTING_WORM_RETENTION_DAYS": "30",
             "NODE_NO_WARNINGS": "1",
         })
         print("e2e: starting the real host")
@@ -173,6 +177,7 @@ def main() -> int:
                     "0",
                     "--no-open",
                     "--auth",
+                    "--worm",
                     "--ui-dir",
                     str(ROOT / "ui" / "dist"),
                 ],

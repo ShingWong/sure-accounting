@@ -6,19 +6,20 @@ An agentic-friendly, multi-platform double-entry accounting system built on the
 `sure-document`, `sure-wasm-helper`, `sure-android-helper`, `sure-mail`,
 optional `sure-gentic`, and optional Positronic memory).
 
-> **Status: Phase 4B complete + review remediation complete (server-hosted Web UI + packaged SEA server).**
-> Phases 3–4A delivered the canonical schemas, checked `i64` rational
+> **Status: Phase 5 complete (S3 WORM archival, hybrid PQC provenance & epoch DB backups).**
+> Phases 3–4B delivered the canonical schemas, checked `i64` rational
 > `core.wasm`, SQLite/Turso/PostgreSQL store layer with lazy opt-in
-> auth/MFA/RBAC/locks, GL account/journal/period/register/trial-balance verbs,
-> 7 MIT COA templates, clean-room GnuCash interchange bridge, and dual
-> human/`--agent` CLI. Phase 4B adds the zero-hydration Web UI built from
-> `sure-factor@0.8.1` + `sure-ui` + `sure-state` served by `sure-wasm-helper`
-> (`sure-accounting serve`), committed multi-user/mobile Playwright E2E, and a
-> real packaged SEA binary gated below 300 ms cold start. All 25 Phase 4B
-> review findings (`REV-ACC-4B-001`..`025`) are closed with regression tests.
-> WORM, reports and extended subledgers land in Phases 5–6B+. See
-> [`docs/WEB-UI.md`](docs/WEB-UI.md), [`docs/PLAN.md`](docs/PLAN.md), and
-> [`session-state.md`](session-state.md).
+> auth/MFA/RBAC/locks, GL verbs, 7 MIT COA templates, clean-room GnuCash
+> bridge, zero-hydration Web UI (`sure-factor@0.8.2` + `sure-ui` +
+> `sure-state`) and packed SEA server. Phase 5 integrates published
+> `@shing.wong/sure-worm@^0.1.1` lazily: Tier 1+2 WORM events, hybrid
+> Ed25519+ML-DSA-65 chains, per-company strict/outbox modes with crash
+> recovery and `E_WORM_PENDING_BLOCKED`, period year-end close, epoch-pinned
+> encrypted DB backups with offline-key restore + replay, WORM CLI verbs and
+> Web UI, plus offline three-engine tests and a passing opt-in live LAN S3
+> Object Lock suite. See [`docs/PLAN.md`](docs/PLAN.md),
+> [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md), [`docs/WEB-UI.md`](docs/WEB-UI.md)
+> and [`session-state.md`](session-state.md).
 
 ## Quick Start
 
@@ -60,7 +61,7 @@ npm run bench:sea
 | `packages/core` | Zero-I/O AssemblyScript `core.wasm` (3,956 bytes, **zero imports**) implementing Sure ABI v1 (`sure_version`, `sure_alloc`, `sure_init`, `sure_drain`, `sure_feed`, plus `sure_abi_version` / `sure_effects*` helper aliases), checked `i64` rational math, split/multi-currency validation, account sign rules and exact trial-balance sums. |
 | `packages/host-node` | Contract-driven `StoreDriver` adapters (SQLite default, Turso and PostgreSQL lazy-imported), `AccountingStore`, idempotent schema bootstrap, lazy opt-in auth/MFA/RBAC/SoD/lease locks via `@shing.wong/sure-state` 0.2.0, AES-256-GCM-encrypted TOTP secrets, and pluggable ports with offline fakes (`WormArchivePort`, `MailPort`, `BrainPort`, `AiProviderPort`). |
 | `packages/cli` | Dual human + `--agent '<json>'` / `--agent -` / `--agent-stdin` CLI, bundled `SKILL.md` with drift check, `doctor`, `init`, `db migrate`, `db status`, `serve`, `help.schema`. |
-| `ui` | Zero-hydration server-hosted UI generated from `sure-factor@0.8.1` (exact BigInt `split-line-editor`) + styled by `sure-ui@0.5.0` (7 themes); `sure-state@0.2.0` server-first stores with WS push + 409 resync banner; committed `sure-web-testing` E2E matrix (`e2e/`). |
+| `ui` | Zero-hydration server-hosted UI generated from `sure-factor@0.8.2` (exact BigInt `split-line-editor`) + styled by `sure-ui@0.5.0` (7 themes); `sure-state@0.2.0` server-first stores with WS push + 409 resync banner; committed `sure-web-testing` E2E matrix (`e2e/`). |
 | `packages/reports` | Declarative `sure-document` layouts — Phase 6A. |
 
 ## Key Design Goals
@@ -99,9 +100,11 @@ npm run bench:sea
 - **Optional AI & workflow automation:** Pluggable `sure-gentic` skills
   (document ingestion, categorization, reconciliation, Q&A) and optional
   Positronic `BrainPort` memory — draft-first and policy-gated.
-- **Optional S3 WORM archival & proof of provenance:** Cryptographic SHA-256
-  hash chain (plus optional Hybrid PQC signatures) written to S3 Object Lock
-  storage on every posted transaction, with independent CLI verification.
+- **Optional S3 WORM archival & proof of provenance:** `@shing.wong/sure-worm`
+  Tier 1+2 SHA-256 hash chain with Hybrid `Ed25519 + ML-DSA-65` signatures,
+  `strict`/`outbox` per-company modes, and epoch-pinned AES-256-GCM /
+  `X25519 + ML-KEM-768` encrypted backups with signed manifests and
+  restore + replay.
 - **Deterministic GL reports:** Print-ready, point-accurate financial
   statements rendered via `@shing.wong/sure-document` (zero headless browser).
 
