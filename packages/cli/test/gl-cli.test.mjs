@@ -139,12 +139,14 @@ test("pure --agent GL flow: COA, accounts, journal lifecycle, reversal, periods,
   assert.equal(archivedPost.result.code, 1);
   assert.equal(archivedPost.body.code, "E_ACCOUNT_ARCHIVED");
 
+  const attachmentSha = "a".repeat(64);
   const draftArgs = {
     db,
     date: "2026-01-15",
     description: "Agent sale",
     num: "A-1",
     "idempotency-key": "cli-draft-1",
+    attachments: [attachmentSha],
     splits: [
       { account: "1010", debit: "250.50", memo: "deposit" },
       { account: "4020", credit: "250.50" },
@@ -153,6 +155,7 @@ test("pure --agent GL flow: COA, accounts, journal lifecycle, reversal, periods,
   const draft = agent({ command: "journal.draft", args: draftArgs });
   assert.equal(draft.result.code, 0, draft.result.stdout);
   assert.equal(draft.body.data.transaction.status, "draft");
+  assert.deepEqual(draft.body.data.transaction.attachments, [attachmentSha]);
   const draftId = draft.body.data.transaction.id;
   const draftReplay = agent({ command: "journal.draft", args: draftArgs });
   assert.equal(draftReplay.body.data.transaction.id, draftId);
@@ -182,6 +185,7 @@ test("pure --agent GL flow: COA, accounts, journal lifecycle, reversal, periods,
   const getPosted = agent({ command: "journal.get", args: { db, id: draftId } });
   assert.equal(getPosted.body.data.transaction.status, "posted");
   assert.equal(getPosted.body.data.transaction.num, "A-1");
+  assert.deepEqual(getPosted.body.data.transaction.attachments, [attachmentSha]);
 
   const beforeReverse = agent({ command: "journal.get", args: { db, id: draftId } });
   const reverse = agent({
@@ -461,6 +465,10 @@ test("--agent fails closed on unknown flags/keys and invalid nested payloads for
       { account: "4020", credit: "1" },
     ] } },
     { command: "journal.draft", args: { db, date: "2026-01-10", splits: "[{" } },
+    { command: "journal.draft", args: { db, date: "2026-01-10", attachments: ["not-a-sha"], splits: [
+      { account: "1010", debit: "1" },
+      { account: "4020", credit: "1" },
+    ] } },
     { command: "account.add", args: { db, code: "2000", name: "Missing Type" } },
     { command: "account.add", args: { db, code: "2000", name: "Bad Type", type: "NOT_A_TYPE" } },
     { command: "register", args: { db } },

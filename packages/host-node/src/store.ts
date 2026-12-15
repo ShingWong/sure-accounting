@@ -42,6 +42,7 @@ export interface CreateTransactionInput {
   postedBy?: string | null;
   postedAt?: string | null;
   reversesTxId?: string | null;
+  attachments?: readonly string[];
   actorRole?: string | null;
   actorRoles?: readonly string[] | null;
   splits: readonly SplitRecordInput[];
@@ -154,6 +155,7 @@ export interface TransactionRecord {
   version: number;
   createdAt: string;
   updatedAt: string;
+  attachments: string[];
   splits: SplitRecord[];
 }
 
@@ -163,6 +165,7 @@ export interface UpdateDraftInput {
   postDate?: string;
   currencyId?: string;
   idempotencyKey?: string | null;
+  attachments?: readonly string[];
   splits?: readonly SplitRecordInput[];
   now?: () => Date;
 }
@@ -327,7 +330,30 @@ const ACCOUNT_TYPES = new Set([
 const IMMUTABLE_STATUSES = new Set(["posted", "posting_pending_worm", "reversed", "voided"]);
 const PRIVILEGED_SOFT_CLOSE_ROLES = new Set(["controller", "company_owner", "system_admin"]);
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
+const SHA256_HEX = /^[0-9a-f]{64}$/;
 const ZERO: RationalAmount = { num: 0n, denom: 1n };
+
+function normalizeAttachments(attachments: readonly string[] | undefined): string[] {
+  if (attachments === undefined) return [];
+  if (!Array.isArray(attachments)) {
+    throw new AccountingError("E_CLI_ARGS", "attachments must be an array of SHA-256 hex strings");
+  }
+  const result = new Set<string>();
+  for (const raw of attachments) {
+    if (typeof raw !== "string") {
+      throw new AccountingError("E_CLI_ARGS", "attachments must contain SHA-256 hex strings");
+    }
+    const value = raw.trim().toLowerCase();
+    if (!SHA256_HEX.test(value)) {
+      throw new AccountingError(
+        "E_CLI_ARGS",
+        `attachment "${raw}" must be a 64-character lowercase SHA-256 hex digest`,
+      );
+    }
+    result.add(value);
+  }
+  return [...result];
+}
 
 function defaultNormalBalance(accountType: string): string {
   return CREDIT_NORMAL.has(accountType) ? "CREDIT" : "DEBIT";
@@ -485,7 +511,11 @@ export class AccountingStore {
     };
   }
 
-  private txFromRow(row: Record<string, unknown>, splits: SplitRecord[]): TransactionRecord {
+  private txFromRow(
+    row: Record<string, unknown>,
+    splits: SplitRecord[],
+    attachments: string[] = [],
+  ): TransactionRecord {
     return {
       id: String(row.id),
       companyId: String(row.company_id),
@@ -506,6 +536,7 @@ export class AccountingStore {
       version: Number(row.version),
       createdAt: String(row.created_at),
       updatedAt: String(row.updated_at),
+      attachments,
       splits,
     };
   }
@@ -1091,6 +1122,7 @@ export class AccountingStore {
     const roles = rolesOf(input);
     const core = await this.core();
     const prepared = this.prepareSplits(input.splits);
+    const attachments = normalizeAttachments(input.attachments);
 
     try {
       const created = await this.driver.withTransaction(async (tx) => {
@@ -1192,6 +1224,27 @@ export class AccountingStore {
             lineOrder: split.lineOrder,
           });
         }
+        for (const sha of attachments) {
+          const slotValues: Array<string | null> = [
+            newId(),
+            companyId,
+            "transaction",
+            id,
+            `attachment.sha256.${sha}`,
+            "string",
+            null,
+            null,
+            null,
+            sha,
+            null,
+            null,
+          ];
+          const slotPh = slotValues.map((_, index) => ph(index + 1)).join(", ");
+          await tx.execute(
+            `INSERT INTO metadata_slots (id, company_id, obj_type, obj_id, slot_key, slot_type, int_val, num_val, denom_val, string_val, json_val, guid_val) VALUES (${slotPh})`,
+            slotValues as never[],
+          );
+        }
         return {
           id,
           companyId,
@@ -1212,6 +1265,7 @@ export class AccountingStore {
           version: 1,
           createdAt: timestamp,
           updatedAt: timestamp,
+          attachments,
           splits,
         } satisfies TransactionRecord;
       });
@@ -1244,7 +1298,22 @@ export class AccountingStore {
       `SELECT * FROM splits WHERE tx_id = ${this.ph(1)} ORDER BY line_order`,
       [txId],
     );
-    return this.txFromRow(row, splitRows.map((split) => this.splitFromRow(split)));
+    const attachmentRows = await this.driver.query(
+      `SELECT slot_key, string_val FROM metadata_slots WHERE obj_type = ${this.ph(1)} AND obj_id = ${this.ph(2)} AND slot_key LIKE ${this.ph(3)} ORDER BY slot_key`,
+      ["transaction", txId, "attachment.sha256.%"],
+    );
+    const attachments = attachmentRows
+      .map((attachmentRow) => {
+        const stringValue = attachmentRow.string_val == null ? null : String(attachmentRow.string_val);
+        const key = String(attachmentRow.slot_key);
+        return stringValue ?? key.slice("attachment.sha256.".length);
+      })
+      .filter((value) => SHA256_HEX.test(value));
+    return this.txFromRow(
+      row,
+      splitRows.map((split) => this.splitFromRow(split)),
+      attachments,
+    );
   }
 
   async listTransactions(
@@ -1308,6 +1377,8 @@ export class AccountingStore {
     if (nextSplits && nextSplits.length < 2) {
       throw new AccountingError("E_UNBALANCED_TX", "transaction requires at least two splits");
     }
+    const nextAttachments =
+      updates.attachments !== undefined ? normalizeAttachments(updates.attachments) : null;
     const nextCurrencyId = updates.currencyId ?? existing.currencyId;
     const nextPostDate = updates.postDate ?? existing.postDate;
     assertIsoDate(nextPostDate, "postDate");
@@ -1350,6 +1421,33 @@ export class AccountingStore {
             await tx.execute(
               `INSERT INTO splits (id, company_id, tx_id, account_id, memo, action, reconcile_state, reconcile_date, value_num, value_denom, quantity_num, quantity_denom, lot_id, line_order) VALUES (${splitPh})`,
               splitValues as never[],
+            );
+          }
+        }
+        if (nextAttachments) {
+          await tx.execute(
+            `DELETE FROM metadata_slots WHERE obj_type = ${ph(1)} AND obj_id = ${ph(2)} AND slot_key LIKE ${ph(3)}`,
+            ["transaction", existing.id, "attachment.sha256.%"],
+          );
+          for (const sha of nextAttachments) {
+            const slotValues: Array<string | null> = [
+              newId(),
+              existing.companyId,
+              "transaction",
+              existing.id,
+              `attachment.sha256.${sha}`,
+              "string",
+              null,
+              null,
+              null,
+              sha,
+              null,
+              null,
+            ];
+            const slotPh = slotValues.map((_, index) => ph(index + 1)).join(", ");
+            await tx.execute(
+              `INSERT INTO metadata_slots (id, company_id, obj_type, obj_id, slot_key, slot_type, int_val, num_val, denom_val, string_val, json_val, guid_val) VALUES (${slotPh})`,
+              slotValues as never[],
             );
           }
         }

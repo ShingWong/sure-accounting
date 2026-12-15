@@ -125,6 +125,7 @@ function wireTransaction(tx: import("@shing.wong/sure-accounting-host-node").Tra
     version: tx.version,
     createdAt: tx.createdAt,
     updatedAt: tx.updatedAt,
+    attachments: tx.attachments,
     splits: tx.splits.map((split) => ({
       id: split.id,
       txId: split.txId,
@@ -383,6 +384,25 @@ async function parseSplits(
   return splits;
 }
 
+function parseAttachments(flags: Flags): string[] | undefined {
+  if (!flags.values.has("attachments") && !flags.structured.has("attachments")) return undefined;
+  const raw = flags.structured.has("attachments")
+    ? flags.structured.get("attachments")
+    : flagString(flags, "attachments");
+  if (Array.isArray(raw)) {
+    return raw.map((item) => String(item).trim().toLowerCase()).filter((item) => item.length > 0);
+  }
+  if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    if (trimmed.length === 0) return [];
+    return trimmed
+      .split(",")
+      .map((item) => item.trim().toLowerCase())
+      .filter((item) => item.length > 0);
+  }
+  throw new CliError("E_CLI_ARGS", "--attachments must be a comma-separated SHA-256 list or string array", 2);
+}
+
 function parsePositiveInt(raw: string | undefined, label: string): number | undefined {
   if (raw === undefined) return undefined;
   if (!/^\d+$/.test(raw.trim())) {
@@ -571,6 +591,7 @@ export async function runGlCommand(
       const { book, companyId } = await resolveBook(store, flags);
       const currency = await resolveCurrency(store, flags, companyId);
       const splits = await parseSplits(store, flags, book.id, companyId);
+      const attachments = parseAttachments(flags);
       const postDate = flagString(flags, "post-date") ?? flagString(flags, "date") ?? new Date().toISOString().slice(0, 10);
       const id = flagString(flags, "id");
       const idempotencyKey = flagString(flags, "idempotency-key") ?? null;
@@ -585,6 +606,7 @@ export async function runGlCommand(
         status: "draft",
         idempotencyKey,
         createdBy: flagString(flags, "created-by") ?? null,
+        ...(attachments !== undefined ? { attachments } : {}),
         splits,
       });
       return { transaction: wireTransaction(created) };
@@ -615,6 +637,9 @@ export async function runGlCommand(
         throw new CliError("E_CLI_ARGS", "journal post accepts either --id or inline --splits, not both", 2);
       }
       if (id) {
+        if (parseAttachments(flags) !== undefined) {
+          throw new CliError("E_CLI_ARGS", "journal post --id cannot change attachments; set them when drafting or post inline", 2);
+        }
         const tx = await store.getTransaction(id);
         if (!tx || tx.bookId !== book.id) {
           throw new CliError("E_TX_NOT_FOUND", `transaction "${id}" does not exist in the active book`, 1);
@@ -628,6 +653,7 @@ export async function runGlCommand(
       }
       const currency = await resolveCurrency(store, flags, companyId);
       const splits = await parseSplits(store, flags, book.id, companyId);
+      const attachments = parseAttachments(flags);
       const postDate = flagString(flags, "post-date") ?? flagString(flags, "date") ?? new Date().toISOString().slice(0, 10);
       const created = await store.createTransaction({
         companyId,
@@ -641,6 +667,7 @@ export async function runGlCommand(
         createdBy: flagString(flags, "created-by") ?? null,
         approvedBy: flagString(flags, "approved-by") ?? null,
         postedBy: flagString(flags, "posted-by") ?? null,
+        ...(attachments !== undefined ? { attachments } : {}),
         ...(flagString(flags, "role") ? { actorRole: flagString(flags, "role")! } : {}),
         splits,
       });

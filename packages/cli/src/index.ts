@@ -93,6 +93,7 @@ const VALUE_FLAGS = new Set([
   "format",
   "expected-version",
   "splits",
+  "attachments",
 ]);
 
 const BOOL_FLAGS = new Set([

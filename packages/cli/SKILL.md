@@ -72,7 +72,9 @@ export live in a separate lazy module loaded only by `gnucash import` /
     `amount`, or `value`). `account` may be an account id or code. Optional
     `quantity` / `quantityNum`+`quantityDenom` carry account-commodity
     quantities; every commodity quantity group must independently net to zero
-    for multi-currency trading transactions.
+    for multi-currency trading transactions. Optional `attachments` (array of
+    64-char SHA-256 hex digests) are stored as `metadata_slots` attachment
+    links on draft/post creation.
 
 ## Commands
 

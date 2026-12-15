@@ -271,6 +271,11 @@ DDL and `SchemaInfo`:
   - **Trial balance:** debit-positive balances aggregate through core rational
     arithmetic; `totalDebit == totalCredit`, `difference == 0`, and `total == 0`
     are reported and property/fuzz tested on all three engines.
+  - **Attachments by SHA-256:** journal draft/post accept optional 64-hex
+    SHA-256 digests stored in core `metadata_slots`
+    (`obj_type='transaction'`, `slot_key='attachment.sha256.<digest>'`) and
+    returned on transaction reads; invalid digests fail closed with
+    `E_CLI_ARGS`.
 - **Clean-room GnuCash XML/SQLite bridge (`packages/host-node/src/gnucash/`):**
   authored 100% under MIT with zero GnuCash source, SQL DDL, or `.gnucash-xea`
   assets. It is exported only at the lazy subpath
