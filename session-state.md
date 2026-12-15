@@ -2,10 +2,10 @@
 # `sure-accounting` — Session State
 
 **Updated:** 2026-12-15
-**Current Phase:** Phase 2 upstream — **COMPLETE (code)**; Track A npm packages pending 2FA approval before Phase 3 starts
+**Current Phase:** **Phase 3 — COMPLETE** (commit `f9d1b81`, 2026-12-15). Model, zero-I/O WASM core, multi-DB host and dual human/`--agent` CLI foundation verified; next is Phase 4A (GL verbs, COA catalog, GnuCash bridge).
 **License:** MIT (GitHub repository `ShingWong/sure-accounting` stays **private** until `v1.0.0`)
 **Project Brain:** `sure-accounting` (`profile: long_term`, `embed: local`, `uuid: 36cb171f-a59d-43a6-b17d-61a72d987fa4`, BGE & Qwen verified `ok`)
-**Control Topology:** `sure-master` session is master control; build execution will run in a dedicated `sure-accounting` session (and upstream Sure stack sessions for Phase 2). **No product build started yet.**
+**Control Topology:** `sure-master` controls the hub registry/docs; this dedicated `sure-accounting` session owns product build commits. Phase 3 product foundation is implemented in `packages/model`, `packages/core`, `packages/host-node`, and `packages/cli`.
 
 ---
 
@@ -14,9 +14,9 @@
 | Phase | Scope | Status |
 |---|---|---|
 | **Phase 1** | Planning, Sure-stack asset audit, licensing check, Phase 2 gap analysis, WORM/PQC/backup design, repo scaffold, brain creation, private repo & hub registration | **COMPLETE (All Decisions Locked)** |
-| **Phase 2** | Upstream enhancements — Track A: `sure-store` + `sure-state` first; Track B in parallel: `sure-factor`, `sure-ui`, `sure-document`, `sure-mail`, new `@shing.wong/sure-worm`, optional `positronic` | **COMPLETE (code, 2026-12-15)** — `sure-store` 0.6.0, `sure-state` 0.2.0, `sure-ui` 0.5.0, `sure-factor` 0.8.0, `sure-document` 0.2.0, `sure-mail` 0.3.0, `sure-mail-model` 0.2.0, `sure-worm` 0.1.0, HUB-SEC-001/002/003; npm approvals pending |
-| **Phase 3** | Canonical schemas (`packages/model`), zero-I/O AssemblyScript WASM core (`packages/core`), multi-DB backend + auth/MFA/locks (`packages/host-node`), dual human/`--agent` CLI (`packages/cli`) | Ready once Track A npm packages are published |
-| **Phase 4A** | General Ledger backend & CLI + MIT sample COA catalog (`catalog/coa/`) + GnuCash clean-room import/export | Planned |
+| **Phase 2** | Upstream enhancements — Track A: `sure-store` + `sure-state` first; Track B in parallel: `sure-factor`, `sure-ui`, `sure-document`, `sure-mail`, new `@shing.wong/sure-worm`, optional `positronic` | **COMPLETE (code, 2026-12-15)** — published & consumed by Phase 3: `sure-store` 0.6.0, `sure-state` 0.2.0, `sure-ui` 0.5.0, `sure-factor` 0.8.0, `sure-wasm-helper` 0.2.0; awaiting npm publication: `sure-document` 0.2.0, `sure-mail-model` 0.2.0, `sure-worm` 0.1.0, `sure-store-driver-*`; HUB-SEC-001/002/003 closed |
+| **Phase 3** | Canonical schemas (`packages/model`), zero-I/O AssemblyScript WASM core (`packages/core`), multi-DB backend + auth/MFA/locks (`packages/host-node`), dual human/`--agent` CLI (`packages/cli`) | **COMPLETE (2026-12-15, commit `f9d1b81`)** — SQLite/Turso/PG parity 100% pass; `--agent` envelope tests green; `core.wasm` zero-I/O; cold start **109.3 ms** median (<150 ms); 27/27 tests green; CI + Security gate workflows present |
+| **Phase 4A** | General Ledger backend & CLI + MIT sample COA catalog (`catalog/coa/`) + GnuCash clean-room import/export | Ready to start (depends on Phase 3) |
 | **Phase 4B** | Initial server-hosted Web UI (`sure-factor` + `sure-ui` + `sure-state` + `sure-wasm-helper` + `sure-web-testing` E2E; **zero hand-rolled HTML**) | Planned |
 | **Phase 5** | `@shing.wong/sure-worm` integration + live verification of Tier 1+2 WORM chain (`strict`/`outbox`, Hybrid `Ed25519 + ML-DSA-65`) and Epoch-Pinned Chunked DB Backups (`AES-256-GCM + X25519 + ML-KEM-768`) against configured LAN S3 WORM buckets | Planned |
 | **Phase 6A** | General Ledger reports with `@shing.wong/sure-document` (Trial Balance, GL Detail, P&L, Balance Sheet, Cash Flows, WORM Provenance Certificate) | Planned |
@@ -113,7 +113,28 @@ None — all Phase 1 planning decisions are resolved and locked.
   `scripts/verify-docs.mjs`.
 - **Design docs:** `docs/index.md`, `docs/STACK-STRENGTHS.md`, `docs/PLAN.md`, `docs/ARCHITECTURE.md`,
   `docs/FOUNDATION-GAPS.md`, `docs/SCHEMA-DESIGN.md`, `docs/ERRORS.md`.
-- **Workspace skeletons:** `packages/{model,core,host-node,cli,reports}`,
+- **Phase 3 implementation:**
+  - `packages/model`: 15 canonical JSON Schemas (TS exports + `schemas/*.schema.json`
+    files), rational value objects, 7-table core + opt-in module table specs
+    (23 tables total), `sure-store`-contract DDL renderer, `SchemaInfo`.
+  - `packages/core`: zero-I/O AssemblyScript `assembly/index.ts` → `core.wasm`
+    (4,023 bytes, **0 imports**) with ABI v1 (`sure_version`, `sure_alloc`,
+    `sure_init`, `sure_drain`, `sure_drain_len`, `sure_feed`, helper aliases
+    `sure_abi_version` / `sure_effects*`), checked `i64` rational math and
+    accounting primitives; `scripts/check-imports.mjs` zero-import scanner.
+  - `packages/host-node`: contract-driven `StoreDriver` adapters (SQLite default,
+    Turso/PostgreSQL lazy), idempotent schema bootstrap/seed, `AccountingStore`,
+    lazy opt-in `createAccountingAuth` / `createAccountingLeaseLocks`
+    (`sure-state` 0.2.0), pluggable ports + deterministic offline fakes.
+  - `packages/cli`: dual human/`--agent` CLI (`doctor`, `init`, `db migrate`,
+    `db status`, `help.schema`), bundled `SKILL.md` + `verify-skill.mjs` drift
+    check, lazy-import loader-hook test, `scripts/bench-cli-cold.mjs`,
+    `scripts/bench-sea-cold.mjs` SEA scaffold.
+  - Root gates: `scripts/verify-docs.mjs`, `scripts/verify-skill.mjs`,
+    `scripts/security-check.mjs`, `.github/workflows/ci.yml` (PostgreSQL service),
+    pinned `.github/workflows/ci-gate.yml` unchanged at
+    `2d4e04655f4891ca44d2da9495a7347aed59fe17`.
+- **Workspace skeleton (remaining):** `packages/reports` (Phase 6A),
   `catalog/coa/README.md`, `ui/README.md`.
 
 ---
@@ -131,3 +152,109 @@ None — all Phase 1 planning decisions are resolved and locked.
   0.2.0, `sure-mail` 0.3.0, `sure-mail-model` 0.2.0, `sure-worm` 0.1.0,
   Positronic HUB-SEC-001/002/003 closed. Open: npm 2FA publish approvals and
   the Positronic Security-gate denylist-token 404.
+- `2026-12-15`: **Phase 3 implemented & verified (commit `f9d1b81`)** — see
+  §6 for exact commands and results. `npm run build` clean; `SURE_ACCOUNTING_REQUIRE_ALL_ENGINES=1
+  npm run ci` passed: 27/27 tests (model 5, core 7, host-node 6 incl. 2 parity
+  tests looping SQLite/Turso/PostgreSQL, CLI 9); `verify:docs` OK (87 files);
+  `verify:skill` OK (5 commands); `security:check` OK (86 tracked files);
+  headless `--agent doctor` 5-run median **109.3 ms** (<150 ms budget; runs
+  131.2 / 102.7 / 123.5 / 109.0 / 109.3 ms). Core `.wasm` = 4,023 bytes, zero
+  imports (confirmed by binary import-section scan + `WebAssembly.Module.imports`
+  + sure-wasm-helper `mountWasmCore` ping/pong handshake). Default `init`
+  creates exactly the 7 Core GL tables and seeds one book + base currency.
+
+---
+
+## 6. Phase 3 Implementation & Evidence
+
+### 6.1 Package Layout & APIs
+
+- **`@shing.wong/sure-accounting-model`** (`packages/model`):
+  - `CANONICAL_SCHEMAS` / `getSchema` / `listSchemas` (15 JSON Schemas v1 incl.
+    Company, Book, Commodity, Account, Transaction, Split, Lot,
+    AccountingPeriod, Price, MetadataSlot, User, RoleAssignment, LeaseLock,
+    WormReceipt, AuditEvent), also emitted to `schemas/*.schema.json`.
+  - `rational`, `normalizeRational`, `addRational`/`subRational`/`mulRational`/
+    `divRational`, `compareRational`, `rationalToWire`/`rationalFromWire`.
+  - `TABLES`, `CORE_TABLES`, `ALL_MODULES`, `resolveModuleSelection`,
+    `renderSchemaDdl`, `renderDdl`, `buildSchemaInfo`, `CORE_SCHEMA_INFO`.
+- **`@shing.wong/sure-accounting-core`** (`packages/core`):
+  - `loadCore` / `scanCoreImports`; ABI v1 handshake + `rat_*`, `acct_splits_*`,
+    `acct_normal_balance_credit`, `acct_signed_balance`,
+    `acct_placeholder_allows_split`, `acct_sum_*`.
+  - `dist/core.wasm` (4,023 bytes) imports **zero host functions** (local
+    `__coreAbort` stub; no `env.abort` import), verified by build script,
+    binary import scanner, `WebAssembly.Module.imports`, and
+    `mountWasmCore()` with `expectedAbi: 1` (ping → pong effect).
+- **`@shing.wong/sure-accounting-host-node`** (`packages/host-node`):
+  - `openDriver` (SQLite default via lazy `node:sqlite`, lazy
+    `@tursodatabase/database/compat`, lazy `pg` with single-connection-bound
+    transactions), `sqlExecutorFor`, `placeholderFor`; all dialect facts read
+    from `@shing.wong/sure-store@0.6.0` contract helpers.
+  - `applySchema`, `schemaStatus`, `readSchemaVersionSafe`, `initCoreBook`,
+    `initAccountingHost`, `openAccountingHost`, `AccountingStore` /
+    `createAccountingStore` (accounts, transactions + splits, exact rational
+    account balances/trial balance, placeholder/unbalanced/not-found errors).
+  - `createAccountingAuth` (lazy `sure-state` 0.2.0: `createSimpleAuth`, SQL
+    `createSqlSessionStore`, `createRbacPolicy` hierarchical roles + SoD
+    creator constraints, TOTP MFA + recovery codes) and
+    `createAccountingLeaseLocks` (lazy `LeaseLockManager` +
+    `createSqlLeaseLockStore`).
+  - Ports + fakes: `WormArchivePort`/`createFakeWormPort`,
+    `MailPort`/`createFakeMailPort`, `BrainPort`/`createFakeBrainPort`,
+    `AiProviderPort`/`createFakeAiPort`, `importOptionalModule` lazy helper.
+- **`@shing.wong/sure-accounting-cli`** (`packages/cli`):
+  - `sure-accounting` bin; commands `doctor`, `init`, `db.migrate`, `db.status`,
+    `help.schema`; envelope `--agent '<json>'` / `--agent -` / `--agent-stdin`;
+    `{ ok:true, command, data, meta:{version} }` /
+    `{ ok:false, command, code, error, exitCode, meta:{version} }`; secrets
+    rejected in argv (`E_CLI_AGENT`, exit 2); bundled `SKILL.md` + drift check.
+
+### 6.2 Upstream Dependencies Consumed
+
+- `@shing.wong/sure-store` `^0.6.0` (StoreDriver contract, contract helpers,
+  engine dialect tables)
+- `@shing.wong/sure-state` `^0.2.0` (`createSimpleAuth`, TOTP MFA,
+  `createRbacPolicy`, `LeaseLockManager`, SQL session/lease stores — all lazy)
+- `@shing.wong/sure-ui` `^0.5.0`
+- `@shing.wong/sure-factor` `^0.8.0`
+- `@shing.wong/sure-wasm-helper` `^0.2.0` (core mount ABI test, bench-cold SEA
+  scaffold)
+- `@shing.wong/sure-document` `^0.1.0` (kept at 0.1.0; 0.2.0 not yet published)
+- `@shing.wong/sure-gentic` `^0.1.2` (declared, not loaded on default boot)
+- `@tursodatabase/database` `^0.8.3`, `pg` `^8.23.1` (lazy opt-in engines)
+
+### 6.3 Exact Gate Commands & Results
+
+| Gate | Command | Result |
+| --- | --- | --- |
+| Build | `npm run build` | PASS — model TS + schema export; core `.wasm` 4,023 bytes / 0 imports; host-node TS; CLI TS |
+| Test suite | `SURE_ACCOUNTING_REQUIRE_ALL_ENGINES=1 npm run ci` | PASS — **27/27** tests (model 5, core 7, host-node 6, CLI 9); parity 2/2 tests × SQLite/Turso/PostgreSQL all green |
+| Docs | `node scripts/verify-docs.mjs` | PASS — 87 files checked |
+| SKILL drift | `node scripts/verify-skill.mjs` | PASS — 5 commands in sync with `SKILL.md` |
+| Security (local) | `node scripts/security-check.mjs` | PASS — 86 tracked files scanned |
+| Cold start | `node scripts/bench-cli-cold.mjs` / `npm run bench:cold` | PASS — 5-run median **109.3 ms** (< 150 ms); runs 131.2 / 102.7 / 123.5 / 109.0 / 109.3 ms |
+| Parity detail | `SURE_ACCOUNTING_REQUIRE_ALL_ENGINES=1 node --test packages/host-node/test/parity.test.mjs` | PASS — SQLite, Turso, PostgreSQL identical schema/bootstrap, exact balances, placeholder/unbalanced errors, sessions, lease locks, RBAC/SoD, TOTP MFA |
+| CI gate | GitHub Actions `.github/workflows/ci.yml` + pinned `.github/workflows/ci-gate.yml` | Pending pushed-HEAD verification (Security gate pin unchanged `2d4e04655f4891ca44d2da9495a7347aed59fe17`) |
+
+### 6.4 Deferred Items / Open Risks
+
+- `@shing.wong/sure-store-driver-*` sibling packages are not yet published on
+  npm; Phase 3 `host-node` implements contract-conformant `StoreDriver`
+  adapters directly from `sure-store@0.6.0` helpers without vendoring upstream
+  driver code. Swap to the published driver packages upstream-first when
+  available.
+- `@shing.wong/sure-document@0.2.0`, `@shing.wong/sure-mail-model@0.2.0`,
+  `@shing.wong/sure-worm@0.1.0` are not yet published; WORM/PQC/epoch backups,
+  mail, and flowing multi-page reports remain Phases 5/6A.
+- Canonical WORM hash-envelope canonicalization will consume
+  `@shing.wong/sure-worm`'s canonical JSON in Phase 5 (no duplicate product
+  canonicalizer); core currently owns exact rational/split/balance/sum
+  primitives with zero host imports.
+- Opt-in `createSimpleAuth` keeps users/MFA secrets in memory (sessions persist
+  in SQL via `sure-state`); durable user-store persistence and `user`/`lock`
+  CLI verbs land with Phase 4A/auth wiring or an upstream user-store
+  enhancement.
+- Packaged SEA `< 300 ms` gate is scaffolded in `scripts/bench-sea-cold.mjs`
+  using `@shing.wong/sure-wasm-helper/bench-cold` and activates when SEA
+  packaging lands (Phase 4B/6B+).
