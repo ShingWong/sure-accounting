@@ -1,0 +1,155 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:sure-accounting:schema:v1:MetadataSlot",
+  "$comment": "SPDX-License-Identifier: MIT",
+  "title": "sure-accounting MetadataSlot v1",
+  "type": "object",
+  "additionalProperties": false,
+  "$defs": {
+    "int64": {
+      "$comment": "Exact signed 64-bit integer; prefer decimal strings for values above Number.MAX_SAFE_INTEGER.",
+      "oneOf": [
+        {
+          "type": "integer"
+        },
+        {
+          "type": "string",
+          "pattern": "^-?(0|[1-9][0-9]*)$"
+        }
+      ]
+    },
+    "id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "timestamp": {
+      "type": "string",
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d{3})?Z$"
+    },
+    "isoDate": {
+      "type": "string",
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+    },
+    "sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "rationalAmount": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "num",
+        "denom"
+      ],
+      "properties": {
+        "num": {
+          "$ref": "#/$defs/int64"
+        },
+        "denom": {
+          "allOf": [
+            {
+              "$ref": "#/$defs/int64"
+            }
+          ],
+          "description": "Positive denominator."
+        }
+      },
+      "description": "Exact rational value num/denom with denom > 0 and no floating-point representation."
+    }
+  },
+  "required": [
+    "id",
+    "companyId",
+    "objType",
+    "objId",
+    "slotKey",
+    "slotType"
+  ],
+  "properties": {
+    "id": {
+      "$ref": "#/$defs/id"
+    },
+    "companyId": {
+      "type": "string",
+      "minLength": 1
+    },
+    "objType": {
+      "type": "string",
+      "minLength": 1
+    },
+    "objId": {
+      "type": "string",
+      "minLength": 1
+    },
+    "slotKey": {
+      "type": "string",
+      "minLength": 1
+    },
+    "slotType": {
+      "enum": [
+        "integer",
+        "numeric",
+        "string",
+        "timestamp",
+        "json",
+        "guid"
+      ]
+    },
+    "intVal": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/int64"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "num": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "num",
+            "denom"
+          ],
+          "properties": {
+            "num": {
+              "$ref": "#/$defs/int64"
+            },
+            "denom": {
+              "$ref": "#/$defs/int64"
+            }
+          }
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "stringVal": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "jsonVal": {
+      "type": [
+        "object",
+        "array",
+        "string",
+        "number",
+        "boolean",
+        "null"
+      ]
+    },
+    "guidVal": {
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  }
+}

@@ -1,4 +1,5 @@
 {
+  "$comment": "SPDX-License-Identifier: MIT",
   "name": "@shing.wong/sure-accounting-cli",
   "version": "0.1.0-alpha.0",
   "private": true,
@@ -7,5 +8,32 @@
   "license": "MIT",
   "engines": {
     "node": ">=22"
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./SKILL.md": "./SKILL.md",
+    "./package.json": "./package.json"
+  },
+  "bin": {
+    "sure-accounting": "./bin/sure-accounting.mjs"
+  },
+  "files": [
+    "dist",
+    "bin",
+    "SKILL.md"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "node --test test/*.test.mjs"
+  },
+  "dependencies": {
+    "@shing.wong/sure-accounting-core": "*",
+    "@shing.wong/sure-accounting-host-node": "*",
+    "@shing.wong/sure-accounting-model": "*"
   }
 }

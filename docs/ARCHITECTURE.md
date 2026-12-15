@@ -46,8 +46,8 @@ spec-driven UI/documents** pattern established by `sure-mail`,
    - **Zero-friction default profile (`simple`):** Out of the box, `sure-accounting`
      boots on embedded SQLite with a single default book, **no multi-company**,
      **no WORM**, **no backup scheduling**, **no MFA/RBAC setup**, and **no
-     AI/Positronic dependency**. Minimal Core GL tables only — so examples,
-     local scripts, and integrations work in seconds.
+     AI/Positronic dependency**. Minimal Core GL tables only (7 tables) — so
+     examples, local scripts, and integrations work in seconds.
    - **Strictly opt-in advanced capabilities:** Multi-company tenancy,
      multi-level RBAC/SoD/MFA + lease locks, S3 WORM + Hybrid PQC + Epoch DB
      Backups (`@shing.wong/sure-worm`), PostgreSQL/Turso, `sure-mail`,
@@ -77,7 +77,7 @@ spec-driven UI/documents** pattern established by `sure-mail`,
 2. **Storage-Agnostic Domain Model (`packages/model`):**
    - Mirrors `sure-mail-model`: JSON Schema v1 is the single source of truth
      for record shapes, `SchemaInfo` + `IndexInfo` (compatible with
-     `sure-factor@0.7.0`), and repository interfaces.
+     `sure-factor@0.8.0`), and repository interfaces.
    - Zero engine-specific SQL inside `packages/model`; concrete DDL and
      parameterized queries are rendered through `@shing.wong/sure-store`
      against SQLite (`node:sqlite`), Turso, and PostgreSQL (`pg`).
@@ -251,3 +251,48 @@ spec-driven UI/documents** pattern established by `sure-mail`,
     - **Standalone Android APK (Phase 6B+):** `sure-apk.json` via
       `sure-android-helper` (`bundled-sqlite`, `keystore`, `http`, `updater`,
       `FLAG_SECURE`).
+
+---
+
+## 3. Phase 3 Implementation Notes (2026-12-15)
+
+- **Package boundaries in code:**
+  - `packages/model` owns canonical JSON Schemas (`schemas/*.schema.json` +
+    `CANONICAL_SCHEMAS`), rational value objects, modular table specs, DDL
+    rendering through `@shing.wong/sure-store` 0.6.0, and `SchemaInfo`.
+  - `packages/core` owns `assembly/index.ts` → `dist/core.wasm` and a thin JS
+    wrapper (`loadCore`, `scanCoreImports`). ABI v1 exports `sure_version`,
+    `sure_alloc`, `sure_init`, `sure_drain`, `sure_drain_len`, `sure_feed`
+    plus `sure_abi_version` / `sure_effects` / `sure_effects_len` aliases so
+    `@shing.wong/sure-wasm-helper/wasm-loader` mounts it unchanged. A local
+    `__coreAbort` stub replaces the external `env.abort` import, leaving the
+    import section empty (zero host functions).
+  - `packages/host-node` owns the contract-derived `StoreDriver` adapters
+    (`src/driver.ts`), schema bootstrap (`src/schema.ts`), `AccountingStore`
+    (`src/store.ts`), lazy auth/RBAC/MFA (`src/auth.ts`), lazy lease locks
+    (`src/locks.ts`), and pluggable ports/fakes (`src/ports.ts`). `node:sqlite`
+    is imported only when a SQLite store is opened; `pg` and
+    `@tursodatabase/database/compat` are dynamic imports; `@shing.wong/sure-state`
+    is imported only inside `createAccountingAuth` / `createAccountingLeaseLocks`.
+  - `packages/cli` owns the dual human/`--agent` entrypoint, command catalog,
+    bundled `SKILL.md`, and drift/security/bench scripts. `--agent` stdout is
+    strictly one JSON object; agent mode never prompts and rejects secret
+    fields in argv with `E_CLI_AGENT` (exit 2).
+- **Schema profiles:** the default `init` path applies only the 7-table Core GL
+  module on SQLite and seeds the default book + base currency. Opt-in modules
+  (`multi-company`, `auth`, `worm`, `advanced-gl`, `ai`) are applied
+  idempotently through `db migrate` or `init --modules`.
+- **Parity:** SQLite, Turso, and PostgreSQL share identical DDL and parameterized
+  repository queries; the parity suite checks schema bootstrap, exact 64-bit
+  rational balances, placeholder/balance errors, SQL sessions, lease locks,
+  RBAC/SoD decisions, and TOTP MFA across all three engines.
+- **Hard gates:** `scripts/verify-docs.mjs`, `scripts/verify-skill.mjs`,
+  `scripts/security-check.mjs`, `scripts/bench-cli-cold.mjs` (`< 150 ms` 5-run
+  median on Linux x64), and `.github/workflows/ci.yml` (PostgreSQL service +
+  `SURE_ACCOUNTING_REQUIRE_ALL_ENGINES=1`). `scripts/bench-sea-cold.mjs` is the
+  scaffold for the Phase 4B/6B+ `< 300 ms` SEA gate using
+  `@shing.wong/sure-wasm-helper/bench-cold`.
+- **Upstream versions consumed:** `@shing.wong/sure-store` `^0.6.0`,
+  `@shing.wong/sure-state` `^0.2.0`, `@shing.wong/sure-ui` `^0.5.0`,
+  `@shing.wong/sure-factor` `^0.8.0`, `@shing.wong/sure-wasm-helper` `^0.2.0`,
+  `@shing.wong/sure-document` `^0.1.0` (0.2.0 not yet published).

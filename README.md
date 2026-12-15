@@ -6,11 +6,47 @@ An agentic-friendly, multi-platform double-entry accounting system built on the
 `sure-document`, `sure-wasm-helper`, `sure-android-helper`, `sure-mail`,
 optional `sure-gentic`, and optional Positronic memory).
 
-> **Status: Phase 1 (Planning & Scaffolding).** Architecture, schema design,
-> foundational package gap analysis, multi-phase plan, and repository skeleton
-> are established here. No runtime ledger, CLI, UI, WORM client, or reports are
-> implemented yet. See [`docs/PLAN.md`](docs/PLAN.md) and
+> **Status: Phase 3 complete (Foundation: model, zero-I/O core, multi-DB host,
+> dual human/`--agent` CLI).** The canonical domain schemas, checked `i64`
+> rational `core.wasm`, SQLite/Turso/PostgreSQL store layer with lazy opt-in
+> auth/MFA/RBAC/locks, and the `sure-accounting` CLI foundation are implemented
+> and verified. General Ledger verbs, COA templates, Web UI, WORM integration,
+> and reports land in Phases 4A–6B+. See [`docs/PLAN.md`](docs/PLAN.md) and
 > [`session-state.md`](session-state.md).
+
+## Quick Start
+
+```sh
+npm install
+npm run build
+npm test
+npm run verify:docs
+npm run security:check
+npm run bench:cold
+```
+
+```sh
+# Simple default: minimal 7-table Core GL SQLite profile, zero ceremony
+sure-accounting init --data-dir ./data
+
+# Machine-readable agent mode (strict one-object JSON stdout, no prompts)
+sure-accounting --agent '{"command":"doctor"}'
+sure-accounting --agent '{"command":"help.schema"}'
+sure-accounting --agent '{"command":"init","args":{"data-dir":"./data"}}'
+
+# Opt-in modules only when needed
+sure-accounting db migrate --db ./data/accounting.db --auth --worm
+```
+
+## Packages
+
+| Package | Phase 3 implementation |
+| --- | --- |
+| `packages/model` | 15 canonical JSON Schema v1 definitions mirrored under `schemas/`, `SchemaInfo`, exact `BigInt` rational value objects, modular table specs (7-table Core GL default + opt-in modules) and deterministic DDL rendered through the `@shing.wong/sure-store` 0.6.0 contract for SQLite, Turso and PostgreSQL. |
+| `packages/core` | Zero-I/O AssemblyScript `core.wasm` (4,023 bytes, **zero imports**) implementing Sure ABI v1 (`sure_version`, `sure_alloc`, `sure_init`, `sure_drain`, `sure_feed`, plus `sure_abi_version` / `sure_effects*` helper aliases), checked `i64` rational math, split/multi-currency validation, account sign rules and exact trial-balance sums. |
+| `packages/host-node` | Contract-driven `StoreDriver` adapters (SQLite default, Turso and PostgreSQL lazy-imported), `AccountingStore`, idempotent schema bootstrap, lazy opt-in auth/MFA/RBAC/SoD/lease locks via `@shing.wong/sure-state` 0.2.0, and pluggable ports with offline fakes (`WormArchivePort`, `MailPort`, `BrainPort`, `AiProviderPort`). |
+| `packages/cli` | Dual human + `--agent '<json>'` / `--agent -` / `--agent-stdin` CLI, bundled `SKILL.md` with drift check, `doctor`, `init`, `db migrate`, `db status`, `help.schema`. |
+| `packages/reports` | Declarative `sure-document` layouts — Phase 6A. |
 
 ## Key Design Goals
 
@@ -39,6 +75,9 @@ optional `sure-gentic`, and optional Positronic memory).
 - **Multi-platform:** Headless zero-I/O WASM core (`core.wasm`) packaged via
   `sure-wasm-helper` (Node SEA single-file binaries for Linux/Windows +
   loopback/server host) and `sure-android-helper` (standalone Android APK track).
+- **Own the performance gates:** Headless `--agent` CLI cold start `< 150 ms`
+  (5-run median), packaged SEA server `< 300 ms`, and `sure-document` 100-row
+  Trial Balance projection `< 10 ms`; opt-in modules are strictly lazy-imported.
 - **Mail integration:** Pluggable `MailPort` backed by `sure-mail` /
   `sure-mail-model` / `sure-mime` for sending invoices/statements and ingesting
   emailed receipts and vendor bills.
@@ -46,8 +85,8 @@ optional `sure-gentic`, and optional Positronic memory).
   (document ingestion, categorization, reconciliation, Q&A) and optional
   Positronic `BrainPort` memory — draft-first and policy-gated.
 - **Optional S3 WORM archival & proof of provenance:** Cryptographic SHA-256
-  hash chain (plus optional Ed25519 signing) written to S3 Object Lock storage
-  on every posted transaction, with independent CLI verification.
+  hash chain (plus optional Hybrid PQC signatures) written to S3 Object Lock
+  storage on every posted transaction, with independent CLI verification.
 - **Deterministic GL reports:** Print-ready, point-accurate financial
   statements rendered via `@shing.wong/sure-document` (zero headless browser).
 
@@ -61,6 +100,7 @@ See [`docs/index.md`](docs/index.md) for the complete documentation index:
 - [`docs/SCHEMA-DESIGN.md`](docs/SCHEMA-DESIGN.md) — Clean-room double-entry schema & GnuCash mapping
 - [`docs/FOUNDATION-GAPS.md`](docs/FOUNDATION-GAPS.md) — Phase 2 enhancements to Sure stack & Positronic
 - [`docs/ERRORS.md`](docs/ERRORS.md) — Stable `E_*` error code catalog
+- [`packages/cli/SKILL.md`](packages/cli/SKILL.md) — Bundled agent skill
 - [`session-state.md`](session-state.md) — Current progress and handoff state
 
 ## License

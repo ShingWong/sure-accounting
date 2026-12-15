@@ -19,9 +19,9 @@ In `--agent` mode, stdout emits `{ "ok": false, "code": "E_...", "error": "...",
 
 | Code | Owner | HTTP | CLI Exit | Meaning & Recovery |
 |---|---|---:|---:|---|
-| `E_CLI_AGENT` | `cli` | — | `2` | Invalid `--agent` JSON envelope, unknown command, or secret passed in `argv` (use `--agent -` on stdin). |
+| `E_CLI_AGENT` | `cli` | — | `2` | Invalid `--agent` JSON envelope or secret passed in `argv` (use `--agent -` / `--agent-stdin` on stdin). |
 | `E_CLI_ARGS` | `cli` | — | `2` | Missing or invalid CLI arguments/flags. |
-| `E_CLI_UNSUPPORTED` | `cli` | — | `2` | Interactive or long-running verb (e.g., `serve`) invoked under one-shot `--agent`. |
+| `E_CLI_UNSUPPORTED` | `cli` | — | `2` | Unknown command, or interactive/long-running verb (e.g., `serve`) invoked under one-shot `--agent`. |
 | `E_WASM_ABI_MISMATCH` | `core` | `500` | `1` | Loaded `core.wasm` ABI version does not match host expectations. |
 | `E_NUMERIC_OVERFLOW` | `core` | `400` | `1` | Checked `i64` rational operation overflowed or denominator `<= 0`. |
 | `E_UNBALANCED_TX` | `core` | `422` | `1` | Transaction splits do not sum to zero in transaction currency (or `< 2` splits). |

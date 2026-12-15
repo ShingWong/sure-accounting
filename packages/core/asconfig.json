@@ -1,0 +1,22 @@
+{
+  "$comment": "SPDX-License-Identifier: MIT",
+  "targets": {
+    "release": {
+      "outFile": "dist/core.wasm",
+      "textFile": "dist/core.wat",
+      "optimizeLevel": 2,
+      "shrinkLevel": 0,
+      "converge": false,
+      "noAssert": true
+    }
+  },
+  "options": {
+    "bindings": "raw",
+    "runtime": "stub",
+    "exportRuntime": false,
+    "importMemory": false,
+    "initialMemory": 64,
+    "sourceMap": false,
+    "use": ["abort=assembly/index/__coreAbort"]
+  }
+}

@@ -9,6 +9,21 @@ before `sure-accounting` builds product code on top of them.
 This table captures the exact measured baseline as of 2026-12-15 and the
 targeted Phase 2 enhancements required.
 
+> **Phase 3 consumption note (2026-12-15):** Phase 2 code is complete and the
+> published packages used by Phase 3 are `@shing.wong/sure-store@0.6.0`,
+> `@shing.wong/sure-state@0.2.0`, `@shing.wong/sure-ui@0.5.0`,
+> `@shing.wong/sure-factor@0.8.0`, and `@shing.wong/sure-wasm-helper@0.2.0`.
+> `@shing.wong/sure-document@0.2.0`, `@shing.wong/sure-mail-model@0.2.0`,
+> `@shing.wong/sure-worm@0.1.0`, and separate `sure-store-driver-*` packages are
+> not yet published on npm. `sure-accounting` therefore keeps
+> `sure-document` at `^0.1.0` and implements its host-node `StoreDriver`
+> adapters directly against the published `sure-store@0.6.0` contract
+> (`StoreDriver`, `assertBindingFacts`, `transactionStatements`,
+> `readSchemaVersion`/`writeSchemaVersion`, `renderPlaceholder`) without
+> vendoring unpublished driver code. Upstream-first follow-up: swap to the
+> published `sure-store-driver-*` packages once they reach npm, and wire
+> `sure-worm` / `sure-mail-model@0.2.0` / `sure-document@0.2.0` in Phases 5–6A.
+
 ---
 
 ## 1. Existing Stack Assets (Verified Baselines)

@@ -10,7 +10,7 @@ and exit gates for `sure-accounting`.
 
 ---
 
-## Phase 1 — Planning, Asset Audit & Project Scaffolding (Active)
+## Phase 1 — Planning, Asset Audit & Project Scaffolding (Complete)
 
 **Goal:** Align architecture, verify Sure-stack asset inventory, establish
 licensing boundaries (MIT clean-room vs GnuCash GPL), define Phase 2
@@ -35,6 +35,14 @@ foundational gaps, and scaffold `/sure-accounting`.
 ---
 
 ## Phase 2 — Foundational Package Enhancements (Sure Stack + Positronic)
+
+> **Status (2026-12-15): code complete; published packages consumed by Phase 3
+> are `sure-store@0.6.0`, `sure-state@0.2.0`, `sure-ui@0.5.0`,
+> `sure-factor@0.8.0`, and `sure-wasm-helper@0.2.0`. `sure-document@0.2.0`,
+> `sure-mail-model@0.2.0`, `sure-worm@0.1.0`, and separate `sure-store-driver-*`
+> packages are not yet published on npm; Phase 3 therefore keeps
+> `sure-document` at `^0.1.0` and consumes the `sure-store@0.6.0` contract
+> directly.**
 
 **Goal:** Close upstream gaps in foundational packages before product code
 works around them (`CC-STACK-001`..`005`). **Binding rule:** enhance upstream
@@ -91,7 +99,30 @@ ahead of Phase 4B / Phase 5 / Phase 6A.
 
 ---
 
-## Phase 3 — Canonical Schemas, Core Engine, Multi-DB Backend & CLI Foundation
+## Phase 3 — Canonical Schemas, Core Engine, Multi-DB Backend & CLI Foundation (Implemented — 2026-12-15)
+
+> **Status: complete and verified.** See `session-state.md` for exact test,
+> parity and cold-start evidence. Implementation notes:
+> - `packages/model`: 15 canonical JSON Schema v1 files + `SchemaInfo` +
+>   deterministic DDL from `@shing.wong/sure-store` 0.6.0 contracts; minimal
+>   7-table Core GL simple profile plus opt-in modules (23 tables total).
+> - `packages/core`: zero-I/O AssemblyScript `core.wasm` (ABI v1:
+>   `sure_version`, `sure_alloc`, `sure_init`, `sure_drain`, `sure_feed`, plus
+>   `sure_abi_version`/`sure_effects*` helper aliases), checked `i64` rational
+>   arithmetic, split/multi-currency validation, account sign rules and exact
+>   sums; zero host imports proven in build + tests.
+> - `packages/host-node`: SQLite/Turso/PostgreSQL `StoreDriver` adapters over
+>   the measured `sure-store` contract, `AccountingStore`, schema bootstrap,
+>   lazy opt-in auth/MFA/RBAC/SoD/lease locks via `sure-state` 0.2.0, pluggable
+>   ports + offline fakes. Default `init` is the minimal 7-table Core GL SQLite
+>   profile with no ceremony.
+> - `packages/cli`: dual human + `--agent` JSON envelope CLI, bundled
+>   `SKILL.md` with drift check, `doctor`, `init`, `db migrate`, `db status`,
+>   `help.schema`; strict lazy imports verified by an ESM loader-hook test.
+> - **Deferred to later phases:** `sure-document@0.2.0` reports (Phase 6A),
+>   `sure-worm` PQC/WORM + epoch backups (Phase 5), `sure-mail`/`sure-gentic`/
+>   Positronic adapters (Phase 6B+), SEA packaging `< 300 ms` gate (Phase 4B /
+>   6B+), and the Phase 4A GL verbs + COA catalog + GnuCash bridge.
 
 **Goal:** Build the storage-agnostic domain model, zero-I/O WASM double-entry
 core, multi-database host backend, auth/MFA/lock subsystems, and dual human +

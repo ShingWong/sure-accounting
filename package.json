@@ -1,4 +1,5 @@
 {
+  "$comment": "SPDX-License-Identifier: MIT",
   "name": "sure-accounting",
   "version": "0.1.0-alpha.0",
   "private": true,
@@ -12,19 +13,30 @@
     "packages/*"
   ],
   "scripts": {
-    "verify:docs": "node scripts/verify-docs.mjs"
+    "build": "npm run build -w @shing.wong/sure-accounting-model && npm run build -w @shing.wong/sure-accounting-core && npm run build -w @shing.wong/sure-accounting-host-node && npm run build -w @shing.wong/sure-accounting-cli",
+    "test": "node --test packages/model/test/*.test.mjs packages/core/test/*.test.mjs packages/host-node/test/*.test.mjs packages/cli/test/*.test.mjs",
+    "test:parity": "SURE_ACCOUNTING_REQUIRE_ALL_ENGINES=1 node --test packages/host-node/test/parity.test.mjs",
+    "verify:docs": "node scripts/verify-docs.mjs",
+    "verify:skill": "node scripts/verify-skill.mjs",
+    "security:check": "node scripts/security-check.mjs",
+    "bench:cold": "node scripts/bench-cli-cold.mjs",
+    "bench:sea": "node scripts/bench-sea-cold.mjs",
+    "ci": "npm run build && npm test && npm run verify:docs && npm run verify:skill && npm run security:check && npm run bench:cold"
   },
   "dependencies": {
     "@shing.wong/sure-document": "^0.1.0",
-    "@shing.wong/sure-factor": "^0.7.0",
+    "@shing.wong/sure-factor": "^0.8.0",
     "@shing.wong/sure-gentic": "^0.1.2",
-    "@shing.wong/sure-state": "^0.1.10",
-    "@shing.wong/sure-store": "^0.5.0",
-    "@shing.wong/sure-ui": "^0.4.0",
-    "@shing.wong/sure-wasm-helper": "^0.2.0"
+    "@shing.wong/sure-state": "^0.2.0",
+    "@shing.wong/sure-store": "^0.6.0",
+    "@shing.wong/sure-ui": "^0.5.0",
+    "@shing.wong/sure-wasm-helper": "^0.2.0",
+    "@tursodatabase/database": "^0.8.3",
+    "pg": "^8.23.1"
   },
   "devDependencies": {
     "@types/node": "^22.20.5",
+    "@types/pg": "^8.11.10",
     "assemblyscript": "^0.28.21",
     "typescript": "^5.9.3"
   }

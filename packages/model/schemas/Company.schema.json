@@ -1,0 +1,173 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:sure-accounting:schema:v1:Company",
+  "$comment": "SPDX-License-Identifier: MIT",
+  "title": "sure-accounting Company v1",
+  "type": "object",
+  "additionalProperties": false,
+  "$defs": {
+    "int64": {
+      "$comment": "Exact signed 64-bit integer; prefer decimal strings for values above Number.MAX_SAFE_INTEGER.",
+      "oneOf": [
+        {
+          "type": "integer"
+        },
+        {
+          "type": "string",
+          "pattern": "^-?(0|[1-9][0-9]*)$"
+        }
+      ]
+    },
+    "id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "timestamp": {
+      "type": "string",
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d{3})?Z$"
+    },
+    "isoDate": {
+      "type": "string",
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+    },
+    "sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "rationalAmount": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "num",
+        "denom"
+      ],
+      "properties": {
+        "num": {
+          "$ref": "#/$defs/int64"
+        },
+        "denom": {
+          "allOf": [
+            {
+              "$ref": "#/$defs/int64"
+            }
+          ],
+          "description": "Positive denominator."
+        }
+      },
+      "description": "Exact rational value num/denom with denom > 0 and no floating-point representation."
+    }
+  },
+  "required": [
+    "id",
+    "slug",
+    "legalName",
+    "baseCurrencyCode",
+    "fiscalYearStartMonth",
+    "status",
+    "version"
+  ],
+  "properties": {
+    "id": {
+      "$ref": "#/$defs/id"
+    },
+    "slug": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9-]*$"
+    },
+    "legalName": {
+      "type": "string",
+      "minLength": 1
+    },
+    "taxIdEncrypted": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "baseCurrencyCode": {
+      "type": "string",
+      "pattern": "^[A-Z]{3}$"
+    },
+    "fiscalYearStartMonth": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 12
+    },
+    "mfaPolicy": {
+      "enum": [
+        "off",
+        "optional",
+        "required-admin",
+        "required-all"
+      ]
+    },
+    "sodThreshold": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/rationalAmount"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "wormEnabled": {
+      "type": "boolean"
+    },
+    "wormMode": {
+      "enum": [
+        "strict",
+        "outbox"
+      ]
+    },
+    "wormBucket": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "wormPrefix": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "wormLockMode": {
+      "enum": [
+        "GOVERNANCE",
+        "COMPLIANCE",
+        null
+      ]
+    },
+    "wormRetentionDays": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 1
+    },
+    "wormBackupPolicy": {
+      "type": [
+        "object",
+        "null"
+      ]
+    },
+    "status": {
+      "enum": [
+        "active",
+        "archived"
+      ]
+    },
+    "version": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "createdAt": {
+      "$ref": "#/$defs/timestamp"
+    },
+    "updatedAt": {
+      "$ref": "#/$defs/timestamp"
+    }
+  }
+}

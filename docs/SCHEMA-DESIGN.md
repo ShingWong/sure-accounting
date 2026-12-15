@@ -198,3 +198,36 @@ rendered exclusively through `@shing.wong/sure-store` (`renderFtsDdl` /
   implicit `rowid` (never `WITHOUT ROWID`).
 - Turso: `CREATE INDEX ... USING fts` + `fts_match`.
 - PostgreSQL: generated `tsvector` + GIN (`simple` default config for parity).
+
+---
+
+## 7. Phase 3 Implementation Status
+
+The schema is implemented in `packages/model` as the single source for both
+DDL and `SchemaInfo`:
+
+- **Canonical JSON Schemas v1:** `CANONICAL_SCHEMAS` exports 15 JSON Schema
+  draft 2020-12 objects (`Company`, `Book`, `Commodity`, `Account`,
+  `Transaction`, `Split`, `Lot`, `AccountingPeriod`, `Price`, `MetadataSlot`,
+  `User`, `RoleAssignment`, `LeaseLock`, `WormReceipt`, `AuditEvent`), mirrored
+  as inspectable `packages/model/schemas/*.schema.json` files with exact int64
+  and rational-amount definitions.
+- **Minimal Core GL default (7 tables):** `books`, `commodities`, `accounts`,
+  `accounting_periods`, `transactions`, `splits`, `metadata_slots` — applied by
+  `sure-accounting init` on embedded SQLite with zero ceremony.
+- **Opt-in modules (23 tables total with core):** `multi-company`
+  (`companies`), `auth` (`users`, `user_mfa`, `company_memberships`, `sessions`,
+  `resource_locks`, `audit_events`), `worm` (`worm_archives`,
+  `worm_backup_epochs`, `worm_backup_manifests`, `attachments`), `advanced-gl`
+  (`prices`, `lots`, `scheduled_transactions`, `recurrences`), and `ai`
+  (`ai_proposals`). Future `subledgers` tables remain Phase 6B+.
+- **DDL rendering:** `renderSchemaDdl(engine, options)` reads identifier
+  quoting, boolean mapping (`INTEGER`/`BOOLEAN`), JSON mapping (`TEXT`/`JSONB`),
+  and schema-version handling from the `@shing.wong/sure-store` 0.6.0 contract.
+  Timestamps remain UTC ISO-8601 `TEXT` on every engine for parity.
+- **Identity ids are external-friendly:** `company_memberships.user_id` is
+  intentionally not a hard FK to the local `users` table because identity ids
+  can originate from `sure-state`'s `SimpleAuth` or an external IdP.
+- **`SchemaInfo`:** `buildSchemaInfo()` / `CORE_SCHEMA_INFO` emit the
+  `@shing.wong/sure-factor`-compatible `SchemaInfo`/`IndexInfo` shape from the
+  same table specs, so the UI generator and database cannot drift.

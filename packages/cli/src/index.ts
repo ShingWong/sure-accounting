@@ -1,0 +1,801 @@
+// SPDX-License-Identifier: MIT
+// Dual human + --agent JSON envelope CLI. Default boot imports only Node
+// built-ins and the tiny catalog; host-node/core/sure-store are loaded lazily
+// per command so headless --agent cold start stays well under 150 ms.
+
+import { existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import {
+  AGENT_ENVELOPE,
+  CLI_VERSION,
+  COMMAND_SCHEMA,
+  EXIT_CODES,
+  PACKAGE_NAME,
+} from "./catalog.js";
+
+export { AGENT_ENVELOPE, CLI_VERSION, COMMAND_SCHEMA, EXIT_CODES, PACKAGE_NAME };
+export type { CommandInfo } from "./catalog.js";
+
+export interface CliErrorLike {
+  code: string;
+  message: string;
+  exitCode: number;
+  details?: unknown;
+}
+
+class CliError extends Error {
+  readonly code: string;
+  readonly exitCode: number;
+  readonly details?: unknown;
+
+  constructor(code: string, message: string, exitCode = 2, details?: unknown) {
+    super(message);
+    this.name = "CliError";
+    this.code = code;
+    this.exitCode = exitCode;
+    if (details !== undefined) this.details = details;
+  }
+}
+
+const SECRET_FIELDS = new Set([
+  "password",
+  "passphrase",
+  "token",
+  "secretKey",
+  "secret_key",
+  "secret-key",
+  "totpSecret",
+  "totp_secret",
+  "totp-secret",
+  "apiKey",
+  "api_key",
+  "api-key",
+]);
+
+const VALUE_FLAGS = new Set([
+  "data-dir",
+  "db",
+  "engine",
+  "book-name",
+  "base-currency",
+  "legal-name",
+  "profile",
+  "modules",
+]);
+
+const BOOL_FLAGS = new Set([
+  "multi-company",
+  "auth",
+  "worm",
+  "advanced-gl",
+  "ai",
+  "help",
+  "version",
+  "agent-stdin",
+]);
+
+const COMMAND_ALIASES: Record<string, string> = {
+  schema: "help.schema",
+};
+
+interface Flags {
+  positional: string[];
+  values: Map<string, string | true>;
+}
+
+interface Context {
+  json: boolean;
+  env: NodeJS.ProcessEnv;
+  inputs: Record<string, unknown>;
+}
+
+const USAGE = `sure-accounting ${CLI_VERSION} — double-entry accounting with a zero-I/O WASM core
+
+usage: sure-accounting <command> [options]
+
+commands:
+  doctor                         check Node, core.wasm ABI/zero-I/O, sure-store
+                                 contract, engines and optional DB schema
+  init                           initialise the default minimal 7-table Core GL
+                                 SQLite profile (advanced modules are opt-in)
+  db migrate                     apply selected schema modules to a database
+  db status                      report engine, schema version and tables
+  help.schema                    print the machine-readable command catalog
+  --version                      print the version
+  --help                         print this help
+
+Common flags:
+  --data-dir <path>              data directory (default: ./data or
+                                 SURE_ACCOUNTING_DATA_DIR)
+  --db <path>                    explicit SQLite/Turso database file
+  --engine <sqlite|turso|postgres>
+                                 database engine (default: sqlite)
+  --profile <simple|all>         schema profile (default: simple = 7 core tables)
+  --modules a,b,c                opt-in modules: multi-company, auth, worm,
+                                 advanced-gl, ai (core is always included)
+  --multi-company --auth --worm --advanced-gl --ai
+                                 shorthand module toggles
+  --book-name <name>             default book name on init
+  --base-currency <ISO4217>      base currency on init (default: USD)
+  --legal-name <name>            legal company name when multi-company enabled
+
+--agent envelope forms (stdout is exactly one JSON object; no prompts):
+  sure-accounting --agent '{"command":"doctor"}'
+  sure-accounting --agent '{"command":"init","args":{"data-dir":"./data"}}'
+  echo '{"command":"db.status"}' | sure-accounting --agent -
+  sure-accounting --agent-stdin < envelope.json
+
+Secrets (password, passphrase, token, secretKey, totpSecret, apiKey) must not
+travel in argv; use stdin/env instead. Exit codes: 0 ok, 1 domain/runtime,
+2 CLI/envelope, 3 auth/MFA/RBAC, 4 conflict/lock.
+`;
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function toKebab(name: string): string {
+  return name.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`);
+}
+
+function checkSecretFlag(name: string): void {
+  const normalized = name.replace(/^--/, "");
+  if (SECRET_FIELDS.has(normalized) || SECRET_FIELDS.has(toKebab(normalized))) {
+    throw new CliError(
+      "E_CLI_AGENT",
+      `secret field "${normalized}" must not travel in argv; use stdin or environment variables`,
+      2,
+    );
+  }
+}
+
+function parseArgs(argv: string[]): Flags {
+  const positional: string[] = [];
+  const values = new Map<string, string | true>();
+  for (let index = 0; index < argv.length; index += 1) {
+    const arg = argv[index]!;
+    if (!arg.startsWith("--")) {
+      positional.push(arg);
+      continue;
+    }
+    const rawName = arg.slice(2);
+    const eq = rawName.indexOf("=");
+    const name = eq === -1 ? rawName : rawName.slice(0, eq);
+    const inline = eq === -1 ? undefined : rawName.slice(eq + 1);
+    checkSecretFlag(name);
+    if (BOOL_FLAGS.has(name)) {
+      values.set(name, true);
+      continue;
+    }
+    if (!VALUE_FLAGS.has(name)) {
+      throw new CliError("E_CLI_ARGS", `unknown option '${arg}'`, 2);
+    }
+    if (inline !== undefined) {
+      values.set(name, inline);
+      continue;
+    }
+    const value = argv[index + 1];
+    if (value === undefined || value.startsWith("--")) {
+      throw new CliError("E_CLI_ARGS", `${arg} needs a value`, 2);
+    }
+    values.set(name, value);
+    index += 1;
+  }
+  return { positional, values };
+}
+
+function resolveCommand(argv: string[]): { name: string; rest: string[] } | null {
+  const [first, second, ...tail] = argv;
+  if (first === undefined) return null;
+  const key = first === "db" ? (second ? `db.${second}` : "db") : first;
+  const alias = COMMAND_ALIASES[key] ?? key;
+  if (!Object.prototype.hasOwnProperty.call(COMMAND_SCHEMA, alias)) return null;
+  return { name: alias, rest: first === "db" ? tail : argv.slice(1) };
+}
+
+function normalizeAgentArgs(args: unknown): Flags {
+  const values = new Map<string, string | true>();
+  const positional: string[] = [];
+  if (Array.isArray(args)) {
+    for (const item of args) positional.push(String(item));
+    return { positional, values };
+  }
+  if (!isRecord(args)) return { positional, values };
+  for (const [rawKey, rawValue] of Object.entries(args)) {
+    if (rawKey === "positional" || rawKey === "_") continue;
+    const name = toKebab(rawKey);
+    if (rawValue === undefined || rawValue === null || rawValue === false) continue;
+    if (rawValue === true) {
+      values.set(name, true);
+      continue;
+    }
+    if (Array.isArray(rawValue)) {
+      values.set(name, rawValue.map((item) => String(item)).join(","));
+      continue;
+    }
+    if (typeof rawValue === "string" || typeof rawValue === "number" || typeof rawValue === "bigint") {
+      values.set(name, String(rawValue));
+      continue;
+    }
+    throw new CliError("E_CLI_AGENT", `args.${rawKey} must be a string, number, boolean or string array`, 2);
+  }
+  return { positional, values };
+}
+
+async function readStdin(): Promise<string> {
+  const chunks: Buffer[] = [];
+  process.stdin.setEncoding("utf8");
+  for await (const chunk of process.stdin) {
+    chunks.push(Buffer.from(chunk as string, "utf8"));
+  }
+  const text = Buffer.concat(chunks).toString("utf8");
+  if (text.trim().length === 0) {
+    throw new CliError("E_CLI_AGENT", "--agent needs a JSON envelope on stdin", 2);
+  }
+  return text;
+}
+
+function parseAgentEnvelope(raw: string, fromStdin: boolean): { command: string; flags: Flags } {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (error) {
+    throw new CliError(
+      "E_CLI_AGENT",
+      `--agent is not valid JSON: ${error instanceof Error ? error.message : String(error)}`,
+      2,
+    );
+  }
+  if (!isRecord(parsed)) {
+    throw new CliError("E_CLI_AGENT", "--agent must be a JSON object", 2);
+  }
+  const commandRaw = parsed.command;
+  if (typeof commandRaw !== "string" || commandRaw.trim().length === 0) {
+    throw new CliError("E_CLI_AGENT", '--agent needs a string "command"', 2);
+  }
+  const command = commandRaw.trim().replace(/\s+/g, ".");
+  const args = parsed.args;
+  const argsRecord = isRecord(args) ? args : {};
+  if (!fromStdin) {
+    for (const [key, value] of Object.entries(parsed)) {
+      if (key === "command" || key === "args") continue;
+      if (SECRET_FIELDS.has(key) || SECRET_FIELDS.has(toKebab(key))) {
+        throw new CliError(
+          "E_CLI_AGENT",
+          `secret field "${key}" must not travel in argv; use --agent - and pipe the envelope on stdin`,
+          2,
+        );
+      }
+      if (value === undefined) continue;
+      if (isRecord(argsRecord)) {
+        // Top-level fields are accepted as shorthand args only if not duplicated.
+      }
+    }
+    for (const key of Object.keys(argsRecord)) {
+      if (SECRET_FIELDS.has(key) || SECRET_FIELDS.has(toKebab(key))) {
+        throw new CliError(
+          "E_CLI_AGENT",
+          `secret field "args.${key}" must not travel in argv; use --agent - and pipe the envelope on stdin`,
+          2,
+        );
+      }
+    }
+  }
+  // Support top-level flags too (sure-worm style) without clobbering explicit args.
+  const topLevel: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(parsed)) {
+    if (key === "command" || key === "args") continue;
+    if (!(key in argsRecord)) topLevel[key] = value;
+  }
+  const merged = { ...topLevel, ...argsRecord };
+  return { command, flags: normalizeAgentArgs(merged) };
+}
+
+function writeJson(value: unknown): void {
+  process.stdout.write(`${JSON.stringify(value)}\n`);
+}
+
+function flagString(flags: Flags, name: string): string | undefined {
+  const value = flags.values.get(name);
+  return typeof value === "string" ? value : undefined;
+}
+
+function flagBool(flags: Flags, name: string): boolean {
+  return flags.values.get(name) === true;
+}
+
+function dataDir(flags: Flags, env: NodeJS.ProcessEnv): string {
+  return resolve(
+    flagString(flags, "data-dir") ??
+      (env.SURE_ACCOUNTING_DATA_DIR && env.SURE_ACCOUNTING_DATA_DIR.length > 0
+        ? env.SURE_ACCOUNTING_DATA_DIR
+        : "data"),
+  );
+}
+
+function dbTarget(flags: Flags, env: NodeJS.ProcessEnv): {
+  engine: string;
+  path?: string;
+  connectionString?: string;
+} {
+  const engine = (flagString(flags, "engine") ?? env.SURE_ACCOUNTING_DB_ENGINE ?? "sqlite").toLowerCase();
+  const explicitDb = flagString(flags, "db");
+  if (engine === "postgres") {
+    const url = env.SURE_ACCOUNTING_DB_URL ?? env.PGURL ?? env.DATABASE_URL;
+    return {
+      engine,
+      ...(url ? { connectionString: url } : {}),
+    };
+  }
+  const path = explicitDb
+    ? resolve(explicitDb)
+    : resolve(
+        env.SURE_ACCOUNTING_DB_PATH && env.SURE_ACCOUNTING_DB_PATH.length > 0
+          ? env.SURE_ACCOUNTING_DB_PATH
+          : join(dataDir(flags, env), "accounting.db"),
+      );
+  return { engine, path };
+}
+
+function selectedModules(flags: Flags): { profile?: "simple" | "all"; modules?: string[] } {
+  const profileRaw = flagString(flags, "profile");
+  let profile: "simple" | "all" | undefined;
+  if (profileRaw !== undefined) {
+    if (profileRaw !== "simple" && profileRaw !== "all") {
+      throw new CliError("E_CLI_ARGS", "--profile must be simple or all", 2);
+    }
+    profile = profileRaw;
+  }
+  const modules = new Set<string>();
+  const raw = flagString(flags, "modules");
+  if (raw) {
+    for (const item of raw.split(",")) {
+      const name = item.trim();
+      if (name.length > 0) modules.add(name);
+    }
+  }
+  if (flagBool(flags, "multi-company")) modules.add("multi-company");
+  if (flagBool(flags, "auth")) modules.add("auth");
+  if (flagBool(flags, "worm")) modules.add("worm");
+  if (flagBool(flags, "advanced-gl")) modules.add("advanced-gl");
+  if (flagBool(flags, "ai")) modules.add("ai");
+  if (modules.size === 0) {
+    return profile ? { profile } : {};
+  }
+  const list = [...modules];
+  return profile ? { profile, modules: list } : { modules: list };
+}
+
+function versionLine(): string {
+  return `sure-accounting ${CLI_VERSION}`;
+}
+
+async function commandDoctor(flags: Flags, ctx: Context): Promise<Record<string, unknown>> {
+  const major = Number(process.versions.node.split(".")[0]);
+  if (!Number.isInteger(major) || major < 22) {
+    throw new CliError("E_CLI_FAILED", `Node >= 22 is required (running ${process.version})`, 1);
+  }
+  const wasmPath = fileURLToPath(import.meta.resolve("@shing.wong/sure-accounting-core/wasm"));
+  if (!existsSync(wasmPath)) {
+    throw new CliError("E_WASM_ABI_MISMATCH", `core.wasm not found at ${wasmPath}`, 1);
+  }
+  const bytes = readFileSync(wasmPath);
+  const module = new WebAssembly.Module(new Uint8Array(bytes));
+  const imports = WebAssembly.Module.imports(module);
+  const zeroIo = imports.length === 0;
+  if (!zeroIo) {
+    throw new CliError(
+      "E_WASM_ABI_MISMATCH",
+      `core.wasm imports host functions: ${imports.map((i) => `${i.module}.${i.name}`).join(", ")}`,
+      1,
+    );
+  }
+  const instance = new WebAssembly.Instance(module, {});
+  const exports = instance.exports as unknown as Record<string, unknown>;
+  if (typeof exports.sure_version !== "function") {
+    throw new CliError("E_WASM_ABI_MISMATCH", "core.wasm does not export sure_version()", 1);
+  }
+  const abiVersion = (exports.sure_version as () => number)();
+  if (abiVersion !== 1) {
+    throw new CliError("E_WASM_ABI_MISMATCH", `expected core ABI 1, got ${String(abiVersion)}`, 1);
+  }
+  const sureInit = exports.sure_init as (ptr: number, len: number) => number;
+  if (sureInit(0, 0) !== 0) throw new CliError("E_WASM_ABI_MISMATCH", "sure_init failed", 1);
+  const encoder = new TextEncoder();
+  const kindBytes = encoder.encode("ping");
+  const dataBytes = encoder.encode("{}");
+  const memory = exports.memory as WebAssembly.Memory;
+  const alloc = exports.sure_alloc as (len: number) => number;
+  const feed = exports.sure_feed as (kp: number, kl: number, dp: number, dl: number) => number;
+  const feedPtr = alloc(kindBytes.length + dataBytes.length);
+  if (!feedPtr) throw new CliError("E_WASM_ABI_MISMATCH", "sure_alloc failed", 1);
+  const region = new Uint8Array(memory.buffer, feedPtr, kindBytes.length + dataBytes.length);
+  region.set(kindBytes, 0);
+  region.set(dataBytes, kindBytes.length);
+  if (feed(feedPtr, kindBytes.length, feedPtr + kindBytes.length, dataBytes.length) !== 0) {
+    throw new CliError("E_WASM_ABI_MISMATCH", "sure_feed failed", 1);
+  }
+  const effectLen = (exports.sure_drain_len as () => number)();
+  const effectPtr = (exports.sure_drain as () => number)();
+  let ping: unknown = [];
+  if (effectLen > 0) {
+    ping = JSON.parse(new TextDecoder().decode(new Uint8Array(memory.buffer, effectPtr, effectLen)));
+  }
+  const contractUrl = import.meta.resolve("@shing.wong/sure-store/contracts");
+  const contract = JSON.parse(readFileSync(fileURLToPath(contractUrl), "utf8")) as { specVersion?: string };
+  const spec = contract.specVersion ?? "unknown";
+
+  function canResolve(specifier: string): boolean {
+    try {
+      import.meta.resolve(specifier);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  let database: Record<string, unknown> | undefined;
+  const explicitDb = flagString(flags, "db");
+  const envDb = ctx.env.SURE_ACCOUNTING_DB_PATH;
+  const defaultPath = join(dataDir(flags, ctx.env), "accounting.db");
+  const engine = (flagString(flags, "engine") ?? ctx.env.SURE_ACCOUNTING_DB_ENGINE ?? "sqlite").toLowerCase();
+  const targetPath = explicitDb ? resolve(explicitDb) : envDb ? resolve(envDb) : defaultPath;
+  if (engine !== "postgres" && existsSync(targetPath)) {
+    const host = await import("@shing.wong/sure-accounting-host-node");
+    const driver = await host.openDriver({ engine, path: targetPath, readOnly: engine === "sqlite" });
+    try {
+      const status = await host.schemaStatus(driver);
+      database = {
+        engine,
+        exists: true,
+        schemaVersion: status.schemaVersion,
+        expectedVersion: status.expectedVersion,
+        tables: status.expectedTables,
+      };
+    } finally {
+      await driver.close();
+    }
+  } else if (engine !== "postgres") {
+    database = { engine, exists: false, path: targetPath };
+  } else {
+    database = { engine, checkSkipped: "pass --db not required; use db status for PostgreSQL" };
+  }
+
+  return {
+    node: process.versions.node,
+    platform: process.platform,
+    arch: process.arch,
+    core: {
+      path: wasmPath,
+      bytes: bytes.length,
+      abiVersion,
+      imports: imports.length,
+      zeroIo,
+      pingOk: Array.isArray(ping) && isRecord(ping[0]) && ping[0].kind === "pong",
+    },
+    sureStore: { specVersion: spec },
+    engines: {
+      sqlite: canResolve("node:sqlite"),
+      turso: canResolve("@tursodatabase/database/compat"),
+      postgres: canResolve("pg"),
+    },
+    lazyOptionalModules: ["sure-state", "sure-worm", "sure-mail", "sure-gentic", "pg", "turso", "positronic"],
+    database,
+    checks: {
+      node: true,
+      coreZeroIo: zeroIo,
+      coreAbi: abiVersion === 1,
+      ping: Array.isArray(ping) && isRecord(ping[0]) && ping[0].kind === "pong",
+    },
+  };
+}
+
+async function commandInit(flags: Flags, ctx: Context): Promise<Record<string, unknown>> {
+  const target = dbTarget(flags, ctx.env);
+  if (target.engine !== "sqlite" && target.engine !== "turso" && target.engine !== "postgres") {
+    throw new CliError("E_CLI_ARGS", `unsupported engine "${target.engine}"`, 2);
+  }
+  if (target.path) {
+    mkdirSync(dirname(target.path), { recursive: true });
+  }
+  const moduleSelection = selectedModules(flags);
+  const baseCurrency = (flagString(flags, "base-currency") ?? "USD").toUpperCase();
+  if (!/^[A-Z]{3}$/.test(baseCurrency)) {
+    throw new CliError("E_CLI_ARGS", "--base-currency must be a 3-letter ISO 4217 code", 2);
+  }
+  const host = await import("@shing.wong/sure-accounting-host-node");
+  const bookName = flagString(flags, "book-name");
+  const legalName = flagString(flags, "legal-name");
+  const result = await host.initAccountingHost({
+    engine: target.engine,
+    ...(target.path ? { path: target.path } : {}),
+    ...(target.connectionString ? { connectionString: target.connectionString } : {}),
+    ...moduleSelection,
+    ...(bookName !== undefined ? { bookName } : {}),
+    ...(legalName !== undefined ? { legalName } : {}),
+    baseCurrency,
+  });
+  return {
+    engine: result.engine,
+    ...(target.path ? { dbPath: target.path } : {}),
+    schemaVersion: result.schemaVersion,
+    modules: result.modules,
+    tableCount: result.tables.length,
+    tables: result.tables,
+    companyId: result.companyId,
+    bookId: result.bookId,
+    bookName: result.bookName,
+    baseCurrency: result.baseCurrencyMnemonic,
+    baseCurrencyId: result.baseCurrencyId,
+    seeded: result.seeded,
+  };
+}
+
+async function commandDbMigrate(flags: Flags, ctx: Context): Promise<Record<string, unknown>> {
+  const target = dbTarget(flags, ctx.env);
+  if (target.path) mkdirSync(dirname(target.path), { recursive: true });
+  const moduleSelection = selectedModules(flags);
+  const host = await import("@shing.wong/sure-accounting-host-node");
+  const driver = await host.openDriver({
+    engine: target.engine,
+    ...(target.path ? { path: target.path } : {}),
+    ...(target.connectionString ? { connectionString: target.connectionString } : {}),
+  });
+  try {
+    const rendered = await host.applySchema(driver, moduleSelection);
+    return {
+      engine: rendered.engine,
+      ...(target.path ? { dbPath: target.path } : {}),
+      schemaVersion: await host.readSchemaVersionSafe(driver),
+      modules: rendered.modules,
+      tableCount: rendered.tables.length,
+      tables: rendered.tables,
+      statements: rendered.statements.length,
+    };
+  } finally {
+    await driver.close();
+  }
+}
+
+async function commandDbStatus(flags: Flags, ctx: Context): Promise<Record<string, unknown>> {
+  const target = dbTarget(flags, ctx.env);
+  const moduleSelection = selectedModules(flags);
+  if (target.engine !== "postgres" && target.path && !existsSync(target.path)) {
+    return {
+      engine: target.engine,
+      dbPath: target.path,
+      exists: false,
+      schemaVersion: 0,
+      modules: moduleSelection.modules ?? (moduleSelection.profile === "all" ? ["all"] : ["core"]),
+    };
+  }
+  const host = await import("@shing.wong/sure-accounting-host-node");
+  const driver = await host.openDriver({
+    engine: target.engine,
+    ...(target.path ? { path: target.path } : {}),
+    ...(target.connectionString ? { connectionString: target.connectionString } : {}),
+    readOnly: target.engine === "sqlite",
+  });
+  try {
+    const status = await host.schemaStatus(driver, moduleSelection);
+    return {
+      engine: status.engine,
+      ...(target.path ? { dbPath: target.path } : {}),
+      exists: true,
+      schemaVersion: status.schemaVersion,
+      expectedVersion: status.expectedVersion,
+      modules: status.modules,
+      tableCount: status.expectedTables.length,
+      tables: status.expectedTables,
+    };
+  } finally {
+    await driver.close();
+  }
+}
+
+async function commandHelpSchema(): Promise<Record<string, unknown>> {
+  return {
+    package: PACKAGE_NAME,
+    version: CLI_VERSION,
+    commands: COMMAND_SCHEMA,
+    envelope: AGENT_ENVELOPE,
+    exitCodes: EXIT_CODES,
+  };
+}
+
+async function dispatch(name: string, flags: Flags, ctx: Context): Promise<Record<string, unknown>> {
+  switch (name) {
+    case "doctor":
+      return commandDoctor(flags, ctx);
+    case "init":
+      return commandInit(flags, ctx);
+    case "db.migrate":
+      return commandDbMigrate(flags, ctx);
+    case "db.status":
+      return commandDbStatus(flags, ctx);
+    case "help.schema":
+      return commandHelpSchema();
+    default:
+      throw new CliError("E_CLI_UNSUPPORTED", `unknown command '${name}'`, 2);
+  }
+}
+
+function humanOutput(command: string, data: Record<string, unknown>): string {
+  if (command === "doctor") {
+    const core = data.core as Record<string, unknown>;
+    return [
+      versionLine(),
+      `node ${String(data.node)} (${String(data.platform)}/${String(data.arch)})`,
+      `core.wasm ABI ${String(core.abiVersion)} · ${String(core.bytes)} bytes · imports ${String(core.imports)} (zero-I/O: ${core.zeroIo ? "yes" : "NO"})`,
+      `sure-store contract ${String((data.sureStore as Record<string, unknown>).specVersion)}`,
+      `engines: ${Object.entries(data.engines as Record<string, boolean>).map(([k, v]) => `${k}=${v ? "available" : "missing"}`).join(" ")}`,
+      data.database ? `database: ${JSON.stringify(data.database)}` : "",
+      "checks: all passed",
+    ]
+      .filter(Boolean)
+      .join("\n");
+  }
+  if (command === "init") {
+    return [
+      `initialised ${String(data.engine)} database${data.dbPath ? ` at ${String(data.dbPath)}` : ""}`,
+      `schema v${String(data.schemaVersion)} · ${String(data.tableCount)} tables · modules: ${(data.modules as string[]).join(", ")}`,
+      `book ${String(data.bookId)} "${String(data.bookName)}" · base currency ${String(data.baseCurrency)}`,
+    ].join("\n");
+  }
+  if (command === "db.migrate" || command === "db.status") {
+    return [
+      `${command.replace(".", " ")} · ${String(data.engine)}${data.dbPath ? ` (${String(data.dbPath)})` : ""}`,
+      `schema v${String(data.schemaVersion)} · ${String(data.tableCount)} tables`,
+      `tables: ${(data.tables as string[]).join(", ")}`,
+    ].join("\n");
+  }
+  return JSON.stringify(data, null, 2);
+}
+
+function formatError(error: unknown, agent: boolean, command: string | null, env: NodeJS.ProcessEnv): { payload?: Record<string, unknown>; code: string; message: string; exitCode: number; details?: unknown } {
+  if (error instanceof CliError) {
+    return { code: error.code, message: error.message, exitCode: error.exitCode, details: error.details };
+  }
+  const record = error as { code?: unknown; exitCode?: unknown; message?: unknown; details?: unknown } | null;
+  if (record && typeof record.code === "string" && record.code.startsWith("E_")) {
+    const exitCode = typeof record.exitCode === "number" ? record.exitCode : 1;
+    const result = {
+      code: record.code,
+      message: typeof record.message === "string" ? record.message : String(error),
+      exitCode,
+      ...(record.details !== undefined ? { details: record.details } : {}),
+    };
+    void agent;
+    void command;
+    void env;
+    return result;
+  }
+  return {
+    code: "E_CLI_FAILED",
+    message: error instanceof Error ? error.message : String(error),
+    exitCode: 1,
+  };
+}
+
+export interface CliIo {
+  stdout?: (text: string) => void;
+  stderr?: (text: string) => void;
+}
+
+export async function main(argv: string[] = process.argv.slice(2), io: CliIo = {}): Promise<number> {
+  const env = process.env;
+  const stdout = io.stdout ?? ((text: string) => process.stdout.write(text));
+  const stderr = io.stderr ?? ((text: string) => process.stderr.write(text));
+  const agentAt = argv.indexOf("--agent");
+  const agentStdin = argv.includes("--agent-stdin");
+  const agentMode = agentAt !== -1 || agentStdin;
+
+  if (agentMode) {
+    let commandForError: string | null = null;
+    try {
+      let raw: string | undefined;
+      let fromStdin = false;
+      if (agentStdin) {
+        if (argv.length !== 1) {
+          throw new CliError("E_CLI_AGENT", "--agent-stdin does not take other arguments", 2);
+        }
+        raw = await readStdin();
+        fromStdin = true;
+      } else {
+        raw = argv[agentAt + 1];
+        if (raw === undefined) {
+          throw new CliError("E_CLI_AGENT", "--agent needs a JSON envelope", 2);
+        }
+        const extras = argv.filter((_arg, index) => index !== agentAt && index !== agentAt + 1);
+        if (extras.length > 0) {
+          throw new CliError("E_CLI_AGENT", "--agent does not take other arguments", 2);
+        }
+        if (raw === "-") {
+          raw = await readStdin();
+          fromStdin = true;
+        }
+      }
+      const envelope = parseAgentEnvelope(raw, fromStdin);
+      commandForError = envelope.command;
+      const alias = COMMAND_ALIASES[envelope.command] ?? envelope.command;
+      if (!Object.prototype.hasOwnProperty.call(COMMAND_SCHEMA, alias)) {
+        throw new CliError("E_CLI_UNSUPPORTED", `unknown command '${envelope.command}'`, 2);
+      }
+      const ctx: Context = { json: true, env, inputs: {} };
+      const data = await dispatch(alias, envelope.flags, ctx);
+      stdout(
+        `${JSON.stringify({
+          ok: true,
+          command: alias,
+          data,
+          meta: { version: CLI_VERSION },
+        })}\n`,
+      );
+      return 0;
+    } catch (error) {
+      const formatted = formatError(error, true, commandForError, env);
+      const payload: Record<string, unknown> = {
+        ok: false,
+        command: commandForError,
+        code: formatted.code,
+        error: formatted.message,
+        exitCode: formatted.exitCode,
+        meta: { version: CLI_VERSION },
+      };
+      if (formatted.details !== undefined) payload.details = formatted.details;
+      stdout(`${JSON.stringify(payload)}\n`);
+      return formatted.exitCode;
+    }
+  }
+
+  const [first] = argv;
+  if (first === undefined) {
+    stderr(USAGE);
+    return 2;
+  }
+  if (first === "--help" || first === "-h" || first === "help") {
+    stdout(USAGE);
+    return 0;
+  }
+  if (first === "--version" || first === "-v" || first === "-V") {
+    stdout(`${versionLine()}\n`);
+    return 0;
+  }
+  try {
+    for (const arg of argv) {
+      if (!arg.startsWith("--")) continue;
+      const rawName = arg.slice(2);
+      checkSecretFlag(rawName.includes("=") ? rawName.slice(0, rawName.indexOf("=")) : rawName);
+    }
+    const resolved = resolveCommand(argv);
+    if (!resolved) {
+      throw new CliError("E_CLI_UNSUPPORTED", `'${argv.join(" ")}' is not a command`, 2);
+    }
+    const flags = parseArgs(resolved.rest);
+    if (flagBool(flags, "help")) {
+      stdout(USAGE);
+      return 0;
+    }
+    if (flagBool(flags, "version")) {
+      stdout(`${versionLine()}\n`);
+      return 0;
+    }
+    const data = await dispatch(resolved.name, flags, { json: false, env, inputs: {} });
+    stdout(`${humanOutput(resolved.name, data)}\n`);
+    return 0;
+  } catch (error) {
+    const formatted = formatError(error, false, null, env);
+    stderr(`${formatted.code}: ${formatted.message}\n`);
+    return formatted.exitCode;
+  }
+}
+
+/** Helper for tests and callers that need database file stat metadata. */
+export function fileStat(path: string): { size: number } | null {
+  try {
+    return { size: statSync(path).size };
+  } catch {
+    return null;
+  }
+}

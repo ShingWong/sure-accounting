@@ -1,11 +1,50 @@
 {
+  "$comment": "SPDX-License-Identifier: MIT",
   "name": "@shing.wong/sure-accounting-host-node",
   "version": "0.1.0-alpha.0",
   "private": true,
-  "description": "Node host for sure-accounting: sure-store multi-DB, RBAC/MFA, lease locks, S3 WORM, mail/AI ports, HTTP/WS server",
+  "description": "Node host for sure-accounting: sure-store multi-DB, RBAC/MFA, lease locks, WORM/mail/AI ports",
   "type": "module",
   "license": "MIT",
   "engines": {
     "node": ">=22"
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./auth": {
+      "types": "./dist/auth.d.ts",
+      "import": "./dist/auth.js"
+    },
+    "./locks": {
+      "types": "./dist/locks.d.ts",
+      "import": "./dist/locks.js"
+    },
+    "./ports": {
+      "types": "./dist/ports.d.ts",
+      "import": "./dist/ports.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "node --test test/*.test.mjs"
+  },
+  "dependencies": {
+    "@shing.wong/sure-accounting-model": "*",
+    "@shing.wong/sure-accounting-core": "*",
+    "@shing.wong/sure-state": "^0.2.0",
+    "@shing.wong/sure-store": "^0.6.0"
+  },
+  "optionalDependencies": {
+    "@tursodatabase/database": "^0.8.3",
+    "pg": "^8.23.1"
   }
 }

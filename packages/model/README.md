@@ -1,12 +1,35 @@
 <!-- SPDX-License-Identifier: MIT -->
 # @shing.wong/sure-accounting-model
 
-**Status:** Phase 1 skeleton (implementation starts in Phase 3).
+**Status:** Phase 3 implemented.
 
 Storage-agnostic accounting domain contract modeled after `sure-mail-model`:
-- Canonical JSON Schema v1 definitions for GL, multi-company, auth/MFA, lease
-  locks, audit, and WORM receipts.
-- `SchemaInfo` + `IndexInfo` compatible with `@shing.wong/sure-factor` and
-  `@shing.wong/sure-store`.
-- Exact rational numeric value objects (`RationalAmount { num: bigint, denom: bigint }`).
-- Clean-room GnuCash XML/SQLite mapping definitions (zero GPL code).
+
+- **Canonical JSON Schemas v1** for `Company`, `Book`, `Commodity`, `Account`,
+  `Transaction`, `Split`, `Lot`, `AccountingPeriod`, `Price`, `MetadataSlot`,
+  `User`, `RoleAssignment`, `LeaseLock`, `WormReceipt`, and `AuditEvent`
+  (`CANONICAL_SCHEMAS`, `getSchema`, `listSchemas`), mirrored as inspectable
+  `schemas/*.schema.json` files with exact-int64 and rational-amount definitions.
+- **Exact rational value objects** (`RationalAmount { num: bigint, denom: bigint }`,
+  `normalizeRational`, `addRational`, `subRational`, `mulRational`,
+  `divRational`, `compareRational`, `rationalToWire`, `rationalFromWire`) with
+  checked signed 64-bit bounds.
+- **Modular table specs:** minimal default **7-table Core GL** profile
+  (`books`, `commodities`, `accounts`, `accounting_periods`, `transactions`,
+  `splits`, `metadata_slots`) plus opt-in `multi-company`, `auth`, `worm`,
+  `advanced-gl`, and `ai` modules.
+- **Deterministic DDL** rendered through `@shing.wong/sure-store` engine
+  contracts (`renderSchemaDdl`, `renderDdl`) for SQLite, Turso, and PostgreSQL;
+  engine type maps and identifier quoting are read from the contract, not
+  hard-coded.
+- **`SchemaInfo` / `IndexInfo`** compatible with `@shing.wong/sure-factor`
+  (`buildSchemaInfo`, `CORE_SCHEMA_INFO`), built from the same table specs as
+  the DDL.
+
+```js
+import { CORE_SCHEMA_INFO, renderSchemaDdl, rational } from "@shing.wong/sure-accounting-model";
+
+const core = renderSchemaDdl("sqlite"); // exactly 7 tables + indexes
+const all = renderSchemaDdl("postgres", { profile: "all" });
+const amount = rational(1250n, 100n); // $12.50 as 25/2
+```

@@ -1,4 +1,5 @@
 {
+  "$comment": "SPDX-License-Identifier: MIT",
   "name": "@shing.wong/sure-accounting-reports",
   "version": "0.1.0-alpha.0",
   "private": true,

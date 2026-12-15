@@ -1,0 +1,81 @@
+{
+  "$comment": "SPDX-License-Identifier: MIT",
+  "version": "1",
+  "schemas": [
+    {
+      "name": "Company",
+      "file": "Company.schema.json",
+      "$id": "urn:sure-accounting:schema:v1:Company"
+    },
+    {
+      "name": "Book",
+      "file": "Book.schema.json",
+      "$id": "urn:sure-accounting:schema:v1:Book"
+    },
+    {
+      "name": "Commodity",
+      "file": "Commodity.schema.json",
+      "$id": "urn:sure-accounting:schema:v1:Commodity"
+    },
+    {
+      "name": "Account",
+      "file": "Account.schema.json",
+      "$id": "urn:sure-accounting:schema:v1:Account"
+    },
+    {
+      "name": "Transaction",
+      "file": "Transaction.schema.json",
+      "$id": "urn:sure-accounting:schema:v1:Transaction"
+    },
+    {
+      "name": "Split",
+      "file": "Split.schema.json",
+      "$id": "urn:sure-accounting:schema:v1:Split"
+    },
+    {
+      "name": "Lot",
+      "file": "Lot.schema.json",
+      "$id": "urn:sure-accounting:schema:v1:Lot"
+    },
+    {
+      "name": "AccountingPeriod",
+      "file": "AccountingPeriod.schema.json",
+      "$id": "urn:sure-accounting:schema:v1:AccountingPeriod"
+    },
+    {
+      "name": "Price",
+      "file": "Price.schema.json",
+      "$id": "urn:sure-accounting:schema:v1:Price"
+    },
+    {
+      "name": "MetadataSlot",
+      "file": "MetadataSlot.schema.json",
+      "$id": "urn:sure-accounting:schema:v1:MetadataSlot"
+    },
+    {
+      "name": "User",
+      "file": "User.schema.json",
+      "$id": "urn:sure-accounting:schema:v1:User"
+    },
+    {
+      "name": "RoleAssignment",
+      "file": "RoleAssignment.schema.json",
+      "$id": "urn:sure-accounting:schema:v1:RoleAssignment"
+    },
+    {
+      "name": "LeaseLock",
+      "file": "LeaseLock.schema.json",
+      "$id": "urn:sure-accounting:schema:v1:LeaseLock"
+    },
+    {
+      "name": "WormReceipt",
+      "file": "WormReceipt.schema.json",
+      "$id": "urn:sure-accounting:schema:v1:WormReceipt"
+    },
+    {
+      "name": "AuditEvent",
+      "file": "AuditEvent.schema.json",
+      "$id": "urn:sure-accounting:schema:v1:AuditEvent"
+    }
+  ]
+}
