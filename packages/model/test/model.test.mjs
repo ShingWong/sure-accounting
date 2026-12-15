@@ -11,6 +11,7 @@ import {
   CORE_SCHEMA_INFO,
   CORE_TABLES,
   I64_MAX,
+  I64_MIN,
   SCHEMA_NAMES,
   addRational,
   buildSchemaInfo,
@@ -88,6 +89,8 @@ test("exact rational value objects: normalize, arithmetic, compare, wire", () =>
     denom: 100n,
   });
   assert.throws(() => normalizeRational({ num: 1n, denom: 0n }), /E_NUMERIC_OVERFLOW|zero denominator/);
+  assert.throws(() => normalizeRational({ num: I64_MIN, denom: -1n }), /E_NUMERIC_OVERFLOW/);
+  assert.throws(() => normalizeRational({ num: 1n, denom: I64_MIN }), /E_NUMERIC_OVERFLOW/);
   assert.throws(() => addRational(rational(I64_MAX, 1n), rational(1n, 1n)), /E_NUMERIC_OVERFLOW/);
   assert.throws(() => mulRational(rational(I64_MAX, 1n), rational(2n, 1n)), /E_NUMERIC_OVERFLOW/);
   assert.throws(() => divRational(rational(1n, 1n), rational(0n, 1n)), /E_NUMERIC_OVERFLOW|division by zero/);
@@ -139,8 +142,8 @@ test("DDL: opt-in modules resolve additively and fail closed on unknown modules"
     "users",
     "user_mfa",
     "company_memberships",
-    "sessions",
-    "resource_locks",
+    "sure_state_sessions",
+    "sure_state_leases",
     "audit_events",
     "worm_archives",
     "worm_backup_epochs",
@@ -158,6 +161,19 @@ test("DDL: opt-in modules resolve additively and fail closed on unknown modules"
   for (const table of ["companies", "users", "worm_archives", "ai_proposals"]) {
     assert.equal(coreOnly.tables.includes(table), false);
   }
+  // Aligned with sure-state@0.2.0 SQL stores: no shadow session/lock tables.
+  assert.equal(all.tables.includes("sessions"), false);
+  assert.equal(all.tables.includes("resource_locks"), false);
+  const sessionColumns = all.statements
+    .join("\n")
+    .match(/CREATE TABLE IF NOT EXISTS "sure_state_sessions" \(([\s\S]*?)\n\)/)?.[1];
+  assert.match(sessionColumns ?? "", /"session_json" TEXT NOT NULL/);
+  assert.match(sessionColumns ?? "", /"identity_id" TEXT NOT NULL/);
+  const leaseColumns = all.statements
+    .join("\n")
+    .match(/CREATE TABLE IF NOT EXISTS "sure_state_leases" \(([\s\S]*?)\n\)/)?.[1];
+  assert.match(leaseColumns ?? "", /"lock_key" TEXT NOT NULL/);
+  assert.match(leaseColumns ?? "", /"owner_id" TEXT NOT NULL/);
 });
 
 test("SchemaInfo is sure-factor shaped and matches the DDL tables", () => {

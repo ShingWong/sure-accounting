@@ -83,8 +83,8 @@ test("opt-in schema modules apply all documented tables idempotently", async () 
       "users",
       "user_mfa",
       "company_memberships",
-      "sessions",
-      "resource_locks",
+      "sure_state_sessions",
+      "sure_state_leases",
       "audit_events",
       "worm_archives",
       "worm_backup_epochs",
@@ -98,6 +98,8 @@ test("opt-in schema modules apply all documented tables idempotently", async () 
     ]) {
       assert.ok(names.includes(expected), `missing ${expected}`);
     }
+    assert.equal(names.includes("sessions"), false);
+    assert.equal(names.includes("resource_locks"), false);
     // Second migration is idempotent.
     const again = await applySchema(driver, { profile: "all" });
     assert.equal(again.tables.length, 23);

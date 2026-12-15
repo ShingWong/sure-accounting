@@ -56,12 +56,10 @@ export function normalizeRational(value: RationalAmount): RationalAmount {
   let denom = assertI64(value.denom);
   if (denom === 0n) throw new RangeError("E_NUMERIC_OVERFLOW: zero denominator");
   if (denom < 0n) {
-    assertI64(num === I64_MIN ? I64_MIN : -num);
-    const flipped = -num;
-    if (flipped < I64_MIN || flipped > I64_MAX) {
+    if (num === I64_MIN || denom === I64_MIN) {
       throw new RangeError("E_NUMERIC_OVERFLOW: signed 64-bit overflow");
     }
-    num = flipped;
+    num = -num;
     denom = -denom;
   }
   if (num === 0n) return { num: 0n, denom: 1n };

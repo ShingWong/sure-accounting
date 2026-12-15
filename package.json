@@ -24,7 +24,7 @@
     "ci": "npm run build && npm test && npm run verify:docs && npm run verify:skill && npm run security:check && npm run bench:cold"
   },
   "dependencies": {
-    "@shing.wong/sure-document": "^0.1.0",
+    "@shing.wong/sure-document": "^0.2.2",
     "@shing.wong/sure-factor": "^0.8.0",
     "@shing.wong/sure-gentic": "^0.1.2",
     "@shing.wong/sure-state": "^0.2.0",

@@ -259,20 +259,46 @@ export class AccountingStore {
     const status = input.status ?? "draft";
     const enterDate = input.enterDate ?? timestamp;
 
-    // Validate accounts and placeholder flags inside the transaction.
+    // Validate book/commodity ownership and split accounts inside the transaction.
     const createdSplits = await this.driver.withTransaction(async (tx) => {
+      const bookRows = await tx.query(
+        `SELECT id, company_id FROM books WHERE id = ${this.ph(1)} AND company_id = ${this.ph(2)}`,
+        [input.bookId, companyId],
+      );
+      if (!bookRows[0]) {
+        throw new AccountingError(
+          "E_COMPANY_NOT_FOUND",
+          `book "${input.bookId}" does not exist in company "${companyId}"`,
+        );
+      }
+      const currencyRows = await tx.query(
+        `SELECT id, company_id FROM commodities WHERE id = ${this.ph(1)} AND company_id = ${this.ph(2)}`,
+        [input.currencyId, companyId],
+      );
+      if (!currencyRows[0]) {
+        throw new AccountingError(
+          "E_COMPANY_NOT_FOUND",
+          `commodity "${input.currencyId}" does not exist in company "${companyId}"`,
+        );
+      }
       const seen = new Map<string, boolean>();
       for (const split of input.splits) {
         if (!seen.has(split.accountId)) {
           const rows = await tx.query(
-            `SELECT id, placeholder FROM accounts WHERE id = ${this.ph(1)}`,
-            [split.accountId],
+            `SELECT id, placeholder, archived FROM accounts WHERE id = ${this.ph(1)} AND book_id = ${this.ph(2)} AND company_id = ${this.ph(3)}`,
+            [split.accountId, input.bookId, companyId],
           );
           const row = rows[0];
           if (!row) {
             throw new AccountingError(
               "E_ACCOUNT_NOT_FOUND",
               `account "${split.accountId}" does not exist in the active book`,
+            );
+          }
+          if (readBool(row.archived)) {
+            throw new AccountingError(
+              "E_ACCOUNT_ARCHIVED",
+              `account "${split.accountId}" is archived and cannot accept splits`,
             );
           }
           const isPlaceholder = readBool(row.placeholder);
@@ -412,7 +438,8 @@ export class AccountingStore {
     };
   }
 
-  async accountBalances(bookId?: string, statuses: readonly string[] = ["posted", "posting_pending_worm"]): Promise<AccountBalance[]> {
+  async accountBalances(bookId?: string, statuses: readonly string[] = ["posted"]): Promise<AccountBalance[]> {
+    if (statuses.length === 0) return [];
     const core = await this.core();
     const whereStatus = statuses.map((_, index) => this.ph(index + 1)).join(", ");
     const params: Array<string> = [...statuses];
@@ -440,7 +467,7 @@ export class AccountingStore {
       .sort((left, right) => left.accountId.localeCompare(right.accountId));
   }
 
-  async trialBalance(bookId?: string, statuses: readonly string[] = ["posted", "posting_pending_worm"]): Promise<{
+  async trialBalance(bookId?: string, statuses: readonly string[] = ["posted"]): Promise<{
     bookId: string | null;
     accounts: AccountBalance[];
     total: RationalAmount;

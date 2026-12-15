@@ -205,8 +205,19 @@ function normalizeAgentArgs(args: unknown): Flags {
   for (const [rawKey, rawValue] of Object.entries(args)) {
     if (rawKey === "positional" || rawKey === "_") continue;
     const name = toKebab(rawKey);
+    if (SECRET_FIELDS.has(rawKey) || SECRET_FIELDS.has(name)) {
+      // Secrets are only allowed on stdin; argv scanning already rejected them.
+      // No command consumes secret args directly, so do not expose them as flags.
+      continue;
+    }
+    if (!VALUE_FLAGS.has(name) && !BOOL_FLAGS.has(name)) {
+      throw new CliError("E_CLI_ARGS", `unknown argument '${rawKey}'`, 2);
+    }
     if (rawValue === undefined || rawValue === null || rawValue === false) continue;
     if (rawValue === true) {
+      if (!BOOL_FLAGS.has(name)) {
+        throw new CliError("E_CLI_ARGS", `argument '${rawKey}' requires a value`, 2);
+      }
       values.set(name, true);
       continue;
     }
@@ -236,6 +247,30 @@ async function readStdin(): Promise<string> {
   return text;
 }
 
+function hasSecretKey(key: string): boolean {
+  return SECRET_FIELDS.has(key) || SECRET_FIELDS.has(toKebab(key));
+}
+
+function assertNoArgvSecrets(value: unknown, path: string, fromStdin: boolean): void {
+  if (fromStdin) return;
+  if (Array.isArray(value)) {
+    value.forEach((item, index) => assertNoArgvSecrets(item, `${path}[${index}]`, fromStdin));
+    return;
+  }
+  if (!isRecord(value)) return;
+  for (const [key, child] of Object.entries(value)) {
+    const childPath = path ? `${path}.${key}` : key;
+    if (hasSecretKey(key)) {
+      throw new CliError(
+        "E_CLI_AGENT",
+        `secret field "${childPath}" must not travel in argv; use --agent - and pipe the envelope on stdin`,
+        2,
+      );
+    }
+    assertNoArgvSecrets(child, childPath, fromStdin);
+  }
+}
+
 function parseAgentEnvelope(raw: string, fromStdin: boolean): { command: string; flags: Flags } {
   let parsed: unknown;
   try {
@@ -250,6 +285,7 @@ function parseAgentEnvelope(raw: string, fromStdin: boolean): { command: string;
   if (!isRecord(parsed)) {
     throw new CliError("E_CLI_AGENT", "--agent must be a JSON object", 2);
   }
+  assertNoArgvSecrets(parsed, "", fromStdin);
   const commandRaw = parsed.command;
   if (typeof commandRaw !== "string" || commandRaw.trim().length === 0) {
     throw new CliError("E_CLI_AGENT", '--agent needs a string "command"', 2);
@@ -257,31 +293,6 @@ function parseAgentEnvelope(raw: string, fromStdin: boolean): { command: string;
   const command = commandRaw.trim().replace(/\s+/g, ".");
   const args = parsed.args;
   const argsRecord = isRecord(args) ? args : {};
-  if (!fromStdin) {
-    for (const [key, value] of Object.entries(parsed)) {
-      if (key === "command" || key === "args") continue;
-      if (SECRET_FIELDS.has(key) || SECRET_FIELDS.has(toKebab(key))) {
-        throw new CliError(
-          "E_CLI_AGENT",
-          `secret field "${key}" must not travel in argv; use --agent - and pipe the envelope on stdin`,
-          2,
-        );
-      }
-      if (value === undefined) continue;
-      if (isRecord(argsRecord)) {
-        // Top-level fields are accepted as shorthand args only if not duplicated.
-      }
-    }
-    for (const key of Object.keys(argsRecord)) {
-      if (SECRET_FIELDS.has(key) || SECRET_FIELDS.has(toKebab(key))) {
-        throw new CliError(
-          "E_CLI_AGENT",
-          `secret field "args.${key}" must not travel in argv; use --agent - and pipe the envelope on stdin`,
-          2,
-        );
-      }
-    }
-  }
   // Support top-level flags too (sure-worm style) without clobbering explicit args.
   const topLevel: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(parsed)) {
@@ -451,7 +462,9 @@ async function commandDoctor(flags: Flags, ctx: Context): Promise<Record<string,
         exists: true,
         schemaVersion: status.schemaVersion,
         expectedVersion: status.expectedVersion,
-        tables: status.expectedTables,
+        tables: status.actualTables,
+        expectedTables: status.expectedTables,
+        actualTables: status.actualTables,
       };
     } finally {
       await driver.close();
@@ -588,6 +601,11 @@ async function commandDbStatus(flags: Flags, ctx: Context): Promise<Record<strin
       modules: status.modules,
       tableCount: status.expectedTables.length,
       tables: status.expectedTables,
+      expectedTables: status.expectedTables,
+      actualTables: status.actualTables,
+      actualTableCount: status.actualTables.length,
+      missingTables: status.missingTables,
+      unexpectedTables: status.unexpectedTables,
     };
   } finally {
     await driver.close();

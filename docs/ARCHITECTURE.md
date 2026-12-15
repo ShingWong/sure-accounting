@@ -113,9 +113,9 @@ spec-driven UI/documents** pattern established by `sure-mail`,
    - **Layer 1 — Accounting Period Locks:** `accounting_periods` (`open`,
      `soft_closed`, `hard_closed`). Hard-closed periods reject all postings;
      soft-closed periods allow only `controller`/`company_owner` adjustments.
-   - **Layer 2 — Cooperative Lease Locks:** Portable `resource_locks` table
-     (`company_id`, `resource_key`, `owner_user_id`, `owner_session_id`,
-     `fence_token`, `acquired_at`, `expires_at`) acquired atomically via
+   - **Layer 2 — Cooperative Lease Locks:** Portable `sure_state_leases`
+     table (`lock_key`, `owner_id`, `fence_token`, `acquired_at`, `expires_at`,
+     aligned with `sure-state@0.2.0`) acquired atomically via
      `INSERT ... ON CONFLICT DO UPDATE WHERE expires_at <= now` inside a
      database transaction (`BEGIN IMMEDIATE` on SQLite/Turso; `BEGIN` + row
      lock on PostgreSQL). Used for reconciliation sessions, period close,

@@ -4,7 +4,14 @@
 // applied only when requested.
 
 import { randomBytes } from "node:crypto";
-import type { StoreDriver } from "@shing.wong/sure-store";
+import {
+  getEngine,
+  loadContracts,
+  normalizeTables,
+  renderIntrospection,
+  type StoreDriver,
+  type StoreValue,
+} from "@shing.wong/sure-store";
 import {
   ALL_MODULES,
   CORE_MODULES,
@@ -26,6 +33,7 @@ export interface SchemaOptions {
 export interface InitOptions extends SchemaOptions {
   bookName?: string;
   companyId?: string;
+  slug?: string;
   baseCurrency?: string;
   legalName?: string;
   now?: () => Date;
@@ -104,21 +112,61 @@ export async function readSchemaVersionSafe(driver: StoreDriver): Promise<number
   }
 }
 
+function bindIntrospectionPlaceholders(driver: StoreDriver, sql: string): string {
+  let index = 0;
+  return sql.replace(/\?/g, () => placeholderFor(driver, ++index));
+}
+
+async function introspectActualTables(driver: StoreDriver): Promise<string[]> {
+  const engineName = assertEngine(driver);
+  const contracts = loadContracts();
+  if (engineName === "postgres") {
+    const schemaRows = await driver.query<{ schema: string }>("SELECT current_schema() AS schema");
+    const schema = String(schemaRows[0]?.schema ?? "public");
+    const contract = getEngine(contracts, "postgres");
+    const rendered = renderIntrospection(contract, "tables", { schema });
+    const rows = await driver.query(
+      bindIntrospectionPlaceholders(driver, rendered.sql),
+      rendered.params as StoreValue[],
+    );
+    return normalizeTables(contract, rows)
+      .map((table) => table.name)
+      .sort((left, right) => left.localeCompare(right));
+  }
+  // Turso is SQLite-compatible and does not declare its own introspection
+  // section in sure-store 0.6.0; reuse the declared SQLite table catalog.
+  const contract = getEngine(contracts, "sqlite");
+  const rendered = renderIntrospection(contract, "tables");
+  const rows = await driver.query(rendered.sql, rendered.params as StoreValue[]);
+  return normalizeTables(contract, rows)
+    .map((table) => table.name)
+    .sort((left, right) => left.localeCompare(right));
+}
+
 export async function schemaStatus(driver: StoreDriver, options: SchemaOptions = {}): Promise<{
   engine: string;
   schemaVersion: number;
   expectedVersion: number;
   modules: ModuleName[];
   expectedTables: string[];
+  actualTables: string[];
+  missingTables: string[];
+  unexpectedTables: string[];
 }> {
   const modules = resolveModuleSelection(options);
   const rendered = renderSchemaDdl(assertEngine(driver), options);
+  const actualTables = await introspectActualTables(driver);
+  const expected = new Set(rendered.tables);
+  const actual = new Set(actualTables);
   return {
     engine: driver.engineName,
     schemaVersion: await readSchemaVersionSafe(driver),
     expectedVersion: SCHEMA_VERSION,
     modules,
     expectedTables: rendered.tables,
+    actualTables,
+    missingTables: rendered.tables.filter((name) => !actual.has(name)),
+    unexpectedTables: actualTables.filter((name) => !expected.has(name)),
   };
 }
 
@@ -133,6 +181,7 @@ export async function initCoreBook(driver: StoreDriver, options: InitOptions = {
   const now = options.now ?? (() => new Date());
   const timestamp = now().toISOString();
   const companyId = options.companyId ?? "default";
+  const slug = options.slug ?? companyId;
   const bookName = options.bookName ?? "Default Book";
   const baseCurrency = (options.baseCurrency ?? "USD").toUpperCase();
   const p = (index: number) => placeholderFor(driver, index);
@@ -147,7 +196,7 @@ export async function initCoreBook(driver: StoreDriver, options: InitOptions = {
         `INSERT INTO companies (id, slug, legal_name, base_currency_code, fiscal_year_start_month, mfa_policy, sod_threshold_num, sod_threshold_denom, worm_enabled, worm_mode, status, version, created_at, updated_at) VALUES (${p(1)}, ${p(2)}, ${p(3)}, ${p(4)}, ${p(5)}, ${p(6)}, ${p(7)}, ${p(8)}, ${p(9)}, ${p(10)}, ${p(11)}, ${p(12)}, ${p(13)}, ${p(14)})`,
         [
           companyId,
-          "default",
+          slug,
           options.legalName ?? "Default Company",
           baseCurrency,
           1,

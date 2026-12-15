@@ -129,6 +129,36 @@ test("--agent rejects malformed envelopes, unknown commands and secrets in argv"
   assert.match(humanSecret.stderr, /E_CLI_AGENT/);
 });
 
+test("--agent fails closed on unknown/typo keys and nested argv secrets", () => {
+  const typo = run([
+    "--agent",
+    JSON.stringify({ command: "init", args: { db: join(tmpdir(), "never-used.db"), baseCurency: "EUR" } }),
+  ]);
+  assert.equal(typo.code, 2, typo.stdout + typo.stderr);
+  const typoBody = parseAgent(typo);
+  assert.equal(typoBody.ok, false);
+  assert.equal(typoBody.code, "E_CLI_ARGS");
+  assert.match(typoBody.error, /baseCurency/);
+
+  const topLevelTypo = run(["--agent", JSON.stringify({ command: "doctor", bogusFlag: true })]);
+  assert.equal(topLevelTypo.code, 2);
+  assert.equal(parseAgent(topLevelTypo).code, "E_CLI_ARGS");
+
+  const nestedSecretCases = [
+    { command: "doctor", args: { nested: { apiKey: "k" } } },
+    { command: "doctor", args: { items: [{ password: "x" }] } },
+    { command: "doctor", nested: { secretKey: "S" } },
+  ];
+  for (const envelope of nestedSecretCases) {
+    const result = run(["--agent", JSON.stringify(envelope)]);
+    assert.equal(result.code, 2, result.stdout + result.stderr);
+    const body = parseAgent(result);
+    assert.equal(body.ok, false);
+    assert.equal(body.code, "E_CLI_AGENT");
+    assert.match(body.error, /secret field/);
+  }
+});
+
 test("--agent - and --agent-stdin read the envelope from stdin", (t) => {
   const dir = tempDir(t);
   const envelope = JSON.stringify({ command: "doctor" });
@@ -187,7 +217,16 @@ test("init simple default creates the 7-table Core GL SQLite profile only", asyn
     assert.equal(db.prepare("SELECT COUNT(*) AS n FROM books").get().n, 1);
     assert.equal(db.prepare("SELECT COUNT(*) AS n FROM commodities").get().n, 1);
     assert.equal(db.prepare("PRAGMA user_version").get().user_version, 1);
-    for (const absent of ["companies", "users", "sessions", "worm_archives", "ai_proposals"]) {
+    for (const absent of [
+      "companies",
+      "users",
+      "sessions",
+      "resource_locks",
+      "sure_state_sessions",
+      "sure_state_leases",
+      "worm_archives",
+      "ai_proposals",
+    ]) {
       assert.equal(tables.includes(absent), false);
     }
   } finally {
@@ -227,6 +266,21 @@ test("init opt-in modules, db status and db migrate", async (t) => {
   assert.equal(statusBody.data.exists, true);
   assert.equal(statusBody.data.schemaVersion, 1);
   assert.equal(statusBody.data.tableCount, 7);
+  assert.deepEqual(statusBody.data.expectedTables, [
+    "books",
+    "commodities",
+    "accounts",
+    "accounting_periods",
+    "transactions",
+    "splits",
+    "metadata_slots",
+  ]);
+  assert.equal(statusBody.data.actualTableCount > 7, true);
+  assert.equal(statusBody.data.actualTables.length, statusBody.data.actualTableCount);
+  assert.ok(statusBody.data.actualTables.includes("users"));
+  assert.ok(statusBody.data.actualTables.includes("companies"));
+  assert.ok(statusBody.data.unexpectedTables.includes("users"));
+  assert.deepEqual(statusBody.data.missingTables, []);
 
   const missing = run(["--agent", JSON.stringify({ command: "db.status", args: { db: join(dir, "missing.db") } })]);
   assert.equal(missing.code, 0);
@@ -257,6 +311,45 @@ test("init opt-in modules, db status and db migrate", async (t) => {
   const badEngine = run(["--agent", JSON.stringify({ command: "init", args: { db: join(dir, "z.db"), engine: "oracle" } })]);
   assert.equal(badEngine.code, 2);
   assert.equal(parseAgent(badEngine).code, "E_CLI_ARGS");
+});
+
+test("db.status reports actual introspected tables alongside expected tables", async (t) => {
+  const dir = tempDir(t);
+  const dbPath = join(dir, "status.db");
+  const init = run(["--agent", JSON.stringify({ command: "init", args: { db: dbPath } })]);
+  assert.equal(init.code, 0, init.stdout + init.stderr);
+  const expectedBody = parseAgent(init);
+
+  const before = run([
+    "--agent",
+    JSON.stringify({ command: "db.status", args: { db: dbPath, profile: "all" } }),
+  ]);
+  assert.equal(before.code, 0, before.stdout + before.stderr);
+  const beforeBody = parseAgent(before);
+  assert.equal(beforeBody.data.expectedTables.length, 23);
+  assert.equal(beforeBody.data.actualTableCount, 7);
+  assert.deepEqual([...beforeBody.data.actualTables].sort(), [...expectedBody.data.tables].sort());
+  assert.equal(beforeBody.data.missingTables.length, 16);
+  assert.ok(beforeBody.data.missingTables.includes("ai_proposals"));
+  assert.deepEqual(beforeBody.data.unexpectedTables, []);
+
+  const db = await openSqlite(dbPath);
+  try {
+    db.exec("CREATE TABLE stray_table (id TEXT PRIMARY KEY)");
+  } finally {
+    db.close();
+  }
+  const after = run([
+    "--agent",
+    JSON.stringify({ command: "db.status", args: { db: dbPath, profile: "all" } }),
+  ]);
+  assert.equal(after.code, 0, after.stdout + after.stderr);
+  const afterBody = parseAgent(after);
+  assert.equal(afterBody.data.actualTableCount, 8);
+  assert.ok(afterBody.data.actualTables.includes("stray_table"));
+  assert.deepEqual(afterBody.data.unexpectedTables, ["stray_table"]);
+  assert.ok(afterBody.data.tables.includes("ai_proposals"));
+  assert.equal(afterBody.data.tables.includes("stray_table"), false);
 });
 
 test("lazy-import discipline: default doctor/init/status load zero opt-in modules", (t) => {

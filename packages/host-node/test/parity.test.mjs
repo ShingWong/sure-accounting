@@ -18,6 +18,7 @@ import {
   createAccountingLeaseLocks,
   initCoreBook,
   openDriver,
+  schemaStatus,
 } from "../dist/index.js";
 import { generateTotp } from "@shing.wong/sure-state";
 
@@ -282,6 +283,58 @@ test("SQLite/Turso/PostgreSQL parity: schema bootstrap, exact rational store and
   }
 });
 
+async function runForeignKeyParity(engine, t) {
+  return withEngine(engine, t, async (driver) => {
+    const init = await initCoreBook(driver);
+    const store = new AccountingStore(driver);
+    const fkError = /FOREIGN KEY|foreign key|violates foreign key|SQLITE_CONSTRAINT/i;
+    await assert.rejects(
+      () =>
+        store.createAccount({
+          bookId: "missing-book",
+          name: "Orphan Account",
+          accountType: "ASSET",
+          commodityId: init.baseCurrencyId,
+        }),
+      fkError,
+    );
+    await assert.rejects(
+      () =>
+        store.createAccount({
+          bookId: init.bookId,
+          name: "Orphan Commodity Account",
+          accountType: "ASSET",
+          commodityId: "missing-commodity",
+        }),
+      fkError,
+    );
+    if (engine !== "postgres") {
+      const fkRows = await driver.query("PRAGMA foreign_keys");
+      assert.equal(Number(fkRows[0].foreign_keys), 1);
+      const timeoutRows = await driver.query("PRAGMA busy_timeout");
+      assert.equal(Number(timeoutRows[0].timeout ?? timeoutRows[0].busy_timeout), 5000);
+    }
+    const status = await schemaStatus(driver);
+    assert.deepEqual(status.missingTables, []);
+    for (const table of init.tables) {
+      assert.ok(status.actualTables.includes(table), `${engine}: missing actual table ${table}`);
+    }
+    return { engine, fkEnforced: true };
+  });
+}
+
+test("SQLite/Turso/PostgreSQL parity: foreign key enforcement and SQLite PRAGMAs", async (t) => {
+  const results = [];
+  for (const engine of ["sqlite", "turso", "postgres"]) {
+    const result = await runForeignKeyParity(engine, t);
+    if (result) results.push(result);
+  }
+  if (REQUIRE_ALL) assert.equal(results.length, 3);
+  for (const result of results) {
+    assert.equal(result.fkEnforced, true);
+  }
+});
+
 async function runAuthLockParity(engine, t) {
   return withEngine(engine, t, async (driver) => {
     await applySchema(driver, { modules: ["auth"] });
@@ -376,6 +429,13 @@ async function runAuthLockParity(engine, t) {
       () => auth.login(email, "StrongPass1", { code: "000000" }),
       (error) => error instanceof AccountingError && error.code === "E_MFA_INVALID",
     );
+
+    const status = await schemaStatus(driver, { modules: ["auth"] });
+    assert.deepEqual(status.missingTables, []);
+    assert.ok(status.actualTables.includes("sure_state_sessions"));
+    assert.ok(status.actualTables.includes("sure_state_leases"));
+    assert.equal(status.actualTables.includes("sessions"), false);
+    assert.equal(status.actualTables.includes("resource_locks"), false);
 
     return { engine, rolesPersisted: true, locks: second.fenceToken, mfa: true };
   });

@@ -26,6 +26,7 @@ In `--agent` mode, stdout emits `{ "ok": false, "code": "E_...", "error": "...",
 | `E_NUMERIC_OVERFLOW` | `core` | `400` | `1` | Checked `i64` rational operation overflowed or denominator `<= 0`. |
 | `E_UNBALANCED_TX` | `core` | `422` | `1` | Transaction splits do not sum to zero in transaction currency (or `< 2` splits). |
 | `E_PLACEHOLDER_ACCOUNT` | `core` | `422` | `1` | Attempted to post a split to a placeholder/grouping account. |
+| `E_ACCOUNT_ARCHIVED` | `host` | `422` | `1` | Attempted to post a split to an archived account. |
 | `E_TX_IMMUTABLE` | `host` | `409` | `1` | Attempted to modify or delete a posted transaction; issue a reversing entry instead. |
 | `E_PERIOD_CLOSED` | `host` | `409` | `1` | Posting date falls inside a `hard_closed` period (or `soft_closed` without controller role). |
 | `E_ACCOUNT_NOT_FOUND` | `host` | `404` | `1` | Referenced account GUID or code does not exist in active book. |

@@ -10,6 +10,7 @@ export type AccountingErrorCode =
   | "E_NUMERIC_OVERFLOW"
   | "E_UNBALANCED_TX"
   | "E_PLACEHOLDER_ACCOUNT"
+  | "E_ACCOUNT_ARCHIVED"
   | "E_TX_IMMUTABLE"
   | "E_PERIOD_CLOSED"
   | "E_ACCOUNT_NOT_FOUND"
@@ -46,6 +47,7 @@ const ERROR_META: Record<AccountingErrorCode, ErrorMeta> = {
   E_NUMERIC_OVERFLOW: { httpStatus: 400, exitCode: 1 },
   E_UNBALANCED_TX: { httpStatus: 422, exitCode: 1 },
   E_PLACEHOLDER_ACCOUNT: { httpStatus: 422, exitCode: 1 },
+  E_ACCOUNT_ARCHIVED: { httpStatus: 422, exitCode: 1 },
   E_TX_IMMUTABLE: { httpStatus: 409, exitCode: 1 },
   E_PERIOD_CLOSED: { httpStatus: 409, exitCode: 1 },
   E_ACCOUNT_NOT_FOUND: { httpStatus: 404, exitCode: 1 },

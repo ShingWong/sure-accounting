@@ -17,7 +17,7 @@ Instead:
    subledger tables).
 2. We extend the model natively for modern multi-company, multi-user,
    agentic, and compliance needs: `companies`, `accounting_periods`,
-   `users` / `company_memberships` / `user_mfa`, `resource_locks`,
+   `users` / `company_memberships` / `user_mfa`, `sure_state_leases`,
    `worm_archives`, `audit_events`, `attachments`, and `ai_proposals`.
 3. In Phase 4A, we ship a clean-room **GnuCash Import/Export Bridge** that
    parses and emits standard GnuCash XML (`.gnucash`) and SQLite files for
@@ -61,7 +61,7 @@ opt-in feature modules** (applied only when enabled):
 |---|---|---|
 | **Core GL (`core`)** | **Enabled** | `books`, `commodities`, `accounts`, `transactions`, `splits`, `accounting_periods`, `metadata_slots` |
 | **Multi-Company (`multi-company`)** | Opt-in (`false`) | `companies` (in simple mode, `company_id = 'default'` implicitly without tenant setup) |
-| **Multi-User Auth, MFA & Locks (`auth`)** | Opt-in (`false`) | `users`, `user_mfa`, `company_memberships`, `sessions`, `resource_locks`, `audit_events` |
+| **Multi-User Auth, MFA & Locks (`auth`)** | Opt-in (`false`) | `users`, `user_mfa`, `company_memberships`, `sure_state_sessions`, `sure_state_leases`, `audit_events` |
 | **WORM & Epoch Backups (`worm`)** | Opt-in (`false`) | `worm_archives`, `worm_backup_epochs`, `worm_backup_manifests`, `attachments` |
 | **Prices, Lots & Recurrences (`advanced-gl`)** | Opt-in (`false`) | `prices`, `lots`, `scheduled_transactions`, `recurrences` |
 | **AI Workflows (`ai`)** | Opt-in (`false`) | `ai_proposals` |
@@ -144,11 +144,11 @@ opt-in feature modules** (applied only when enabled):
   (`company_owner | controller | bookkeeper | ap_ar_clerk | auditor |
   agent_scoped`), `policy_json` (optional verb allowlist / amount cap for
   agents), `version`, `created_at`.
-- **`sessions`**: `token_hash` (PK), `user_id`, `active_company_id`,
-  `mfa_verified`, `auth_method`, `expires_at`, `created_at`, `last_seen_at`.
-- **`resource_locks`**: `company_id`, `resource_key` (PK `(company_id,
-  resource_key)`), `owner_user_id`, `owner_session_id`, `fence_token`,
-  `acquired_at`, `expires_at`.
+- **`sure_state_sessions`** (aligned with `sure-state@0.2.0` SQL session
+  store): `token_hash` (PK), `session_json`, `identity_id`, `expires_at`.
+- **`sure_state_leases`** (aligned with `sure-state@0.2.0` SQL lease-lock
+  store): `lock_key` (PK), `owner_id`, `fence_token`, `acquired_at`,
+  `expires_at`.
 - **`worm_archives`**: `id`, `company_id`, `book_id`, `seq_no` (unique per
   `book_id`), `event_type` (`tx.posted | tx.voided | period.* |
   attachment.sealed | account.mutated | coa.applied | policy.changed |
@@ -216,8 +216,8 @@ DDL and `SchemaInfo`:
   `accounting_periods`, `transactions`, `splits`, `metadata_slots` — applied by
   `sure-accounting init` on embedded SQLite with zero ceremony.
 - **Opt-in modules (23 tables total with core):** `multi-company`
-  (`companies`), `auth` (`users`, `user_mfa`, `company_memberships`, `sessions`,
-  `resource_locks`, `audit_events`), `worm` (`worm_archives`,
+  (`companies`), `auth` (`users`, `user_mfa`, `company_memberships`,
+  `sure_state_sessions`, `sure_state_leases`, `audit_events`), `worm` (`worm_archives`,
   `worm_backup_epochs`, `worm_backup_manifests`, `attachments`), `advanced-gl`
   (`prices`, `lots`, `scheduled_transactions`, `recurrences`), and `ai`
   (`ai_proposals`). Future `subledgers` tables remain Phase 6B+.

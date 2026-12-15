@@ -6,6 +6,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { mountWasmCore } from "@shing.wong/sure-wasm-helper/wasm-loader";
+import { I64_MAX, I64_MIN, normalizeRational } from "@shing.wong/sure-accounting-model";
 import {
   CORE_ABI_VERSION,
   CoreError,
@@ -175,12 +176,16 @@ test("split validation: zero-sum, minimum splits, multi-currency trading", () =>
   assert.equal(badDenom.ok, false);
   assert.equal(badDenom.code, "E_NUMERIC_OVERFLOW");
 
+  // Cross-currency cancellation must never be accepted: USD +100 and EUR -100
+  // are both independently unbalanced, even with trading validation enabled.
   const multiCurrency = [
     { valueNum: 100n, valueDenom: 1n, currency: 1, trading: true },
     { valueNum: -100n, valueDenom: 1n, currency: 2, trading: true },
   ];
   assert.equal(core.validateSplits(multiCurrency).ok, false);
-  assert.equal(core.validateSplits(multiCurrency, { allowTrading: true }).ok, true);
+  const crossCurrencyTrading = core.validateSplits(multiCurrency, { allowTrading: true });
+  assert.equal(crossCurrencyTrading.ok, false);
+  assert.equal(crossCurrencyTrading.status, -4);
   const noTradingFlag = [
     { valueNum: 100n, valueDenom: 1n, currency: 1 },
     { valueNum: -100n, valueDenom: 1n, currency: 2 },
@@ -193,6 +198,48 @@ test("split validation: zero-sum, minimum splits, multi-currency trading", () =>
     { valueNum: -50n, valueDenom: 1n, currency: 2 },
   ];
   assert.equal(core.validateSplits(perCurrencyBalanced).ok, true);
+  // Valid 4-split trading transaction: each currency group independently sums
+  // to zero (e.g. USD leg + EUR leg via trading accounts).
+  const validTrading = [
+    { valueNum: 100n, valueDenom: 1n, currency: 1, trading: true },
+    { valueNum: -100n, valueDenom: 1n, currency: 1, trading: true },
+    { valueNum: 90n, valueDenom: 1n, currency: 2, trading: true },
+    { valueNum: -90n, valueDenom: 1n, currency: 2, trading: true },
+  ];
+  assert.equal(core.validateSplits(validTrading, { allowTrading: true }).ok, true);
+  const oneGroupUnbalanced = [
+    { valueNum: 100n, valueDenom: 1n, currency: 1, trading: true },
+    { valueNum: -100n, valueDenom: 1n, currency: 1, trading: true },
+    { valueNum: 90n, valueDenom: 1n, currency: 2, trading: true },
+    { valueNum: -89n, valueDenom: 1n, currency: 2, trading: true },
+  ];
+  assert.equal(core.validateSplits(oneGroupUnbalanced, { allowTrading: true }).ok, false);
+});
+
+test("TS normalizeRational matches core.wasm on negative-denominator I64_MIN overflow", () => {
+  const core = loadCore(wasmBytes);
+  const overflowCases = [
+    { num: I64_MIN, denom: -1n },
+    { num: 1n, denom: I64_MIN },
+    { num: -1n, denom: I64_MIN },
+    { num: I64_MIN, denom: I64_MIN },
+  ];
+  for (const value of overflowCases) {
+    assert.equal(core.exports.rat_normalize(value.num, value.denom), -1, `wasm status ${value.num}/${value.denom}`);
+    assert.throws(
+      () => core.normalize(value.num, value.denom),
+      (error) => error instanceof CoreError && error.code === "E_NUMERIC_OVERFLOW",
+    );
+    assert.throws(() => normalizeRational(value), /E_NUMERIC_OVERFLOW/);
+  }
+  for (const value of [
+    { num: 3n, denom: -6n },
+    { num: -I64_MAX, denom: -I64_MAX },
+    { num: 0n, denom: -5n },
+    { num: 7n, denom: 1n },
+  ]) {
+    assert.deepEqual(normalizeRational(value), core.normalize(value.num, value.denom));
+  }
 });
 
 test("account sign rules, placeholder guard and exact trial-balance sum", () => {

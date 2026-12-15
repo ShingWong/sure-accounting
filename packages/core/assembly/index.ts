@@ -317,8 +317,6 @@ export function acct_splits_count(): i32 {
 export function acct_splits_validate(allowTrading: i32): i32 {
   if (splitCount < 2) return ERR_TOO_FEW_SPLITS;
   groupCount = 0;
-  let totalNum: i64 = 0;
-  let totalDen: i64 = 1;
 
   for (let i: i32 = 0; i < splitCount; i += 1) {
     const cur = splitCurrency[i];
@@ -339,27 +337,22 @@ export function acct_splits_validate(allowTrading: i32): i32 {
       groupCount += 1;
     }
     if (splitTrading[i] != 0) groupTrading[groupIndex] = 1;
-    let status = rat_add(groupNum[groupIndex], groupDen[groupIndex], splitNum[i], splitDen[i]);
+    const status = rat_add(groupNum[groupIndex], groupDen[groupIndex], splitNum[i], splitDen[i]);
     if (status != OK) return status;
     groupNum[groupIndex] = rNum;
     groupDen[groupIndex] = rDen;
-
-    status = rat_add(totalNum, totalDen, splitNum[i], splitDen[i]);
-    if (status != OK) return status;
-    totalNum = rNum;
-    totalDen = rDen;
   }
 
-  // Double-entry conservation across the whole transaction.
-  if (totalNum != 0) return ERR_UNBALANCED;
-
-  // Per-currency groups must balance unless trading-account imbalances are
-  // explicitly allowed and the group carries a trading-account split.
+  // Never sum balances across incompatible currencies. Every currency group
+  // must independently conserve value/quantity: single-currency transaction
+  // values sum to zero, and trading-account commodity validation (allowTrading)
+  // enforces the same zero-sum rule per currency group rather than skipping a
+  // non-zero group or cancelling USD against EUR.
   for (let g: i32 = 0; g < groupCount; g += 1) {
-    if (groupNum[g] == 0) continue;
-    if (allowTrading != 0 && groupTrading[g] != 0) continue;
-    return ERR_UNBALANCED;
+    if (groupNum[g] != 0) return ERR_UNBALANCED;
   }
+  // allowTrading is retained in the ABI: per-currency zero sums are mandatory
+  // in both modes and trading flags never relax the zero-sum invariant.
   return OK;
 }
 

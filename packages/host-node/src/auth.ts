@@ -151,6 +151,7 @@ export async function createAccountingAuth(options: AccountingAuthOptions): Prom
   const sessionStore = state.createSqlSessionStore({
     executor,
     placeholder: placeholderStyleFor(options.driver),
+    table: "sure_state_sessions",
     autoInit: true,
   });
   const policy = buildAccountingPolicy(state as never) as {
@@ -183,11 +184,12 @@ export async function createAccountingAuth(options: AccountingAuthOptions): Prom
 
   async function identityWithRoles(identity: RoleIdentity, context?: AuthorizationContext): Promise<RoleIdentity> {
     if (!context?.companyId) return identity;
-    if (identity.companyRoles?.[context.companyId]?.length) return identity;
+    // Always resolve authoritative roles from company_memberships. Caller-supplied
+    // companyRoles are an untrusted cache and must never survive DB revocation.
     const roles = await rolesFor(identity.id, context.companyId);
     return {
       ...identity,
-      companyRoles: { ...(identity.companyRoles ?? {}), [context.companyId]: roles },
+      companyRoles: { [context.companyId]: roles },
     };
   }
 

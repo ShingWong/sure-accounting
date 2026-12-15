@@ -39,7 +39,7 @@ export async function createAccountingLeaseLocks(
     executor,
     placeholder: placeholderStyleFor(options.driver),
     autoInit: true,
-    ...(options.table ? { table: options.table } : {}),
+    table: options.table ?? "sure_state_leases",
   });
   const manager = state.createLeaseLockManager({
     store,

@@ -99,11 +99,28 @@ export function sqlExecutorFor(driver: StoreDriver): SqlExecutorAdapter {
   };
 }
 
+function transactionStatementsFor(engine: SupportedEngine): {
+  start: string;
+  commit: string;
+  abort: string;
+} {
+  const statements = transactionStatements(engine) as ReturnType<typeof transactionStatements> & {
+    startImmediate?: string | null;
+  };
+  return {
+    start: statements.startImmediate ?? statements.start,
+    commit: statements.commit,
+    abort: statements.abort,
+  };
+}
+
 async function openSqliteDriver(options: OpenDriverOptions): Promise<StoreDriver> {
   const facts = assertFacts("sqlite");
   const { DatabaseSync } = await import("node:sqlite");
   const db = new DatabaseSync(options.path ?? ":memory:", { readOnly: Boolean(options.readOnly) });
-  const txStatements = transactionStatements("sqlite");
+  db.exec("PRAGMA foreign_keys = ON");
+  db.exec("PRAGMA busy_timeout = 5000");
+  const txStatements = transactionStatementsFor("sqlite");
   let closed = false;
 
   const query = async <T extends Record<string, unknown> = Record<string, unknown>>(
@@ -165,7 +182,9 @@ async function openTursoDriver(options: OpenDriverOptions): Promise<StoreDriver>
   }
   const db = new mod.Database(options.path ?? ":memory:", options.tursoExperimental ? { experimental: options.tursoExperimental } : undefined);
   db.defaultSafeIntegers(true);
-  const txStatements = transactionStatements("turso");
+  db.exec("PRAGMA foreign_keys = ON");
+  db.exec("PRAGMA busy_timeout = 5000");
+  const txStatements = transactionStatementsFor("turso");
   let closed = false;
   const base: StoreTransaction = {
     engineName: "turso",
@@ -275,7 +294,7 @@ async function openPostgresDriver(options: OpenDriverOptions): Promise<StoreDriv
     if (url) config.connectionString = url;
   }
   const pool = new PoolCtor(config);
-  const txStatements = transactionStatements("postgres");
+  const txStatements = transactionStatementsFor("postgres");
   let closed = false;
 
   const queryOn = async (executor: { query(sql: string, params?: unknown[]): Promise<PgQueryResult> }, sql: string, params: readonly StoreValue[] = []) => {
