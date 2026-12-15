@@ -6,13 +6,14 @@ An agentic-friendly, multi-platform double-entry accounting system built on the
 `sure-document`, `sure-wasm-helper`, `sure-android-helper`, `sure-mail`,
 optional `sure-gentic`, and optional Positronic memory).
 
-> **Status: Phase 3 complete (Foundation: model, zero-I/O core, multi-DB host,
-> dual human/`--agent` CLI).** The canonical domain schemas, checked `i64`
-> rational `core.wasm`, SQLite/Turso/PostgreSQL store layer with lazy opt-in
-> auth/MFA/RBAC/locks, and the `sure-accounting` CLI foundation are implemented
-> and verified. General Ledger verbs, COA templates, Web UI, WORM integration,
-> and reports land in Phases 4A–6B+. See [`docs/PLAN.md`](docs/PLAN.md) and
-> [`session-state.md`](session-state.md).
+> **Status: Phase 4A complete (General Ledger backend + CLI, 7 MIT COA
+> templates, lazy clean-room GnuCash XML/SQLite bridge).** The canonical domain
+> schemas, checked `i64` rational `core.wasm`, SQLite/Turso/PostgreSQL store
+> layer with lazy opt-in auth/MFA/RBAC/locks, GL account/journal/period/register/
+> trial-balance verbs, MIT COA catalog, clean-room GnuCash interchange bridge,
+> and dual human/`--agent` CLI are implemented and verified. Web UI, WORM
+> integration, and reports land in Phases 4B–6B+. See
+> [`docs/PLAN.md`](docs/PLAN.md) and [`session-state.md`](session-state.md).
 
 ## Quick Start
 

@@ -231,3 +231,70 @@ DDL and `SchemaInfo`:
 - **`SchemaInfo`:** `buildSchemaInfo()` / `CORE_SCHEMA_INFO` emit the
   `@shing.wong/sure-factor`-compatible `SchemaInfo`/`IndexInfo` shape from the
   same table specs, so the UI generator and database cannot drift.
+
+## 8. Phase 4A Implementation & Clean-Room GnuCash Bridge Scope
+
+- **COA catalog (`catalog/coa/*.json`):** 7 MIT clean-room templates
+  (`us-small-business-gaap`, `us-saas-tech`, `us-retail-inventory`,
+  `us-nonprofit-501c3`, `us-freelancer-sole-prop`, `personal-common`,
+  `holding-multi-entity`) carrying `id`, name, description, optional currency,
+  and hierarchical `accounts[]` (`code`, `name`, `accountType`, `parentCode`,
+  `normalBalance`, `placeholder`, `hidden`, `description`). Every template is
+  validated in `packages/host-node/src/coa.ts` and applied atomically and
+  idempotently on SQLite, Turso, and PostgreSQL; re-applying an identical
+  template skips existing rows, while a conflicting code definition fails with
+  `E_CONFLICT`.
+- **Ledger invariants enforced by the store/service layer:**
+  - **Immutability:** `transactions` in `posted`, `posting_pending_worm`,
+    `reversed`, or `voided` status reject edits, post-over, overwrite, and
+    void with `E_TX_IMMUTABLE`. Voiding is restricted to draft/pending entries.
+    Reversals always create a new posted transaction carrying
+    `reverses_tx_id = original.id` (with signs negated on every split) and never
+    mutate or delete the original; a second active reversal without an
+    idempotent replay fails with `E_CONFLICT`.
+  - **Closed periods:** posting checks `accounting_periods` for the workbook
+    date range. `hard_closed` rejects every role with `E_PERIOD_CLOSED`;
+    `soft_closed` rejects unless the caller supplies a `controller`,
+    `company_owner`, or `system_admin` role. Drafts may be prepared in closed
+    periods but posting them enforces the same gate. Reversal `post_date`
+    (defaulting to the original date) is checked identically. Period dates may
+    not overlap within a book (`E_CONFLICT`).
+  - **Idempotency:** `transactions.book_id + idempotency_key` has a partial
+    unique index. Replayed draft/post/reverse requests return the existing
+    transaction record; concurrent races are serialized per connection on
+    SQLite/Turso and resolved through unique-violation replay lookup on
+    PostgreSQL/any engine so a retry never double-posts.
+  - **Multi-currency exactness:** split `value` lines all sum to zero in the
+    transaction currency, and account-commodity quantity groups each
+    independently sum to zero (trading accounts included) via `core.wasm`;
+    floating-point values are rejected at the CLI and never used in storage.
+  - **Trial balance:** debit-positive balances aggregate through core rational
+    arithmetic; `totalDebit == totalCredit`, `difference == 0`, and `total == 0`
+    are reported and property/fuzz tested on all three engines.
+- **Clean-room GnuCash XML/SQLite bridge (`packages/host-node/src/gnucash/`):**
+  authored 100% under MIT with zero GnuCash source, SQL DDL, or `.gnucash-xea`
+  assets. It is exported only at the lazy subpath
+  `@shing.wong/sure-accounting-host-node/gnucash` and dynamic-imported solely by
+  `gnucash import|export`.
+  - **XML:** parses and emits the standard `gnc-v2` namespace structure for
+    books, commodities, accounts (hierarchy, type, placeholder, slots),
+    transactions/splits (exact `num/denom` values and quantities, dates,
+    reconcile state), and prices. A small MIT XML tokenizer handles comments,
+    CDATA, processing instructions, DOCTYPE skipping, and built-in/numeric
+    entities; custom `<!ENTITY>` declarations are rejected (`E_IMPORT_INVALID`)
+    and files are capped at 64 MiB.
+  - **SQLite:** our own clean-room DDL emits/reads interoperable tables
+    `books`, `commodities`, `accounts`, `transactions`, `splits`, `prices`,
+    `slots`, `versions` (documented scope). Standard 32-hex GnuCash GUIDs are
+    derived deterministically for non-GUID ids, and original ids/status/
+    reversal links/metadata are preserved in `slots` (`sure-*` keys). Prices are
+    optional: core-only books without a `prices` table skip them with
+    `pricesSkipped` reported.
+  - **Import semantics:** commodities and accounts are mapped/created
+    parent-first; transactions are validated through the same `core.wasm`
+    balance/period/immutability checks and mapped branches to
+    `E_IMPORT_INVALID`; reversal targets are linked; re-importing the same file
+    into a fresh book is idempotent/skipped. Export defaults to `posted`
+    transactions (`--include-non-posted` opts in).
+- **Additional error codes:** `E_TX_NOT_FOUND`, `E_PERIOD_NOT_FOUND`,
+  `E_COA_TEMPLATE_NOT_FOUND`, and `E_COA_INVALID` (see `docs/ERRORS.md`).

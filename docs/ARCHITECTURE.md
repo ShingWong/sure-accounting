@@ -295,4 +295,38 @@ spec-driven UI/documents** pattern established by `sure-mail`,
 - **Upstream versions consumed:** `@shing.wong/sure-store` `^0.6.0`,
   `@shing.wong/sure-state` `^0.2.0`, `@shing.wong/sure-ui` `^0.5.0`,
   `@shing.wong/sure-factor` `^0.8.0`, `@shing.wong/sure-wasm-helper` `^0.2.0`,
-  `@shing.wong/sure-document` `^0.1.0` (0.2.0 not yet published).
+  `@shing.wong/sure-document` `^0.2.2`.
+
+## 4. Phase 4A Implementation Notes (2026-12-15)
+
+- **GL backend (`packages/host-node/src/store.ts`):** extends `AccountingStore`
+  with account CRUD/archive, exact multi-currency quantity-group validation in
+  `core.wasm`, journal draft/approve/post/reverse/void lifecycle, idempotency
+  key replay (sequential and concurrent), period open/soft-close/hard-close
+  with `E_PERIOD_CLOSED` rules, register running balances, and zero-sum trial
+  balance reports with `--as-of` filtering. SQLite/Turso transactions are
+  serialized per connection so concurrent idempotent retries are safe alongside
+  `BEGIN IMMEDIATE`/unique-index enforcement; PostgreSQL uses pooled
+  single-connection transactions plus unique-violation replay.
+- **COA catalog (`packages/host-node/src/coa.ts`, `catalog/coa/`):** 7
+  MIT clean-room templates validated and atomically applied; verified on all
+  three engines in the Phase 4A test suite.
+- **GnuCash bridge (`packages/host-node/src/gnucash/`):** clean-room XML and
+  SQLite parser/writer exported only at the lazy subpackage
+  `@shing.wong/sure-accounting-host-node/gnucash`; the CLI dynamically imports
+  `packages/cli/src/gl.js`, which itself imports the bridge only for
+  `gnucash.import` / `gnucash.export`. Default `doctor`/`init`/`db.*` and the
+  other GL verbs never load the bridge (`forbid-optin-hooks.mjs` blocks the
+  subpath in lazy-import tests).
+- **CLI (`packages/cli`):** `COMMAND_SCHEMA` + bundled `SKILL.md` cover 28
+  commands (Phase 3 + GL/COA/GnuCash). Per-command flag allowlists enforce
+  fail-closed rejection of unknown flags/keys (including nested split object
+  keys), and every new verb supports both human and `--agent` modes with the
+  single-JSON-object envelope and stable exit codes. Human multi-word commands
+  resolve against dotted catalog keys with documented aliases (e.g.
+  `coa seed` -> `coa.apply`).
+- **Docs/gates:** `docs/ERRORS.md`, `docs/SCHEMA-DESIGN.md`, and
+  `catalog/coa/README.md` record the new codes, invariants, and bridge scope.
+  `scripts/verify-skill.mjs` resolves multi-word command examples consistently
+  with the CLI. `HEADLESS --agent doctor` remains on the tiny lazy path (budget
+  `< 150 ms` 5-run median).

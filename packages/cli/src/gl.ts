@@ -1,0 +1,895 @@
+// SPDX-License-Identifier: MIT
+// General Ledger command handlers. This module is dynamically imported only
+// when a GL or GnuCash command runs, keeping the doctor cold-start path tiny.
+// The GnuCash bridge module itself is imported dynamically only inside the
+// gnucash.* handlers.
+
+import { dirname, resolve } from "node:path";
+import { mkdirSync } from "node:fs";
+import {
+  CliError,
+  dbTarget,
+  flagBool,
+  flagString,
+  isRecord,
+  structuredValue,
+  type Context,
+  type Flags,
+} from "./framework.js";
+
+type HostModule = typeof import("@shing.wong/sure-accounting-host-node");
+type Store = import("@shing.wong/sure-accounting-host-node").AccountingStore;
+type Rational = { num: bigint; denom: bigint };
+
+interface OpenHost {
+  host: HostModule;
+  driver: import("@shing.wong/sure-store").StoreDriver;
+  store: Store;
+}
+
+function gcdBig(left: bigint, right: bigint): bigint {
+  let a = left < 0n ? -left : left;
+  let b = right < 0n ? -right : right;
+  while (b !== 0n) {
+    const next = a % b;
+    a = b;
+    b = next;
+  }
+  return a === 0n ? 1n : a;
+}
+
+function normalizeRationalParts(num: bigint, denom: bigint, label: string): Rational {
+  if (denom === 0n) throw new CliError("E_CLI_ARGS", `${label} denominator must be non-zero`, 2);
+  let n = num;
+  let d = denom;
+  if (d < 0n) {
+    n = -n;
+    d = -d;
+  }
+  if (n === 0n) return { num: 0n, denom: 1n };
+  const divisor = gcdBig(n, d);
+  return { num: n / divisor, denom: d / divisor };
+}
+
+function parseExactScalar(value: unknown, label: string): bigint {
+  if (typeof value === "bigint") return value;
+  if (typeof value === "number") {
+    if (!Number.isSafeInteger(value)) {
+      throw new CliError("E_CLI_ARGS", `${label} must be an exact safe integer, decimal string or bigint`, 2);
+    }
+    return BigInt(value);
+  }
+  if (typeof value === "string") {
+    const text = value.trim();
+    if (/^-?\d+$/.test(text)) return BigInt(text);
+  }
+  throw new CliError("E_CLI_ARGS", `${label} must be an exact integer`, 2);
+}
+
+function parseRationalToken(value: unknown, label: string): Rational {
+  if (isRecord(value)) {
+    return normalizeRationalParts(
+      parseExactScalar(value.num, `${label}.num`),
+      value.denom === undefined ? 1n : parseExactScalar(value.denom, `${label}.denom`),
+      label,
+    );
+  }
+  if (typeof value === "bigint") return { num: value, denom: 1n };
+  if (typeof value === "number") {
+    if (!Number.isSafeInteger(value)) {
+      throw new CliError("E_CLI_ARGS", `${label} must not use floating-point numbers; pass an exact string`, 2);
+    }
+    return { num: BigInt(value), denom: 1n };
+  }
+  if (typeof value === "string") {
+    const text = value.trim();
+    if (/^-?\d+$/.test(text)) return { num: BigInt(text), denom: 1n };
+    if (/^-?\d+\.\d+$/.test(text)) {
+      const negative = text.startsWith("-");
+      const unsigned = negative ? text.slice(1) : text;
+      const [whole, fraction] = unsigned.split(".");
+      const num = BigInt(`${whole}${fraction}`);
+      const denom = 10n ** BigInt(fraction!.length);
+      return normalizeRationalParts(negative ? -num : num, denom, label);
+    }
+    const slash = /^(-?\d+)\s*\/\s*(-?\d+)$/.exec(text);
+    if (slash) {
+      return normalizeRationalParts(BigInt(slash[1]!), BigInt(slash[2]!), label);
+    }
+  }
+  throw new CliError("E_CLI_ARGS", `${label} is not a valid exact rational amount`, 2);
+}
+
+function wireRational(value: Rational): { num: string; denom: string } {
+  return { num: value.num.toString(), denom: value.denom.toString() };
+}
+
+function wireTransaction(tx: import("@shing.wong/sure-accounting-host-node").TransactionRecord): Record<string, unknown> {
+  return {
+    id: tx.id,
+    companyId: tx.companyId,
+    bookId: tx.bookId,
+    currencyId: tx.currencyId,
+    num: tx.num,
+    postDate: tx.postDate,
+    enterDate: tx.enterDate,
+    description: tx.description,
+    status: tx.status,
+    idempotencyKey: tx.idempotencyKey,
+    reversesTxId: tx.reversesTxId,
+    createdBy: tx.createdBy,
+    approvedBy: tx.approvedBy,
+    postedBy: tx.postedBy,
+    postedAt: tx.postedAt,
+    periodId: tx.periodId,
+    version: tx.version,
+    createdAt: tx.createdAt,
+    updatedAt: tx.updatedAt,
+    splits: tx.splits.map((split) => ({
+      id: split.id,
+      txId: split.txId,
+      accountId: split.accountId,
+      memo: split.memo,
+      action: split.action,
+      reconcileState: split.reconcileState,
+      reconcileDate: split.reconcileDate,
+      value: wireRational({ num: split.valueNum, denom: split.valueDenom }),
+      quantity: wireRational({ num: split.quantityNum, denom: split.quantityDenom }),
+      lineOrder: split.lineOrder,
+    })),
+  };
+}
+
+function wireAccount(account: import("@shing.wong/sure-accounting-host-node").AccountRecord): Record<string, unknown> {
+  return {
+    id: account.id,
+    companyId: account.companyId,
+    bookId: account.bookId,
+    code: account.code,
+    name: account.name,
+    accountType: account.accountType,
+    commodityId: account.commodityId,
+    commodityScu: account.commodityScu.toString(),
+    nonStdScu: account.nonStdScu,
+    parentId: account.parentId,
+    description: account.description,
+    hidden: account.hidden,
+    placeholder: account.placeholder,
+    normalBalance: account.normalBalance,
+    archived: account.archived,
+    version: account.version,
+  };
+}
+
+function wirePeriod(period: import("@shing.wong/sure-accounting-host-node").PeriodRecord): Record<string, unknown> {
+  return {
+    id: period.id,
+    companyId: period.companyId,
+    bookId: period.bookId,
+    name: period.name,
+    startDate: period.startDate,
+    endDate: period.endDate,
+    status: period.status,
+    closedBy: period.closedBy,
+    closedAt: period.closedAt,
+    closingTxId: period.closingTxId,
+    version: period.version,
+  };
+}
+
+async function openHost(flags: Flags, ctx: Context): Promise<OpenHost> {
+  const target = dbTarget(flags, ctx.env);
+  if (target.engine !== "sqlite" && target.engine !== "turso" && target.engine !== "postgres") {
+    throw new CliError("E_CLI_ARGS", `unsupported engine "${target.engine}"`, 2);
+  }
+  const host = await import("@shing.wong/sure-accounting-host-node");
+  const driver = await host.openDriver({
+    engine: target.engine,
+    ...(target.path ? { path: target.path } : {}),
+    ...(target.connectionString ? { connectionString: target.connectionString } : {}),
+  });
+  const store = host.createAccountingStore(driver);
+  return { host, driver, store };
+}
+
+async function resolveBook(
+  store: Store,
+  flags: Flags,
+): Promise<{ book: NonNullable<Awaited<ReturnType<Store["getBook"]>>>; companyId: string }> {
+  const bookId = flagString(flags, "book-id");
+  const requestedCompany = flagString(flags, "company-id");
+  const book = await store.getBook(bookId);
+  if (!book) throw new CliError("E_COMPANY_NOT_FOUND", "no active book found", 1);
+  if (requestedCompany && requestedCompany !== book.companyId) {
+    throw new CliError(
+      "E_COMPANY_NOT_FOUND",
+      `book "${book.id}" does not belong to company "${requestedCompany}"`,
+      1,
+    );
+  }
+  return { book, companyId: book.companyId };
+}
+
+async function resolveAccountOrThrow(
+  store: Store,
+  bookId: string,
+  identifier: string,
+  companyId: string,
+): Promise<import("@shing.wong/sure-accounting-host-node").AccountRecord> {
+  const account = await store.resolveAccount(bookId, identifier, companyId);
+  if (!account) {
+    throw new CliError(
+      "E_ACCOUNT_NOT_FOUND",
+      `account "${identifier}" does not exist in the active book`,
+      1,
+    );
+  }
+  return account;
+}
+
+async function resolveCurrency(
+  store: Store,
+  flags: Flags,
+  companyId: string,
+): Promise<import("@shing.wong/sure-accounting-host-node").CommodityRecord> {
+  const identifier = flagString(flags, "currency") ?? flagString(flags, "commodity");
+  if (identifier) {
+    const commodity = await store.getCommodity(identifier, companyId);
+    if (!commodity) {
+      throw new CliError(
+        "E_COMPANY_NOT_FOUND",
+        `commodity "${identifier}" does not exist in company "${companyId}"`,
+        1,
+      );
+    }
+    return commodity;
+  }
+  return store.getDefaultCommodity(companyId);
+}
+
+const SPLIT_KEYS = new Set([
+  "account",
+  "accountId",
+  "accountCode",
+  "amount",
+  "debit",
+  "credit",
+  "value",
+  "valueNum",
+  "valueDenom",
+  "quantity",
+  "quantityNum",
+  "quantityDenom",
+  "memo",
+  "action",
+  "lineOrder",
+]);
+
+async function parseSplits(
+  store: Store,
+  flags: Flags,
+  bookId: string,
+  companyId: string,
+): Promise<import("@shing.wong/sure-accounting-host-node").SplitRecordInput[]> {
+  const raw = structuredValue(flags, "splits");
+  if (!Array.isArray(raw) || raw.length === 0) {
+    throw new CliError("E_CLI_ARGS", "splits must be a non-empty JSON array", 2);
+  }
+  const splits: import("@shing.wong/sure-accounting-host-node").SplitRecordInput[] = [];
+  for (let index = 0; index < raw.length; index += 1) {
+    const item = raw[index];
+    if (!isRecord(item)) {
+      throw new CliError("E_CLI_ARGS", `splits[${index}] must be an object`, 2);
+    }
+    for (const key of Object.keys(item)) {
+      if (!SPLIT_KEYS.has(key)) {
+        throw new CliError("E_CLI_ARGS", `splits[${index}] has unknown field "${key}"`, 2);
+      }
+    }
+    let accountId: string;
+    const explicitId = item.accountId;
+    const accountRef = item.account ?? item.accountCode;
+    if (typeof explicitId === "string" && explicitId.length > 0) {
+      accountId = explicitId;
+      if (accountRef !== undefined) {
+        throw new CliError("E_CLI_ARGS", `splits[${index}] cannot set both accountId and account`, 2);
+      }
+    } else if (typeof accountRef === "string" && accountRef.length > 0) {
+      const resolved = await resolveAccountOrThrow(store, bookId, accountRef, companyId);
+      accountId = resolved.id;
+    } else if (typeof accountRef === "number") {
+      const resolved = await resolveAccountOrThrow(store, bookId, String(accountRef), companyId);
+      accountId = resolved.id;
+    } else {
+      throw new CliError("E_CLI_ARGS", `splits[${index}] requires an account id or code`, 2);
+    }
+
+    const amountKeys = ["amount", "debit", "credit", "value"].filter(
+      (key) => item[key] !== undefined,
+    );
+    const rawNumKeys = [item.valueNum, item.valueDenom].filter((value) => value !== undefined).length;
+    if (amountKeys.length + (rawNumKeys > 0 ? 1 : 0) !== 1) {
+      throw new CliError(
+        "E_CLI_ARGS",
+        `splits[${index}] requires exactly one of amount, debit, credit, value or valueNum/valueDenom`,
+        2,
+      );
+    }
+    if (amountKeys.length === 2 && amountKeys.includes("debit") && amountKeys.includes("credit")) {
+      throw new CliError("E_CLI_ARGS", `splits[${index}] cannot set both debit and credit`, 2);
+    }
+    let value: Rational;
+    if (item.amount !== undefined) {
+      value = parseRationalToken(item.amount, `splits[${index}].amount`);
+    } else if (item.value !== undefined) {
+      value = parseRationalToken(item.value, `splits[${index}].value`);
+    } else if (item.debit !== undefined) {
+      const parsed = parseRationalToken(item.debit, `splits[${index}].debit`);
+      if (parsed.num < 0n) throw new CliError("E_CLI_ARGS", `splits[${index}].debit must be non-negative`, 2);
+      value = parsed;
+    } else if (item.credit !== undefined) {
+      const parsed = parseRationalToken(item.credit, `splits[${index}].credit`);
+      if (parsed.num < 0n) throw new CliError("E_CLI_ARGS", `splits[${index}].credit must be non-negative`, 2);
+      value = { num: -parsed.num, denom: parsed.denom };
+    } else {
+      const num = parseExactScalar(item.valueNum, `splits[${index}].valueNum`);
+      const denom =
+        item.valueDenom === undefined ? 1n : parseExactScalar(item.valueDenom, `splits[${index}].valueDenom`);
+      if (denom <= 0n) throw new CliError("E_CLI_ARGS", `splits[${index}].valueDenom must be positive`, 2);
+      value = { num, denom };
+    }
+
+    let quantity: Rational | undefined;
+    if (item.quantity !== undefined) {
+      quantity = parseRationalToken(item.quantity, `splits[${index}].quantity`);
+    } else if (item.quantityNum !== undefined) {
+      const num = parseExactScalar(item.quantityNum, `splits[${index}].quantityNum`);
+      const denom =
+        item.quantityDenom === undefined
+          ? 1n
+          : parseExactScalar(item.quantityDenom, `splits[${index}].quantityDenom`);
+      if (denom <= 0n) throw new CliError("E_CLI_ARGS", `splits[${index}].quantityDenom must be positive`, 2);
+      quantity = { num, denom };
+    } else if (item.quantityDenom !== undefined) {
+      throw new CliError("E_CLI_ARGS", `splits[${index}].quantityDenom requires quantityNum`, 2);
+    }
+    const memo = item.memo;
+    if (memo !== undefined && memo !== null && typeof memo !== "string") {
+      throw new CliError("E_CLI_ARGS", `splits[${index}].memo must be a string`, 2);
+    }
+    const action = item.action;
+    if (action !== undefined && action !== null && typeof action !== "string") {
+      throw new CliError("E_CLI_ARGS", `splits[${index}].action must be a string`, 2);
+    }
+    let lineOrder: number | undefined;
+    if (item.lineOrder !== undefined) {
+      if (typeof item.lineOrder !== "number" || !Number.isInteger(item.lineOrder) || item.lineOrder < 0) {
+        throw new CliError("E_CLI_ARGS", `splits[${index}].lineOrder must be a non-negative integer`, 2);
+      }
+      lineOrder = item.lineOrder;
+    }
+    splits.push({
+      accountId,
+      valueNum: value.num,
+      valueDenom: value.denom,
+      ...(quantity
+        ? { quantityNum: quantity.num, quantityDenom: quantity.denom }
+        : {}),
+      ...(memo !== undefined ? { memo: memo as string | null } : {}),
+      ...(action !== undefined ? { action: action as string | null } : {}),
+      ...(lineOrder !== undefined ? { lineOrder } : {}),
+    });
+  }
+  return splits;
+}
+
+function parsePositiveInt(raw: string | undefined, label: string): number | undefined {
+  if (raw === undefined) return undefined;
+  if (!/^\d+$/.test(raw.trim())) {
+    throw new CliError("E_CLI_ARGS", `${label} must be a non-negative integer`, 2);
+  }
+  return Number(raw.trim());
+}
+
+function buildAccountTree(
+  accounts: Array<import("@shing.wong/sure-accounting-host-node").AccountRecord>,
+): Array<Record<string, unknown>> {
+  interface Node {
+    account: import("@shing.wong/sure-accounting-host-node").AccountRecord;
+    children: Node[];
+  }
+  const nodes = new Map<string, Node>();
+  for (const account of accounts) nodes.set(account.id, { account, children: [] });
+  const roots: Node[] = [];
+  for (const node of nodes.values()) {
+    const parent = node.account.parentId ? nodes.get(node.account.parentId) : undefined;
+    if (parent) parent.children.push(node);
+    else roots.push(node);
+  }
+  const sortNodes = (list: Node[]): void => {
+    list.sort((left, right) => {
+      const leftKey = `${left.account.code ?? ""}\u0000${left.account.name}`;
+      const rightKey = `${right.account.code ?? ""}\u0000${right.account.name}`;
+      return leftKey.localeCompare(rightKey);
+    });
+    for (const node of list) sortNodes(node.children);
+  };
+  sortNodes(roots);
+  const render = (node: Node): Record<string, unknown> => ({
+    ...wireAccount(node.account),
+    children: node.children.map(render),
+  });
+  return roots.map(render);
+}
+
+function parsePeriodStatus(raw: string | undefined, fallback: string): "soft_closed" | "hard_closed" {
+  if (raw === undefined) return fallback as "soft_closed" | "hard_closed";
+  const normalized = raw.trim().toLowerCase().replaceAll("_", "-").replaceAll(" ", "-");
+  if (normalized === "soft" || normalized === "soft-close" || normalized === "soft-closed" || normalized === "soft_closed") {
+    return "soft_closed";
+  }
+  if (normalized === "hard" || normalized === "hard-close" || normalized === "hard-closed" || normalized === "hard_closed") {
+    return "hard_closed";
+  }
+  throw new CliError("E_CLI_ARGS", `period close mode must be soft_closed or hard_closed`, 2);
+}
+
+export async function runGlCommand(
+  name: string,
+  flags: Flags,
+  ctx: Context,
+): Promise<Record<string, unknown>> {
+  if (name === "coa.list") {
+    const host = await import("@shing.wong/sure-accounting-host-node");
+    const templates = host.listCoaTemplates();
+    return { templates, count: templates.length };
+  }
+  const opened = await openHost(flags, ctx);
+  try {
+    const { host, store } = opened;
+
+    if (name === "coa.apply") {
+      if (flags.positional.length > 1) {
+        throw new CliError("E_CLI_ARGS", "coa apply accepts at most one template positional", 2);
+      }
+      const templateId = flagString(flags, "template") ?? flags.positional[0];
+      if (!templateId) throw new CliError("E_CLI_ARGS", "coa apply requires a template id", 2);
+      const bookId = flagString(flags, "book-id");
+      const companyId = flagString(flags, "company-id");
+      const result = await host.applyCoaTemplate(store, templateId, {
+        ...(bookId ? { bookId } : {}),
+        ...(companyId ? { companyId } : {}),
+      });
+      return result as unknown as Record<string, unknown>;
+    }
+
+    if (name === "account.add") {
+      const { book, companyId } = await resolveBook(store, flags);
+      const accountName = flagString(flags, "name");
+      const accountType = flagString(flags, "type");
+      if (!accountName) throw new CliError("E_CLI_ARGS", "account add requires --name", 2);
+      if (!accountType) throw new CliError("E_CLI_ARGS", "account add requires --type", 2);
+      const commodity = await resolveCurrency(store, flags, companyId);
+      let parentId: string | null = null;
+      const parentRaw = flagString(flags, "parent");
+      if (parentRaw) {
+        parentId = (await resolveAccountOrThrow(store, book.id, parentRaw, companyId)).id;
+      }
+      const scuRaw = flagString(flags, "scu");
+      const normalBalance = flagString(flags, "normal-balance");
+      const created = await store.createAccount({
+        companyId,
+        bookId: book.id,
+        code: flagString(flags, "code") ?? null,
+        name: accountName,
+        accountType,
+        commodityId: commodity.id,
+        commodityScu: scuRaw !== undefined ? parseExactScalar(scuRaw, "--scu") : commodity.fraction,
+        nonStdScu: flagBool(flags, "non-std-scu"),
+        parentId,
+        description: flagString(flags, "description") ?? null,
+        hidden: flagBool(flags, "hidden"),
+        placeholder: flagBool(flags, "placeholder"),
+        ...(normalBalance !== undefined ? { normalBalance } : {}),
+      });
+      return { account: wireAccount(created) };
+    }
+
+    if (name === "account.list") {
+      const { book, companyId } = await resolveBook(store, flags);
+      const accounts = await store.listAccounts(book.id, {
+        companyId,
+        includeArchived: flagBool(flags, "include-archived"),
+        ...(flagString(flags, "type") ? { accountType: flagString(flags, "type")! } : {}),
+        ...(flagString(flags, "code") ? { code: flagString(flags, "code")! } : {}),
+      });
+      return {
+        bookId: book.id,
+        count: accounts.length,
+        accounts: accounts.map(wireAccount),
+      };
+    }
+
+    if (name === "account.tree") {
+      const { book, companyId } = await resolveBook(store, flags);
+      const accounts = await store.listAccounts(book.id, {
+        companyId,
+        includeArchived: flagBool(flags, "include-archived"),
+      });
+      const tree = buildAccountTree(accounts);
+      return { bookId: book.id, count: accounts.length, tree };
+    }
+
+    if (name === "account.update") {
+      const { book, companyId } = await resolveBook(store, flags);
+      const selector = flagString(flags, "account") ?? flagString(flags, "id");
+      if (!selector) throw new CliError("E_CLI_ARGS", "account update requires --id or --account", 2);
+      const existing = await resolveAccountOrThrow(store, book.id, selector, companyId);
+      const updates: import("@shing.wong/sure-accounting-host-node").UpdateAccountInput = {
+        id: existing.id,
+        companyId,
+        bookId: book.id,
+      };
+      if (flagString(flags, "code") !== undefined) updates.code = flagString(flags, "code") ?? null;
+      if (flagString(flags, "name") !== undefined) updates.name = flagString(flags, "name")!;
+      if (flagString(flags, "type") !== undefined) updates.accountType = flagString(flags, "type")!;
+      if (flagString(flags, "description") !== undefined) {
+        updates.description = flagString(flags, "description") ?? null;
+      }
+      if (flagString(flags, "normal-balance") !== undefined) {
+        updates.normalBalance = flagString(flags, "normal-balance")!;
+      }
+      if (flags.values.has("hidden")) updates.hidden = flagBool(flags, "hidden");
+      if (flags.values.has("placeholder")) updates.placeholder = flagBool(flags, "placeholder");
+      if (flagString(flags, "parent") !== undefined) {
+        const parentRaw = flagString(flags, "parent") ?? "";
+        if (parentRaw === "" || parentRaw === "none" || parentRaw === "null") {
+          updates.parentId = null;
+        } else {
+          updates.parentId = (await resolveAccountOrThrow(store, book.id, parentRaw, companyId)).id;
+        }
+      }
+      const expectedVersion = parsePositiveInt(
+        flagString(flags, "expected-version"),
+        "--expected-version",
+      );
+      if (expectedVersion !== undefined) updates.expectedVersion = expectedVersion;
+      const updated = await store.updateAccount(updates);
+      return { account: wireAccount(updated) };
+    }
+
+    if (name === "account.archive") {
+      const { book, companyId } = await resolveBook(store, flags);
+      const selector = flagString(flags, "account") ?? flagString(flags, "id");
+      if (!selector) throw new CliError("E_CLI_ARGS", "account archive requires --id or --account", 2);
+      const existing = await resolveAccountOrThrow(store, book.id, selector, companyId);
+      const archived = await store.archiveAccount(existing.id, { companyId, bookId: book.id });
+      return { account: wireAccount(archived) };
+    }
+
+    if (name === "journal.draft") {
+      const { book, companyId } = await resolveBook(store, flags);
+      const currency = await resolveCurrency(store, flags, companyId);
+      const splits = await parseSplits(store, flags, book.id, companyId);
+      const postDate = flagString(flags, "post-date") ?? flagString(flags, "date") ?? new Date().toISOString().slice(0, 10);
+      const id = flagString(flags, "id");
+      const idempotencyKey = flagString(flags, "idempotency-key") ?? null;
+      const created = await store.createTransaction({
+        ...(id ? { id } : {}),
+        companyId,
+        bookId: book.id,
+        currencyId: currency.id,
+        postDate,
+        description: flagString(flags, "description") ?? null,
+        num: flagString(flags, "num") ?? null,
+        status: "draft",
+        idempotencyKey,
+        createdBy: flagString(flags, "created-by") ?? null,
+        splits,
+      });
+      return { transaction: wireTransaction(created) };
+    }
+
+    if (name === "journal.approve") {
+      const { book, companyId } = await resolveBook(store, flags);
+      const id = flagString(flags, "id");
+      if (!id) throw new CliError("E_CLI_ARGS", "journal approve requires --id", 2);
+      const tx = await store.getTransaction(id);
+      if (!tx || tx.bookId !== book.id) {
+        throw new CliError("E_TX_NOT_FOUND", `transaction "${id}" does not exist in the active book`, 1);
+      }
+      const approved = await store.approveTransaction(id, {
+        approvedBy: flagString(flags, "approved-by") ?? null,
+        ...(flagString(flags, "role") ? { actorRole: flagString(flags, "role")! } : {}),
+      });
+      void companyId;
+      return { transaction: wireTransaction(approved) };
+    }
+
+    if (name === "journal.post") {
+      const { book, companyId } = await resolveBook(store, flags);
+      const id = flagString(flags, "id");
+      const hasSplits =
+        flags.structured.has("splits") || flagString(flags, "splits") !== undefined;
+      if (id && hasSplits) {
+        throw new CliError("E_CLI_ARGS", "journal post accepts either --id or inline --splits, not both", 2);
+      }
+      if (id) {
+        const tx = await store.getTransaction(id);
+        if (!tx || tx.bookId !== book.id) {
+          throw new CliError("E_TX_NOT_FOUND", `transaction "${id}" does not exist in the active book`, 1);
+        }
+        const posted = await store.postTransaction(id, {
+          postedBy: flagString(flags, "posted-by") ?? null,
+          approvedBy: flagString(flags, "approved-by") ?? null,
+          ...(flagString(flags, "role") ? { actorRole: flagString(flags, "role")! } : {}),
+        });
+        return { transaction: wireTransaction(posted) };
+      }
+      const currency = await resolveCurrency(store, flags, companyId);
+      const splits = await parseSplits(store, flags, book.id, companyId);
+      const postDate = flagString(flags, "post-date") ?? flagString(flags, "date") ?? new Date().toISOString().slice(0, 10);
+      const created = await store.createTransaction({
+        companyId,
+        bookId: book.id,
+        currencyId: currency.id,
+        postDate,
+        description: flagString(flags, "description") ?? null,
+        num: flagString(flags, "num") ?? null,
+        status: "posted",
+        idempotencyKey: flagString(flags, "idempotency-key") ?? null,
+        createdBy: flagString(flags, "created-by") ?? null,
+        approvedBy: flagString(flags, "approved-by") ?? null,
+        postedBy: flagString(flags, "posted-by") ?? null,
+        ...(flagString(flags, "role") ? { actorRole: flagString(flags, "role")! } : {}),
+        splits,
+      });
+      return { transaction: wireTransaction(created) };
+    }
+
+    if (name === "journal.reverse") {
+      const { book, companyId } = await resolveBook(store, flags);
+      const id = flagString(flags, "id");
+      if (!id) throw new CliError("E_CLI_ARGS", "journal reverse requires --id", 2);
+      const original = await store.getTransaction(id);
+      if (!original || original.bookId !== book.id) {
+        throw new CliError("E_TX_NOT_FOUND", `transaction "${id}" does not exist in the active book`, 1);
+      }
+      const postDate = flagString(flags, "post-date") ?? flagString(flags, "date");
+      const description = flagString(flags, "description");
+      const num = flagString(flags, "num");
+      const reversal = await store.reverseTransaction(id, {
+        ...(postDate !== undefined ? { postDate } : {}),
+        ...(description !== undefined ? { description } : {}),
+        ...(num !== undefined ? { num } : {}),
+        idempotencyKey: flagString(flags, "idempotency-key") ?? null,
+        createdBy: flagString(flags, "created-by") ?? null,
+        postedBy: flagString(flags, "posted-by") ?? null,
+        ...(flagString(flags, "role") ? { actorRole: flagString(flags, "role")! } : {}),
+      });
+      void companyId;
+      return { transaction: wireTransaction(reversal) };
+    }
+
+    if (name === "journal.void") {
+      const { book, companyId } = await resolveBook(store, flags);
+      const id = flagString(flags, "id");
+      if (!id) throw new CliError("E_CLI_ARGS", "journal void requires --id", 2);
+      const tx = await store.getTransaction(id);
+      if (!tx || tx.bookId !== book.id) {
+        throw new CliError("E_TX_NOT_FOUND", `transaction "${id}" does not exist in the active book`, 1);
+      }
+      const voided = await store.voidTransaction(id, {
+        actor: flagString(flags, "actor") ?? null,
+      });
+      void companyId;
+      return { transaction: wireTransaction(voided) };
+    }
+
+    if (name === "journal.get") {
+      const { book } = await resolveBook(store, flags);
+      const id = flagString(flags, "id");
+      if (!id) throw new CliError("E_CLI_ARGS", "journal get requires --id", 2);
+      const tx = await store.getTransaction(id);
+      if (!tx || tx.bookId !== book.id) {
+        throw new CliError("E_TX_NOT_FOUND", `transaction "${id}" does not exist in the active book`, 1);
+      }
+      return { transaction: wireTransaction(tx) };
+    }
+
+    if (name === "journal.list") {
+      const { book } = await resolveBook(store, flags);
+      const statusRaw = flagString(flags, "status");
+      const limit = parsePositiveInt(flagString(flags, "limit"), "--limit");
+      const transactions = await store.listTransactions(book.id, {
+        ...(statusRaw
+          ? { statuses: statusRaw.split(",").map((item) => item.trim()).filter(Boolean) }
+          : {}),
+        ...(flagString(flags, "from") ? { fromDate: flagString(flags, "from")! } : {}),
+        ...(flagString(flags, "to") ? { toDate: flagString(flags, "to")! } : {}),
+        ...(limit !== undefined ? { limit } : {}),
+      });
+      return {
+        bookId: book.id,
+        count: transactions.length,
+        transactions: transactions.map(wireTransaction),
+      };
+    }
+
+    if (name === "register") {
+      const { book, companyId } = await resolveBook(store, flags);
+      if (flags.positional.length > 1) {
+        throw new CliError("E_CLI_ARGS", "register accepts at most one account positional", 2);
+      }
+      const accountRef = flagString(flags, "account") ?? flags.positional[0];
+      if (!accountRef) throw new CliError("E_CLI_ARGS", "register requires an account id or code", 2);
+      const statusRaw = flagString(flags, "statuses");
+      const report = await store.getRegister({
+        bookId: book.id,
+        companyId,
+        account: accountRef,
+        ...(statusRaw
+          ? { statuses: statusRaw.split(",").map((item) => item.trim()).filter(Boolean) }
+          : {}),
+        ...(flagString(flags, "from") ? { fromDate: flagString(flags, "from")! } : {}),
+        ...(flagString(flags, "to") ? { toDate: flagString(flags, "to")! } : {}),
+        ...(flagString(flags, "reconcile") ? { reconcileState: flagString(flags, "reconcile")! } : {}),
+      });
+      return {
+        account: wireAccount(report.account),
+        fromDate: report.fromDate,
+        toDate: report.toDate,
+        reconcileState: report.reconcileState,
+        openingBalance: wireRational(report.openingBalance),
+        closingBalance: wireRational(report.closingBalance),
+        count: report.entries.length,
+        entries: report.entries.map((entry) => ({
+          splitId: entry.splitId,
+          txId: entry.txId,
+          accountId: entry.accountId,
+          postDate: entry.postDate,
+          description: entry.description,
+          num: entry.num,
+          txStatus: entry.txStatus,
+          memo: entry.memo,
+          action: entry.action,
+          reconcileState: entry.reconcileState,
+          value: wireRational(entry.value),
+          quantity: wireRational(entry.quantity),
+          runningBalance: wireRational(entry.runningBalance),
+        })),
+      };
+    }
+
+    if (name === "trial-balance") {
+      const { book } = await resolveBook(store, flags);
+      const statusRaw = flagString(flags, "statuses");
+      const statuses = statusRaw
+        ? statusRaw.split(",").map((item) => item.trim()).filter(Boolean)
+        : flagBool(flags, "include-pending")
+          ? ["posted", "posting_pending_worm"]
+          : ["posted"];
+      const report = await store.trialBalanceReport({
+        bookId: book.id,
+        asOf: flagString(flags, "as-of") ?? null,
+        statuses,
+        includeZero: flagBool(flags, "include-zero"),
+      });
+      return {
+        bookId: report.bookId,
+        asOf: report.asOf,
+        statuses: report.statuses,
+        accounts: report.accounts.map((account) => ({
+          accountId: account.accountId,
+          code: account.code,
+          name: account.name,
+          accountType: account.accountType,
+          normalBalance: account.normalBalance,
+          currencyId: account.currencyId,
+          balance: wireRational(account.value),
+          debit: wireRational(account.debit),
+          credit: wireRational(account.credit),
+        })),
+        count: report.accounts.length,
+        total: wireRational(report.total),
+        totalDebit: wireRational(report.totalDebit),
+        totalCredit: wireRational(report.totalCredit),
+        difference: wireRational(report.difference),
+        balanced: report.balanced,
+      };
+    }
+
+    if (name === "period.list") {
+      const { book } = await resolveBook(store, flags);
+      const periods = await store.listPeriods(book.id);
+      return { bookId: book.id, count: periods.length, periods: periods.map(wirePeriod) };
+    }
+
+    if (name === "period.open") {
+      const { book, companyId } = await resolveBook(store, flags);
+      const periodName = flagString(flags, "name");
+      const startDate = flagString(flags, "start");
+      const endDate = flagString(flags, "end");
+      if (!periodName) throw new CliError("E_CLI_ARGS", "period open requires --name", 2);
+      if (!startDate) throw new CliError("E_CLI_ARGS", "period open requires --start", 2);
+      if (!endDate) throw new CliError("E_CLI_ARGS", "period open requires --end", 2);
+      const id = flagString(flags, "id");
+      const opened = await store.openPeriod({
+        ...(id ? { id } : {}),
+        companyId,
+        bookId: book.id,
+        name: periodName,
+        startDate,
+        endDate,
+        reopen: flagBool(flags, "reopen"),
+        actor: flagString(flags, "actor") ?? null,
+      });
+      const { created, ...period } = opened;
+      return { period: wirePeriod(period as import("@shing.wong/sure-accounting-host-node").PeriodRecord), created };
+    }
+
+    if (name === "period.close" || name === "period.soft-close" || name === "period.hard-close") {
+      const { book } = await resolveBook(store, flags);
+      const status =
+        name === "period.soft-close"
+          ? "soft_closed"
+          : name === "period.hard-close"
+            ? "hard_closed"
+            : parsePeriodStatus(flagString(flags, "mode") ?? flagString(flags, "status"), "hard_closed");
+      if (flags.positional.length > 1) {
+        throw new CliError("E_CLI_ARGS", "period close accepts at most one period name positional", 2);
+      }
+      const periodId = flagString(flags, "id") ?? flagString(flags, "period");
+      const nameArg = flagString(flags, "name") ?? flags.positional[0];
+      const date = flagString(flags, "date");
+      if (!periodId && !nameArg && !date) {
+        throw new CliError("E_CLI_ARGS", "period close requires --id, --name, --date or a period positional", 2);
+      }
+      const closed = await store.closePeriod({
+        bookId: book.id,
+        ...(periodId ? { periodId } : {}),
+        ...(nameArg ? { name: nameArg } : {}),
+        ...(date ? { date } : {}),
+        status,
+        actor: flagString(flags, "actor") ?? null,
+      });
+      return { period: wirePeriod(closed) };
+    }
+
+    if (name === "gnucash.import" || name === "gnucash.export") {
+      const file = flagString(flags, "file");
+      if (!file) throw new CliError("E_CLI_ARGS", `${name.replace(".", " ")} requires --file`, 2);
+      const formatRaw = (flagString(flags, "format") ?? "auto").toLowerCase();
+      if (!["xml", "sqlite", "auto"].includes(formatRaw)) {
+        throw new CliError("E_CLI_ARGS", "--format must be xml, sqlite or auto", 2);
+      }
+      const target = dbTarget(flags, ctx.env);
+      if (target.path) mkdirSync(dirname(target.path), { recursive: true });
+      const bookId = flagString(flags, "book-id");
+      const companyId = flagString(flags, "company-id");
+      const gnc = await import("@shing.wong/sure-accounting-host-node/gnucash");
+      if (name === "gnucash.import") {
+        const result = await gnc.importGnuCashFile(store, {
+          path: resolve(file),
+          format: formatRaw as "xml" | "sqlite" | "auto",
+          ...(bookId ? { bookId } : {}),
+          ...(companyId ? { companyId } : {}),
+          dryRun: flagBool(flags, "dry-run"),
+        });
+        return result as unknown as Record<string, unknown>;
+      }
+      const result = await gnc.exportGnuCashFile(store, {
+        path: resolve(file),
+        format: formatRaw as "xml" | "sqlite" | "auto",
+        ...(bookId ? { bookId } : {}),
+        ...(companyId ? { companyId } : {}),
+        includeNonPosted: flagBool(flags, "include-non-posted"),
+      });
+      return result as unknown as Record<string, unknown>;
+    }
+
+    throw new CliError("E_CLI_UNSUPPORTED", `unknown GL command '${name}'`, 2);
+  } finally {
+    await opened.driver.close();
+  }
+}

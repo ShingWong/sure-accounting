@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: MIT -->
 # @shing.wong/sure-accounting-cli
 
-**Status:** Phase 3 implemented.
+**Status:** Phase 4A implemented (GL + COA + GnuCash CLI).
 
 Dual-mode command-line interface matching the Sure stack `--agent` contract
 (identical envelope semantics to `sure-agent-term`):
@@ -18,14 +18,21 @@ Dual-mode command-line interface matching the Sure stack `--agent` contract
 - Stable exit codes: `0` ok, `1` domain/runtime, `2` CLI/envelope, `3`
   auth/MFA/RBAC, `4` conflict/lock.
 
-## Commands (Phase 3)
+## Commands (Phase 4A)
 
 | Command | Purpose |
 | --- | --- |
 | `doctor` | Node, `core.wasm` ABI 1 + zero-I/O + ping, `sure-store` contract, engine availability, optional DB schema. |
 | `init` | Simple default minimal 7-table Core GL SQLite profile; opt-in modules/engines on demand. |
 | `db migrate` / `db.migrate` | Idempotently apply selected schema modules. |
-| `db status` / `db.status` | Report engine, schema version, modules, expected tables. |
+| `db status` / `db.status` | Report engine, schema version, modules, expected and actual tables. |
+| `coa list` / `coa apply` | List and apply the 7 MIT COA templates (alias `coa seed`). |
+| `account add\|list\|tree\|update\|archive` | Chart of accounts CRUD/archive with hierarchy and version fencing. |
+| `journal draft\|approve\|post\|reverse\|void\|list\|get` | Exact rational journal lifecycle with idempotency, immutability and linked reversals. |
+| `register` | Account register with running balance and date/reconcile filters. |
+| `trial-balance` | Exact trial balance with as-of filter and zero-sum proof. |
+| `period list\|open\|close\|soft-close\|hard-close` | Accounting period lifecycle and closed-period enforcement. |
+| `gnucash import\|export` | Lazily loaded clean-room GnuCash XML/SQLite bridge. |
 | `help.schema` | Machine-readable command catalog + envelope contract. |
 
 Bundled `SKILL.md` documents the agent workflow and is kept in sync with the

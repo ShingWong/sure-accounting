@@ -28,6 +28,10 @@
       "types": "./dist/ports.d.ts",
       "import": "./dist/ports.js"
     },
+    "./gnucash": {
+      "types": "./dist/gnucash/index.d.ts",
+      "import": "./dist/gnucash/index.js"
+    },
     "./package.json": "./package.json"
   },
   "files": [

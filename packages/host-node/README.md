@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: MIT -->
 # @shing.wong/sure-accounting-host-node
 
-**Status:** Phase 3 implemented.
+**Status:** Phase 4A implemented (GL backend + COA + lazy GnuCash bridge).
 
 Host application layer over the zero-I/O core and the published Sure stack
 (`@shing.wong/sure-store` 0.6.0, `@shing.wong/sure-state` 0.2.0):
@@ -19,7 +19,20 @@ Host application layer over the zero-I/O core and the published Sure stack
   opt-in via `modules` / `profile`.
 - **`AccountingStore`** (`createAccountingStore`): portable parameterized
   repository with exact-rational transaction validation through `core.wasm`,
-  placeholder-account guards, and trial-balance aggregation.
+  placeholder/archived-account guards, account CRUD/archive, journal
+  draft/approve/post/reverse/void lifecycle (immutability, `reverses_tx_id`
+  links, idempotency-key deduplication incl. concurrent retries), accounting
+  period open/soft-close/hard-close enforcement (`E_PERIOD_CLOSED`), exact
+  register running balances, and zero-sum trial-balance reports.
+- **MIT COA catalog** (`listCoaTemplates`, `getCoaTemplate`,
+  `applyCoaTemplate`): validates and atomically applies the 7 clean-room
+  templates in `catalog/coa/` on all three engines.
+- **Lazy clean-room GnuCash bridge** exported only at
+  `@shing.wong/sure-accounting-host-node/gnucash` (`exportGnuCashFile`,
+  `importGnuCashFile`, `parseGnuCashXml`/`serializeGnuCashXml`,
+  `readGnuCashSqlite`/`writeGnuCashSqlite`): XML and SQLite accounts,
+  commodities, transactions/splits, prices, reversal links and GUID/slot
+  mapping; imported via dynamic import only when a `gnucash.*` verb runs.
 - **Lazy opt-in auth, MFA, RBAC/SoD & lease locks** (`createAccountingAuth`,
   `createAccountingLeaseLocks`): `createSimpleAuth`, TOTP MFA with recovery
   codes, declarative hierarchical `createRbacPolicy` with separation-of-duties

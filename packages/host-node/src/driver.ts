@@ -137,22 +137,33 @@ async function openSqliteDriver(options: OpenDriverOptions): Promise<StoreDriver
     return normalizeExecuteResult(stmt.run(...(params as never[])), facts);
   };
   const base: StoreTransaction = { engineName: "sqlite", bindingName: BINDING_FOR.sqlite, query, execute };
+  let queue: Promise<unknown> = Promise.resolve();
+  const serialized = <T>(fn: () => Promise<T>): Promise<T> => {
+    const run = queue.then(fn, fn);
+    queue = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
+  };
   return {
     ...base,
-    async withTransaction<T>(fn: (tx: StoreTransaction) => Promise<T> | T): Promise<T> {
-      db.exec(txStatements.start);
-      try {
-        const result = await fn(base);
-        db.exec(txStatements.commit);
-        return result;
-      } catch (error) {
+    withTransaction<T>(fn: (tx: StoreTransaction) => Promise<T> | T): Promise<T> {
+      return serialized(async () => {
+        db.exec(txStatements.start);
         try {
-          db.exec(txStatements.abort);
-        } catch {
-          // preserve original error
+          const result = await fn(base);
+          db.exec(txStatements.commit);
+          return result;
+        } catch (error) {
+          try {
+            db.exec(txStatements.abort);
+          } catch {
+            // preserve original error
+          }
+          throw error;
         }
-        throw error;
-      }
+      });
     },
     async schemaVersion(version?: number): Promise<number> {
       if (version === undefined) return readSchemaVersion(base, "sqlite");
@@ -196,22 +207,33 @@ async function openTursoDriver(options: OpenDriverOptions): Promise<StoreDriver>
       return normalizeExecuteResult(db.prepare(sql).run(...params), facts);
     },
   };
+  let queue: Promise<unknown> = Promise.resolve();
+  const serialized = <T>(fn: () => Promise<T>): Promise<T> => {
+    const run = queue.then(fn, fn);
+    queue = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
+  };
   return {
     ...base,
-    async withTransaction<T>(fn: (tx: StoreTransaction) => Promise<T> | T): Promise<T> {
-      db.exec(txStatements.start);
-      try {
-        const result = await fn(base);
-        db.exec(txStatements.commit);
-        return result;
-      } catch (error) {
+    withTransaction<T>(fn: (tx: StoreTransaction) => Promise<T> | T): Promise<T> {
+      return serialized(async () => {
+        db.exec(txStatements.start);
         try {
-          db.exec(txStatements.abort);
-        } catch {
-          // preserve original error
+          const result = await fn(base);
+          db.exec(txStatements.commit);
+          return result;
+        } catch (error) {
+          try {
+            db.exec(txStatements.abort);
+          } catch {
+            // preserve original error
+          }
+          throw error;
         }
-        throw error;
-      }
+      });
     },
     async schemaVersion(version?: number): Promise<number> {
       if (version === undefined) return readSchemaVersion(base, "turso");

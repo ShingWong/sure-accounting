@@ -11,6 +11,17 @@ export interface CommandInfo {
   defaults?: Record<string, string | boolean>;
 }
 
+const DB_FLAGS = ["data-dir", "db", "engine", "book-id", "company-id"] as const;
+const SCHEMA_FLAGS = [
+  "profile",
+  "modules",
+  "multi-company",
+  "auth",
+  "worm",
+  "advanced-gl",
+  "ai",
+] as const;
+
 export const COMMAND_SCHEMA: Record<string, CommandInfo> = {
   doctor: {
     summary:
@@ -27,35 +38,184 @@ export const COMMAND_SCHEMA: Record<string, CommandInfo> = {
       "book-name",
       "base-currency",
       "legal-name",
-      "profile",
-      "modules",
-      "multi-company",
-      "auth",
-      "worm",
-      "advanced-gl",
-      "ai",
+      ...SCHEMA_FLAGS,
     ],
     defaults: { engine: "sqlite", profile: "simple" },
   },
   "db.migrate": {
     summary: "Apply the selected schema modules idempotently to an existing database.",
-    flags: [
-      "data-dir",
-      "db",
-      "engine",
-      "profile",
-      "modules",
-      "multi-company",
-      "auth",
-      "worm",
-      "advanced-gl",
-      "ai",
-    ],
+    flags: ["data-dir", "db", "engine", ...SCHEMA_FLAGS],
     defaults: { engine: "sqlite", profile: "simple" },
   },
   "db.status": {
     summary: "Report database engine, schema version and expected tables for the selected modules.",
     flags: ["data-dir", "db", "engine", "profile", "modules"],
+  },
+  "coa.list": {
+    summary: "List the clean-room MIT sample Chart of Accounts templates available in the catalog.",
+    flags: [...DB_FLAGS],
+  },
+  "coa.apply": {
+    summary:
+      "Apply a sample COA template idempotently to the active book, creating its hierarchy atomically on SQLite, Turso or PostgreSQL.",
+    flags: [...DB_FLAGS, "template"],
+  },
+  "account.add": {
+    summary:
+      "Add a hierarchical account (code, name, account type, optional parent, normal balance, placeholder flag) to the active book.",
+    flags: [
+      ...DB_FLAGS,
+      "code",
+      "name",
+      "type",
+      "parent",
+      "description",
+      "placeholder",
+      "hidden",
+      "normal-balance",
+      "currency",
+      "commodity",
+      "scu",
+      "non-std-scu",
+    ],
+  },
+  "account.list": {
+    summary: "List accounts in the active book with optional code, type and archived filters.",
+    flags: [...DB_FLAGS, "include-archived", "type", "code"],
+  },
+  "account.tree": {
+    summary: "Return the active book chart of accounts as a parent/child hierarchy tree.",
+    flags: [...DB_FLAGS, "include-archived"],
+  },
+  "account.update": {
+    summary:
+      "Update mutable account metadata (name, code, type, parent, description, placeholder/hidden/normal balance) with optimistic version fencing.",
+    flags: [
+      ...DB_FLAGS,
+      "id",
+      "account",
+      "code",
+      "name",
+      "type",
+      "parent",
+      "description",
+      "placeholder",
+      "hidden",
+      "normal-balance",
+      "expected-version",
+    ],
+  },
+  "account.archive": {
+    summary: "Archive an account so it can no longer receive new journal splits; historical entries remain intact.",
+    flags: [...DB_FLAGS, "id", "account"],
+  },
+  "journal.draft": {
+    summary:
+      "Create a balanced draft journal entry with exact rational multi-split lines, optional idempotency key and multi-currency trading validation.",
+    flags: [
+      ...DB_FLAGS,
+      "id",
+      "date",
+      "post-date",
+      "description",
+      "num",
+      "currency",
+      "idempotency-key",
+      "created-by",
+      "splits",
+    ],
+  },
+  "journal.approve": {
+    summary: "Approve a draft journal entry, moving it to pending_approval without posting it yet.",
+    flags: [...DB_FLAGS, "id", "approved-by", "role"],
+  },
+  "journal.post": {
+    summary:
+      "Post a draft journal entry by id or create-and-post an inline balanced entry; enforces closed-period and immutability invariants.",
+    flags: [
+      ...DB_FLAGS,
+      "id",
+      "date",
+      "post-date",
+      "description",
+      "num",
+      "currency",
+      "idempotency-key",
+      "created-by",
+      "approved-by",
+      "posted-by",
+      "role",
+      "splits",
+    ],
+  },
+  "journal.reverse": {
+    summary:
+      "Create a linked reversing entry (reverses_tx_id) without mutating or deleting the original posted transaction.",
+    flags: [
+      ...DB_FLAGS,
+      "id",
+      "date",
+      "post-date",
+      "description",
+      "num",
+      "idempotency-key",
+      "created-by",
+      "posted-by",
+      "role",
+    ],
+  },
+  "journal.void": {
+    summary: "Void an unposted draft or pending_approval entry; posted entries must be reversed and return E_TX_IMMUTABLE.",
+    flags: [...DB_FLAGS, "id", "actor"],
+  },
+  "journal.list": {
+    summary: "List journal transactions in the active book with optional status, date range and limit filters.",
+    flags: [...DB_FLAGS, "status", "from", "to", "limit"],
+  },
+  "journal.get": {
+    summary: "Fetch one journal transaction with its exact rational splits and lifecycle metadata.",
+    flags: [...DB_FLAGS, "id"],
+  },
+  register: {
+    summary:
+      "Show an account register with exact running balance, optional date range and reconcile-state filters (account id or code as positional or --account).",
+    flags: [...DB_FLAGS, "account", "from", "to", "reconcile", "statuses"],
+  },
+  "trial-balance": {
+    summary:
+      "Return a trial balance with exact rational debit/credit columns, as-of date filter and a zero-sum balanced proof.",
+    flags: [...DB_FLAGS, "as-of", "include-zero", "include-pending", "statuses"],
+  },
+  "period.list": {
+    summary: "List accounting periods and their open, soft_closed or hard_closed status.",
+    flags: [...DB_FLAGS],
+  },
+  "period.open": {
+    summary: "Create a new open accounting period (or explicitly reopen an existing closed period with --reopen).",
+    flags: [...DB_FLAGS, "id", "name", "start", "end", "reopen", "actor"],
+  },
+  "period.close": {
+    summary:
+      "Close an accounting period as hard_closed (default) or soft_closed; soft_closed permits only controller/company_owner adjustments.",
+    flags: [...DB_FLAGS, "id", "period", "name", "date", "mode", "status", "actor"],
+  },
+  "period.soft-close": {
+    summary: "Soft-close an accounting period; postings in it require a controller or company_owner role.",
+    flags: [...DB_FLAGS, "id", "period", "name", "date", "actor"],
+  },
+  "period.hard-close": {
+    summary: "Hard-close an accounting period; all postings by any role are rejected with E_PERIOD_CLOSED.",
+    flags: [...DB_FLAGS, "id", "period", "name", "date", "actor"],
+  },
+  "gnucash.import": {
+    summary:
+      "Lazily import GnuCash XML (.gnucash) or SQLite accounts, commodities, transactions/splits and prices with exact rational validation.",
+    flags: [...DB_FLAGS, "file", "format", "dry-run"],
+  },
+  "gnucash.export": {
+    summary:
+      "Lazily export the active book to standard GnuCash XML or SQLite format with exact rational values and GUID mapping.",
+    flags: [...DB_FLAGS, "file", "format", "include-non-posted"],
   },
   "help.schema": {
     summary: "Return this machine-readable command catalog and --agent envelope contract.",

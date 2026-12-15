@@ -172,6 +172,12 @@ core, multi-database host backend, auth/MFA/lock subsystems, and dual human +
 
 ## Phase 4A — General Ledger (GL) Backend, CLI & Sample COA Catalog
 
+> **Status (2026-12-15): implemented and verified.** GL backend + human/`--agent`
+> CLI (`coa`, `account`, `journal`, `register`, `trial-balance`, `period`,
+> `gnucash`), 7 MIT COA templates in `catalog/coa/`, clean-room lazy GnuCash
+> XML/SQLite bridge, and property/fuzz/3-engine invariant tests are complete.
+> See `session-state.md` §7 for exact evidence.
+
 **Goal:** Deliver a complete, production-grade General Ledger usable end-to-end
 by both humans and AI agents via CLI and API.
 

@@ -41,6 +41,33 @@ for (const required of ["--agent", "--agent -", "--agent-stdin", "E_CLI_AGENT", 
 
 // Every shell example that invokes the CLI must name a known command or a
 // global flag, so documented commands cannot disappear from the catalog.
+const SKILL_ALIASES = {
+  schema: "help.schema",
+  coa: "coa.list",
+  "coa.catalog": "coa.list",
+  "coa.seed": "coa.apply",
+  account: "account.list",
+  "account.create": "account.add",
+  journal: "journal.list",
+  period: "period.list",
+  "period.soft.close": "period.soft-close",
+  "period.hard.close": "period.hard-close",
+  "trial.balance": "trial-balance",
+  trial_balance: "trial-balance",
+  trialbalance: "trial-balance",
+};
+function resolveSkillCommand(tokens) {
+  const first = tokens[0];
+  if (first === undefined || first.startsWith("--")) return null;
+  const second = tokens[1];
+  if (second !== undefined && !second.startsWith("--")) {
+    const two = `${first}.${second}`;
+    const twoName = SKILL_ALIASES[two] ?? two;
+    if (Object.prototype.hasOwnProperty.call(COMMAND_SCHEMA, twoName)) return twoName;
+  }
+  const one = SKILL_ALIASES[first] ?? first;
+  return Object.prototype.hasOwnProperty.call(COMMAND_SCHEMA, one) ? one : null;
+}
 const fenceRe = /```sh\n([\s\S]*?)```/g;
 let match;
 while ((match = fenceRe.exec(skill)) !== null) {
@@ -52,9 +79,8 @@ while ((match = fenceRe.exec(skill)) !== null) {
     const tokens = cliPart.slice("sure-accounting ".length).split(/\s+/);
     const first = tokens[0];
     if (first === "--help" || first === "--version" || first === "--agent" || first === "--agent-stdin") continue;
-    const key = first === "db" && tokens[1] ? `db.${tokens[1]}` : first;
-    if (!Object.prototype.hasOwnProperty.call(COMMAND_SCHEMA, key)) {
-      errors.push(`SKILL.md example uses unknown command '${key}': ${line}`);
+    if (!resolveSkillCommand(tokens)) {
+      errors.push(`SKILL.md example uses unknown command '${tokens[0]} ${tokens[1] ?? ""}': ${line}`);
     }
   }
 }

@@ -13,6 +13,7 @@ export * from "./driver.js";
 export * from "./schema.js";
 export * from "./store.js";
 export * from "./ports.js";
+export * from "./coa.js";
 export { createAccountingLeaseLocks } from "./locks.js";
 export type { AccountingLease, AccountingLeaseLocks, AccountingLeaseOptions } from "./locks.js";
 export { createAccountingAuth } from "./auth.js";

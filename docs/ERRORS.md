@@ -27,8 +27,12 @@ In `--agent` mode, stdout emits `{ "ok": false, "code": "E_...", "error": "...",
 | `E_UNBALANCED_TX` | `core` | `422` | `1` | Transaction splits do not sum to zero in transaction currency (or `< 2` splits). |
 | `E_PLACEHOLDER_ACCOUNT` | `core` | `422` | `1` | Attempted to post a split to a placeholder/grouping account. |
 | `E_ACCOUNT_ARCHIVED` | `host` | `422` | `1` | Attempted to post a split to an archived account. |
-| `E_TX_IMMUTABLE` | `host` | `409` | `1` | Attempted to modify or delete a posted transaction; issue a reversing entry instead. |
-| `E_PERIOD_CLOSED` | `host` | `409` | `1` | Posting date falls inside a `hard_closed` period (or `soft_closed` without controller role). |
+| `E_TX_IMMUTABLE` | `host` | `409` | `1` | Attempted to edit, overwrite, post over, or void a posted/posting-pending/reversed/voided transaction; issue a linked reversing entry (`reverses_tx_id`) instead. |
+| `E_PERIOD_CLOSED` | `host` | `409` | `1` | Posting date falls inside a `hard_closed` period (rejected for every role) or a `soft_closed` period without a `controller`/`company_owner` role. |
+| `E_TX_NOT_FOUND` | `host` | `404` | `1` | Referenced transaction id does not exist in the active book. |
+| `E_PERIOD_NOT_FOUND` | `host` | `404` | `1` | Referenced accounting period id/name/date does not exist in the active book. |
+| `E_COA_TEMPLATE_NOT_FOUND` | `host` | `404` | `1` | Requested `catalog/coa/*.json` template id is unknown or invalid. |
+| `E_COA_INVALID` | `host` | `422` | `1` | COA template failed shape validation or a conflicting account code exists with a different definition (`E_CONFLICT` for conflicting existing definitions). |
 | `E_ACCOUNT_NOT_FOUND` | `host` | `404` | `1` | Referenced account GUID or code does not exist in active book. |
 | `E_COMPANY_NOT_FOUND` | `host` | `404` | `1` | Referenced company does not exist or actor is not a member. |
 | `E_CONFLICT` | `host` | `409` | `4` | Optimistic version stamp mismatch (`sure-state`); re-fetch entity and retry. |
@@ -47,4 +51,4 @@ In `--agent` mode, stdout emits `{ "ok": false, "code": "E_...", "error": "...",
 | `E_MAIL_DISABLED` | `host` | `503` | `1` | Mail operation requested while `MailPort` is disabled or unconfigured. |
 | `E_AI_DISABLED` | `host` | `503` | `1` | AI workflow requested while `sure-gentic` provider is disabled. |
 | `E_AI_POLICY_DENIED` | `host` | `403` | `3` | AI agent attempted a direct post or disallowed tool outside its policy allowlist. |
-| `E_IMPORT_INVALID` | `host` | `422` | `1` | GnuCash or bank import file failed schema or balance validation. |
+| `E_IMPORT_INVALID` | `host` | `422` | `1` | GnuCash XML/SQLite import file failed schema, account/commodity reference, or double-entry balance validation. |

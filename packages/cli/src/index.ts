@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
 // Dual human + --agent JSON envelope CLI. Default boot imports only Node
-// built-ins and the tiny catalog; host-node/core/sure-store are loaded lazily
-// per command so headless --agent cold start stays well under 150 ms.
+// built-ins and the tiny catalog; host-node/core/sure-store and GL/GnuCash
+// modules are loaded lazily per command so headless --agent cold start stays
+// well under 150 ms.
 
 import { existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
@@ -13,30 +14,22 @@ import {
   EXIT_CODES,
   PACKAGE_NAME,
 } from "./catalog.js";
+import {
+  CliError,
+  dataDir,
+  dbTarget,
+  flagBool,
+  flagString,
+  isRecord,
+  toKebab,
+  type CliErrorLike,
+  type Context,
+  type Flags,
+} from "./framework.js";
 
 export { AGENT_ENVELOPE, CLI_VERSION, COMMAND_SCHEMA, EXIT_CODES, PACKAGE_NAME };
 export type { CommandInfo } from "./catalog.js";
-
-export interface CliErrorLike {
-  code: string;
-  message: string;
-  exitCode: number;
-  details?: unknown;
-}
-
-class CliError extends Error {
-  readonly code: string;
-  readonly exitCode: number;
-  readonly details?: unknown;
-
-  constructor(code: string, message: string, exitCode = 2, details?: unknown) {
-    super(message);
-    this.name = "CliError";
-    this.code = code;
-    this.exitCode = exitCode;
-    if (details !== undefined) this.details = details;
-  }
-}
+export type { CliErrorLike } from "./framework.js";
 
 const SECRET_FIELDS = new Set([
   "password",
@@ -62,6 +55,44 @@ const VALUE_FLAGS = new Set([
   "legal-name",
   "profile",
   "modules",
+  "book-id",
+  "company-id",
+  "template",
+  "code",
+  "name",
+  "type",
+  "parent",
+  "description",
+  "normal-balance",
+  "currency",
+  "commodity",
+  "scu",
+  "id",
+  "account",
+  "date",
+  "post-date",
+  "num",
+  "idempotency-key",
+  "created-by",
+  "approved-by",
+  "posted-by",
+  "role",
+  "actor",
+  "status",
+  "from",
+  "to",
+  "limit",
+  "reconcile",
+  "statuses",
+  "as-of",
+  "start",
+  "end",
+  "mode",
+  "period",
+  "file",
+  "format",
+  "expected-version",
+  "splits",
 ]);
 
 const BOOL_FLAGS = new Set([
@@ -73,22 +104,34 @@ const BOOL_FLAGS = new Set([
   "help",
   "version",
   "agent-stdin",
+  "include-archived",
+  "placeholder",
+  "hidden",
+  "non-std-scu",
+  "reopen",
+  "include-zero",
+  "include-pending",
+  "dry-run",
+  "include-non-posted",
 ]);
 
 const COMMAND_ALIASES: Record<string, string> = {
   schema: "help.schema",
+  coa: "coa.list",
+  "coa.catalog": "coa.list",
+  "coa.seed": "coa.apply",
+  account: "account.list",
+  "account.create": "account.add",
+  journal: "journal.list",
+  period: "period.list",
+  "period.soft.close": "period.soft-close",
+  "period.hard.close": "period.hard-close",
+  "period.softclose": "period.soft-close",
+  "period.hardclose": "period.hard-close",
+  "trial.balance": "trial-balance",
+  trial_balance: "trial-balance",
+  trialbalance: "trial-balance",
 };
-
-interface Flags {
-  positional: string[];
-  values: Map<string, string | true>;
-}
-
-interface Context {
-  json: boolean;
-  env: NodeJS.ProcessEnv;
-  inputs: Record<string, unknown>;
-}
 
 const USAGE = `sure-accounting ${CLI_VERSION} — double-entry accounting with a zero-I/O WASM core
 
@@ -101,6 +144,17 @@ commands:
                                  SQLite profile (advanced modules are opt-in)
   db migrate                     apply selected schema modules to a database
   db status                      report engine, schema version and tables
+  coa list                       list sample MIT COA templates
+  coa apply <template>           apply a COA template to the active book
+  account add|list|tree|update|archive
+                                 chart of accounts management
+  journal draft|approve|post|reverse|void|list|get
+                                 balanced journal lifecycle
+  register <account>             account register with running balance
+  trial-balance                  exact trial balance (debits == credits)
+  period list|open|close|soft-close|hard-close
+                                 accounting period lifecycle
+  gnucash import|export          clean-room GnuCash XML/SQLite bridge (lazy)
   help.schema                    print the machine-readable command catalog
   --version                      print the version
   --help                         print this help
@@ -111,6 +165,8 @@ Common flags:
   --db <path>                    explicit SQLite/Turso database file
   --engine <sqlite|turso|postgres>
                                  database engine (default: sqlite)
+  --book-id <id> --company-id <id>
+                                 select an explicit book/company scope
   --profile <simple|all>         schema profile (default: simple = 7 core tables)
   --modules a,b,c                opt-in modules: multi-company, auth, worm,
                                  advanced-gl, ai (core is always included)
@@ -119,25 +175,20 @@ Common flags:
   --book-name <name>             default book name on init
   --base-currency <ISO4217>      base currency on init (default: USD)
   --legal-name <name>            legal company name when multi-company enabled
+  --file <path> --format <xml|sqlite|auto>
+                                 GnuCash bridge file and format
+  --splits '<json>'              exact rational journal split lines
 
 --agent envelope forms (stdout is exactly one JSON object; no prompts):
   sure-accounting --agent '{"command":"doctor"}'
   sure-accounting --agent '{"command":"init","args":{"data-dir":"./data"}}'
-  echo '{"command":"db.status"}' | sure-accounting --agent -
+  echo '{"command":"journal.list"}' | sure-accounting --agent -
   sure-accounting --agent-stdin < envelope.json
 
 Secrets (password, passphrase, token, secretKey, totpSecret, apiKey) must not
 travel in argv; use stdin/env instead. Exit codes: 0 ok, 1 domain/runtime,
 2 CLI/envelope, 3 auth/MFA/RBAC, 4 conflict/lock.
 `;
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function toKebab(name: string): string {
-  return name.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`);
-}
 
 function checkSecretFlag(name: string): void {
   const normalized = name.replace(/^--/, "");
@@ -153,6 +204,7 @@ function checkSecretFlag(name: string): void {
 function parseArgs(argv: string[]): Flags {
   const positional: string[] = [];
   const values = new Map<string, string | true>();
+  const structured = new Map<string, unknown>();
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index]!;
     if (!arg.startsWith("--")) {
@@ -182,26 +234,37 @@ function parseArgs(argv: string[]): Flags {
     values.set(name, value);
     index += 1;
   }
-  return { positional, values };
+  return { positional, values, structured };
+}
+
+function aliasFor(command: string): string {
+  return COMMAND_ALIASES[command] ?? command;
 }
 
 function resolveCommand(argv: string[]): { name: string; rest: string[] } | null {
   const [first, second, ...tail] = argv;
   if (first === undefined) return null;
-  const key = first === "db" ? (second ? `db.${second}` : "db") : first;
-  const alias = COMMAND_ALIASES[key] ?? key;
-  if (!Object.prototype.hasOwnProperty.call(COMMAND_SCHEMA, alias)) return null;
-  return { name: alias, rest: first === "db" ? tail : argv.slice(1) };
+  if (second !== undefined) {
+    const twoKey = `${first}.${second}`;
+    const twoName = aliasFor(twoKey);
+    if (Object.prototype.hasOwnProperty.call(COMMAND_SCHEMA, twoName)) {
+      return { name: twoName, rest: tail };
+    }
+  }
+  const oneName = aliasFor(first);
+  if (!Object.prototype.hasOwnProperty.call(COMMAND_SCHEMA, oneName)) return null;
+  return { name: oneName, rest: argv.slice(1) };
 }
 
-function normalizeAgentArgs(args: unknown): Flags {
+function normalizeAgentArgs(args: unknown, allowedFlags: ReadonlySet<string>): Flags {
   const values = new Map<string, string | true>();
+  const structured = new Map<string, unknown>();
   const positional: string[] = [];
   if (Array.isArray(args)) {
     for (const item of args) positional.push(String(item));
-    return { positional, values };
+    return { positional, values, structured };
   }
-  if (!isRecord(args)) return { positional, values };
+  if (!isRecord(args)) return { positional, values, structured };
   for (const [rawKey, rawValue] of Object.entries(args)) {
     if (rawKey === "positional" || rawKey === "_") continue;
     const name = toKebab(rawKey);
@@ -210,7 +273,7 @@ function normalizeAgentArgs(args: unknown): Flags {
       // No command consumes secret args directly, so do not expose them as flags.
       continue;
     }
-    if (!VALUE_FLAGS.has(name) && !BOOL_FLAGS.has(name)) {
+    if (!allowedFlags.has(name)) {
       throw new CliError("E_CLI_ARGS", `unknown argument '${rawKey}'`, 2);
     }
     if (rawValue === undefined || rawValue === null || rawValue === false) continue;
@@ -222,16 +285,39 @@ function normalizeAgentArgs(args: unknown): Flags {
       continue;
     }
     if (Array.isArray(rawValue)) {
-      values.set(name, rawValue.map((item) => String(item)).join(","));
+      if (rawValue.some((item) => typeof item === "object" && item !== null)) {
+        structured.set(name, rawValue);
+      } else {
+        values.set(name, rawValue.map((item) => String(item)).join(","));
+      }
+      continue;
+    }
+    if (isRecord(rawValue)) {
+      structured.set(name, rawValue);
       continue;
     }
     if (typeof rawValue === "string" || typeof rawValue === "number" || typeof rawValue === "bigint") {
       values.set(name, String(rawValue));
       continue;
     }
-    throw new CliError("E_CLI_AGENT", `args.${rawKey} must be a string, number, boolean or string array`, 2);
+    throw new CliError("E_CLI_AGENT", `args.${rawKey} must be a string, number, boolean, array or object`, 2);
   }
-  return { positional, values };
+  return { positional, values, structured };
+}
+
+function assertFlagsAllowed(command: string, flags: Flags): void {
+  const allowed = new Set(COMMAND_SCHEMA[command]?.flags ?? []);
+  for (const key of flags.values.keys()) {
+    if (key === "help" || key === "version") continue;
+    if (!allowed.has(key)) {
+      throw new CliError("E_CLI_ARGS", `option "--${key}" is not supported by ${command}`, 2);
+    }
+  }
+  for (const key of flags.structured.keys()) {
+    if (!allowed.has(key)) {
+      throw new CliError("E_CLI_ARGS", `option "--${key}" is not supported by ${command}`, 2);
+    }
+  }
 }
 
 async function readStdin(): Promise<string> {
@@ -271,7 +357,7 @@ function assertNoArgvSecrets(value: unknown, path: string, fromStdin: boolean): 
   }
 }
 
-function parseAgentEnvelope(raw: string, fromStdin: boolean): { command: string; flags: Flags } {
+function parseAgentEnvelope(raw: string, fromStdin: boolean): { command: string; merged: Record<string, unknown> } {
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw);
@@ -293,60 +379,16 @@ function parseAgentEnvelope(raw: string, fromStdin: boolean): { command: string;
   const command = commandRaw.trim().replace(/\s+/g, ".");
   const args = parsed.args;
   const argsRecord = isRecord(args) ? args : {};
-  // Support top-level flags too (sure-worm style) without clobbering explicit args.
   const topLevel: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(parsed)) {
     if (key === "command" || key === "args") continue;
     if (!(key in argsRecord)) topLevel[key] = value;
   }
-  const merged = { ...topLevel, ...argsRecord };
-  return { command, flags: normalizeAgentArgs(merged) };
+  return { command, merged: { ...topLevel, ...argsRecord } };
 }
 
 function writeJson(value: unknown): void {
   process.stdout.write(`${JSON.stringify(value)}\n`);
-}
-
-function flagString(flags: Flags, name: string): string | undefined {
-  const value = flags.values.get(name);
-  return typeof value === "string" ? value : undefined;
-}
-
-function flagBool(flags: Flags, name: string): boolean {
-  return flags.values.get(name) === true;
-}
-
-function dataDir(flags: Flags, env: NodeJS.ProcessEnv): string {
-  return resolve(
-    flagString(flags, "data-dir") ??
-      (env.SURE_ACCOUNTING_DATA_DIR && env.SURE_ACCOUNTING_DATA_DIR.length > 0
-        ? env.SURE_ACCOUNTING_DATA_DIR
-        : "data"),
-  );
-}
-
-function dbTarget(flags: Flags, env: NodeJS.ProcessEnv): {
-  engine: string;
-  path?: string;
-  connectionString?: string;
-} {
-  const engine = (flagString(flags, "engine") ?? env.SURE_ACCOUNTING_DB_ENGINE ?? "sqlite").toLowerCase();
-  const explicitDb = flagString(flags, "db");
-  if (engine === "postgres") {
-    const url = env.SURE_ACCOUNTING_DB_URL ?? env.PGURL ?? env.DATABASE_URL;
-    return {
-      engine,
-      ...(url ? { connectionString: url } : {}),
-    };
-  }
-  const path = explicitDb
-    ? resolve(explicitDb)
-    : resolve(
-        env.SURE_ACCOUNTING_DB_PATH && env.SURE_ACCOUNTING_DB_PATH.length > 0
-          ? env.SURE_ACCOUNTING_DB_PATH
-          : join(dataDir(flags, env), "accounting.db"),
-      );
-  return { engine, path };
 }
 
 function selectedModules(flags: Flags): { profile?: "simple" | "all"; modules?: string[] } {
@@ -493,7 +535,17 @@ async function commandDoctor(flags: Flags, ctx: Context): Promise<Record<string,
       turso: canResolve("@tursodatabase/database/compat"),
       postgres: canResolve("pg"),
     },
-    lazyOptionalModules: ["sure-state", "sure-worm", "sure-mail", "sure-gentic", "pg", "turso", "positronic"],
+    lazyOptionalModules: [
+      "sure-state",
+      "sure-worm",
+      "sure-mail",
+      "sure-gentic",
+      "pg",
+      "turso",
+      "positronic",
+      "gnucash-xml",
+      "gnucash-sqlite",
+    ],
     database,
     checks: {
       node: true,
@@ -622,7 +674,37 @@ async function commandHelpSchema(): Promise<Record<string, unknown>> {
   };
 }
 
+const GL_COMMANDS = new Set([
+  "coa.list",
+  "coa.apply",
+  "account.add",
+  "account.list",
+  "account.tree",
+  "account.update",
+  "account.archive",
+  "journal.draft",
+  "journal.approve",
+  "journal.post",
+  "journal.reverse",
+  "journal.void",
+  "journal.list",
+  "journal.get",
+  "register",
+  "trial-balance",
+  "period.list",
+  "period.open",
+  "period.close",
+  "period.soft-close",
+  "period.hard-close",
+  "gnucash.import",
+  "gnucash.export",
+]);
+
 async function dispatch(name: string, flags: Flags, ctx: Context): Promise<Record<string, unknown>> {
+  if (GL_COMMANDS.has(name)) {
+    const { runGlCommand } = await import("./gl.js");
+    return runGlCommand(name, flags, ctx);
+  }
   switch (name) {
     case "doctor":
       return commandDoctor(flags, ctx);
@@ -637,6 +719,11 @@ async function dispatch(name: string, flags: Flags, ctx: Context): Promise<Recor
     default:
       throw new CliError("E_CLI_UNSUPPORTED", `unknown command '${name}'`, 2);
   }
+}
+
+function rationalText(value: unknown): string {
+  if (!isRecord(value)) return String(value);
+  return `${String(value.num)}/${String(value.denom)}`;
 }
 
 function humanOutput(command: string, data: Record<string, unknown>): string {
@@ -667,6 +754,102 @@ function humanOutput(command: string, data: Record<string, unknown>): string {
       `schema v${String(data.schemaVersion)} · ${String(data.tableCount)} tables`,
       `tables: ${(data.tables as string[]).join(", ")}`,
     ].join("\n");
+  }
+  if (command === "coa.list") {
+    const templates = (data.templates as Array<Record<string, unknown>>) ?? [];
+    return [
+      `${String(templates.length)} COA templates (MIT clean-room):`,
+      ...templates.map(
+        (item) => `  ${String(item.id)} — ${String(item.name)} (${String(item.accountCount)} accounts)`,
+      ),
+    ].join("\n");
+  }
+  if (command === "coa.apply") {
+    return `applied COA template ${String(data.templateId)}: ${String(data.applied)} created, ${String(data.skipped)} already present`;
+  }
+  if (command === "account.list") {
+    const accounts = (data.accounts as Array<Record<string, unknown>>) ?? [];
+    return accounts
+      .map(
+        (item) =>
+          `${String(item.code ?? "")} ${String(item.name)} [${String(item.accountType)}${item.placeholder ? ", placeholder" : ""}${item.archived ? ", archived" : ""}] ${String(item.id)}`,
+      )
+      .join("\n");
+  }
+  if (command === "account.tree") {
+    const lines: string[] = [];
+    const walk = (nodes: Array<Record<string, unknown>>, depth: number): void => {
+      for (const node of nodes) {
+        lines.push(`${"  ".repeat(depth)}${String(node.code ?? "")} ${String(node.name)} [${String(node.accountType)}]`);
+        walk((node.children as Array<Record<string, unknown>>) ?? [], depth + 1);
+      }
+    };
+    walk((data.tree as Array<Record<string, unknown>>) ?? [], 0);
+    return lines.join("\n");
+  }
+  if (command.startsWith("account.")) {
+    const account = data.account as Record<string, unknown> | undefined;
+    if (account) {
+      return `${String(account.code ?? "")} ${String(account.name)} [${String(account.accountType)}] v${String(account.version)} ${String(account.id)}${account.archived ? " (archived)" : ""}`;
+    }
+  }
+  if (command === "journal.list") {
+    const txs = (data.transactions as Array<Record<string, unknown>>) ?? [];
+    return txs
+      .map(
+        (tx) =>
+          `${String(tx.postDate)} ${String(tx.id)} [${String(tx.status)}] ${String(tx.description ?? "")}`,
+      )
+      .join("\n");
+  }
+  if (command.startsWith("journal.")) {
+    const tx = data.transaction as Record<string, unknown> | undefined;
+    if (tx) {
+      const splits = (tx.splits as Array<Record<string, unknown>>) ?? [];
+      return [
+        `journal ${String(tx.id)} · ${String(tx.status)} · ${String(tx.postDate)} · ${String(tx.description ?? "")}`,
+        ...splits.map(
+          (split) =>
+            `  ${String(split.accountId)} ${rationalText(split.value)} ${String(split.memo ?? "")}`,
+        ),
+      ].join("\n");
+    }
+  }
+  if (command === "register") {
+    const account = data.account as Record<string, unknown>;
+    const entries = (data.entries as Array<Record<string, unknown>>) ?? [];
+    return [
+      `register ${String(account.code ?? "")} ${String(account.name)}`,
+      `opening ${rationalText(data.openingBalance)}`,
+      ...entries.map(
+        (entry) =>
+          `  ${String(entry.postDate)} ${String(entry.txId)} ${rationalText(entry.value)} running ${rationalText(entry.runningBalance)} ${String(entry.description ?? "")}`,
+      ),
+      `closing ${rationalText(data.closingBalance)}`,
+    ].join("\n");
+  }
+  if (command === "trial-balance") {
+    const accounts = (data.accounts as Array<Record<string, unknown>>) ?? [];
+    return [
+      `trial balance${data.asOf ? ` as of ${String(data.asOf)}` : ""} · ${data.balanced ? "BALANCED" : "UNBALANCED"}`,
+      ...accounts.map(
+        (item) =>
+          `  ${String(item.code ?? "")} ${String(item.name)} debit ${rationalText(item.debit)} credit ${rationalText(item.credit)}`,
+      ),
+      `  totals debit ${rationalText(data.totalDebit)} credit ${rationalText(data.totalCredit)} difference ${rationalText(data.difference)}`,
+    ].join("\n");
+  }
+  if (command === "period.list") {
+    const periods = (data.periods as Array<Record<string, unknown>>) ?? [];
+    return periods
+      .map((period) => `${String(period.name)} ${String(period.startDate)}..${String(period.endDate)} [${String(period.status)}]`)
+      .join("\n");
+  }
+  if (command.startsWith("period.")) {
+    const period = data.period as Record<string, unknown> | undefined;
+    if (period) {
+      return `period ${String(period.name)} ${String(period.startDate)}..${String(period.endDate)} [${String(period.status)}]`;
+    }
   }
   return JSON.stringify(data, null, 2);
 }
@@ -736,12 +919,14 @@ export async function main(argv: string[] = process.argv.slice(2), io: CliIo = {
       }
       const envelope = parseAgentEnvelope(raw, fromStdin);
       commandForError = envelope.command;
-      const alias = COMMAND_ALIASES[envelope.command] ?? envelope.command;
+      const alias = aliasFor(envelope.command);
       if (!Object.prototype.hasOwnProperty.call(COMMAND_SCHEMA, alias)) {
         throw new CliError("E_CLI_UNSUPPORTED", `unknown command '${envelope.command}'`, 2);
       }
+      const allowedFlags = new Set(COMMAND_SCHEMA[alias]!.flags);
+      const flags = normalizeAgentArgs(envelope.merged, allowedFlags);
       const ctx: Context = { json: true, env, inputs: {} };
-      const data = await dispatch(alias, envelope.flags, ctx);
+      const data = await dispatch(alias, flags, ctx);
       stdout(
         `${JSON.stringify({
           ok: true,
@@ -799,6 +984,7 @@ export async function main(argv: string[] = process.argv.slice(2), io: CliIo = {
       stdout(`${versionLine()}\n`);
       return 0;
     }
+    assertFlagsAllowed(resolved.name, flags);
     const data = await dispatch(resolved.name, flags, { json: false, env, inputs: {} });
     stdout(`${humanOutput(resolved.name, data)}\n`);
     return 0;

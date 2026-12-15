@@ -13,6 +13,7 @@ const FORBIDDEN = [
   /^@shing\.wong\/sure-document(\/.*)?$/,
   /^@shing\.wong\/sure-factor(\/.*)?$/,
   /^@shing\.wong\/sure-ui(\/.*)?$/,
+  /^@shing\.wong\/sure-accounting-host-node\/gnucash$/,
 ];
 
 export async function resolve(specifier, context, nextResolve) {

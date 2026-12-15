@@ -1,13 +1,21 @@
 <!-- SPDX-License-Identifier: MIT -->
 # Sample Chart of Accounts Catalog (`catalog/coa/`)
 
-**Status:** Phase 1 placeholder (populated in Phase 4A).
+**Status:** Phase 4A populated — 7 clean-room MIT templates verified on SQLite,
+Turso and PostgreSQL.
 
 All templates in this directory are authored clean-room under the **MIT
-license** (never copied from GPL sources). Each template is validated against
-the Phase 3 JSON Schema and bootstrapped via `sure-accounting coa apply <id>`.
+license** (`$comment: "SPDX-License-Identifier: MIT"` in every JSON file, never
+copied from GPL sources or `.gnucash-xea` assets). Each template carries its
+`id`, display name, description, optional base `currency`, and an `accounts[]`
+array with `code`, `name`, `accountType` (ROOT/ASSET/BANK/CASH/RECEIVABLE/
+LIABILITY/CREDIT/PAYABLE/EQUITY/INCOME/EXPENSE/TRADING), optional `parentCode`
+hierarchy, `normalBalance`, `placeholder`, `hidden`, and `description`.
+Templates are validated by `packages/host-node/src/coa.ts` and bootstrapped
+atomically/idempotently via `sure-accounting coa apply <id>` (alias `coa seed`)
+on any supported engine.
 
-Planned Phase 4A templates:
+Templates:
 1. `us-small-business-gaap.json` — Standard US small business (GAAP)
 2. `us-saas-tech.json` — Software / SaaS recurring revenue & deferred revenue
 3. `us-retail-inventory.json` — Retail / COGS / Inventory

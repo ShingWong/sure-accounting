@@ -230,6 +230,7 @@ export const TABLES: readonly TableSpec[] = [
       { columns: ["book_id", "idempotency_key"], unique: true, where: "idempotency_key IS NOT NULL", kind: "partial" },
       { columns: ["book_id", "post_date"] },
       { columns: ["book_id", "status"] },
+      { columns: ["book_id", "reverses_tx_id"] },
     ],
   },
   {
