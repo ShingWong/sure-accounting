@@ -2,7 +2,7 @@
 # `sure-accounting` — Session State
 
 **Updated:** 2026-12-15
-**Current Phase:** **Phase 3 — COMPLETE** (commit `f9d1b81`, 2026-12-15). Model, zero-I/O WASM core, multi-DB host and dual human/`--agent` CLI foundation verified; next is Phase 4A (GL verbs, COA catalog, GnuCash bridge).
+**Current Phase:** **Phase 3 — COMPLETE + REVIEW REMEDIATED** (Phase 3 commit `f9d1b81`; remediation commit `006aca6`, 2026-12-15). All 7 Phase 3 review findings `REV-ACC-001`..`007` are closed with regression tests; next is Phase 4A (GL verbs, COA catalog, GnuCash bridge — not started).
 **License:** MIT (GitHub repository `ShingWong/sure-accounting` stays **private** until `v1.0.0`)
 **Project Brain:** `sure-accounting` (`profile: long_term`, `embed: local`, `uuid: 36cb171f-a59d-43a6-b17d-61a72d987fa4`, BGE & Qwen verified `ok`)
 **Control Topology:** `sure-master` controls the hub registry/docs; this dedicated `sure-accounting` session owns product build commits. Phase 3 product foundation is implemented in `packages/model`, `packages/core`, `packages/host-node`, and `packages/cli`.
@@ -16,7 +16,8 @@
 | **Phase 1** | Planning, Sure-stack asset audit, licensing check, Phase 2 gap analysis, WORM/PQC/backup design, repo scaffold, brain creation, private repo & hub registration | **COMPLETE (All Decisions Locked)** |
 | **Phase 2** | Upstream enhancements — Track A: `sure-store` + `sure-state` first; Track B in parallel: `sure-factor`, `sure-ui`, `sure-document`, `sure-mail`, new `@shing.wong/sure-worm`, optional `positronic` | **COMPLETE (code, 2026-12-15)** — published & consumed by Phase 3: `sure-store` 0.6.0, `sure-state` 0.2.0, `sure-ui` 0.5.0, `sure-factor` 0.8.0, `sure-wasm-helper` 0.2.0; awaiting npm publication: `sure-document` 0.2.0, `sure-mail-model` 0.2.0, `sure-worm` 0.1.0, `sure-store-driver-*`; HUB-SEC-001/002/003 closed |
 | **Phase 3** | Canonical schemas (`packages/model`), zero-I/O AssemblyScript WASM core (`packages/core`), multi-DB backend + auth/MFA/locks (`packages/host-node`), dual human/`--agent` CLI (`packages/cli`) | **COMPLETE (2026-12-15, commit `f9d1b81`)** — SQLite/Turso/PG parity 100% pass; `--agent` envelope tests green; `core.wasm` zero-I/O; cold start **109.3 ms** median (<150 ms); 27/27 tests green; CI + Security gate workflows present |
-| **Phase 4A** | General Ledger backend & CLI + MIT sample COA catalog (`catalog/coa/`) + GnuCash clean-room import/export | Ready to start (depends on Phase 3) |
+| **Phase 3 Review Remediation** | Close `REV-ACC-001`..`007` (P0: ownership/split-currency/FK+PRAGMA; P1: posted-only balances/auth role refresh/sure-state tables/CLI fail-closed+nested secrets+actual tables; P2: rational parity/slug/CI action+doc bump) | **COMPLETE (2026-12-15, commit `006aca6`)** — 36/36 tests incl. 3-engine FK/auth parity; `core.wasm` 3,956 bytes / 0 imports; cold start **112.8 ms** median; full local gates green |
+| **Phase 4A** | General Ledger backend & CLI + MIT sample COA catalog (`catalog/coa/`) + GnuCash clean-room import/export | Ready to start (Phase 3 review remediated; Phase 4A not started) |
 | **Phase 4B** | Initial server-hosted Web UI (`sure-factor` + `sure-ui` + `sure-state` + `sure-wasm-helper` + `sure-web-testing` E2E; **zero hand-rolled HTML**) | Planned |
 | **Phase 5** | `@shing.wong/sure-worm` integration + live verification of Tier 1+2 WORM chain (`strict`/`outbox`, Hybrid `Ed25519 + ML-DSA-65`) and Epoch-Pinned Chunked DB Backups (`AES-256-GCM + X25519 + ML-KEM-768`) against configured LAN S3 WORM buckets | Planned |
 | **Phase 6A** | General Ledger reports with `@shing.wong/sure-document` (Trial Balance, GL Detail, P&L, Balance Sheet, Cash Flows, WORM Provenance Certificate) | Planned |
@@ -162,6 +163,9 @@ None — all Phase 1 planning decisions are resolved and locked.
   imports (confirmed by binary import-section scan + `WebAssembly.Module.imports`
   + sure-wasm-helper `mountWasmCore` ping/pong handshake). Default `init`
   creates exactly the 7 Core GL tables and seeds one book + base currency.
+- `2026-12-15`: **Phase 3 review remediation complete (commit `006aca6`)** —
+  closed `REV-ACC-001`..`007` (all 3 P0, 3 P1, 1 P2 bundle) with regression
+  tests; see §6.5 for per-finding fixes and exact gate/bench evidence.
 
 ---
 
@@ -220,7 +224,7 @@ None — all Phase 1 planning decisions are resolved and locked.
 - `@shing.wong/sure-factor` `^0.8.0`
 - `@shing.wong/sure-wasm-helper` `^0.2.0` (core mount ABI test, bench-cold SEA
   scaffold)
-- `@shing.wong/sure-document` `^0.1.0` (kept at 0.1.0; 0.2.0 not yet published)
+- `@shing.wong/sure-document` `^0.2.2` (published; bumped during Phase 3 remediation)
 - `@shing.wong/sure-gentic` `^0.1.2` (declared, not loaded on default boot)
 - `@tursodatabase/database` `^0.8.3`, `pg` `^8.23.1` (lazy opt-in engines)
 
@@ -249,9 +253,10 @@ None — all Phase 1 planning decisions are resolved and locked.
   adapters directly from `sure-store@0.6.0` helpers without vendoring upstream
   driver code. Swap to the published driver packages upstream-first when
   available.
-- `@shing.wong/sure-document@0.2.0`, `@shing.wong/sure-mail-model@0.2.0`,
-  `@shing.wong/sure-worm@0.1.0` are not yet published; WORM/PQC/epoch backups,
-  mail, and flowing multi-page reports remain Phases 5/6A.
+- `@shing.wong/sure-document@0.2.2` is now consumed (bumped from 0.1.0 during
+  remediation); `@shing.wong/sure-mail-model@0.2.0` and
+  `@shing.wong/sure-worm@0.1.0` remain unconsumed until Phases 5/6A (mail and
+  WORM/PQC/epoch backups are out of remediation scope).
 - Canonical WORM hash-envelope canonicalization will consume
   `@shing.wong/sure-worm`'s canonical JSON in Phase 5 (no duplicate product
   canonicalizer); core currently owns exact rational/split/balance/sum
@@ -263,3 +268,62 @@ None — all Phase 1 planning decisions are resolved and locked.
 - Packaged SEA `< 300 ms` gate is scaffolded in `scripts/bench-sea-cold.mjs`
   using `@shing.wong/sure-wasm-helper/bench-cold` and activates when SEA
   packaging lands (Phase 4B/6B+).
+
+### 6.5 Phase 3 Review Remediation (`REV-ACC-001`..`007`)
+
+- **Commit:** `006aca6` (2026-12-15) — fixes + regression tests; no Phase 4A
+  work started.
+- **`REV-ACC-001` (P0):** `store.ts` `createTransaction()` now validates book
+  (`id` + `company_id`) and commodity (`company_id`) ownership, filters split
+  accounts by `id` + `book_id` + `company_id`, rejects archived accounts
+  (`E_ACCOUNT_ARCHIVED`, added to `ERRORS.md`), and keeps placeholder rejection.
+  Regression test covers valid tx, cross-book account, cross-company account,
+  archived account, wrong-company book and wrong-company commodity.
+- **`REV-ACC-002` (P0):** `packages/core/assembly/index.ts` no longer sums
+  incompatible currencies into one total and never skips a non-zero group when
+  trading validation is enabled; every currency group must independently sum
+  to zero. `core.wasm` rebuilt: **3,956 bytes, 0 host imports** (import scanner
+  + `WebAssembly.Module.imports` + zero-I/O test). Regression tests cover
+  invalid cross-currency cancellation, valid 4-split trading transaction,
+  unbalanced trading group and single-currency conservation.
+- **`REV-ACC-003` (P0):** `driver.ts` enables `PRAGMA foreign_keys = ON` and
+  `PRAGMA busy_timeout = 5000` for SQLite and Turso, and all transaction
+  drivers use `txStatements.startImmediate ?? txStatements.start`
+  (`BEGIN IMMEDIATE` on SQLite/Turso, `BEGIN` on PostgreSQL). New 3-engine
+  parity test proves FK rejection for orphan book/commodity references on
+  SQLite, Turso and PostgreSQL and checks SQLite/Turso PRAGMAs.
+- **`REV-ACC-004` (P1):** `trialBalance` / `accountBalances` default to
+  `["posted"]` only (pending statuses opt-in) and return `[]` immediately for
+  an empty `statuses` array (no `IN ()` SQL). Regression test covers posted
+  vs `posting_pending_worm` vs draft, explicit pending status and `[]`.
+- **`REV-ACC-005` (P1):** `identityWithRoles()` always resolves authoritative
+  roles from `company_memberships` (stale caller `companyRoles` ignored;
+  regression test proves DB deletion revokes authorization). `packages/model`
+  now declares `sure_state_sessions` and `sure_state_leases` with exact
+  `sure-state@0.2.0` SQL-store columns/indexes; `auth.ts` / `locks.ts` bind
+  those explicit table names, eliminating shadow `sessions` / `resource_locks`
+  tables. Alignment test asserts columns and absence of shadow tables.
+- **`REV-ACC-006` (P1):** CLI `normalizeAgentArgs()` fails closed with
+  `E_CLI_ARGS` on unknown/typo keys; argv secret scanning recursively walks
+  nested objects/arrays (`E_CLI_AGENT` when `!fromStdin`); `db.status` (and
+  `schemaStatus`) introspects actual tables via `sure-store` contract SQL and
+  reports `expectedTables`, `actualTables`, `missingTables`,
+  `unexpectedTables` + actual count. Regression tests cover all three.
+- **`REV-ACC-007` (P2):** `rational.ts` adds the `num === I64_MIN ||
+  denom === I64_MIN` guard when `denom < 0n` with TS/WASM parity test;
+  `initCoreBook` uses `slug = options.slug ?? companyId` with second-company
+  seeding test; `.github/workflows/ci.yml` uses `actions/checkout@v6` +
+  `actions/setup-node@v6`; `@shing.wong/sure-document` bumped to `^0.2.2`.
+- **Gate evidence (local, 2026-12-15):**
+  - `SURE_ACCOUNTING_REQUIRE_ALL_ENGINES=1 npm run ci` **PASS** — build clean
+    (`core.wasm` 3,956 bytes / 0 imports); **36/36 tests** (model 5, core 8,
+    host-node 12 incl. 3 SQLite/Turso/PostgreSQL parity tests + 5 remediation
+    regressions, CLI 11); `verify:docs` OK (88 files); `verify:skill` OK
+    (5 commands); `security:check` OK (87 tracked files).
+  - `npm run bench:cold` **PASS** — headless `--agent doctor` 5-run median
+    **112.8 ms** (< 150 ms budget; runs 112.8 / 77.2 / 75.1 / 113.3 / 117.5 ms).
+  - `node scripts/verify-docs.mjs`, `node scripts/verify-skill.mjs`,
+    `node scripts/security-check.mjs` **PASS**.
+  - GitHub Actions `CI` run **49545150224** and pinned `Security gate` run
+    **49545151553** (private denylist loaded, `history: true` history scan
+    enabled) both **green** on pushed remediation commit `006aca6`.
