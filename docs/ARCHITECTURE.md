@@ -239,10 +239,15 @@ spec-driven UI/documents** pattern established by `sure-mail`,
      - Optional runtime HTTP adapter to Positronic PEEP (after `HUB-SEC-001`
        auth lands in Phase 2) — no AGPL code vendored in this MIT repository.
 
-10. **Multi-Platform Delivery:**
-    - **Server-hosted Web App:** Node ≥ 22 + PostgreSQL/Turso/SQLite behind TLS.
+10. **Multi-Platform Delivery & Hard Performance Gates:**
+    - **Server-hosted Web App:** Node ≥ 22 + PostgreSQL/Turso/SQLite behind TLS
+      — zero client hydration tax (`sure-factor` + `sure-ui`).
     - **Local Desktop Single Binary:** Node SEA via `sure-wasm-helper`
-      (`sure-pack`, self-updater, `<350 ms` cold-start gate).
+      (`sure-pack`, self-updater, **`< 300 ms`** 5-run median cold-start gate).
+    - **Headless `--agent` CLI:** **`< 150 ms`** 5-run median cold-start gate
+      (all opt-in modules strictly lazy-imported).
+    - **Financial Report Projection (`sure-document`):** **`< 10 ms`** 5-run
+      median (100-row Trial Balance, zero headless browser).
     - **Standalone Android APK (Phase 6B+):** `sure-apk.json` via
       `sure-android-helper` (`bundled-sqlite`, `keystore`, `http`, `updater`,
       `FLAG_SECURE`).

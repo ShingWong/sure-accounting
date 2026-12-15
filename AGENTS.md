@@ -67,8 +67,19 @@ commit 1.
    `tmpdir()`, synthetic fixtures, and environment variables (never hardcoded
    LAN IPs or developer paths). `.positronic/`, `*.db`, and `.env*` stay
    gitignored.
-9. **Session state discipline.** Update `./session-state.md` after every
-   milestone with phase status, decisions, test evidence, and open risks.
+9. **Performance gates & lazy-import discipline.**
+   - All opt-in modules (`@shing.wong/sure-worm`/PQC, `pg`, `turso`,
+     `sure-gentic`, `sure-mail`, Positronic) MUST be lazy-imported only when
+     enabled so the default Core GL boot path never absorbs their startup cost.
+   - CI enforces three hard 5-run median budgets (Linux x64, via
+     `@shing.wong/sure-wasm-helper/bench-cold`):
+     - Packaged SEA server cold start (spawn → HTTP 200 UI + `core.wasm` +
+       SQLite ready): **`< 300 ms`**
+     - Headless `--agent` CLI cold start (`doctor`): **`< 150 ms`**
+     - `sure-document` GL report projection (100-row Trial Balance): **`< 10 ms`**
+10. **Session state discipline.** Update `./session-state.md` after every
+   milestone with phase status, decisions, test evidence, cold-start medians,
+   and open risks.
 
 ## Layout
 

@@ -134,6 +134,8 @@ core, multi-database host backend, auth/MFA/lock subsystems, and dual human +
 - `--agent` envelope contract tests pass (valid JSON only, secrets rejected in
   argv, deterministic exit codes).
 - Zero-I/O check on `core.wasm` (only `env.abort` imported).
+- Headless `--agent` CLI cold-start median **`< 150 ms`** (5-run median, lazy
+  opt-in imports verified).
 
 ---
 
@@ -204,6 +206,9 @@ by both humans and AI agents via CLI and API.
   HTML sinks.
 - Multi-user Playwright test verifies concurrent edit conflict handling (409)
   and live WebSocket updates between two browser sessions.
+- Packaged server/loopback cold-start gate (`npm run bench:cold` via
+  `@shing.wong/sure-wasm-helper/bench-cold`) **`< 300 ms`** 5-run median
+  (zero hydration, lazy opt-in modules).
 
 ---
 
@@ -277,7 +282,8 @@ certificates using `@shing.wong/sure-document` (zero headless browser).
   (point-accurate `@page` HTML ready for browser print-to-PDF or host spooler).
 
 **Exit Gate:**
-- Sub-millisecond/fast deterministic renders verified via golden snapshot tests.
+- Sub-10 ms deterministic renders (`< 10 ms` 5-run median on 100-row Trial
+  Balance / GL Detail) verified via golden snapshot and benchmark gates.
 - Every report's closed-grammar accounting equation guard passes on real GL
   fixtures and fails closed with `E_GUARD` on synthetic imbalance fixtures.
 
@@ -309,7 +315,8 @@ suite and ship standalone multi-platform binaries.
    - Natural-language financial Q&A and month-end close checklist agent.
 7. **Multi-Platform Packaging:**
    - Single-file Node SEA binaries (`linux-x64`, `win32-x64`) via
-     `sure-wasm-helper` (`sure-pack`, self-updater, `<350 ms` cold-start gate).
+     `sure-wasm-helper` (`sure-pack`, self-updater, hard **`< 300 ms`**
+     cold-start gate).
    - Standalone Android APK via `sure-android-helper` (`sure-apk.json`,
      bundled SQLite, Keystore, `FLAG_SECURE`).
 8. **First Stable Release (`v1.0.0`):** Security audit, full E2E matrix,

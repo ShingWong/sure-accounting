@@ -14,11 +14,13 @@ lean, deterministic, sovereign, and **agent-first by design**.
   zero-I/O WASM core (`core.wasm`), backed by **Hybrid Post-Quantum WORM
   provenance** (`@shing.wong/sure-worm`: `Ed25519 + ML-DSA-65` hash chains +
   `AES-256-GCM / X25519 + ML-KEM-768` epoch-chunked DB backups).
-- **Runs Anywhere — Even on a $20 Edge Box:** Zero JVM, zero Electron, zero
-  headless Chromium report pools, zero cloud lock-in. The entire stack is lean
-  enough to run cleanly on low-power ARM hardware (such as a $20 M8S Android TV
-  box), a laptop single-file binary, an Android phone, or a multi-user
-  PostgreSQL server.
+- **Runs Anywhere — Even on a $20 Edge Box (Zero Hydration, Hard Speed Gates):**
+  Zero JVM, zero Electron, zero React/Next.js hydration bundles, zero headless
+  Chromium report pools, zero cloud lock-in. Enforced CI budgets: **`< 300 ms`**
+  packaged SEA server cold start, **`< 150 ms`** headless `--agent` CLI cold
+  start (all opt-in modules lazy-loaded), and **`< 10 ms`** `sure-document`
+  Trial Balance projection — lean enough for a $20 M8S Android TV box, a laptop
+  single-file binary, an Android phone, or a multi-user PostgreSQL server.
 - **Proven Agent-First Velocity & Quality:** Prior Sure stack deliveries
   (`sun-portal`, `sure-document`, `sure-mail`, `sure-agent-term`, and
   `sure-benchmark`'s measured contract benchmarks) demonstrate that

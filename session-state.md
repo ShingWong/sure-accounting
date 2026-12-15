@@ -86,6 +86,11 @@
      schema with zero WORM/backup/multi-company/MFA ceremony out of the box so
      examples and agentic integrations work immediately; advanced features are
      additive opt-in modules.
+   - **Hard performance gates & zero hydration:** Enforced CI budgets via
+     `@shing.wong/sure-wasm-helper/bench-cold`: **`< 300 ms`** packaged SEA
+     server cold start, **`< 150 ms`** headless `--agent` CLI cold start, and
+     **`< 10 ms`** `sure-document` GL report projection; all opt-in modules
+     strictly lazy-imported.
    - **`sure-master` governance:** Follow hub rules for doc sync, catalog
      updates, reuse audits, and `HUB-VER-001`..`004` package version hygiene.
 
