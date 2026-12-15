@@ -2,10 +2,10 @@
 # `sure-accounting` — Session State
 
 **Updated:** 2026-12-15
-**Current Phase:** **Phase 3 — COMPLETE + REVIEW REMEDIATED** (Phase 3 commit `f9d1b81`; remediation commit `006aca6`, 2026-12-15). All 7 Phase 3 review findings `REV-ACC-001`..`007` are closed with regression tests; next is Phase 4A (GL verbs, COA catalog, GnuCash bridge — not started).
+**Current Phase:** **Phase 4A — COMPLETE** (implementation commits `2761439` and `2bc021c`, 2026-12-15). GL backend & CLI, 7 MIT sample COA templates, lazy clean-room GnuCash XML/SQLite bridge, and property/fuzz/3-engine invariant proofs are implemented and locally verified; next is Phase 4B (server-hosted Web UI via `sure-factor` + `sure-ui` + `sure-state` + `sure-wasm-helper` — zero hand-rolled HTML).
 **License:** MIT (GitHub repository `ShingWong/sure-accounting` stays **private** until `v1.0.0`)
 **Project Brain:** `sure-accounting` (`profile: long_term`, `embed: local`, `uuid: 36cb171f-a59d-43a6-b17d-61a72d987fa4`, BGE & Qwen verified `ok`)
-**Control Topology:** `sure-master` controls the hub registry/docs; this dedicated `sure-accounting` session owns product build commits. Phase 3 product foundation is implemented in `packages/model`, `packages/core`, `packages/host-node`, and `packages/cli`.
+**Control Topology:** `sure-master` controls the hub registry/docs; this dedicated `sure-accounting` session owns product build commits. Phase 4A product implementation lives in `packages/model`, `packages/core`, `packages/host-node` (+ lazy `./gnucash` subpath), `packages/cli`, and `catalog/coa/`.
 
 ---
 
@@ -17,7 +17,7 @@
 | **Phase 2** | Upstream enhancements — Track A: `sure-store` + `sure-state` first; Track B in parallel: `sure-factor`, `sure-ui`, `sure-document`, `sure-mail`, new `@shing.wong/sure-worm`, optional `positronic` | **COMPLETE (code, 2026-12-15)** — published & consumed by Phase 3: `sure-store` 0.6.0, `sure-state` 0.2.0, `sure-ui` 0.5.0, `sure-factor` 0.8.0, `sure-wasm-helper` 0.2.0; awaiting npm publication: `sure-document` 0.2.0, `sure-mail-model` 0.2.0, `sure-worm` 0.1.0, `sure-store-driver-*`; HUB-SEC-001/002/003 closed |
 | **Phase 3** | Canonical schemas (`packages/model`), zero-I/O AssemblyScript WASM core (`packages/core`), multi-DB backend + auth/MFA/locks (`packages/host-node`), dual human/`--agent` CLI (`packages/cli`) | **COMPLETE (2026-12-15, commit `f9d1b81`)** — SQLite/Turso/PG parity 100% pass; `--agent` envelope tests green; `core.wasm` zero-I/O; cold start **109.3 ms** median (<150 ms); 27/27 tests green; CI + Security gate workflows present |
 | **Phase 3 Review Remediation** | Close `REV-ACC-001`..`007` (P0: ownership/split-currency/FK+PRAGMA; P1: posted-only balances/auth role refresh/sure-state tables/CLI fail-closed+nested secrets+actual tables; P2: rational parity/slug/CI action+doc bump) | **COMPLETE (2026-12-15, commit `006aca6`)** — 36/36 tests incl. 3-engine FK/auth parity; `core.wasm` 3,956 bytes / 0 imports; cold start **112.8 ms** median; full local gates green |
-| **Phase 4A** | General Ledger backend & CLI + MIT sample COA catalog (`catalog/coa/`) + GnuCash clean-room import/export | Ready to start (Phase 3 review remediated; Phase 4A not started) |
+| **Phase 4A** | General Ledger backend & CLI + MIT sample COA catalog (`catalog/coa/`) + GnuCash clean-room import/export | **COMPLETE (2026-12-15, commits `2761439` + `2bc021c`)** — COA/account/journal/register/trial-balance/period/gnucash verbs + 7 MIT templates + clean-room lazy XML/SQLite bridge; 48/48 tests incl. 3-engine parity, multi-currency rationals and 54-run fuzz invariants; cold start **108.3 ms** (<150 ms) |
 | **Phase 4B** | Initial server-hosted Web UI (`sure-factor` + `sure-ui` + `sure-state` + `sure-wasm-helper` + `sure-web-testing` E2E; **zero hand-rolled HTML**) | Planned |
 | **Phase 5** | `@shing.wong/sure-worm` integration + live verification of Tier 1+2 WORM chain (`strict`/`outbox`, Hybrid `Ed25519 + ML-DSA-65`) and Epoch-Pinned Chunked DB Backups (`AES-256-GCM + X25519 + ML-KEM-768`) against configured LAN S3 WORM buckets | Planned |
 | **Phase 6A** | General Ledger reports with `@shing.wong/sure-document` (Trial Balance, GL Detail, P&L, Balance Sheet, Cash Flows, WORM Provenance Certificate) | Planned |
@@ -135,8 +135,32 @@ None — all Phase 1 planning decisions are resolved and locked.
     `scripts/security-check.mjs`, `.github/workflows/ci.yml` (PostgreSQL service),
     pinned `.github/workflows/ci-gate.yml` unchanged at
     `2d4e04655f4891ca44d2da9495a7347aed59fe17`.
-- **Workspace skeleton (remaining):** `packages/reports` (Phase 6A),
-  `catalog/coa/README.md`, `ui/README.md`.
+- **Phase 4A implementation:**
+  - `packages/host-node`: `store.ts` (account CRUD/archive, multi-currency
+    quantity-group validation via `core.wasm`, journal draft/approve/post/
+    reverse/void lifecycle with `E_TX_IMMUTABLE` and `reverses_tx_id`,
+    idempotency-key dedup incl. concurrent retries, period open/soft-close/
+    hard-close with `E_PERIOD_CLOSED`, register running balance, zero-sum
+    trial-balance report, SHA-256 attachment `metadata_slots`), `coa.ts`
+    (catalog load/validate/atomic apply), and lazy `gnucash/` subpath
+    (`xml.ts`, `sqlite.ts`, `index.ts`, `types.ts`, `util.ts`).
+  - `packages/cli`: `framework.ts`, `gl.ts` (lazy GL handlers + dynamic
+    GnuCash import), expanded `catalog.ts` (28 commands) and `SKILL.md`
+    (drift checked), per-command fail-closed flag allowlists, human multi-word
+    resolution/aliases, and SHA-256 attachment flags.
+  - `catalog/coa/`: 7 clean-room MIT JSON templates
+    (`us-small-business-gaap`, `us-saas-tech`, `us-retail-inventory`,
+    `us-nonprofit-501c3`, `us-freelancer-sole-prop`, `personal-common`,
+    `holding-multi-entity`) with updated README.
+  - `packages/model`: added `transactions(book_id, reverses_tx_id)` index.
+  - Tests: `packages/host-node/test/gl.test.mjs`,
+    `packages/host-node/test/gnucash.test.mjs`,
+    `packages/cli/test/gl-cli.test.mjs`, shared `engine-helpers.mjs`.
+  - Docs: `docs/ERRORS.md` (+`E_TX_NOT_FOUND`, `E_PERIOD_NOT_FOUND`,
+    `E_COA_TEMPLATE_NOT_FOUND`, `E_COA_INVALID`), `docs/SCHEMA-DESIGN.md` §8,
+    `docs/ARCHITECTURE.md` §4, `docs/PLAN.md`, `README.md`, package READMEs.
+- **Workspace skeleton (remaining):** `packages/reports` (Phase 6A), `ui/`
+  (Phase 4B).
 
 ---
 
@@ -166,6 +190,16 @@ None — all Phase 1 planning decisions are resolved and locked.
 - `2026-12-15`: **Phase 3 review remediation complete (commit `006aca6`)** —
   closed `REV-ACC-001`..`007` (all 3 P0, 3 P1, 1 P2 bundle) with regression
   tests; see §6.5 for per-finding fixes and exact gate/bench evidence.
+- `2026-12-15`: **Phase 4A implemented & verified (commits `2761439` +
+  `2bc021c`)** — GL backend/CLI, 7 MIT COA templates, clean-room lazy GnuCash
+  XML/SQLite bridge, and property/fuzz/3-engine invariant proofs; see §7 for
+  exact evidence and caveats. `SURE_ACCOUNTING_REQUIRE_ALL_ENGINES=1 npm run
+  ci` passed 48/48 tests, `verify:docs` 107 files, `verify:skill` 28 commands,
+  `security:check` 106 tracked files, and `bench:cold` median **108.3 ms**
+  (<150 ms; latest runs 123.3 / 114.0 / 106.9 / 84.7 / 108.3 ms; prior run
+  111.5 ms). GitHub Actions `CI`
+  run `49556198632` and pinned `Security gate` run `49556199945` green on
+  pushed Phase 4A implementation commit `2761439` (history scan enabled).
 
 ---
 
@@ -327,3 +361,116 @@ None — all Phase 1 planning decisions are resolved and locked.
   - GitHub Actions `CI` run **49545150224** and pinned `Security gate` run
     **49545151553** (private denylist loaded, `history: true` history scan
     enabled) both **green** on pushed remediation commit `006aca6`.
+
+---
+
+## 7. Phase 4A Implementation & Evidence (2026-12-15)
+
+### 7.1 Delivered Surface
+
+- **GL backend (`packages/host-node/src/store.ts`, `src/coa.ts`):**
+  - Account add/list/tree/update/archive with parent validation/cycle guard,
+    optimistic `version` fencing (`E_CONFLICT`), code uniqueness, and
+    `E_ACCOUNT_ARCHIVED` / `E_PLACEHOLDER_ACCOUNT` split guards.
+  - Journal `draft`, `approve`, `post`, `reverse`, `void`, `list`, `get`;
+    exact rational splits (`num/denom`), multi-currency value + per-commodity
+    quantity zero-sum validation via `core.wasm`, optional SHA-256 attachment
+    metadata slots, and idempotency-key dedup.
+  - Periods `open`/`list`/`close` (`soft_closed`/`hard_closed`), non-overlap
+    validation, reopen flag, date- and name/id lookup, and posting gate
+    (`hard_closed`: all roles rejected; `soft_closed`: controller,
+    company_owner, system_admin allowed).
+  - Register (account id/code, date range, statuses, reconcile filter, exact
+    running/opening/closing balances) and trial balance (`--as-of`, exact
+    debit/credit columns, `balanced` proof).
+  - COA catalog loader/validator/atomic applier; all 7 MIT templates in
+    `catalog/coa/*.json` validated and bootstrapped on SQLite/Turso/PostgreSQL
+    (21 template bootstraps + idempotent reapply).
+- **CLI (`packages/cli/src/index.ts`, `framework.ts`, `gl.ts`):**
+  - Commands (28 total in `COMMAND_SCHEMA` / `help.schema` / `SKILL.md`):
+    `doctor`, `init`, `db.migrate`, `db.status`, `coa.list`, `coa.apply`,
+    `account.add|list|tree|update|archive`,
+    `journal.draft|approve|post|reverse|void|list|get`, `register`,
+    `trial-balance`, `period.list|open|close|soft-close|hard-close`,
+    `gnucash.import|export`, `help.schema`.
+  - Human mode (multi-word resolution + aliases `coa seed`, `account create`,
+    `coa`, `account`, `journal`, `period`, `trial balance`) and `--agent`
+    (`'json'`, `-`, `--agent-stdin`) for every verb; single JSON object stdout,
+    non-zero exit codes, no prompts; per-command flag allowlists reject unknown
+    or wrong-command flags and unknown nested split keys with `E_CLI_ARGS`.
+  - `--agent` envelope secrets rejected recursively in argv
+    (`E_CLI_AGENT`); stdin secret fields skipped as before.
+- **Clean-room GnuCash bridge (`packages/host-node/src/gnucash/`):**
+  - 100% MIT authored XML parser/serializer (`gnc-v2` books, commodities,
+    accounts, transactions/splits, prices, slots; rejects `<!ENTITY>`,
+    handles CDATA/comments/DOCTYPE/numeric entities, 64 MiB cap).
+  - SQLite clean-room DDL/writer/reader for interoperable
+    `books/commodities/accounts/transactions/splits/prices/slots/versions`;
+    standard 32-hex GnuCash GUIDs derived deterministically for non-GUID ids,
+    original ids/status/reversal links/metadata preserved via `sure-*` slots.
+  - Import pre-validates every transaction's exact value + per-commodity
+    quantity sums before writes; maps validation failures to
+    `E_IMPORT_INVALID`; preserves reversal links; idempotent re-import skips
+    existing accounts/transactions; optional prices skipped (`pricesSkipped`)
+    on core-only books without a `prices` table; export defaults to posted
+    transactions (`--include-non-posted` opt-in).
+  - Exported only at lazy subpath
+    `@shing.wong/sure-accounting-host-node/gnucash`; CLI dynamically imports
+    `gl.js` and the bridge only for `gnucash.*`; lazy blocker test forbids the
+    subpath during doctor/coa/trial-balance and proves only gnucash verb loads
+    it.
+- **Tests added (48 total suite):**
+  - `packages/host-node/test/gl.test.mjs` (4 tests, each looping
+    SQLite/Turso/PostgreSQL): 7-template COA bootstrap + idempotent reapply on
+    all 3 engines; full account/journal/immutability/reversal/idempotency/
+    concurrent retries/closed-period lifecycle on all 3 engines; multi-currency
+    trading validation + exact rational trial balance (values > 2^53) on all 3
+    engines; deterministic property/fuzz (18 iterations × 3 engines = 54;
+    random exact rational splits, multi-currency trading legs, reversals,
+    draft voids, unbalanced mutations rejected, post-over/update rejected,
+    hard-close role matrix, expected-balance vs trial-balance exact comparison,
+    as-of zero-sum proof).
+  - `packages/host-node/test/gnucash.test.mjs` (4 tests): XML + SQLite
+    export/import roundtrip accounts/splits/commodities/prices/reversal links
+    and exact rationals; external standard-style XML fixture import;
+    invalid XML/unbalanced XML/bad SQLite rejection + core-only price skip;
+    clean-room SPDX/no-`.gnucash-xea` check.
+  - `packages/cli/test/gl-cli.test.mjs` (4 tests): pure `--agent` end-to-end GL
+    flow incl. attachments, idempotency, immutability, reversals, soft/hard
+    closed periods and role gates; human mode coverage of every GL verb;
+    fail-closed unknown flags/keys/nested split/attachment payload cases;
+    GnuCash CLI lazy load + roundtrip.
+
+### 7.2 Exact Gate Commands & Results (local, 2026-12-15)
+
+| Gate | Command | Result |
+| --- | --- | --- |
+| Full CI | `SURE_ACCOUNTING_REQUIRE_ALL_ENGINES=1 npm run ci` | PASS — build clean (`core.wasm` 3,956 bytes / 0 imports); **48/48** tests (model 5, core 8, host-node 20, CLI 15), all 3-engine tests pass SQLite/Turso/PostgreSQL |
+| Docs | `node scripts/verify-docs.mjs` | PASS — 107 files checked (SPDX, hygiene, links) |
+| SKILL drift | `node scripts/verify-skill.mjs` | PASS — 28 commands in sync with `SKILL.md` |
+| Security | `node scripts/security-check.mjs` | PASS — 106 tracked files (SPDX, private IPs, local paths, secrets) |
+| Cold start | `npm run bench:cold` | PASS — 5-run median **108.3 ms** (<150 ms): 123.3 / 114.0 / 106.9 / 84.7 / 108.3 ms (prior run 111.5 ms) |
+| GitHub CI | Actions `CI` | PASS on `2761439`: run `49556198632` |
+| GitHub Security gate | pinned `sure-ci-gate` `security-gate.yml` (`history: true`) | PASS on `2761439`: run `49556199945` |
+
+### 7.3 Caveats / Deferred Items
+
+- GnuCash SQLite scope is the clean-room subset
+  `books/commodities/accounts/transactions/splits/prices/slots/versions`;
+  GnuCash business/lot/recurrence tables are out of Phase 4A scope and not
+  imported/exported. XML/SQLite bridge tests run against SQLite files (the
+  import path validates/stores through `AccountingStore`, the same portable
+  SQL used by Turso/PostgreSQL, but no direct Turso/PG GnuCash-file test was
+  added).
+- GnuCash import writes commodities/accounts before transactions; transaction
+  balance/quantity structure is pre-validated before any writes, but a
+  `E_PERIOD_CLOSED` rejection on a later transaction can leave earlier imported
+  objects in place (no cross-driver savepoint/transactional import helper yet).
+- `period year-end-close` (closing entries) remains deferred alongside
+  WORM/period-close integration in Phase 5; Phase 4A implements `period.open`,
+  `period.close` (`soft_closed`/`hard_closed`), `period.soft-close`,
+  `period.hard-close`, and `period.list`.
+- Journal SHA-256 attachments are stored as `metadata_slots` links; GnuCash
+  bridge export/import does not carry `metadata_slots` attachments.
+- `@shing.wong/sure-worm`, `sure-mail`, reports (`sure-document`), Web UI, and
+  AI/Positronic integrations remain later phases (4B–6B+) as planned.
