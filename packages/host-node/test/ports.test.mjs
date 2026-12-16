@@ -73,7 +73,7 @@ test("opt-in schema modules apply all documented tables idempotently", async () 
   try {
     const rendered = await applySchema(driver, { profile: "all" });
     assert.equal(rendered.modules.length, 7);
-    assert.equal(rendered.tables.length, 38);
+    assert.equal(rendered.tables.length, 39);
     const tables = await driver.query(
       "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name",
     );
@@ -102,7 +102,7 @@ test("opt-in schema modules apply all documented tables idempotently", async () 
     assert.equal(names.includes("resource_locks"), false);
     // Second migration is idempotent.
     const again = await applySchema(driver, { profile: "all" });
-    assert.equal(again.tables.length, 38);
+    assert.equal(again.tables.length, 39);
     const store = createAccountingStore(driver);
     assert.ok(store instanceof AccountingStore);
   } finally {

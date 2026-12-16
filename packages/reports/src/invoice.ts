@@ -1,0 +1,793 @@
+// SPDX-License-Identifier: MIT
+// Branded invoice / credit-note / bill sure-document projection. Reads the
+// legal document, line items, applied payments and company_branding from the
+// store, verifies exact rational totals, and renders deterministic HTML/JSON
+// using the generated invoice document part, inline SVG logo (wordmark
+// fallback, no src/network) and closed-grammar E_GUARD checks.
+
+import { createHash } from "node:crypto";
+import { DocumentError, evaluateGuard, renderDocument } from "@shing.wong/sure-document";
+import type { StoreDriver } from "@shing.wong/sure-store";
+import { ReportError, reportGuardError } from "./errors.js";
+import { attachReportStylesheet, createGuardScaler, currencyDecimals, moneyDisplay } from "./format.js";
+import { REPORT_PARTS } from "./generated/index.js";
+import { add, compare, ratFromWire, sub, ZERO, type Rat, type RationalWire } from "./rational.js";
+import type { ReportCurrencyInfo, ReportScope, ReportScopeInfo } from "./types.js";
+
+export interface InvoiceDocumentBranding {
+  displayName: string;
+  legalName: string;
+  addressLines: string[];
+  email: string | null;
+  phone: string | null;
+  website: string | null;
+  taxId: string | null;
+  invoiceFooter: string | null;
+  invoiceTerms: string | null;
+  paymentInstructions: string | null;
+  invoicePrefix: string;
+  invoiceNumberPattern: string;
+  accentColor: string;
+  logoSvg: string | null;
+  logoSha256: string | null;
+  logoAlt: string | null;
+  logoMaxHeightPt: number;
+  logoMonochrome: boolean;
+}
+
+export interface InvoiceDocumentLine {
+  lineNo: number;
+  description: string;
+  quantity: RationalWire;
+  unitPrice: RationalWire;
+  amount: RationalWire;
+  taxCode: string | null;
+  taxAmount: RationalWire;
+}
+
+export interface InvoiceDocumentPayload {
+  reportType: "invoice";
+  title: string;
+  generatedAt: string;
+  scope: ReportScopeInfo;
+  documentType: "invoice" | "credit_note" | "bill" | "bill_credit";
+  documentTitle: string;
+  status: string;
+  number: string;
+  issueDate: string;
+  dueDate: string;
+  currency: ReportCurrencyInfo;
+  memo: string | null;
+  branding: InvoiceDocumentBranding;
+  billTo: {
+    id: string;
+    kind: "customer" | "vendor";
+    name: string;
+    email: string | null;
+    address: string | null;
+  };
+  lines: InvoiceDocumentLine[];
+  totals: {
+    subtotal: RationalWire;
+    tax: RationalWire;
+    total: RationalWire;
+    paid: RationalWire;
+    balanceDue: RationalWire;
+  };
+}
+
+export interface InvoiceDocumentArtifact {
+  reportType: "invoice";
+  format: "html" | "json";
+  title: string;
+  generatedAt: string;
+  scope: ReportScopeInfo;
+  currency: ReportCurrencyInfo;
+  parameters: Record<string, unknown>;
+  guards: string[];
+  guardStatus: "passed";
+  sheetCount: number;
+  html: string;
+  json: string;
+  content: string;
+  htmlSha256: string;
+  contentSha256: string;
+  payload: InvoiceDocumentPayload;
+}
+
+function ph(driver: StoreDriver, index: number): string {
+  return driver.engineName === "postgres" ? `$${index}` : "?";
+}
+
+async function tableExists(driver: StoreDriver, table: string): Promise<boolean> {
+  try {
+    await driver.query(`SELECT 1 AS ok FROM ${table} LIMIT 0`);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function wireRat(value: unknown, denomValue: unknown, label: string): RationalWire {
+  const num = typeof value === "bigint" ? value : BigInt(String(value ?? 0));
+  const denom = typeof denomValue === "bigint" ? denomValue : BigInt(String(denomValue ?? 1));
+  if (denom <= 0n) throw new ReportError("E_REPORT_NUMERIC", `${label} has a non-positive denominator`);
+  return { num: num.toString(), denom: denom.toString() };
+}
+
+function ratFromPair(num: unknown, denom: unknown, label: string): Rat {
+  return ratFromWire(wireRat(num, denom, label));
+}
+
+function parseStringArray(raw: unknown): string[] {
+  if (raw === null || raw === undefined) return [];
+  let parsed: unknown = raw;
+  if (typeof raw === "string") {
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      return [];
+    }
+  }
+  return Array.isArray(parsed) ? parsed.filter((item): item is string => typeof item === "string") : [];
+}
+
+function str(value: unknown): string | null {
+  return value === null || value === undefined || value === "" ? null : String(value);
+}
+
+const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+function validateGeneratedAt(value: string | undefined): string {
+  if (value === undefined || value === "") return new Date().toISOString().slice(0, 10);
+  const trimmed = value.trim();
+  if (!ISO_DATE_RE.test(trimmed) || Number.isNaN(Date.parse(`${trimmed}T00:00:00Z`))) {
+    throw new ReportError("E_CLI_ARGS", "generatedAt must be an ISO date (YYYY-MM-DD)");
+  }
+  return trimmed;
+}
+
+const DOC_TITLES: Record<InvoiceDocumentPayload["documentType"], string> = {
+  invoice: "Invoice",
+  credit_note: "Credit Note",
+  bill: "Bill",
+  bill_credit: "Bill Credit",
+};
+
+export async function buildInvoiceDocumentPayload(
+  driver: StoreDriver,
+  scope: ReportScope,
+  options: { invoiceId: string; generatedAt?: string; title?: string },
+): Promise<InvoiceDocumentPayload> {
+  if (!scope || !scope.companyId || !scope.bookId) {
+    throw new ReportError("E_CLI_ARGS", "invoice document requires explicit companyId and bookId scope");
+  }
+  const invoiceId = String(options.invoiceId ?? "").trim();
+  if (!invoiceId || invoiceId.length > 128 || /[\u0000-\u001f\u007f]/.test(invoiceId)) {
+    throw new ReportError("E_CLI_ARGS", "invoiceId is required");
+  }
+  if (!(await tableExists(driver, "invoices")) || !(await tableExists(driver, "invoice_entries"))) {
+    throw new ReportError("E_CLI_ARGS", "invoice documents require the subledgers schema module");
+  }
+  const bookRows = await driver.query(
+    `SELECT id, name FROM books WHERE id = ${ph(driver, 1)} AND company_id = ${ph(driver, 2)}`,
+    [scope.bookId, scope.companyId],
+  );
+  if (!bookRows[0]) throw new ReportError("E_COMPANY_NOT_FOUND", "book not found for invoice scope");
+  const invoiceRows = await driver.query(
+    `SELECT * FROM invoices WHERE id = ${ph(driver, 1)} AND company_id = ${ph(driver, 2)} AND book_id = ${ph(driver, 3)}`,
+    [invoiceId, scope.companyId, scope.bookId],
+  );
+  if (!invoiceRows[0]) throw new ReportError("E_SUBLEDGER_NOT_FOUND", `invoice "${invoiceId}" not found`);
+  const row = invoiceRows[0];
+  const documentType = String(row.doc_type) as InvoiceDocumentPayload["documentType"];
+  if (!["invoice", "credit_note", "bill", "bill_credit"].includes(documentType)) {
+    throw new ReportError("E_CLI_ARGS", `unsupported document type "${String(row.doc_type)}"`);
+  }
+  const docTitle = DOC_TITLES[documentType];
+  const generatedAt = validateGeneratedAt(options.generatedAt);
+  const titleRaw = options.title?.trim();
+  if (titleRaw !== undefined && ([...titleRaw].length > 200 || /[\u0000-\u001f\u007f]/.test(titleRaw))) {
+    throw new ReportError("E_CLI_ARGS", "title must be at most 200 printable characters");
+  }
+  const title = titleRaw && titleRaw.length > 0 ? titleRaw : `${docTitle} ${String(row.number)}`;
+
+  let companyLegalName = String(row.company_id);
+  let baseCurrency = "USD";
+  if (await tableExists(driver, "companies")) {
+    const companyRows = await driver.query(
+      `SELECT legal_name, base_currency_code FROM companies WHERE id = ${ph(driver, 1)} LIMIT 1`,
+      [scope.companyId],
+    );
+    if (companyRows[0]) {
+      if (companyRows[0].legal_name) companyLegalName = String(companyRows[0].legal_name);
+      if (companyRows[0].base_currency_code) baseCurrency = String(companyRows[0].base_currency_code).toUpperCase();
+    }
+  } else if (scope.companyId === "default") {
+    companyLegalName = String(bookRows[0].name ?? "Default Company");
+  }
+
+  let brandingRow: Record<string, unknown> | undefined;
+  if (await tableExists(driver, "company_branding")) {
+    const rows = await driver.query(
+      `SELECT * FROM company_branding WHERE company_id = ${ph(driver, 1)} LIMIT 1`,
+      [scope.companyId],
+    );
+    brandingRow = rows[0];
+  }
+  const displayName = str(brandingRow?.display_name) ?? companyLegalName;
+  const legalName = str(brandingRow?.legal_name) ?? companyLegalName;
+  const branding: InvoiceDocumentBranding = {
+    displayName,
+    legalName,
+    addressLines: parseStringArray(brandingRow?.address_lines),
+    email: str(brandingRow?.email),
+    phone: str(brandingRow?.phone),
+    website: str(brandingRow?.website),
+    taxId: str(brandingRow?.tax_id),
+    invoiceFooter: str(brandingRow?.invoice_footer),
+    invoiceTerms: str(brandingRow?.invoice_terms),
+    paymentInstructions: str(brandingRow?.payment_instructions),
+    invoicePrefix: str(brandingRow?.invoice_prefix) ?? "INV-",
+    invoiceNumberPattern: str(brandingRow?.invoice_number_pattern) ?? "{prefix}{year}-{seq}",
+    accentColor: str(brandingRow?.accent_color) ?? "#1f5f8b",
+    logoSvg: str(brandingRow?.logo_svg),
+    logoSha256: str(brandingRow?.logo_sha256),
+    logoAlt: str(brandingRow?.logo_alt),
+    logoMaxHeightPt: brandingRow?.logo_max_height_pt == null ? 48 : Number(brandingRow.logo_max_height_pt),
+    logoMonochrome:
+      typeof brandingRow?.logo_monochrome === "boolean"
+        ? brandingRow.logo_monochrome
+        : Number(brandingRow?.logo_monochrome ?? 0) !== 0,
+  };
+
+  const currencyRows = await driver.query(
+    `SELECT id, mnemonic, fraction FROM commodities WHERE id = ${ph(driver, 1)} AND company_id = ${ph(driver, 2)} LIMIT 1`,
+    [String(row.currency_id), scope.companyId],
+  );
+  const currency: ReportCurrencyInfo = currencyRows[0]
+    ? {
+        id: String(currencyRows[0].id),
+        mnemonic: String(currencyRows[0].mnemonic),
+        fraction: String(currencyRows[0].fraction ?? 100),
+        decimals: currencyDecimals((currencyRows[0].fraction ?? 100) as bigint | string),
+      }
+    : {
+        id: String(row.currency_id),
+        mnemonic: baseCurrency,
+        fraction: "100",
+        decimals: 2,
+      };
+
+  const contactTable = row.contact_type === "vendor" ? "vendors" : "customers";
+  const contactRows = await driver.query(
+    `SELECT ${row.contact_type === "vendor" ? "address" : "billing_address"} AS address, name, email FROM ${contactTable} WHERE id = ${ph(driver, 1)} AND company_id = ${ph(driver, 2)} AND book_id = ${ph(driver, 3)} LIMIT 1`,
+    [String(row.contact_id), scope.companyId, scope.bookId],
+  );
+  const billTo = {
+    id: String(row.contact_id),
+    kind: (row.contact_type === "vendor" ? "vendor" : "customer") as "vendor" | "customer",
+    name: contactRows[0]?.name ? String(contactRows[0].name) : String(row.contact_id),
+    email: str(contactRows[0]?.email),
+    address: str(contactRows[0]?.address),
+  };
+
+  const entryRows = await driver.query(
+    `SELECT * FROM invoice_entries WHERE invoice_id = ${ph(driver, 1)} AND company_id = ${ph(driver, 2)} ORDER BY line_no, id`,
+    [invoiceId, scope.companyId],
+  );
+  if (entryRows.length === 0) throw new ReportError("E_CLI_ARGS", "invoice has no line items");
+  const lines: InvoiceDocumentLine[] = entryRows.map((entry) => ({
+    lineNo: Number(entry.line_no ?? 0),
+    description: String(entry.description ?? ""),
+    quantity: wireRat(entry.quantity_num, entry.quantity_denom, "quantity"),
+    unitPrice: wireRat(entry.unit_price_num, entry.unit_price_denom, "unitPrice"),
+    amount: wireRat(entry.amount_num, entry.amount_denom, "amount"),
+    taxCode: str(entry.tax_code),
+    taxAmount: wireRat(entry.tax_amount_num, entry.tax_amount_denom, "taxAmount"),
+  }));
+  let paid = ZERO;
+  if (await tableExists(driver, "invoice_payments")) {
+    const paymentRows = await driver.query(
+      `SELECT p.amount_num, p.amount_denom FROM invoice_payments p
+       JOIN transactions t ON t.id = p.gl_tx_id AND t.company_id = p.company_id AND t.book_id = p.book_id AND t.status = 'posted'
+       WHERE p.invoice_id = ${ph(driver, 1)} AND p.company_id = ${ph(driver, 2)} AND p.book_id = ${ph(driver, 3)}`,
+      [invoiceId, scope.companyId, scope.bookId],
+    );
+    for (const payment of paymentRows) {
+      paid = add(paid, ratFromPair(payment.amount_num, payment.amount_denom, "payment amount"));
+    }
+  }
+  const subtotal = ratFromPair(row.subtotal_num, row.subtotal_denom, "subtotal");
+  const tax = ratFromPair(row.tax_num, row.tax_denom, "tax");
+  const total = ratFromPair(row.total_num, row.total_denom, "total");
+  const lineSum = lines.reduce((sum, line) => add(sum, ratFromWire(line.amount)), ZERO);
+  const lineTax = lines.reduce((sum, line) => add(sum, ratFromWire(line.taxAmount)), ZERO);
+  if (compare(lineSum, subtotal) !== 0) {
+    throw reportGuardError("totals.subtotal == sum(rows.amount)", "invoice line amounts do not sum to subtotal", {
+      subtotal,
+      lineSum,
+    });
+  }
+  if (compare(lineTax, tax) !== 0) {
+    throw reportGuardError("totals.tax == sum(rows.taxAmount)", "invoice line taxes do not sum to tax total", {
+      tax,
+      lineTax,
+    });
+  }
+  if (compare(add(subtotal, tax), total) !== 0) {
+    throw reportGuardError("totals.total == totals.subtotal + totals.tax", "invoice subtotal + tax does not equal total", {
+      subtotal,
+      tax,
+      total,
+    });
+  }
+  if (compare(paid, total) > 0) {
+    throw reportGuardError("totals.paid <= totals.total", "invoice payments exceed total", { paid, total });
+  }
+  const balanceDue = sub(total, paid);
+  if (compare(balanceDue, sub(total, paid)) !== 0) {
+    throw reportGuardError("totals.balance_due == totals.total - totals.paid", "balance due mismatch");
+  }
+  return {
+    reportType: "invoice",
+    title,
+    generatedAt,
+    scope: { companyId: scope.companyId, bookId: scope.bookId, bookName: String(bookRows[0].name) },
+    documentType,
+    documentTitle: docTitle,
+    status: String(row.status),
+    number: String(row.number),
+    issueDate: String(row.issue_date),
+    dueDate: String(row.due_date),
+    currency,
+    memo: str(row.memo),
+    branding,
+    billTo,
+    lines,
+    totals: {
+      subtotal: { num: subtotal.num.toString(), denom: subtotal.denom.toString() },
+      tax: { num: tax.num.toString(), denom: tax.denom.toString() },
+      total: { num: total.num.toString(), denom: total.denom.toString() },
+      paid: { num: paid.num.toString(), denom: paid.denom.toString() },
+      balanceDue: { num: balanceDue.num.toString(), denom: balanceDue.denom.toString() },
+    },
+  };
+}
+
+function buildInvoiceLayoutAndData(payload: InvoiceDocumentPayload): {
+  layout: Record<string, unknown>;
+  data: { params: Record<string, unknown>; rows: Array<Record<string, unknown>> };
+  guards: string[];
+  displayRows: Array<Record<string, string>>;
+} {
+  const decimals = payload.currency.decimals;
+  const money = (value: RationalWire): Rat => ratFromWire(value);
+  const subtotal = money(payload.totals.subtotal);
+  const tax = money(payload.totals.tax);
+  const total = money(payload.totals.total);
+  const paid = money(payload.totals.paid);
+  const balanceDue = money(payload.totals.balanceDue);
+  const scaler = createGuardScaler([
+    ...payload.lines.flatMap((line) => [money(line.amount), money(line.taxAmount)]),
+    subtotal,
+    tax,
+    total,
+    paid,
+    balanceDue,
+  ]);
+  const displayRows = payload.lines.map((line) => ({
+    lineNo: String(line.lineNo + 1),
+    description: line.description,
+    quantity: moneyDisplay(money(line.quantity), 2),
+    unitPrice: moneyDisplay(money(line.unitPrice), decimals),
+    tax: moneyDisplay(money(line.taxAmount), decimals),
+    amount: moneyDisplay(money(line.amount), decimals),
+  }));
+  const renderRows = payload.lines.map((line, index) => ({
+    ...displayRows[index],
+    amountGuard: scaler.scaleOf(money(line.amount)),
+  }));
+  const guards = [...REPORT_PARTS.invoice.GUARDS];
+  const totalsParams = {
+    subtotal_guard: scaler.scaleOf(subtotal),
+    tax_guard: scaler.scaleOf(tax),
+    total_guard: scaler.scaleOf(total),
+    paid_guard: scaler.scaleOf(paid),
+    balance_due_guard: scaler.scaleOf(balanceDue),
+  };
+  const x = 36;
+  const sheetWidth = 612;
+  const width = sheetWidth - x * 2;
+  const elements: Array<Record<string, unknown>> = [
+    {
+      kind: "header",
+      id: "invoice-header",
+      repeat: "all",
+      zones: { left: payload.documentTitle, center: payload.branding.displayName, right: payload.number },
+    },
+    {
+      kind: "footer",
+      id: "invoice-footer",
+      repeat: "all",
+      zones: {
+        left: payload.branding.invoiceFooter ?? "",
+        center: payload.branding.invoiceTerms ?? "",
+        right: "",
+      },
+    },
+    {
+      kind: "pageNumber",
+      id: "invoice-page-number",
+      repeat: "all",
+      origin: "first",
+      total: true,
+    },
+    {
+      kind: "date",
+      id: "invoice-date",
+      repeat: "all",
+      expr: "@generated_at",
+      format: "yyyy-MM-dd",
+    },
+    {
+      kind: "image",
+      id: "invoice-logo",
+      x,
+      y: 36,
+      w: 190,
+      h: 48,
+      ...(payload.branding.logoSvg ? { svg: payload.branding.logoSvg } : {}),
+      alt: payload.branding.logoAlt ?? payload.branding.displayName,
+      maxHeight: payload.branding.logoMaxHeightPt,
+      monochrome: payload.branding.logoMonochrome,
+      fallback: "wordmark",
+      wordmark: { text: payload.branding.displayName, size: 14, bold: true },
+    },
+    {
+      kind: "text",
+      id: "invoice-company-name",
+      x: 240,
+      y: 36,
+      w: width - 204,
+      h: 16,
+      text: payload.branding.legalName,
+      bold: true,
+      size: 11,
+      align: "right",
+    },
+  ];
+  let rightY = 52;
+  const rightLines = [
+    ...payload.branding.addressLines,
+    ...(payload.branding.email ? [payload.branding.email] : []),
+    ...(payload.branding.phone ? [payload.branding.phone] : []),
+    ...(payload.branding.website ? [payload.branding.website] : []),
+    ...(payload.branding.taxId ? [`Tax ID: ${payload.branding.taxId}`] : []),
+  ];
+  for (let index = 0; index < Math.min(rightLines.length, 8); index += 1) {
+    elements.push({
+      kind: "text",
+      id: `invoice-company-line-${index + 1}`,
+      x: 240,
+      y: rightY,
+      w: width - 204,
+      h: 10,
+      text: rightLines[index]!,
+      size: 7.5,
+      align: "right",
+    });
+    rightY += 10;
+  }
+  elements.push(
+    {
+      kind: "text",
+      id: "invoice-title",
+      x,
+      y: 100,
+      w: 280,
+      h: 22,
+      text: payload.documentTitle,
+      bold: true,
+      size: 18,
+    },
+    {
+      kind: "text",
+      id: "invoice-number",
+      x: 330,
+      y: 100,
+      w: width - 294,
+      h: 12,
+      text: `${payload.documentTitle} ${payload.number}`,
+      bold: true,
+      size: 10,
+      align: "right",
+    },
+    {
+      kind: "text",
+      id: "invoice-meta",
+      x: 330,
+      y: 112,
+      w: width - 294,
+      h: 10,
+      text: `Issued ${payload.issueDate} · Due ${payload.dueDate} · ${payload.currency.mnemonic} · ${payload.status}`,
+      size: 8,
+      align: "right",
+    },
+    {
+      kind: "text",
+      id: "invoice-billto-label",
+      x,
+      y: 132,
+      w: 260,
+      h: 10,
+      text: payload.billTo.kind === "vendor" ? "Bill From" : "Bill To",
+      bold: true,
+      size: 8,
+    },
+    {
+      kind: "text",
+      id: "invoice-billto-name",
+      x,
+      y: 142,
+      w: 260,
+      h: 11,
+      text: payload.billTo.name,
+      size: 9,
+    },
+  );
+  let billY = 153;
+  if (payload.billTo.address) {
+    elements.push({
+      kind: "text",
+      id: "invoice-billto-address",
+      x,
+      y: billY,
+      w: 260,
+      h: 10,
+      text: payload.billTo.address.replace(/\s+/g, " ").slice(0, 160),
+      size: 7.5,
+    });
+    billY += 10;
+  }
+  if (payload.billTo.email) {
+    elements.push({
+      kind: "text",
+      id: "invoice-billto-email",
+      x,
+      y: billY,
+      w: 260,
+      h: 10,
+      text: payload.billTo.email,
+      size: 7.5,
+    });
+    billY += 10;
+  }
+  if (payload.memo) {
+    elements.push({
+      kind: "text",
+      id: "invoice-memo",
+      x: 320,
+      y: 142,
+      w: width - 284,
+      h: 20,
+      text: `Memo: ${payload.memo}`,
+      size: 7.5,
+    });
+  }
+  const tableY = Math.max(billY + 8, 172);
+  elements.push({
+    kind: "table",
+    id: "invoice-lines",
+    x,
+    y: tableY,
+    w: width,
+    h: 100,
+    columns: [
+      { label: "Description", field: "description", align: "left" },
+      { label: "Qty", field: "quantity", align: "right" },
+      { label: "Unit Price", field: "unitPrice", align: "right" },
+      { label: "Tax", field: "tax", align: "right" },
+      { label: "Amount", field: "amount", align: "right" },
+    ],
+    rows: [],
+    repeatHeader: true,
+    rowHeight: 12,
+  });
+  let totalsY = tableY + 14 + payload.lines.length * 12;
+  if (totalsY > 620) totalsY = 620;
+  const totalLines = [
+    ["Subtotal", moneyDisplay(subtotal, decimals)],
+    ["Tax", moneyDisplay(tax, decimals)],
+    ["Total", moneyDisplay(total, decimals)],
+    ["Paid", moneyDisplay(paid, decimals)],
+    ["Balance Due", moneyDisplay(balanceDue, decimals)],
+  ];
+  for (let index = 0; index < totalLines.length; index += 1) {
+    elements.push({
+      kind: "text",
+      id: `invoice-total-label-${index + 1}`,
+      x: 350,
+      y: totalsY + index * 12,
+      w: 110,
+      h: 11,
+      text: totalLines[index]![0]!,
+      bold: index >= 2,
+      size: 8.5,
+      align: "right",
+    });
+    elements.push({
+      kind: "text",
+      id: `invoice-total-value-${index + 1}`,
+      x: 462,
+      y: totalsY + index * 12,
+      w: width - 426,
+      h: 11,
+      text: totalLines[index]![1]!,
+      bold: index >= 2,
+      size: 8.5,
+      align: "right",
+    });
+  }
+  let notesY = totalsY + totalLines.length * 12 + 8;
+  const noteBlocks: Array<[string, string | null]> = [
+    ["invoice-payment-instructions", payload.branding.paymentInstructions],
+    ["invoice-terms", payload.branding.invoiceTerms],
+    ["invoice-footer-note", payload.branding.invoiceFooter],
+  ];
+  for (const [id, text] of noteBlocks) {
+    if (!text) continue;
+    elements.push({
+      kind: "text",
+      id,
+      x,
+      y: notesY,
+      w: width,
+      h: 22,
+      text: text.replace(/\s+/g, " ").slice(0, 300),
+      size: 7.5,
+    });
+    notesY += 22;
+  }
+  const layout: Record<string, unknown> = {
+    mode: "flow",
+    sheet: {
+      size: "letter",
+      orientation: "portrait",
+      margins: { top: 36, right: 36, bottom: 36, left: 36 },
+      header: { height: 36 },
+      footer: { height: 34 },
+    },
+    guards: guards.map((rule) =>
+      rule
+        .replaceAll("totals.subtotal == sum(rows.amount)", "totals.subtotal_guard == sum(rows.amountGuard)")
+        .replaceAll("totals.total == totals.subtotal + totals.tax", "totals.total_guard == totals.subtotal_guard + totals.tax_guard")
+        .replaceAll("totals.balance_due == totals.total - totals.paid", "totals.balance_due_guard == totals.total_guard - totals.paid_guard"),
+    ),
+    bands: [{ id: "invoice-body", elements }],
+  };
+  return {
+    layout,
+    data: {
+      params: { generated_at: payload.generatedAt, totals: totalsParams },
+      rows: renderRows,
+    },
+    guards,
+    displayRows,
+  };
+}
+
+export function renderInvoiceDocumentPayload(
+  payload: InvoiceDocumentPayload,
+  options: { format?: "html" | "json" | string } = {},
+): InvoiceDocumentArtifact {
+  const format = options.format ?? "html";
+  if (format !== "html" && format !== "json") {
+    throw new ReportError("E_CLI_ARGS", `invoice document format must be html or json (got "${String(format)}")`);
+  }
+  const { layout, data, guards, displayRows } = buildInvoiceLayoutAndData(payload);
+  for (const guard of guards) {
+    if (!evaluateGuard(guard, { rows: data.rows, params: data.params })) {
+      throw reportGuardError(guard, `invoice document guard failed: ${guard}`);
+    }
+  }
+  const sha = (value: string): string => createHash("sha256").update(value, "utf8").digest("hex");
+  if (format === "html") {
+    let rendered: ReturnType<typeof renderDocument>;
+    try {
+      rendered = renderDocument({ layout, data });
+    } catch (error) {
+      if (error instanceof DocumentError) {
+        if (error.code === "E_GUARD") {
+          const rule = typeof error.details?.rule === "string" ? error.details.rule : undefined;
+          throw reportGuardError(rule ?? "unknown guard", error.message, {
+            ...(error.details ?? {}),
+            ...(rule ? { rule } : {}),
+          });
+        }
+        throw new ReportError("E_REPORT_GUARD", `sure-document ${error.code}: ${error.message}`, {
+          documentCode: error.code,
+          ...(error.details ?? {}),
+        });
+      }
+      throw error;
+    }
+    const html = attachReportStylesheet(rendered.html, payload.title);
+    return {
+      reportType: "invoice",
+      format: "html",
+      title: payload.title,
+      generatedAt: payload.generatedAt,
+      scope: payload.scope,
+      currency: payload.currency,
+      parameters: { invoiceId: payload.number, documentType: payload.documentType },
+      guards,
+      guardStatus: "passed",
+      sheetCount: rendered.sheetCount,
+      html,
+      json: "",
+      content: html,
+      htmlSha256: sha(html),
+      contentSha256: sha(html),
+      payload,
+    };
+  }
+  const jsonObject = {
+    schema: "sure-accounting-invoice-document/1",
+    reportType: "invoice",
+    title: payload.title,
+    generatedAt: payload.generatedAt,
+    scope: payload.scope,
+    documentType: payload.documentType,
+    documentTitle: payload.documentTitle,
+    status: payload.status,
+    number: payload.number,
+    issueDate: payload.issueDate,
+    dueDate: payload.dueDate,
+    currency: payload.currency,
+    memo: payload.memo,
+    branding: payload.branding,
+    billTo: payload.billTo,
+    lines: payload.lines,
+    displayRows,
+    totals: payload.totals,
+    exactTotals: payload.totals,
+    guards,
+    guardStatus: "passed",
+  };
+  const json = `${JSON.stringify(jsonObject, null, 2)}\n`;
+  return {
+    reportType: "invoice",
+    format: "json",
+    title: payload.title,
+    generatedAt: payload.generatedAt,
+    scope: payload.scope,
+    currency: payload.currency,
+    parameters: { invoiceId: payload.number, documentType: payload.documentType },
+    guards,
+    guardStatus: "passed",
+    sheetCount: 0,
+    html: "",
+    json,
+    content: json,
+    htmlSha256: "",
+    contentSha256: sha(json),
+    payload,
+  };
+}
+
+export async function generateInvoiceDocument(request: {
+  driver: StoreDriver;
+  scope: ReportScope;
+  invoiceId: string;
+  generatedAt?: string;
+  title?: string;
+  format?: "html" | "json" | string;
+}): Promise<InvoiceDocumentArtifact> {
+  const payload = await buildInvoiceDocumentPayload(request.driver, request.scope, {
+    invoiceId: request.invoiceId,
+    ...(request.generatedAt ? { generatedAt: request.generatedAt } : {}),
+    ...(request.title ? { title: request.title } : {}),
+  });
+  return renderInvoiceDocumentPayload(payload, { format: request.format ?? "html" });
+}

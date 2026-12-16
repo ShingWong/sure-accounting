@@ -41,5 +41,16 @@ export {
 } from "./subledger.js";
 export { buildReportView } from "./views.js";
 export type { ReportView } from "./views.js";
+export {
+  buildInvoiceDocumentPayload,
+  renderInvoiceDocumentPayload,
+  generateInvoiceDocument,
+} from "./invoice.js";
+export type {
+  InvoiceDocumentPayload,
+  InvoiceDocumentArtifact,
+  InvoiceDocumentLine,
+  InvoiceDocumentBranding,
+} from "./invoice.js";
 export { REPORT_CATALOG, REPORT_TYPE_TITLES } from "./catalog.js";
 export type { ReportCatalogEntry } from "./catalog.js";

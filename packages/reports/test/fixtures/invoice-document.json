@@ -1,0 +1,122 @@
+{
+  "$comment": "SPDX-License-Identifier: MIT",
+  "payload": {
+    "reportType": "invoice",
+    "title": "Invoice INV-1001",
+    "generatedAt": "2026-12-16",
+    "scope": {
+      "companyId": "example-company",
+      "bookId": "demo-book-example-company",
+      "bookName": "Example Company (Demo & Training)"
+    },
+    "documentType": "invoice",
+    "documentTitle": "Invoice",
+    "status": "posted",
+    "number": "INV-1001",
+    "issueDate": "2026-12-01",
+    "dueDate": "2026-12-31",
+    "currency": {
+      "id": "demo-commodity-USD",
+      "mnemonic": "USD",
+      "fraction": "100",
+      "decimals": 2
+    },
+    "memo": "Synthetic golden invoice",
+    "branding": {
+      "displayName": "Example Company",
+      "legalName": "Example Company (Demo & Training)",
+      "addressLines": [
+        "100 Synthetic Way",
+        "Demo City, ST 00000"
+      ],
+      "email": "billing@example.example",
+      "phone": "+1-555-0100",
+      "website": "https://example.invalid",
+      "taxId": "00-0000000",
+      "invoiceFooter": "Synthetic demo data \u2014 no real transactions or PII.",
+      "invoiceTerms": "Net 30. Synthetic training invoice.",
+      "paymentInstructions": "Demo only: no payment is due.",
+      "invoicePrefix": "INV-",
+      "invoiceNumberPattern": "{prefix}{year}-{seq}",
+      "accentColor": "#1f5f8b",
+      "logoSvg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 240 48\"><title>Example Company logo</title><rect x=\"0\" y=\"6\" width=\"36\" height=\"36\" rx=\"6\" fill=\"#1f5f8b\"/><path d=\"M8 24 L18 14 L28 24 L18 34 Z\" fill=\"#ffffff\"/><text x=\"48\" y=\"31\" font-size=\"18\" font-weight=\"bold\" fill=\"#1f5f8b\">Example Company</text></svg>",
+      "logoSha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "logoAlt": "Example Company logo",
+      "logoMaxHeightPt": 44,
+      "logoMonochrome": false
+    },
+    "billTo": {
+      "id": "demo-customer-01",
+      "kind": "customer",
+      "name": "Acme Example LLC",
+      "email": "billing1@example.example",
+      "address": "100 Synthetic Way, Demo City, ST 00000"
+    },
+    "lines": [
+      {
+        "lineNo": 0,
+        "description": "Advisory services",
+        "quantity": {
+          "num": "1",
+          "denom": "1"
+        },
+        "unitPrice": {
+          "num": "1250",
+          "denom": "1"
+        },
+        "amount": {
+          "num": "1250",
+          "denom": "1"
+        },
+        "taxCode": null,
+        "taxAmount": {
+          "num": "0",
+          "denom": "1"
+        }
+      },
+      {
+        "lineNo": 1,
+        "description": "Training materials",
+        "quantity": {
+          "num": "2",
+          "denom": "1"
+        },
+        "unitPrice": {
+          "num": "225",
+          "denom": "1"
+        },
+        "amount": {
+          "num": "450",
+          "denom": "1"
+        },
+        "taxCode": "TAX",
+        "taxAmount": {
+          "num": "37",
+          "denom": "1"
+        }
+      }
+    ],
+    "totals": {
+      "subtotal": {
+        "num": "1700",
+        "denom": "1"
+      },
+      "tax": {
+        "num": "37",
+        "denom": "1"
+      },
+      "total": {
+        "num": "1737",
+        "denom": "1"
+      },
+      "paid": {
+        "num": "500",
+        "denom": "1"
+      },
+      "balanceDue": {
+        "num": "1237",
+        "denom": "1"
+      }
+    }
+  }
+}

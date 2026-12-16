@@ -36,8 +36,10 @@ export interface InitOptions extends SchemaOptions {
   slug?: string;
   baseCurrency?: string;
   legalName?: string;
+  fiscalYearStartMonth?: number;
   wormEnabled?: boolean;
   wormMode?: "strict" | "outbox";
+  isDemo?: boolean;
   now?: () => Date;
 }
 
@@ -109,19 +111,25 @@ export async function applySchema(driver: StoreDriver, options: SchemaOptions = 
       await tx.execute(statement);
     }
     // Idempotent column upgrades for databases created by earlier phases
-    // (Phase 5/6A ai_proposals lacked created_by/book_id/resulting_invoice_id).
+    // (Phase 5/6A ai_proposals lacked created_by/book_id/resulting_invoice_id;
+    // pre-RC2 companies lacked the additive is_demo marker).
     const ph = (index: number) => placeholderFor(tx as never, index);
-    let aiColumns: string[] = [];
-    if (engine === "postgres") {
-      const rows = await tx.query(
-        `SELECT column_name FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = ${ph(1)}`,
-        ["ai_proposals"] as never[],
-      );
-      aiColumns = rows.map((row) => String(row.column_name));
-    } else {
-      const rows = await tx.query(`PRAGMA table_info("ai_proposals")`);
-      aiColumns = rows.map((row) => String(row.name));
-    }
+    const columnsOf = async (table: string): Promise<string[]> => {
+      try {
+        if (engine === "postgres") {
+          const rows = await tx.query(
+            `SELECT column_name FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = ${ph(1)}`,
+            [table] as never[],
+          );
+          return rows.map((row) => String(row.column_name));
+        }
+        const rows = await tx.query(`PRAGMA table_info("${table}")`);
+        return rows.map((row) => String(row.name));
+      } catch {
+        return [];
+      }
+    };
+    const aiColumns = await columnsOf("ai_proposals");
     if (aiColumns.length > 0) {
       for (const column of ["created_by", "resulting_invoice_id", "book_id"]) {
         if (!aiColumns.includes(column)) {
@@ -129,8 +137,85 @@ export async function applySchema(driver: StoreDriver, options: SchemaOptions = 
         }
       }
     }
+    const companyColumns = await columnsOf("companies");
+    if (companyColumns.length > 0 && !companyColumns.includes("is_demo")) {
+      await tx.execute(
+        engine === "postgres"
+          ? `ALTER TABLE "companies" ADD COLUMN "is_demo" BOOLEAN NOT NULL DEFAULT FALSE`
+          : `ALTER TABLE "companies" ADD COLUMN "is_demo" BOOLEAN NOT NULL DEFAULT 0`,
+      );
+    }
     for (const statement of indexStatements) {
       await tx.execute(statement);
+    }
+    // When multi-company is added to an existing simple-profile database,
+    // backfill companies rows for every orphaned books.company_id (default,
+    // etc.) so existing production data remains visible and selectable.
+    const bookColumns = await columnsOf("books");
+    const companyColumnsAfter = companyColumns.length > 0 ? await columnsOf("companies") : [];
+    if (bookColumns.length > 0 && companyColumnsAfter.length > 0) {
+      const existing = await tx.query(`SELECT id, slug FROM companies`);
+      const knownIds = new Set(existing.map((row) => String(row.id)));
+      const knownSlugs = new Set(existing.map((row) => String(row.slug)));
+      const orphanRows = await tx.query(
+        `SELECT DISTINCT company_id FROM books ORDER BY company_id`,
+      );
+      const timestamp = new Date().toISOString();
+      const boolFalse = boolParam({ engineName: engine }, false);
+      for (const row of orphanRows) {
+        const id = String(row.company_id ?? "default");
+        if (knownIds.has(id)) continue;
+        const bookRows = await tx.query(
+          `SELECT name FROM books WHERE company_id = ${ph(1)} ORDER BY created_at LIMIT 1`,
+          [id] as never[],
+        );
+        const bookName = bookRows[0]?.name ? String(bookRows[0].name) : id;
+        let currency = "USD";
+        try {
+          const commodityRows = await tx.query(
+            `SELECT mnemonic FROM commodities WHERE company_id = ${ph(1)} AND namespace = ${ph(2)} ORDER BY id LIMIT 1`,
+            [id, "CURRENCY"] as never[],
+          );
+          if (commodityRows[0]?.mnemonic) currency = String(commodityRows[0].mnemonic).toUpperCase();
+        } catch {
+          // keep USD fallback when commodities are absent or unreadable
+        }
+        const legalName = bookName && bookName !== id ? bookName : (id === "default" ? "Default Company" : id);
+        let slug = (id === "default" ? "default" : id).toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/^-+|-+$/g, "") || "company";
+        if (knownSlugs.has(slug)) {
+          let candidate = `${slug}-${id.slice(0, 8)}`;
+          let suffix = 2;
+          while (knownSlugs.has(candidate)) {
+            candidate = `${slug}-${id.slice(0, 8)}-${suffix}`;
+            suffix += 1;
+          }
+          slug = candidate;
+        }
+        const values = [
+          id,
+          slug,
+          legalName,
+          currency,
+          1,
+          "off",
+          0n,
+          1n,
+          boolFalse,
+          "outbox",
+          "active",
+          boolFalse,
+          1,
+          timestamp,
+          timestamp,
+        ];
+        const marks = values.map((_, index) => ph(index + 1)).join(", ");
+        await tx.execute(
+          `INSERT INTO companies (id, slug, legal_name, base_currency_code, fiscal_year_start_month, mfa_policy, sod_threshold_num, sod_threshold_denom, worm_enabled, worm_mode, status, is_demo, version, created_at, updated_at) VALUES (${marks})`,
+          values as never[],
+        );
+        knownIds.add(id);
+        knownSlugs.add(slug);
+      }
     }
     await writeSchemaVersion(tx, engine, tx.bindingName, rendered.schemaVersion, contractDocument());
   });
@@ -221,6 +306,10 @@ export async function initCoreBook(driver: StoreDriver, options: InitOptions = {
   const slug = options.slug ?? companyId;
   const bookName = options.bookName ?? "Default Book";
   const baseCurrency = (options.baseCurrency ?? "USD").toUpperCase();
+  const fiscalYearStartMonth = options.fiscalYearStartMonth ?? 1;
+  if (!Number.isInteger(fiscalYearStartMonth) || fiscalYearStartMonth < 1 || fiscalYearStartMonth > 12) {
+    throw new AccountingError("E_CLI_ARGS", "fiscalYearStartMonth must be an integer between 1 and 12");
+  }
   const t = (value: boolean) => boolParam(driver, value);
 
   let seeded = false;
@@ -235,19 +324,20 @@ export async function initCoreBook(driver: StoreDriver, options: InitOptions = {
       const existing = await tx.query(`SELECT id FROM companies WHERE id = ${p(1)}`, [companyId]);
       if (existing.length === 0) {
         await tx.execute(
-          `INSERT INTO companies (id, slug, legal_name, base_currency_code, fiscal_year_start_month, mfa_policy, sod_threshold_num, sod_threshold_denom, worm_enabled, worm_mode, status, version, created_at, updated_at) VALUES (${p(1)}, ${p(2)}, ${p(3)}, ${p(4)}, ${p(5)}, ${p(6)}, ${p(7)}, ${p(8)}, ${p(9)}, ${p(10)}, ${p(11)}, ${p(12)}, ${p(13)}, ${p(14)})`,
+          `INSERT INTO companies (id, slug, legal_name, base_currency_code, fiscal_year_start_month, mfa_policy, sod_threshold_num, sod_threshold_denom, worm_enabled, worm_mode, status, is_demo, version, created_at, updated_at) VALUES (${p(1)}, ${p(2)}, ${p(3)}, ${p(4)}, ${p(5)}, ${p(6)}, ${p(7)}, ${p(8)}, ${p(9)}, ${p(10)}, ${p(11)}, ${p(12)}, ${p(13)}, ${p(14)}, ${p(15)})`,
           [
             companyId,
             slug,
             options.legalName ?? "Default Company",
             baseCurrency,
-            1,
+            fiscalYearStartMonth,
             "off",
             0n,
             1n,
             t(options.wormEnabled ?? false),
             options.wormMode ?? "outbox",
             "active",
+            t(options.isDemo ?? false),
             1,
             timestamp,
             timestamp,
@@ -303,6 +393,171 @@ export async function initCoreBook(driver: StoreDriver, options: InitOptions = {
     baseCurrencyId: currencyId,
     seeded,
   };
+}
+
+export interface CompanySummary {
+  id: string;
+  slug?: string;
+  name: string;
+  baseCurrency: string;
+  fiscalYearStartMonth: number;
+  isDemo: boolean;
+}
+
+function companyFromRow(row: Record<string, unknown>): CompanySummary {
+  return {
+    id: String(row.id),
+    ...(row.slug != null ? { slug: String(row.slug) } : {}),
+    name: String(row.legal_name ?? row.id),
+    baseCurrency: String(row.base_currency_code ?? "USD").toUpperCase(),
+    fiscalYearStartMonth: Number(row.fiscal_year_start_month ?? 1) || 1,
+    isDemo: readBool(row.is_demo),
+  };
+}
+
+/**
+ * List active companies from the companies table merged with any orphaned
+ * books.company_id rows (existing simple-profile data never disappears), and
+ * include the synthetic isDemo marker for UI/session consumers.
+ */
+export async function listCompanies(driver: StoreDriver, _store?: unknown): Promise<CompanySummary[]> {
+  const result: CompanySummary[] = [];
+  const seen = new Set<string>();
+  try {
+    const rows = await driver.query(
+      "SELECT id, slug, legal_name, base_currency_code, fiscal_year_start_month, is_demo FROM companies WHERE status = 'active' ORDER BY legal_name, id",
+    );
+    for (const row of rows) {
+      const company = companyFromRow(row);
+      if (seen.has(company.id)) continue;
+      seen.add(company.id);
+      result.push(company);
+    }
+  } catch {
+    // multi-company module not enabled
+  }
+  try {
+    const orphanRows = await driver.query("SELECT DISTINCT company_id FROM books ORDER BY company_id");
+    for (const row of orphanRows) {
+      const id = String(row.company_id ?? "default");
+      if (seen.has(id)) continue;
+      let name = id;
+      let baseCurrency = "USD";
+      try {
+        const bookRows = await driver.query(
+          `SELECT name FROM books WHERE company_id = ${placeholderFor(driver, 1)} ORDER BY created_at LIMIT 1`,
+          [id],
+        );
+        if (bookRows[0]?.name) name = String(bookRows[0].name);
+      } catch {
+        // keep id fallback
+      }
+      try {
+        const commodityRows = await driver.query(
+          `SELECT mnemonic FROM commodities WHERE company_id = ${placeholderFor(driver, 1)} AND namespace = ${placeholderFor(driver, 2)} ORDER BY id LIMIT 1`,
+          [id, "CURRENCY"],
+        );
+        if (commodityRows[0]?.mnemonic) baseCurrency = String(commodityRows[0].mnemonic).toUpperCase();
+      } catch {
+        // keep USD fallback
+      }
+      seen.add(id);
+      result.push({
+        id,
+        name,
+        baseCurrency,
+        fiscalYearStartMonth: 1,
+        isDemo: false,
+      });
+    }
+  } catch {
+    // books table may not exist on an empty database
+  }
+  if (result.length === 0) {
+    result.push({ id: "default", slug: "default", name: "Default Company", baseCurrency: "USD", fiscalYearStartMonth: 1, isDemo: false });
+  }
+  return result;
+}
+
+const COMPANY_ID_RE = /^[a-z0-9][a-z0-9-]{0,62}$/;
+
+export interface CreateCompanyInput {
+  id?: string;
+  slug?: string;
+  legalName?: string;
+  name?: string;
+  baseCurrency?: string;
+  fiscalYearStartMonth?: number;
+  bookName?: string;
+}
+
+/**
+ * Create a company (multi-company module additive) using idempotent
+ * initCoreBook seeding. Never overwrites an existing company id/slug.
+ */
+export async function createCompany(driver: StoreDriver, input: CreateCompanyInput): Promise<{
+  company: CompanySummary;
+  bookId: string;
+  seeded: boolean;
+}> {
+  const rawId = (input.id ?? input.slug ?? "").trim().toLowerCase();
+  const rawSlug = (input.slug ?? input.id ?? "").trim().toLowerCase();
+  if (!rawId || !COMPANY_ID_RE.test(rawId)) {
+    throw new AccountingError("E_CLI_ARGS", "company id must match ^[a-z0-9][a-z0-9-]{0,62}$");
+  }
+  if (!rawSlug || !COMPANY_ID_RE.test(rawSlug)) {
+    throw new AccountingError("E_CLI_ARGS", "company slug must match ^[a-z0-9][a-z0-9-]{0,62}$");
+  }
+  const legalNameRaw = (input.legalName ?? input.name ?? "").trim();
+  if (!legalNameRaw || legalNameRaw.length > 200 || /[\u0000-\u001f\u007f]/.test(legalNameRaw)) {
+    throw new AccountingError("E_CLI_ARGS", "legalName must be 1..200 printable characters");
+  }
+  const baseCurrency = (input.baseCurrency ?? "USD").trim().toUpperCase();
+  if (!/^[A-Z]{3}$/.test(baseCurrency)) {
+    throw new AccountingError("E_CLI_ARGS", "baseCurrency must be a 3-letter ISO 4217 code");
+  }
+  const fiscalYearStartMonth = input.fiscalYearStartMonth ?? 1;
+  if (!Number.isInteger(fiscalYearStartMonth) || fiscalYearStartMonth < 1 || fiscalYearStartMonth > 12) {
+    throw new AccountingError("E_CLI_ARGS", "fiscalYearStartMonth must be an integer between 1 and 12");
+  }
+  // Refuse to overwrite existing multi-company rows or implicit book company ids.
+  try {
+    const existing = await driver.query(
+      `SELECT id FROM companies WHERE id = ${placeholderFor(driver, 1)} OR slug = ${placeholderFor(driver, 2)} LIMIT 1`,
+      [rawId, rawSlug],
+    );
+    if (existing[0]) {
+      throw new AccountingError("E_CONFLICT", `company id or slug "${rawId}" already exists; refusing to overwrite`);
+    }
+  } catch (error) {
+    if (error instanceof AccountingError) throw error;
+    // companies table does not exist yet (additive multi-company module)
+  }
+  try {
+    const existingBooks = await driver.query(
+      `SELECT id FROM books WHERE company_id = ${placeholderFor(driver, 1)} LIMIT 1`,
+      [rawId],
+    );
+    if (existingBooks[0]) {
+      throw new AccountingError("E_CONFLICT", `company "${rawId}" already has books; refusing to overwrite`);
+    }
+  } catch (error) {
+    if (error instanceof AccountingError) throw error;
+    // books table does not exist yet
+  }
+  const seededResult = await initCoreBook(driver, {
+    modules: ["multi-company"],
+    companyId: rawId,
+    slug: rawSlug,
+    legalName: legalNameRaw,
+    bookName: input.bookName ?? legalNameRaw,
+    baseCurrency,
+    fiscalYearStartMonth,
+  });
+  const companies = await listCompanies(driver);
+  const company = companies.find((entry) => entry.id === rawId);
+  if (!company) throw new AccountingError("E_CLI_FAILED", `company "${rawId}" was not created`);
+  return { company, bookId: seededResult.bookId, seeded: seededResult.seeded };
 }
 
 export { ALL_MODULES, CORE_MODULES, SCHEMA_VERSION };

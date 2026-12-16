@@ -8,7 +8,8 @@ export type ReportErrorCode =
   | "E_ACCOUNT_NOT_FOUND"
   | "E_PERIOD_NOT_FOUND"
   | "E_REPORT_GUARD"
-  | "E_REPORT_NUMERIC";
+  | "E_REPORT_NUMERIC"
+  | "E_SUBLEDGER_NOT_FOUND";
 
 const META: Record<ReportErrorCode, { httpStatus: number; exitCode: number }> = {
   E_CLI_ARGS: { httpStatus: 400, exitCode: 2 },
@@ -17,6 +18,7 @@ const META: Record<ReportErrorCode, { httpStatus: number; exitCode: number }> = 
   E_PERIOD_NOT_FOUND: { httpStatus: 404, exitCode: 1 },
   E_REPORT_GUARD: { httpStatus: 500, exitCode: 1 },
   E_REPORT_NUMERIC: { httpStatus: 500, exitCode: 1 },
+  E_SUBLEDGER_NOT_FOUND: { httpStatus: 404, exitCode: 1 },
 };
 
 export class ReportError extends Error {

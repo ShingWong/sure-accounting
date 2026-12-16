@@ -43,6 +43,8 @@ export type AccountingErrorCode =
   | "E_FX_RATE_MISSING"
   | "E_BANK_IMPORT_INVALID"
   | "E_RECONCILIATION_MISMATCH"
+  | "E_BRANDING_INVALID"
+  | "E_SVG"
   | "E_CLI_FAILED";
 
 interface ErrorMeta {
@@ -91,6 +93,8 @@ const ERROR_META: Record<AccountingErrorCode, ErrorMeta> = {
   E_FX_RATE_MISSING: { httpStatus: 404, exitCode: 1 },
   E_BANK_IMPORT_INVALID: { httpStatus: 422, exitCode: 1 },
   E_RECONCILIATION_MISMATCH: { httpStatus: 409, exitCode: 1 },
+  E_BRANDING_INVALID: { httpStatus: 422, exitCode: 1 },
+  E_SVG: { httpStatus: 422, exitCode: 1 },
   E_CLI_FAILED: { httpStatus: 500, exitCode: 1 },
 };
 

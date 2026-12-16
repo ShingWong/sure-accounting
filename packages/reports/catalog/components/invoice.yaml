@@ -1,0 +1,64 @@
+# SPDX-License-Identifier: MIT
+name: invoice
+description: Branded AR invoice/credit note and AP bill document with inline SVG logo fallback, flowing line table and closed-grammar totals guards.
+tier: prototype
+parameters:
+  fields:
+    - name: columns
+      type: text
+      required: true
+    - name: rows
+      type: text
+      required: true
+behavior:
+  notificationModes: []
+  audio: { errorBell: false, successChime: false }
+  voiceHelp: false
+  autoFocus: false
+  confirmBeforeCancel: false
+family: data
+data:
+  entity: invoices
+  projection: [lineDescription, quantity, unitPrice, tax, amountGuard]
+  shape: rows
+print:
+  keepTogether: false
+  breakBefore: false
+  repeatHeader: true
+  mode: flow
+  paper: letter
+guards:
+  - totals.subtotal_guard == sum(rows.amountGuard)
+  - totals.total_guard == totals.subtotal_guard + totals.tax_guard
+  - totals.balance_due_guard == totals.total_guard - totals.paid_guard
+  - totals.subtotal_guard >= 0
+  - totals.tax_guard >= 0
+  - totals.total_guard >= 0
+  - totals.paid_guard >= 0
+  - totals.balance_due_guard >= 0
+fixture:
+  input:
+    synthetic: true
+    seed: 20261216
+    generatedAt: '2026-12-16'
+    shape: rows
+    rows:
+      - lineDescription: 'Example advisory service'
+        quantity: '1'
+        unitPrice: '100.00'
+        tax: '10.00'
+        amountGuard: 100
+    totals: { subtotal_guard: 100, tax_guard: 10, total_guard: 110, paid_guard: 0, balance_due_guard: 110 }
+  expect:
+    html_contains: ['Invoice', 'Balance Due']
+    guards_pass: true
+sure_ui: [document, table, form, buttons]
+cssClasses:
+  document: sure-document
+  table: sure-table
+  row: sure-table__row
+  cell: sure-table__cell
+  header: sure-table__header
+  print: sure-table--print
+example:
+  usage: Render a branded invoice with an inline sanitized SVG logo, wordmark fallback, flowing line table and exact guarded totals.

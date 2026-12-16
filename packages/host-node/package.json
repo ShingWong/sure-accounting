@@ -63,6 +63,14 @@
     "./bank-import": {
       "types": "./dist/bank-import.d.ts",
       "import": "./dist/bank-import.js"
+    },
+    "./branding": {
+      "types": "./dist/branding.d.ts",
+      "import": "./dist/branding.js"
+    },
+    "./demo": {
+      "types": "./dist/demo-company.d.ts",
+      "import": "./dist/demo-company.js"
     }
   },
   "files": [
@@ -82,7 +90,8 @@
     "@shing.wong/sure-state": "^0.2.0",
     "@shing.wong/sure-store": "^0.6.1",
     "@shing.wong/sure-wasm-helper": "^0.2.1",
-    "@shing.wong/sure-worm": "^0.1.3"
+    "@shing.wong/sure-worm": "^0.1.3",
+    "@shing.wong/sure-document": "^0.3.1"
   },
   "optionalDependencies": {
     "@shing.wong/sure-mail-model": "^0.2.1",
