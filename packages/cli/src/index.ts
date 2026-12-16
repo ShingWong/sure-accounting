@@ -44,6 +44,13 @@ const SECRET_FIELDS = new Set(
     "secretKey",
     "totpSecret",
     "apiKey",
+    "secretAccessKey",
+    "awsSecretAccessKey",
+    "privateKey",
+    "signingKey",
+    "signingSecretKey",
+    "signingPrivateKey",
+    "backupPrivateKey",
   ].map(canonicalSecretKey),
 );
 
@@ -101,6 +108,7 @@ const VALUE_FLAGS = new Set([
   "tx-guid",
   "manifest-id",
   "backup-secret-key",
+  "out-dir",
   "verify-key",
   "granularity",
   "epoch",
@@ -110,7 +118,6 @@ const VALUE_FLAGS = new Set([
   "lock-mode",
   "closing-account",
   "closing-account-id",
-  "secret-key-path",
 ]);
 
 const BOOL_FLAGS = new Set([
@@ -140,6 +147,7 @@ const BOOL_FLAGS = new Set([
   "full",
   "check-retention",
   "check-last-modified",
+  "force",
 ]);
 
 const COMMAND_ALIASES: Record<string, string> = {
@@ -183,7 +191,7 @@ commands:
   trial-balance                  exact trial balance (debits == credits)
   period list|open|close|soft-close|hard-close|year-end-close
                                  accounting period lifecycle
-  worm status|sync|verify|export-proof|backup|restore
+  worm status|sync|verify|export-proof|backup|restore|keygen-backup
                                  S3 WORM chain, hybrid PQC proofs & epoch backups
   gnucash import|export          clean-room GnuCash XML/SQLite bridge (lazy)
   serve                          start the server-hosted Web UI + WebSocket (HTTP/WS)
@@ -251,6 +259,25 @@ function scanJsonStringSecrets(value: string, path: string): void {
   assertNoArgvSecrets(parsed, path, false);
 }
 
+function assertOfflineKeyPathFlag(name: string, value: string): void {
+  if (name !== "backup-secret-key") return;
+  const trimmed = value.trim();
+  if (
+    trimmed.startsWith("{") ||
+    trimmed.startsWith("[") ||
+    trimmed.startsWith("-----BEGIN") ||
+    trimmed.includes("\n") ||
+    trimmed.includes("\r") ||
+    /"x25519"|"mlKem768"|"secretKey"|"seed"/.test(trimmed)
+  ) {
+    throw new CliError(
+      "E_CLI_AGENT",
+      "--backup-secret-key accepts only an offline file path; inline JSON/PEM key material is rejected",
+      2,
+    );
+  }
+}
+
 function parseArgs(argv: string[]): Flags {
   const positional: string[] = [];
   const values = new Map<string, string | boolean>();
@@ -285,14 +312,19 @@ function parseArgs(argv: string[]): Flags {
     }
     if (inline !== undefined) {
       scanJsonStringSecrets(inline, `--${name}`);
+      assertOfflineKeyPathFlag(name, inline);
       values.set(name, inline);
       continue;
     }
     const value = argv[index + 1];
-    if (value === undefined || value.startsWith("--")) {
+    if (
+      value === undefined ||
+      (value.startsWith("--") && !(name === "backup-secret-key" && value.startsWith("-----BEGIN")))
+    ) {
       throw new CliError("E_CLI_ARGS", `${arg} needs a value`, 2);
     }
     scanJsonStringSecrets(value, `--${name}`);
+    assertOfflineKeyPathFlag(name, value);
     values.set(name, value);
     index += 1;
   }
@@ -373,6 +405,7 @@ function normalizeAgentArgs(args: unknown, allowedFlags: ReadonlySet<string>): F
       continue;
     }
     if (typeof rawValue === "string" || typeof rawValue === "number" || typeof rawValue === "bigint") {
+      assertOfflineKeyPathFlag(name, String(rawValue));
       values.set(name, String(rawValue));
       continue;
     }
@@ -390,6 +423,7 @@ const ONE_POSITIONAL_COMMANDS = new Set([
   "period.year-end-close",
   "worm.export-proof",
   "worm.backup",
+  "worm.keygen-backup",
   "worm.restore",
 ]);
 
@@ -848,6 +882,7 @@ const WORM_COMMANDS = new Set([
   "worm.verify",
   "worm.export-proof",
   "worm.backup",
+  "worm.keygen-backup",
   "worm.restore",
 ]);
 
@@ -1100,6 +1135,9 @@ function humanOutput(command: string, data: Record<string, unknown>): string {
   }
   if (command === "worm.restore") {
     return `WORM restore ${String(data.manifestId)} · ${String(data.chunksRestored ?? 0)} chunks · ${String(data.bytes ?? 0)} bytes${data.replay ? ` · replayed ${String((data.replay as Record<string, unknown>).replayed ?? 0)} events` : ""}`;
+  }
+  if (command === "worm.keygen-backup") {
+    return `WORM offline backup keys written to ${String(data.outDir)} (public key: ${String(data.publicKeyPath)}; keep ${String(data.secretKeyPath)} offline)`;
   }
   if (command === "worm.export-proof") {
     return JSON.stringify(data, null, 2);

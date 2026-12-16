@@ -5,7 +5,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, renameSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -17,6 +17,7 @@ import {
   openDriver,
 } from "../dist/index.js";
 import { createS3WormClient, signAwsV4Request } from "@shing.wong/sure-worm/s3";
+import { generateBackupKeyPair } from "@shing.wong/sure-worm";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const root = resolve(here, "..", "..", "..");
@@ -78,6 +79,11 @@ test("live LAN S3 Object Lock WORM: immutability, hybrid PQC, strict recovery, o
     rmSync(dir, { recursive: true, force: true });
   });
   const keyDir = join(dir, "keys");
+  mkdirSync(keyDir, { recursive: true });
+  const backupKeys = await generateBackupKeyPair();
+  writeFileSync(join(keyDir, "backup-public-key.json"), `${JSON.stringify(backupKeys.publicKey, null, 2)}\n`, { mode: 0o600 });
+  const offlineSecret = join(dir, "offline-backup-secret.json");
+  writeFileSync(offlineSecret, `${JSON.stringify(backupKeys.secretKey, null, 2)}\n`, { mode: 0o600 });
   const dbPath = join(dir, "live.db");
   const companyId = `live-${runId}`;
   const s3 = s3ClientFromEnv();
@@ -301,10 +307,8 @@ test("live LAN S3 Object Lock WORM: immutability, hybrid PQC, strict recovery, o
 
   // 5) Epoch-pinned full + incremental encrypted backup, wipe simulation,
   // offline private-key restore and post-backup replay on the live bucket.
+  // The live host has only the offline-generated public key.
   const secretSource = join(keyDir, "backup-secret-key.json");
-  const offlineSecret = join(dir, "offline-backup-secret.json");
-  // Generate keys/public key via a baseline backup first, then move the
-  // private key offline so live-host backups only need the public key.
   const baseline = await store.wormBackup({
     companyId,
     bookId: book.id,
@@ -314,7 +318,6 @@ test("live LAN S3 Object Lock WORM: immutability, hybrid PQC, strict recovery, o
     retentionDays: 30,
     chunkSize: 1_048_576,
   });
-  if (existsSync(secretSource)) renameSync(secretSource, offlineSecret);
   const txBackup = await post("2026-12-04", "Live post-baseline sale", 200n);
   await store.wormSync(scope);
   const incremental = await store.wormBackup({

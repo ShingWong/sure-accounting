@@ -327,18 +327,30 @@ DDL and `SchemaInfo`:
   pending) or posting transition.
 - `worm_backup_epochs` records one uniform `retain_until = epochEnd +
   retentionDays` per UTC weekly/monthly epoch; `worm_backup_manifests` records
-  the signed manifest key, hybrid signatures, per-stream WORM anchor,
-  plaintext/ciphertext digests, chunk counts, retention and verification
-  timestamp. Snapshot restoration deletes/reinserts all present tables in
-  dependency order (parents before children for `accounts.parent_id` and
-  `transactions.reverses_tx_id`).
+  the signed manifest key, hybrid signatures, per-book WORM anchors in
+  `worm_head_seq_json` (every book in the snapshot), plaintext/ciphertext
+  digests, chunk counts, retention and verification timestamp. Snapshots are
+  read in one repeatable-read/serialized transaction and exclude ephemeral
+  `sure_state_sessions` / `sure_state_leases`; restoration validates
+  table/column names and row widths, clears all present tables in reverse
+  dependency order without swallowing errors, nulls self-referential FKs
+  (`accounts.parent_id`, `transactions.reverses_tx_id`) before delete/reinsert,
+  enforces restore byte/chunk caps, and invalidates every session/lease/WS
+  client. Multi-book restore replay verifies and replays every anchored book.
+- Chunk dedup is scoped by recipient public-key configuration; rotated signing
+  keys are verified through the full keyring (`signing-keys-old.json`,
+  `SURE_ACCOUNTING_WORM_OLD_KEYS`, or explicit verify-key paths), and signing
+  key rotation is atomic with rollback if event append fails.
 - `companies.worm_mode` (`strict | outbox`), `worm_enabled`, `worm_bucket`,
   `worm_prefix`, `worm_lock_mode`, `worm_retention_days` and
-  `worm_backup_policy_json` remain the per-company policy source; `worm_*`
-  schema module stays opt-in so the default Core GL profile remains exactly 7
-  tables when `worm_enabled=false`.
-- `period.year-end-close` writes a posted closing transaction (with a unique
-  `year-end-close:<company>:<book>:<period>` idempotency key), sets
+  `worm_backup_policy_json` remain the per-company policy source; `worm` module
+  without `multi-company` defaults `enabled: false` and rejects policy updates
+  with a clear error. `worm_*` schema module stays opt-in so the default Core
+  GL profile remains exactly 7 tables when `worm_enabled=false`.
+- `period.year-end-close` is fully transactional: it groups/closes P&L per
+  transaction currency into Retained Earnings (archived P&L accounts included),
+  uses `year-end-close:<company>:<book>:<period>:v<period.version>:<currency>`
+  idempotency keys, preserves a non-null `closing_tx_id` on reopen/no-P&L,
+  keeps auto-created retained-earnings codes inside `3900..3999`, sets
   `accounting_periods.status='hard_closed'` and `closing_tx_id`, and records
-  `period.year_end_closed` containing the closing transaction snapshot and
-  retained-earnings account id.
+  `period.year_end_closed` in the same transaction.

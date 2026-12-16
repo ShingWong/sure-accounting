@@ -146,7 +146,19 @@ def main() -> int:
 
     work = Path(tempfile.mkdtemp(prefix="sure-accounting-e2e-"))
     db = work / "ledger.db"
+    offline_keys = work / "offline-keys"
     log_path = work / "host.log"
+    keygen = subprocess.run(
+        ["node", "packages/cli/bin/sure-accounting.mjs", "worm", "keygen-backup", "--out-dir", str(offline_keys)],
+        cwd=ROOT,
+        env={**os.environ, "SURE_ACCOUNTING_DATA_DIR": str(work / "data")},
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    if keygen.returncode != 0:
+        print(f"e2e: offline key generation failed: {keygen.stdout}{keygen.stderr}", file=sys.stderr)
+        return 1
     host = None
     manager = None
     success = False
@@ -162,6 +174,8 @@ def main() -> int:
             "SURE_ACCOUNTING_WORM_STORE_DIR": str(work / "worm-store"),
             "SURE_ACCOUNTING_WORM_KEY_DIR": str(work / "worm-keys"),
             "SURE_ACCOUNTING_WORM_RETENTION_DAYS": "30",
+            "SURE_ACCOUNTING_WORM_BACKUP_PUBLIC_KEY": str(offline_keys / "backup-public-key.json"),
+            "SURE_ACCOUNTING_ALLOW_HTTP_RESTORE": "1",
             "NODE_NO_WARNINGS": "1",
         })
         print("e2e: starting the real host")
@@ -177,6 +191,7 @@ def main() -> int:
                     "0",
                     "--no-open",
                     "--auth",
+                    "--multi-company",
                     "--worm",
                     "--ui-dir",
                     str(ROOT / "ui" / "dist"),

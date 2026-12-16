@@ -4,7 +4,7 @@
 The Phase 4B UI is a **server-hosted, zero-hydration** application built from
 the Sure stack:
 
-- `@shing.wong/sure-wasm-helper@0.2.0` (`createLoopbackHost`) serves the static
+- `@shing.wong/sure-wasm-helper@0.2.1` (`createLoopbackHost`) serves the static
   UI, the single-port same-origin WebSocket channel and the HTTP API;
 - `@shing.wong/sure-factor@0.8.2` generates every generic control module at
   build time (`form`, `data-table`, `menu`, `tree-table`, `split-line-editor`,
@@ -71,7 +71,7 @@ MFA verification revokes the pre-MFA session after 5 failed codes.
 | Register | generated `form`, generated `data-table` | account running balance with date filters |
 | Trial Balance | generated `form`, generated `data-table` | exact rational debit/credit columns, balanced proof, currency/as-of/include-zero/pending |
 | Periods & Locks | generated `form`, `data-table`, `approval-banner` | open, soft/hard close, year-end close (closing entries), reopen; active lease-lock inspector |
-| WORM | generated `form`, `data-table`, `approval-banner`, `sure-ui h()` | WORM status/mode/head/pending, sync, DB-vs-S3/S3-only verify, transaction proof export, encrypted epoch backup, restore + replay; server-first status store with WS `worm` reload push |
+| WORM | generated `form`, `data-table`, `approval-banner`, `sure-ui h()` | Hidden from nav when `modules.worm=false` or the active company role lacks `worm:verify`; read-only roles see verify/proof but no Sync/Create backup/Restore controls; status/mode/head/pending, sync, DB-vs-S3/S3-only verify, transaction proof export, encrypted epoch backup, gated restore + replay with optional offline key input; server-first status store with WS `worm` reload push and company-switch refresh |
 | GnuCash | generated `form` + product-domain `ui/src/gnucash-panel.ts` | lazy clean-room XML/SQLite export download and import file upload (dry-run supported) |
 | Settings | sure-ui `mountThemeSwitcher` + generated `form`/`data-table`/`approval-banner` | all 7 themes, company switch, TOTP MFA enroll/confirm/disable, users/roles/status, module status |
 
@@ -103,10 +103,10 @@ The response envelope is `{ ok: true, data }` or
 | `GET/POST /api/accounts`, `GET/PATCH /api/accounts/:id`, `POST /api/accounts/:id/archive` | COA CRUD with `expectedVersion` fencing (409 `E_CONFLICT`) |
 | `GET/POST /api/transactions`, `GET/PATCH /api/transactions/:id`, `POST /api/transactions/:id/{approve,post,reverse,void}` | exact-rational journal lifecycle with RBAC/SoD |
 | `GET /api/register`, `GET /api/trial-balance` | exact register and trial-balance reports |
-| `GET/POST /api/periods`, `POST /api/periods/:id/{close,reopen}`, `GET /api/locks` | period lifecycle and company-scoped active lease locks (unfiltered only for `system_admin`) |
+| `GET/POST /api/periods`, `POST /api/periods/:id/{close,reopen,year-end-close}`, `GET /api/locks` | period lifecycle (authorization before period lookup; year-end-close accepts `closingAccountId`), and company-scoped active lease locks (unfiltered only for `system_admin`) |
 | `GET /api/gnucash/export`, `POST /api/gnucash/import` | lazy clean-room GnuCash bridge (64 MiB cap, temp-file isolation; import requires `account:manage` + `journal:post`, passes actor roles into period/SoD gates, omits temp path) |
 | `POST /api/periods/:id/year-end-close` | year-end closing entries into retained earnings with period/WORM-gate rules |
-| `GET /api/worm/status`, `POST /api/worm/sync`, `POST /api/worm/verify`, `GET /api/worm/proof/:tx`, `POST /api/worm/backup`, `POST /api/worm/restore`, `PATCH /api/worm/policy` | WORM status/sync/verify/proof/encrypted epoch backup/restore+replay/policy, company-scoped and RBAC-gated (`worm:verify`, `worm:configure`, `backup:run`) |
+| `GET /api/worm/status`, `POST /api/worm/sync`, `POST /api/worm/verify`, `GET /api/worm/proof/:tx`, `POST /api/worm/backup`, `POST /api/worm/restore`, `PATCH /api/worm/policy` | WORM status/sync/verify/proof/encrypted epoch backup/restore+replay/policy, company-scoped and RBAC-gated (`worm:verify`, `worm:configure`, `backup:run`). In auth-active multi-company mode global backup/restore and bucket/prefix policy changes additionally require `system_admin`; HTTP restore is disabled unless `SURE_ACCOUNTING_ALLOW_HTTP_RESTORE=1` + `system_admin` + request-provided offline `secretKey` (never server-disk private key), and after restore all sessions/leases are cleared and WS clients invalidated. All backup inputs (`chunkSize` 65536..64 MiB, `retentionDays` 1..36500, `backupId`/`bucket`/`prefix` regexes) are validated and status/errors redact host paths/last_error. |
 
 Every data request resolves `{ companyId, bookId }` from the authenticated
 identity and optional `x-company-id` / `x-book-id` headers using indexed

@@ -294,8 +294,9 @@ spec-driven UI/documents** pattern established by `sure-mail`,
   `@shing.wong/sure-wasm-helper/bench-cold`.
 - **Upstream versions consumed (all published on npm, no vendored runtime
   code):** `@shing.wong/sure-store` `^0.6.1`, `@shing.wong/sure-state`
-  `^0.2.0`, `@shing.wong/sure-ui` `^0.5.0`, `@shing.wong/sure-factor` `^0.8.1`,
-  `@shing.wong/sure-wasm-helper` `^0.2.0`, `@shing.wong/sure-document` `^0.2.2`.
+  `^0.2.0`, `@shing.wong/sure-ui` `^0.5.0`, `@shing.wong/sure-factor` `^0.8.2`,
+  `@shing.wong/sure-wasm-helper` `^0.2.1`, `@shing.wong/sure-worm` `^0.1.2`,
+  `@shing.wong/sure-document` `^0.2.2`.
 
 ## 4. Phase 4A Implementation Notes (2026-12-15)
 
@@ -403,6 +404,25 @@ spec-driven UI/documents** pattern established by `sure-mail`,
 
 
 ## 6. Phase 5 Implementation Notes (2026-12-15)
+
+> **Review remediation (2026-12-15):** all Phase 5 findings
+> `REV-ACC-5-001`..`019` are closed. Highlights: auth-active multi-company
+> global backup/restore and bucket/prefix policy changes require `system_admin`;
+> snapshots exclude ephemeral session/lease tables; restore invalidates
+> sessions/WS and replays every anchored book; the live host holds only the
+> offline-generated backup public key (`worm keygen-backup`), HTTP restore is
+> disabled by default (`SURE_ACCOUNTING_ALLOW_HTTP_RESTORE=1` +
+> `system_admin` + offline key material); replay upsert placeholders fixed;
+> DB-vs-S3 verification covers status/rogue rows/accounts/periods/voids/
+> attachments/book head/lots; archive update + strict promotion are atomic and
+> mode-robust; close gates run inside the period-close transaction in all modes
+> and fail closed; snapshots are transactional with per-book anchors; year-end
+> close is atomic/multi-currency/reopen-safe; restore validates identifiers,
+> propagates delete errors and enforces byte/chunk caps; key rotation uses the
+> `sure-worm@0.1.2` verifyKeys keyring + recipient-scoped dedup; Tier 2 WORM
+> events are transactional and strict attachment promotion waits for sealed
+> attachments; HTTP/CLI input bounds and secret redaction hardened; SEA
+> packaging consumes `sure-wasm-helper@0.2.1` (`minify` + `useCodeCache`).
 
 - **Lazy sure-worm integration (`packages/host-node/src/worm.ts`):** exported as
   the lazy subpath `@shing.wong/sure-accounting-host-node/worm` and dynamically

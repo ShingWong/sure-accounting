@@ -2,7 +2,7 @@
 # `sure-accounting` — Session State
 
 **Updated:** 2026-12-15
-**Current Phase:** **Phase 5 — COMPLETE (2026-12-15)**. Published `@shing.wong/sure-worm@^0.1.1` integrated strictly lazily (default 7-table Core GL and `worm_enabled=false` never load PQC code): Tier 1 + Tier 2 WORM events, hybrid `Ed25519 + ML-DSA-65` signatures + SHA-256 chain, per-company `strict` crash-safe two-phase postings and `outbox` ordered flush with hard `E_WORM_PENDING_BLOCKED` gates, `period year-end-close` closing entries, epoch-pinned chunked encrypted backups (`AES-256-GCM + X25519 + ML-KEM-768`, public-key-only live host, signed chain-anchored manifests) and one-step `worm restore --replay`, WORM CLI verbs + Web UI screen, guardrail cleanups (roster P1 + split-line-editor submit label via published `sure-factor@0.8.2`), 3-engine offline tests and passing opt-in live LAN S3 Object Lock suite. Phase 4A/4B invariants and all prior gates remain green (see §10).
+**Current Phase:** **Phase 5 — COMPLETE + REVIEW REMEDIATION CLOSED (2026-12-15)**. Consumes published `@shing.wong/sure-worm@^0.1.2` (multi-key `verifyKeys` keyring + recipient-keyId-scoped chunk dedup) and `@shing.wong/sure-wasm-helper@^0.2.1` (minified SEA entry + V8 code cache) strictly lazily (default 7-table Core GL and `worm_enabled=false` never load PQC code): Tier 1 + Tier 2 WORM events, hybrid `Ed25519 + ML-DSA-65` signatures + SHA-256 chain, per-company `strict` crash-safe two-phase postings and `outbox` ordered flush with atomic promotion/recovery and hard `E_WORM_PENDING_BLOCKED` gates in all modes, transactional multi-currency `period year-end-close`, transactional snapshots with per-book anchors, epoch-pinned chunked encrypted backups (`AES-256-GCM + X25519 + ML-KEM-768`, offline public-key-only live host, signed chain-anchored manifests) and one-step multi-book `worm restore --replay`, WORM CLI verbs + RBAC-gated Web UI screen, all 19 Phase 5 review findings `REV-ACC-5-001`..`019` closed with regression tests, 3-engine offline tests and passing opt-in live LAN S3 Object Lock suite. Phase 4A/4B invariants and all prior gates remain green (see §10–§11).
 **License:** MIT (GitHub repository `ShingWong/sure-accounting` stays **private** until `v1.0.0`)
 **Project Brain:** `sure-accounting` (`profile: long_term`, `embed: local`, `uuid: 36cb171f-a59d-43a6-b17d-61a72d987fa4`, BGE & Qwen verified `ok`)
 **Control Topology:** `sure-master` controls the hub registry/docs; this dedicated `sure-accounting` session owns product build commits. Phase 4A product implementation lives in `packages/model`, `packages/core`, `packages/host-node` (+ lazy `./gnucash` subpath), `packages/cli`, and `catalog/coa/`.
@@ -21,7 +21,8 @@
 | **Phase 4A Review Remediation** | Close `REV-ACC-4A-001`..`016` (7 P0, 7 P1, 2 P2: tenant isolation, driver serialization, double-reversal race, idempotency equivalence, calendar dates, auth/RBAC/SoD, atomic GnuCash bridge, store scoping/revalidation/i64/currency/optimistic versions, file safety, CLI fail-closed, XML hardening) | **COMPLETE (2026-12-15, commit `edc3cf5`)** — 61/61 tests (new host regression suites + CLI auth/flag suites); 3-engine concurrency/reversal/tenant/period-race proofs; local gates + bench green; see §7.4 |
 | **Phase 4B** | Initial server-hosted Web UI (`sure-factor` + `sure-ui` + `sure-state` + `sure-wasm-helper` + `sure-web-testing` E2E; **zero hand-rolled HTML**) | **COMPLETE (2026-12-15)** — zero-hydration UI `ui/`, `serve` host/API/WS with CSRF/Origin/HttpOnly/company-scope, durable SQL auth/MFA/users, 409 resync, 14/14 Playwright desktop/multi-user/mobile E2E, packaged SEA median **182.8 ms** (<300 ms) |
 | **Phase 4B Review Remediation** | Close `REV-ACC-4B-001`..`025` (11 P0, 10 P1, 4 P2: tenant-scoped RBAC/roster, session revocation, encrypted TOTP, GnuCash import auth, DNS rebinding/trustProxy, atomic remote-safe bootstrap, SEA COA assets, React-style form resync, exact BigInt split editor, PG register + published sure-store, rate limiting/MFA policy/WS lifecycle/locks/secure cookies/O(1) auth lookups/UI fixes/isolated SEA bench, CSRF/session rotation/MFA anti-replay, error redaction, startup edges, UI polish) | **COMPLETE (2026-12-15)** — see §9 for per-finding fixes and exact gate evidence |
-| **Phase 5** | `@shing.wong/sure-worm` integration + live verification of Tier 1+2 WORM chain (`strict`/`outbox`, Hybrid `Ed25519 + ML-DSA-65`) and Epoch-Pinned Chunked DB Backups (`AES-256-GCM + X25519 + ML-KEM-768`) against configured LAN S3 WORM buckets | **COMPLETE (2026-12-15)** — lazy sure-worm 0.1.1 integration, Tier 1+2 events, strict/outbox gates, year-end close, encrypted epoch backups + restore/replay, CLI/UI, 3-engine offline tests, live LAN S3 suite PASS; see §10 |
+| **Phase 5** | `@shing.wong/sure-worm` integration + live verification of Tier 1+2 WORM chain (`strict`/`outbox`, Hybrid `Ed25519 + ML-DSA-65`) and Epoch-Pinned Chunked DB Backups (`AES-256-GCM + X25519 + ML-KEM-768`) against configured LAN S3 WORM buckets | **COMPLETE (2026-12-15)** — lazy sure-worm 0.1.2 integration, Tier 1+2 events, strict/outbox gates, year-end close, encrypted epoch backups + restore/replay, CLI/UI, 3-engine offline tests, live LAN S3 suite PASS; see §10 |
+| **Phase 5 Review Remediation** | Close `REV-ACC-5-001`..`019` (7 P0, 8 P1, 4 P2) with regression tests, consume `sure-worm@^0.1.2` + `sure-wasm-helper@^0.2.1`, re-verify live S3, SEA/E2E/gates | **COMPLETE (2026-12-15)** — all 19 findings closed; 134/134 tests, 20/20 Playwright E2E, live LAN S3 PASS, SEA median **238.6 ms**, see §11 |
 | **Phase 6A** | General Ledger reports with `@shing.wong/sure-document` (Trial Balance, GL Detail, P&L, Balance Sheet, Cash Flows, WORM Provenance Certificate) | Planned |
 | **Phase 6B+** | Extended modules (AR/AP, Invoicing, Bank Reconciliation, Multi-Currency FX, Budgets, AI Document Ingestion via `sure-gentic`/Positronic, SEA + Android APK) | Planned |
 
@@ -877,7 +878,9 @@ None — all Phase 1 planning decisions are resolved and locked.
 ### 10.1 Delivered Surface
 
 - **Lazy sure-worm integration (`packages/host-node/src/worm.ts`):** declared
-  as `@shing.wong/sure-accounting-host-node/worm` and dynamically imported only
+  as `@shing.wong/sure-accounting-host-node/worm` (remediated to
+  `@shing.wong/sure-worm@^0.1.2` and `@shing.wong/sure-wasm-helper@^0.2.1`)
+  and dynamically imported only
   when the `worm` schema module exists and company `worm_enabled = true`.
   Default simple init remains exactly 7 Core GL tables; `worm_enabled=false`
   companies emit no entries and load zero sure-worm/PQC code (verified by the
@@ -1009,3 +1012,136 @@ None — all Phase 1 planning decisions are resolved and locked.
   contains multiple books (single-book snapshots infer automatically).
 - Upstream sure-factor PR #50 is open for review but npm `0.8.2` is already
   published and consumed; sure-worm 0.1.1 required no upstream changes.
+
+
+---
+
+## 11. Phase 5 Review Remediation (`REV-ACC-5-001`..`019`, 2026-12-15)
+
+**Status:** COMPLETE — all 19 findings closed with regression tests; no Phase 6A
+work started.
+
+### 11.1 Upstream Prerequisites Consumed
+
+- `@shing.wong/sure-worm@^0.1.2`: multi-key `verifyKeys[]` for hybrid
+  verify/chain/manifest/restore/replay, recipient-keyId-scoped chunk dedup,
+  CLI repeated `--verify-key`/keyring files.
+- `@shing.wong/sure-wasm-helper@^0.2.1`: SEA packager defaults `minify: true`
+  and `useCodeCache: true` (entry bundle fixture 149.3 KB → 60.4 KB).
+
+### 11.2 Per-Finding Closure
+
+- **REV-ACC-5-001 (P0):** snapshots exclude ephemeral `sure_state_sessions` /
+  `sure_state_leases`; auth-active multi-company global backup/restore and
+  WORM bucket/prefix policy changes require `system_admin` (HTTP + CLI);
+  restore deletes sessions/leases, invalidates all WS clients/session cookies
+  and replays every anchored book (no partial single-book replay). Cross-tenant
+  server/CLI security tests added.
+- **REV-ACC-5-002 (P0):** `createWormBackup` defaults `allowGenerate=false`,
+  never writes backup private keys; missing public key fails closed with an
+  offline-keygen message; live key directory/public-only checks reject a
+  present private key; added `worm keygen-backup --out-dir` offline CLI flow
+  (0600 files, refuses live key dir) and explicit offline path required for
+  restore (`SURE_ACCOUNTING_WORM_BACKUP_SECRET_KEY`/`--backup-secret-key`);
+  HTTP restore disabled by default, requires
+  `SURE_ACCOUNTING_ALLOW_HTTP_RESTORE=1` + `system_admin` + request-provided
+  offline `secretKey` (never server-disk key).
+- **REV-ACC-5-003 (P0):** `upsertAccountSnapshot` / `upsertPeriodSnapshot`
+  build dedicated update parameter arrays matching exact placeholders 1..N
+  (fixes positional SQLite/Turso column shift and 18-param crash); 3-engine
+  replay regression tests added.
+- **REV-ACC-5-004 (P0):** `wormVerify` keeps original transaction status,
+  detects rogue posted/posting-pending rows (`E_DB_ROGUE_TX`), verifies
+  accounts (latest `account.mutated`/`coa.applied` snapshots),
+  accounting_periods (`period.*`), `tx.voided`, `attachment.sealed`,
+  `books.worm_seq_no`/`worm_head_hash`, `splits.lot_id`, and always runs DB
+  checks in `db-vs-s3` mode even when S3-only errors exist.
+- **REV-ACC-5-005 (P0):** archive status update + transaction promotion commit
+  atomically in one transaction, promote regardless of current mode, and
+  `worm sync` runs a recovery sweep for archived-but-unpromoted postings
+  (strict crash/mode-switch/attachment ordering tests).
+- **REV-ACC-5-006 (P0):** close gate enforced in `strict` and `outbox` modes,
+  runs inside the close/year-end transaction after locking `books`, propagates
+  DB/schema errors (fail closed), verifies archived/verified + non-null
+  `s3_key` in proof export, and blocks WORM disable/lock-mode downgrade while
+  pending rows/pending postings exist.
+- **REV-ACC-5-007 (P0):** snapshots read all tables and all book anchors in one
+  repeatable-read/serialized transaction; create-backup uses those anchors
+  (no post-snapshot read) and stores per-book anchors in
+  `worm_backup_manifests.worm_head_seq_json` (+ `wormAnchors` response).
+- **REV-ACC-5-008 (P1):** CLI `authorizeGl` enforces `mfaVerified` and company
+  `mfa_policy` (`E_MFA_REQUIRED`, exit 3); auth/MFA/RBAC regression tests added.
+- **REV-ACC-5-009 (P1):** `yearEndClose` is one transaction (with WORM gate and
+  Tier 2 events), groups/closes per transaction currency, handles archived P&L
+  accounts, includes `period.version` + currency in idempotency keys,
+  preserves non-null `closing_tx_id` on reopen/no-P&L, keeps auto-created
+  retained-earnings codes inside `3900..3999`, and HTTP forwards
+  `body.closingAccountId`.
+- **REV-ACC-5-010 (P1):** restore propagates DELETE errors (no swallowed
+  PostgreSQL 25P02), nulls self-FKs, clears all present tables in reverse
+  dependency order, validates snapshot table/column names and row widths
+  against schema specs, and enforces restore byte/chunk caps.
+- **REV-ACC-5-011 (P1):** restore/replay verify with full rotated keyring
+  (`signing-keys-old.json`, `SURE_ACCOUNTING_WORM_OLD_KEYS`, explicit
+  verify-key), consume upstream 0.1.2 recipient-scoped dedup/multi-key replay,
+  and rotate signing key files atomically via temp+0600+rename with rollback on
+  `key.rotated` append failure.
+- **REV-ACC-5-012 (P1):** Tier 2 events (`account.mutated`, `coa.applied`,
+  `policy.changed`, `attachment.sealed`, `period.year_end_closed`, etc.) are
+  appended inside the business transaction; strict promotion waits until all
+  tx + attachment WORM entries are archived.
+- **REV-ACC-5-013 (P1):** HTTP/CLI/host validate `chunkSize`
+  (HTTP 65536..64 MiB + max chunk count cap), integer `retentionDays`
+  (1..36500), and `backupId`/`bucket`/`prefix` regexes; backend no longer
+  silently falls back to local fs (explicit simulator opt-in, fail-closed
+  unconfigured backend).
+- **REV-ACC-5-014 (P1):** strict idempotent retry accepts/resumes
+  `posting_pending_worm`; replay handles `policy.changed`, promotes pending
+  postings, topologically orders `coa.applied`, fills `obj_id`/`s3_key`;
+  status/HTTP errors redact host paths/keyDir/`last_error`; CLI
+  `SECRET_FIELDS` expanded and inline JSON/PEM on `--backup-secret-key`
+  rejected (argv and stdin).
+- **REV-ACC-5-015 (P1):** upgraded to `@shing.wong/sure-wasm-helper@^0.2.1`
+  (`minify: true` + `useCodeCache: true`), repackaged SEA, measured minified
+  entry bundle **626.1 KiB** (641,109 bytes) and isolated 5-run SEA cold-start
+  median **238.6 ms** (<300 ms, ~61 ms margin); isolated SEA smoke PASS.
+- **REV-ACC-5-016 (P2):** clamps stale `retain_until` on delayed flush; un-nests
+  `checkLastModified`; verifies configured lock mode + retention window; fails
+  `getObjectRetention` errors; credential-aware S3 cache + isolated memory
+  stores; persists actual `retention_mode`/`s3_version_id`; skips false→false
+  `policy.changed`; `hasWormTables()` no longer permanently caches false;
+  fixes archived P&L + `3900..3999` off-by-one; includes `splits.lot_id` in
+  signed payload; wraps corrupt S3 JSON as `E_WORM_VERIFY_FAILED`; worm module
+  without multi-company defaults disabled with clear policy error.
+- **REV-ACC-5-017 (P2):** period routes authorize before `getPeriod`; catalog
+  adds `closing-account-id` on `period.year-end-close`; removed dead
+  `secret-key-path` flag and unused `actor`/`role` on `worm.sync`.
+- **REV-ACC-5-018 (P2):** UI hides WORM nav when module disabled/lacks
+  `worm:verify`, hides Sync/Create backup/Restore controls for read-only roles,
+  and refreshes `stores.worm` on company switch.
+- **REV-ACC-5-019 (P2):** fixed E2E `status=posted` → `statuses=posted`; added
+  Playwright coverage for `replay=true` restore (offline key input + session
+  invalidation), Year-end close UI flow, WORM RBAC denial; added HTTP restore/
+  year-end/period-auth-order/validation tests and CLI auth/MFA/RBAC/secret
+  blocklist tests.
+
+### 11.3 Exact Gate Evidence (local, 2026-12-15)
+
+- `SURE_ACCOUNTING_REQUIRE_ALL_ENGINES=1 npm run ci` **PASS**:
+  - build clean; **134/134 tests pass, 0 fail, 0 skipped** locally incl.
+    SQLite/Turso/PostgreSQL parity + all new Phase 5 remediation suites and
+    live LAN S3 test (`worm-live.test.mjs` 1/1 PASS);
+  - `verify:docs` OK (148 files); `verify:skill` OK (37 commands);
+    `security:check` OK (142 tracked files);
+  - `bench:cold` 5-run median **115.8 ms** (<150 ms; runs 119.5/115.8/115.0/88.9/118.4);
+  - packaged SEA **120.4 MB**, minified entry **641,109 B (626.1 KiB)** with
+    `minify: true` + `useCodeCache: true`; `bench:sea` 5-run median **220.3 ms**
+    (<300 ms; runs 325.6/248.8/193.9/194.0/220.3); `smoke:sea` PASS.
+- `python3 e2e/run_tests.py` **PASS — 20/20** (added year-end close UI, WORM
+  RBAC denial, replay=true restore with key input + session invalidation,
+  mobile 390x844 incl. WORM overflow, zero console/page errors).
+- `sure-master/scripts/check-stack-reuse.mjs`
+  **sure-accounting 0 findings** (storage conformant, UI scan clean).
+- Live LAN S3 Object Lock suite PASS against configured bucket via gitignored
+  `.env.local` (endpoint/credentials redacted; never printed/committed).
+- GitHub Actions: pending push evidence (update after push).

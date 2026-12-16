@@ -34,6 +34,34 @@ export function formatDate(value: string | null | undefined): string {
   return value ? value.slice(0, 10) : "";
 }
 
+export function activeRoles(session: any): string[] {
+  const active = Array.isArray(session?.companies)
+    ? session.companies.find((company: any) => company.id === session.activeCompanyId)
+    : undefined;
+  const roles = active?.roles ?? session?.user?.roles ?? [];
+  return Array.isArray(roles) ? roles.map(String) : [];
+}
+
+export function canWormVerify(session: any): boolean {
+  if (!session?.modules?.worm) return false;
+  if (!session.authActive) return true;
+  const roles = activeRoles(session);
+  if (roles.includes("system_admin")) return true;
+  if (roles.includes("agent_scoped")) return false;
+  return roles.some((role) => ["company_owner", "controller", "bookkeeper", "ap_ar_clerk", "auditor"].includes(role));
+}
+
+export function canWormConfigure(session: any): boolean {
+  if (!canWormVerify(session)) return false;
+  if (!session.authActive) return true;
+  const roles = activeRoles(session);
+  return roles.includes("system_admin") || roles.includes("company_owner");
+}
+
+export function canBackupRun(session: any): boolean {
+  return canWormConfigure(session);
+}
+
 export function section(title: string, ...children: Array<Node | string | null | undefined>): HTMLElement {
   return h("section", { class: "sa-section" }, h("h2", null, title), ...children);
 }

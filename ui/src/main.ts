@@ -6,7 +6,7 @@
 import { applyTheme, h, replaceChildren } from "@shing.wong/sure-ui";
 import { api, setActiveScope } from "./api.ts";
 import { mfaSpec, registerSpec, loginSpec } from "./forms.ts";
-import { mountForm, muted, notify, showConflictBanner, errorMessage } from "./helpers.ts";
+import { mountForm, muted, notify, showConflictBanner, errorMessage, canWormVerify } from "./helpers.ts";
 import { PushBus } from "./ws.ts";
 import { createStores, type AppStores } from "./stores.ts";
 import {
@@ -206,6 +206,7 @@ function buildScreen(name: string, ctx: ScreenContext): ScreenHandle {
 
 function navigate(name: string): void {
   if (!session || !stores || !mainHost) return;
+  if (name === "worm" && !canWormVerify(session)) name = "accounts";
   disposeScreen();
   currentScreen = name;
   const ctx = createContext();
@@ -238,7 +239,9 @@ function navItems(): Array<Record<string, unknown>> {
     { id: "trial-balance", label: "Trial Balance", title: "Trial balance", active: currentScreen === "trial-balance" },
     { id: "periods", label: "Periods", title: "Accounting periods & locks", active: currentScreen === "periods" },
     { id: "gnucash", label: "GnuCash", title: "GnuCash import/export", active: currentScreen === "gnucash" },
-    { id: "worm", label: "WORM", title: "WORM archival & backups", active: currentScreen === "worm" },
+    ...(session && canWormVerify(session)
+      ? [{ id: "worm", label: "WORM", title: "WORM archival & backups", active: currentScreen === "worm" }]
+      : []),
     { id: "settings", label: "Settings", title: "Settings & users", active: currentScreen === "settings" },
     { id: "logout", label: "Sign out", title: "Sign out", align: "end", dividerBefore: true },
   ];
@@ -307,7 +310,12 @@ async function refreshSession(): Promise<void> {
   session = data;
   setActiveScope(data.activeCompanyId, data.activeBookId);
   if (changedCompany && stores) {
-    await Promise.all([stores.accounts.fetch(), stores.transactions.fetch(), stores.periods.fetch()]);
+    await Promise.all([
+      stores.accounts.fetch(),
+      stores.transactions.fetch(),
+      stores.periods.fetch(),
+      stores.worm.fetch().catch(() => undefined),
+    ]);
     pushBus.setScope({ companyId: data.activeCompanyId ?? "", bookId: data.activeBookId ?? "" });
   }
   renderShell();

@@ -6,7 +6,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -15,6 +15,7 @@ import {
   initCoreBook,
 } from "../dist/index.js";
 import { createS3WormClient } from "@shing.wong/sure-worm/s3";
+import { generateBackupKeyPair } from "@shing.wong/sure-worm";
 import { createFsWormStore, startMockS3Server } from "@shing.wong/sure-worm/simulator";
 
 function tempDir(t, prefix = "sure-accounting-worm-s3-") {
@@ -49,8 +50,14 @@ test("WORM mock S3: SigV4 checksum/retention headers, immutability, retention-pr
     wormEnabled: true,
     wormMode: "outbox",
   });
+  const keyDir = join(dir, "keys");
+  mkdirSync(keyDir, { recursive: true });
+  const backupKeys = await generateBackupKeyPair();
+  writeFileSync(join(keyDir, "backup-public-key.json"), `${JSON.stringify(backupKeys.publicKey, null, 2)}\n`, { mode: 0o600 });
+  const offlineSecret = join(dir, "offline-backup-secret.json");
+  writeFileSync(offlineSecret, `${JSON.stringify(backupKeys.secretKey, null, 2)}\n`, { mode: 0o600 });
   const store = createAccountingStore(driver, {
-    worm: { store: storeImpl, keyDir: join(dir, "keys"), bucket: server.bucket, lockMode: "GOVERNANCE", retentionDays: 30 },
+    worm: { store: storeImpl, keyDir, bucket: server.bucket, lockMode: "GOVERNANCE", retentionDays: 30 },
   });
   const book = await store.getBook(undefined, "c1");
   const currency = await store.getDefaultCommodity("c1");
@@ -138,7 +145,7 @@ test("WORM mock S3: SigV4 checksum/retention headers, immutability, retention-pr
     manifestId: backup.manifestId,
     companyId: "c1",
     bookId: book.id,
-    secretKeyPath: join(dir, "keys", "backup-secret-key.json"),
+    secretKeyPath: offlineSecret,
   });
   assert.equal(restored.restored, true);
   assert.equal(Boolean(await store.getTransaction(tx.id)), true);

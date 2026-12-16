@@ -54,8 +54,8 @@
     "@shing.wong/sure-accounting-core": "*",
     "@shing.wong/sure-state": "^0.2.0",
     "@shing.wong/sure-store": "^0.6.1",
-    "@shing.wong/sure-wasm-helper": "^0.2.0",
-    "@shing.wong/sure-worm": "^0.1.1"
+    "@shing.wong/sure-wasm-helper": "^0.2.1",
+    "@shing.wong/sure-worm": "^0.1.2"
   },
   "optionalDependencies": {
     "@tursodatabase/database": "^0.8.3",

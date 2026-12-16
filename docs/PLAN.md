@@ -36,13 +36,11 @@ foundational gaps, and scaffold `/sure-accounting`.
 
 ## Phase 2 — Foundational Package Enhancements (Sure Stack + Positronic)
 
-> **Status (2026-12-15): code complete; published packages consumed by Phase 3
-> are `sure-store@^0.6.1`, `sure-state@0.2.0`, `sure-ui@0.5.0`,
-> `sure-factor@^0.8.1`, and `sure-wasm-helper@0.2.0`. `sure-document@0.2.0`,
-> `sure-mail-model@0.2.0`, `sure-worm@0.1.0`, and separate `sure-store-driver-*`
-> packages are not yet published on npm; Phase 3 therefore keeps
-> `sure-document` at `^0.1.0` and consumes the `sure-store@0.6.0` contract
-> directly.**
+> **Status (2026-12-15): code complete.** Published packages now consumed:
+> `sure-store@^0.6.1`, `sure-state@0.2.0`, `sure-ui@0.5.0`,
+> `sure-factor@^0.8.2`, `sure-wasm-helper@^0.2.1`, `sure-worm@^0.1.2`, and
+> `sure-document@^0.2.2`. Separate `sure-store-driver-*` packages remain
+> unpublished; host-node consumes the `sure-store@0.6.x` contract directly.**
 
 **Goal:** Close upstream gaps in foundational packages before product code
 works around them (`CC-STACK-001`..`005`). **Binding rule:** enhance upstream
@@ -262,17 +260,22 @@ by both humans and AI agents via CLI and API.
 
 ## Phase 5 — S3 WORM Archival, Hybrid PQC Provenance & Epoch DB Backups
 
-> **Status (2026-12-15): implemented and verified.** Consumes published
-> `@shing.wong/sure-worm@^0.1.1` strictly lazily: minimal 7-table Core GL
-> default boot and `worm_enabled=false` companies never import PQC code.
-> Tier 1 + Tier 2 event coverage, per-company `strict`/`outbox` modes with
-> crash recovery and the `E_WORM_PENDING_BLOCKED` close/year-end/proof gate,
-> `period year-end-close` closing entries, epoch-pinned encrypted chunked
-> backups with public-key-only host custody and `worm restore --replay`,
-> WORM CLI verbs and Web UI screens, and offline SQLite/Turso/PostgreSQL
-> tests are complete. The opt-in live LAN S3 Object Lock suite passed against
-> the configured bucket (endpoint/credentials redacted). See
-> `session-state.md` §10 for exact evidence.
+> **Status (2026-12-15): implemented, verified and review-remediated.**
+> Consumes published `@shing.wong/sure-worm@^0.1.2` (multi-key `verifyKeys`
+> keyring + recipient-keyId-scoped chunk dedup) and
+> `@shing.wong/sure-wasm-helper@^0.2.1` (minified SEA entry + code cache)
+> strictly lazily: minimal 7-table Core GL default boot and `worm_enabled=false`
+> companies never import PQC code. Tier 1 + Tier 2 event coverage, per-company
+> `strict`/`outbox` modes with atomic crash recovery and the
+> `E_WORM_PENDING_BLOCKED` close/year-end/proof/policy gate in all modes,
+> transactional multi-currency `period year-end-close`, transactional snapshots
+> with per-book anchors, epoch-pinned encrypted chunked backups with offline
+> public-key-only host custody and multi-book `worm restore --replay`,
+> WORM CLI verbs and RBAC-gated Web UI screens, and offline
+> SQLite/Turso/PostgreSQL tests are complete, with all 19 Phase 5 review
+> findings `REV-ACC-5-001`..`019` closed. The opt-in live LAN S3 Object Lock
+> suite passed against the configured bucket (endpoint/credentials redacted).
+> See `session-state.md` §10 for exact evidence.
 
 **Goal:** Integrate the new upstream MIT package **`@shing.wong/sure-worm`**
 and live-verify immutable Transaction WORM (Tier 1 + Tier 2), Hybrid PQC

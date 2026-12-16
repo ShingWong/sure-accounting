@@ -54,13 +54,21 @@ test("WORM CLI full flow: outbox gate, sync, verify, proof, backup, year-end clo
   const dir = tempDir(t);
   const db = join(dir, "ledger.db");
   const restoreDb = join(dir, "restore.db");
+  const offlineKeys = join(dir, "offline-keys");
   const env = {
     SURE_ACCOUNTING_WORM_KEY_DIR: join(dir, "keys"),
     SURE_ACCOUNTING_WORM_STORE_DIR: join(dir, "worm-store"),
     SURE_ACCOUNTING_WORM_SIMULATOR: "fs",
     SURE_ACCOUNTING_WORM_RETENTION_DAYS: "30",
+    SURE_ACCOUNTING_WORM_BACKUP_PUBLIC_KEY: join(offlineKeys, "backup-public-key.json"),
   };
   const opts = { dataDir: dir, env };
+  const keygen = agent(
+    { command: "worm.keygen-backup", args: { "out-dir": offlineKeys } },
+    opts,
+  );
+  assert.equal(keygen.result.code, 0, keygen.result.stdout + keygen.result.stderr);
+  assert.equal(keygen.body.data.publicKeyPath, join(offlineKeys, "backup-public-key.json"));
 
   const init = agent(
     { command: "init", args: { db, modules: "multi-company,worm", "base-currency": "USD" } },
@@ -145,7 +153,7 @@ test("WORM CLI full flow: outbox gate, sync, verify, proof, backup, year-end clo
         granularity: "monthly",
         date: "2026-12-15T00:00:00.000Z",
         "retention-days": 30,
-        "chunk-size": 256,
+        "chunk-size": 65536,
       },
     },
     opts,
@@ -187,7 +195,7 @@ test("WORM CLI full flow: outbox gate, sync, verify, proof, backup, year-end clo
         db: restoreDb,
         manifestId,
         replay: true,
-        "backup-secret-key": join(dir, "keys", "backup-secret-key.json"),
+        "backup-secret-key": join(offlineKeys, "backup-secret-key.json"),
       },
     },
     opts,

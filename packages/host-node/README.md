@@ -1,11 +1,11 @@
 <!-- SPDX-License-Identifier: MIT -->
 # @shing.wong/sure-accounting-host-node
 
-**Status:** Phase 4B implemented (GL backend + COA + lazy GnuCash bridge + Web host).
+**Status:** Phase 5 implemented, verified and review-remediated (GL backend + COA + lazy GnuCash bridge + Web host + lazy WORM/epoch backups).
 
 Host application layer over the zero-I/O core and the published Sure stack
 (`@shing.wong/sure-store` ^0.6.1, `@shing.wong/sure-state` 0.2.0,
-`@shing.wong/sure-factor` ^0.8.1 for UI generation):
+`@shing.wong/sure-worm` ^0.1.2, `@shing.wong/sure-wasm-helper` ^0.2.1):
 
 - **Multi-database `StoreDriver` adapters** (`openDriver`, `sqlExecutorFor`,
   `placeholderFor`) for SQLite (`node:sqlite`, default), Turso

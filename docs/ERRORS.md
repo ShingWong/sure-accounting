@@ -47,8 +47,8 @@ In `--agent` mode, stdout emits `{ "ok": false, "code": "E_...", "error": "...",
 | `E_STORE_UNSUPPORTED` | `host` | `500` | `1` | Configured DB engine/driver missing a required `sure-store` capability (fail closed). |
 | `E_WORM_WRITE_FAILED` | `host` | `502` | `1` | S3 WORM `PutObject` failed (network, permissions, or bucket lacks Object Lock). |
 | `E_WORM_VERIFY_FAILED` | `host` | `500` | `1` | Provenance verification detected hash mismatch, broken chain, invalid hybrid signature, missing object, or missing Object Lock retention. |
-| `E_WORM_PENDING_BLOCKED` | `host` | `409` | `1` | Period close or audit certificate refused because outbox has unarchived WORM items (`pending > 0`); run `worm sync` first. |
-| `E_WORM_BACKUP_FAILED` | `host` | `502` | `1` | Epoch-pinned chunked DB snapshot, encryption, upload, or restore verification failed. |
+| `E_WORM_PENDING_BLOCKED` | `host` | `409` | `1` | Period close/year-end/proof or WORM policy downgrade/disable refused because unarchived/failed WORM items or `posting_pending_worm` rows exist (`strict` and `outbox` modes); run `worm sync` first. |
+| `E_WORM_BACKUP_FAILED` | `host` | `502` | `1` | Epoch-pinned chunked DB snapshot, encryption, upload, offline public-key custody, or restore verification failed. |
 | `E_REPORT_GUARD` | `reports` | `500` | `1` | `sure-document` closed-grammar accounting equation guard failed (`E_GUARD`); report refused. |
 | `E_MAIL_DISABLED` | `host` | `503` | `1` | Mail operation requested while `MailPort` is disabled or unconfigured. |
 | `E_AI_DISABLED` | `host` | `503` | `1` | AI workflow requested while `sure-gentic` provider is disabled. |
@@ -72,20 +72,37 @@ In `--agent` mode, stdout emits `{ "ok": false, "code": "E_...", "error": "...",
 ## WORM / Backup Notes (Phase 5)
 
 - `E_WORM_PENDING_BLOCKED` (HTTP 409, CLI exit 1) is returned by period
-  `close`, `period year-end-close`, and `worm export-proof` when an outbox-mode
-  company has pending/failed WORM rows; details include `pending` and
-  `operation`. Run `worm sync` (or `recoverPendingWorm`) first.
+  `close`, `period year-end-close`, and `worm export-proof` in **all** WORM
+  modes (`strict` and `outbox`) when unarchived/failed WORM rows exist, and by
+  `PATCH /api/worm/policy` for WORM disable or lock-mode downgrade while
+  pending rows/pending transactions exist; details include `pending` and
+  `operation`. Run `worm sync` (or `recoverPendingWorm`) first. The pending
+  check runs inside the period-close transaction after locking `books` and
+  fails closed with `E_WORM_VERIFY_FAILED` on database errors.
 - `E_WORM_WRITE_FAILED` wraps S3/mock/FS write failures, missing S3 settings,
-  and idempotent flush failures; in `strict` mode the transaction remains
-  `posting_pending_worm` with a resumable pending archive row. Retry with
-  `worm sync` (recovery recognizes an identical existing immutable object as
-  already archived and promotes to `posted`).
+  unconfigured backend (no implicit fs fallback; opt in explicitly with
+  `SURE_ACCOUNTING_WORM_SIMULATOR=fs|memory`), and idempotent flush failures.
+  Archive status update and `posting_pending_worm -> posted` promotion commit
+  atomically in one transaction and promote regardless of mode; `worm sync`
+  also runs a recovery sweep for archived rows left un-promoted (including
+  after a `strict -> outbox` switch). Retry with `worm sync` (recovery
+  recognizes an identical existing immutable object as already archived).
 - `E_WORM_VERIFY_FAILED` includes `details.report` with per-entry error codes
-  (`E_CHAIN_*`, `E_SIG_*`, `E_DB_MISMATCH`, `E_DB_MISSING_S3`,
-  `E_S3_MISSING_DB`, `E_RETENTION_*`, `E_LAST_MODIFIED_ORDER`) and is raised by
-  `worm verify`, proof export on corrupt/tampered chains, or DB-vs-S3 ledger
-  payload mismatch.
+  (`E_CHAIN_*`, `E_SIG_*`, `E_DB_MISMATCH`, `E_DB_ROGUE_TX`,
+  `E_DB_MISSING_S3`, `E_S3_MISSING_DB`, `E_RETENTION_*`,
+  `E_LAST_MODIFIED_ORDER`) and is raised by `worm verify`, proof export on
+  corrupt/tampered chains, or DB-vs-S3 ledger/accounting-period/account/
+  attachment/void/book-head tampering. DB checks always run in `db-vs-s3` mode
+  even when S3-only errors are already present. Object Lock mode must match the
+  configured lock mode and `retainUntil` must cover the configured retention
+  window. Host paths and raw `last_error` values are redacted/never returned in
+  status or HTTP error payloads.
 - `E_WORM_BACKUP_FAILED` covers epoch/backup creation, manifest signature/hash
-  verification, chunk decryption/hash mismatches, wrong recipient key, missing
-  offline backup secret key, snapshot restore failures, and replay failures.
+  verification (with rotated-key keyrings), chunk decryption/hash mismatches,
+  wrong recipient key, missing/incorrectly placed offline backup keys,
+  restore validation/size/chunk limits, snapshot restore failures, and replay
+  failures. The live host keeps only `backup-public-key.json` (never
+  auto-generates private keys); HTTP restore is disabled unless
+  `SURE_ACCOUNTING_ALLOW_HTTP_RESTORE=1` + `system_admin` with offline key
+  material; timeout/rollback failures restore prior signing key files.
   `details.replay` reports replay progress when post-snapshot replay fails.

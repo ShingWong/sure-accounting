@@ -262,6 +262,11 @@ export function wormRestoreSpec(): Record<string, unknown> {
         control: "select",
         options: ["false", "true"],
       }),
+      field("wormRestoreSecretKey", "Offline backup secret key JSON (only when HTTP restore is explicitly enabled)", {
+        control: "textarea",
+        type: "text",
+        placeholder: "Optional: paste offline key JSON; the live host never reads server-disk private keys",
+      }),
     ],
   };
 }

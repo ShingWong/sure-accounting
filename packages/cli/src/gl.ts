@@ -5,7 +5,7 @@
 // gnucash.* handlers.
 
 import { dirname, resolve } from "node:path";
-import { mkdirSync } from "node:fs";
+import { existsSync, mkdirSync, renameSync, writeFileSync } from "node:fs";
 import {
   CliError,
   dbTarget,
@@ -90,10 +90,36 @@ async function authorizeGl(
   if (!session) {
     throw new CliError("E_AUTH_UNAUTHENTICATED", "invalid or expired session token", 3);
   }
+  if (session.mfaVerified === false) {
+    throw new CliError("E_MFA_REQUIRED", "MFA verification is required before this action", 3);
+  }
+  if (!auth.isMfaEnabled(session.identity.id)) {
+    const requirement = await auth.mfaRequirement(session.identity.id, companyId);
+    if (requirement.required) {
+      throw new CliError(
+        "E_MFA_REQUIRED",
+        requirement.reason ?? "MFA enrollment is required by company policy",
+        3,
+      );
+    }
+  }
   const context: { companyId: string; creatorId?: string } = { companyId };
   if (extra.creatorId) context.creatorId = extra.creatorId;
   await auth.authorize(session.identity, action, context);
   const roles = await auth.rolesFor(session.identity.id, companyId);
+  if (action === "backup:run" && status.actualTables.includes("companies")) {
+    const companyRows = await driver.query("SELECT COUNT(*) AS count FROM companies");
+    if (Number(companyRows[0]?.count ?? 0) > 1) {
+      const user = await auth.getUser(session.identity.id);
+      if (!user?.isSystemAdmin && !roles.includes("system_admin")) {
+        throw new CliError(
+          "E_AUTH_DENIED",
+          "database backup/restore requires system_admin in an auth-active multi-company instance",
+          3,
+        );
+      }
+    }
+  }
   return { identity: session.identity, roles };
 }
 
@@ -566,6 +592,45 @@ export async function runGlCommand(
     const templates = host.listCoaTemplates();
     return { templates, count: templates.length };
   }
+  if (name === "worm.keygen-backup") {
+    const outRaw = flagString(flags, "out-dir");
+    if (!outRaw) throw new CliError("E_CLI_ARGS", "worm keygen-backup requires --out-dir <offline-dir>", 2);
+    const outDir = resolve(outRaw);
+    const liveKeyDir = ctx.env.SURE_ACCOUNTING_WORM_KEY_DIR
+      ? resolve(ctx.env.SURE_ACCOUNTING_WORM_KEY_DIR)
+      : ctx.env.SURE_ACCOUNTING_DATA_DIR
+        ? resolve(ctx.env.SURE_ACCOUNTING_DATA_DIR, "worm-keys")
+        : resolve("data", "worm-keys");
+    if (outDir === liveKeyDir) {
+      throw new CliError(
+        "E_CLI_ARGS",
+        "worm keygen-backup --out-dir must be an offline directory outside the live WORM key directory",
+        2,
+      );
+    }
+    const publicKeyPath = resolve(outDir, "backup-public-key.json");
+    const secretKeyPath = resolve(outDir, "backup-secret-key.json");
+    if (!flagBool(flags, "force") && (existsSync(publicKeyPath) || existsSync(secretKeyPath))) {
+      throw new CliError("E_CLI_ARGS", "offline backup key files already exist; pass --force to overwrite", 2);
+    }
+    const lib = await import("@shing.wong/sure-worm");
+    const pair = await lib.generateBackupKeyPair();
+    mkdirSync(outDir, { recursive: true, mode: 0o700 });
+    const writeAtomic = (path: string, content: unknown): void => {
+      const tmp = `${path}.tmp-${process.pid}-${Date.now()}`;
+      writeFileSync(tmp, `${JSON.stringify(content, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
+      renameSync(tmp, path);
+    };
+    writeAtomic(publicKeyPath, pair.publicKey);
+    writeAtomic(secretKeyPath, pair.secretKey);
+    return {
+      outDir,
+      publicKeyPath,
+      secretKeyPath,
+      x25519KeyId: pair.publicKey.x25519.keyId,
+      mlKem768KeyId: pair.publicKey.mlKem768.keyId,
+    };
+  }
   const opened = await openHost(flags, ctx);
   try {
     const { host, store } = opened;
@@ -654,17 +719,33 @@ export async function runGlCommand(
         let retentionDays: number | undefined;
         if (retentionRaw !== undefined) {
           if (!/^\d+$/.test(retentionRaw.trim())) {
-            throw new CliError("E_CLI_ARGS", "--retention-days must be a non-negative integer", 2);
+            throw new CliError("E_CLI_ARGS", "--retention-days must be an integer between 1 and 36500", 2);
           }
           retentionDays = Number(retentionRaw.trim());
+          if (!Number.isInteger(retentionDays) || retentionDays < 1 || retentionDays > 36500) {
+            throw new CliError("E_CLI_ARGS", "--retention-days must be an integer between 1 and 36500", 2);
+          }
         }
         const chunkRaw = flagString(flags, "chunk-size");
         let chunkSize: number | undefined;
         if (chunkRaw !== undefined) {
-          if (!/^\d+$/.test(chunkRaw.trim()) || Number(chunkRaw) < 1) {
-            throw new CliError("E_CLI_ARGS", "--chunk-size must be a positive integer", 2);
+          if (!/^\d+$/.test(chunkRaw.trim())) {
+            throw new CliError("E_CLI_ARGS", "--chunk-size must be an integer between 65536 and 67108864", 2);
           }
           chunkSize = Number(chunkRaw.trim());
+          if (!Number.isInteger(chunkSize) || chunkSize < 65536 || chunkSize > 64 * 1024 * 1024) {
+            throw new CliError("E_CLI_ARGS", "--chunk-size must be an integer between 65536 and 67108864", 2);
+          }
+        }
+        const backupIdRaw = flagString(flags, "backup-id");
+        if (backupIdRaw !== undefined) {
+          if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(backupIdRaw.trim()) || backupIdRaw.includes("..")) {
+            throw new CliError("E_CLI_ARGS", "--backup-id must match ^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$", 2);
+          }
+        }
+        const dateRaw = flagString(flags, "date");
+        if (dateRaw !== undefined && Number.isNaN(Date.parse(dateRaw))) {
+          throw new CliError("E_CLI_ARGS", "--date must be a valid ISO date", 2);
         }
         const lockModeRaw = flagString(flags, "lock-mode");
         if (lockModeRaw && lockModeRaw !== "COMPLIANCE" && lockModeRaw !== "GOVERNANCE") {

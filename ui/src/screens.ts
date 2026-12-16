@@ -34,6 +34,9 @@ import {
   formatRational,
   isConflictError,
   mountForm,
+  canWormVerify,
+  canWormConfigure,
+  canBackupRun,
   muted,
   notify,
   section,
@@ -1197,24 +1200,30 @@ export function wormScreen(ctx: ScreenContext): ScreenHandle {
     renderStatus();
   };
 
-  const syncBanner = renderApprovalBanner({
-    title: "Outbox flush",
-    message: "Flush pending WORM outbox entries in seqNo order to Object Lock storage and recover strict pending postings.",
-    status: "pending",
-    actions: [{ id: "sync", label: "Sync pending", kind: "approve" }],
-    onAction: async (actionId: string) => {
-      if (actionId !== "sync") return;
-      try {
-        const result = await api<Record<string, unknown>>("/api/worm/sync", { method: "POST", body: {} });
-        resultHost.textContent = JSON.stringify(result, null, 2);
-        notify("success", `WORM sync: ${String(result.synced ?? 0)} archived.`);
-        await refreshStatus();
-      } catch (error) {
-        notify("error", errorMessage(error));
-      }
-    },
-  });
-  replaceChildren(syncHost, syncBanner);
+  const canConfigure = canWormConfigure(ctx.session);
+  const canBackup = canBackupRun(ctx.session);
+  if (canConfigure) {
+    const syncBanner = renderApprovalBanner({
+      title: "Outbox flush",
+      message: "Flush pending WORM outbox entries in seqNo order to Object Lock storage and recover strict pending postings.",
+      status: "pending",
+      actions: [{ id: "sync", label: "Sync pending", kind: "approve" }],
+      onAction: async (actionId: string) => {
+        if (actionId !== "sync") return;
+        try {
+          const result = await api<Record<string, unknown>>("/api/worm/sync", { method: "POST", body: {} });
+          resultHost.textContent = JSON.stringify(result, null, 2);
+          notify("success", `WORM sync: ${String(result.synced ?? 0)} archived.`);
+          await refreshStatus();
+        } catch (error) {
+          notify("error", errorMessage(error));
+        }
+      },
+    });
+    replaceChildren(syncHost, syncBanner);
+  } else {
+    replaceChildren(syncHost, muted("Sync requires company_owner or system_admin; this role has read-only WORM access."));
+  }
 
   mountForm(verifyHost, renderForm, wormVerifySpec(), {
     initial: { wormVerifyMode: "db-vs-s3", wormVerifyRetention: "true" },
@@ -1244,50 +1253,68 @@ export function wormScreen(ctx: ScreenContext): ScreenHandle {
     },
   });
 
-  mountForm(backupHost, renderForm, wormBackupSpec(), {
-    initial: { wormBackupMode: "incremental", wormBackupGranularity: "monthly", wormBackupDate: "", wormBackupRetentionDays: "2555" },
-    submitLabel: "Create backup",
-    onSubmit: async (values) => {
-      const retention = val(values, "wormBackupRetentionDays");
-      const result = await api<Record<string, unknown>>("/api/worm/backup", {
-        method: "POST",
-        body: {
-          mode: val(values, "wormBackupMode"),
-          granularity: val(values, "wormBackupGranularity"),
-          ...(val(values, "wormBackupDate") ? { date: val(values, "wormBackupDate") } : {}),
-          ...(retention ? { retentionDays: Number(retention) } : {}),
-        },
-      });
-      resultHost.textContent = JSON.stringify(result, null, 2);
-      notify("success", `WORM backup ${String(result.manifestId ?? "")} created.`);
-      await refreshStatus();
-    },
-  });
-
-  mountForm(restoreHost, renderForm, wormRestoreSpec(), {
-    initial: { wormRestoreManifest: "", wormRestoreReplay: "false" },
-    submitLabel: "Restore backup",
-    onSubmit: async (values) => {
-      const result = await api<Record<string, unknown>>("/api/worm/restore", {
-        method: "POST",
-        body: {
-          manifestId: val(values, "wormRestoreManifest"),
-          replay: toBool(val(values, "wormRestoreReplay")),
-        },
-      });
-      resultHost.textContent = JSON.stringify(result, null, 2);
-      notify("success", "WORM backup restored.");
-      await ctx.stores.accounts.fetch();
-      await ctx.stores.transactions.fetch();
-      await ctx.stores.periods.fetch();
-      await refreshStatus();
-    },
-  });
+  if (canBackup) {
+    mountForm(backupHost, renderForm, wormBackupSpec(), {
+      initial: { wormBackupMode: "incremental", wormBackupGranularity: "monthly", wormBackupDate: "", wormBackupRetentionDays: "2555" },
+      submitLabel: "Create backup",
+      onSubmit: async (values) => {
+        const retention = val(values, "wormBackupRetentionDays");
+        const result = await api<Record<string, unknown>>("/api/worm/backup", {
+          method: "POST",
+          body: {
+            mode: val(values, "wormBackupMode"),
+            granularity: val(values, "wormBackupGranularity"),
+            ...(val(values, "wormBackupDate") ? { date: val(values, "wormBackupDate") } : {}),
+            ...(retention ? { retentionDays: Number(retention) } : {}),
+          },
+        });
+        resultHost.textContent = JSON.stringify(result, null, 2);
+        notify("success", `WORM backup ${String(result.manifestId ?? "")} created.`);
+        await refreshStatus();
+      },
+    });
+    mountForm(restoreHost, renderForm, wormRestoreSpec(), {
+      initial: { wormRestoreManifest: "", wormRestoreReplay: "false" },
+      submitLabel: "Restore backup",
+      onSubmit: async (values) => {
+        const secretRaw = val(values, "wormRestoreSecretKey").trim();
+        let secretKey: unknown;
+        if (secretRaw) {
+          try {
+            secretKey = JSON.parse(secretRaw);
+          } catch {
+            throw new Error("Offline backup secret key must be valid JSON");
+          }
+        }
+        const result = await api<Record<string, unknown>>("/api/worm/restore", {
+          method: "POST",
+          body: {
+            manifestId: val(values, "wormRestoreManifest"),
+            replay: toBool(val(values, "wormRestoreReplay")),
+            ...(secretKey ? { secretKey } : {}),
+          },
+        });
+        resultHost.textContent = JSON.stringify(result, null, 2);
+        notify("success", "WORM backup restored.");
+        if (result.sessionsInvalidated) {
+          notify("info", "All sessions were invalidated by restore; sign in again.");
+          return;
+        }
+        await ctx.stores.accounts.fetch();
+        await ctx.stores.transactions.fetch();
+        await ctx.stores.periods.fetch();
+        await refreshStatus();
+      },
+    });
+  } else {
+    replaceChildren(backupHost, muted("Backup creation requires company_owner or system_admin."));
+    replaceChildren(restoreHost, muted("Restore requires offline CLI recovery or system_admin with HTTP restore explicitly enabled."));
+  }
 
   const unsubscribe = ctx.stores.worm.subscribe(() => renderStatus());
   ctx.onCleanup(unsubscribe);
 
-  const enabled = Boolean(ctx.session.modules.worm);
+  const enabled = Boolean(ctx.session.modules.worm) && canWormVerify(ctx.session);
   const controls = enabled
     ? [
         section("WORM outbox", syncHost),
@@ -1296,7 +1323,7 @@ export function wormScreen(ctx: ScreenContext): ScreenHandle {
         section("Create encrypted epoch backup", backupHost),
         section("Restore backup + replay", restoreHost),
       ]
-    : [muted("Enable the opt-in worm schema module (--worm) to configure WORM archival and backups.")];
+    : [muted("WORM is not available for this book or role.")];
 
   replaceChildren(
     root,

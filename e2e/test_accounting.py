@@ -16,6 +16,7 @@ import hmac
 import json
 import os
 import secrets
+import sqlite3
 import struct
 import time
 from pathlib import Path
@@ -176,7 +177,14 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
         _poll(lambda: page.locator("#sa-nav").count(), bool, timeout=20, message="app shell after register")
         _wait_body(page, OWNER_EMAIL)
         _poll(lambda: page.locator("#sa-connection-status").inner_text(), lambda text: text == "Live", timeout=10, message="websocket live")
-        return "first-run owner registered; session cookie + WS connected"
+        db_path = Path(WORK) / "ledger.db"
+        connection = sqlite3.connect(str(db_path), timeout=5)
+        try:
+            connection.execute("UPDATE users SET is_system_admin = 1 WHERE email = ?", (OWNER_EMAIL.lower(),))
+            connection.commit()
+        finally:
+            connection.close()
+        return "first-run owner registered (system_admin for gated backup/restore); session cookie + WS connected"
 
     step("register first-run owner", register_owner)
 
@@ -468,6 +476,34 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
 
     step("periods and locks", periods)
 
+    def year_end_close_ui() -> str:
+        _click_nav(page, "Periods")
+        _wait_body(page, "Open accounting period")
+        page.locator(".sure-table__row", has_text="2026-01").first.click()
+        _poll(lambda: page.locator('section[role="region"] button', has_text="Year-end close").count(), bool, timeout=8, message="year-end close action")
+        page.locator('section[role="region"] button', has_text="Year-end close").first.click()
+        _poll(
+            lambda: page.locator(".sure-table__row", has_text="2026-01").first.locator("td").nth(3).inner_text().strip(),
+            lambda status: status == "hard_closed",
+            timeout=10,
+            message="period row did not transition to hard_closed via Year-end close",
+        )
+        _wait_body(page, "hard_closed")
+        return "year-end close UI action closed the period and reloaded the row as hard_closed"
+
+    step("year-end close UI", year_end_close_ui)
+
+    def worm_rbac_denial() -> str:
+        _click_nav(page_b, "WORM")
+        _wait_body(page_b, "WORM archival")
+        _wait_body(page_b, "Sync requires company_owner or system_admin")
+        for label in ("Sync pending", "Create backup", "Restore backup"):
+            if page_b.locator("button", has_text=label).count() != 0:
+                raise AssertionError(f"read-only controller unexpectedly sees admin button {label!r}")
+        return "read-only controller sees WORM verify/proof but no sync/backup/restore admin buttons"
+
+    step("WORM RBAC denial in UI", worm_rbac_denial)
+
     def worm_ui() -> str:
         _click_nav(page, "WORM")
         _wait_body(page, "WORM archival")
@@ -488,7 +524,7 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
             message="WORM verify result not rendered",
         )
         posted_txs = page.evaluate(
-            "async () => { const r = await fetch('/api/transactions?status=posted'); "
+            "async () => { const r = await fetch('/api/transactions?statuses=posted'); "
             "const j = await r.json(); return (j.data?.transactions ?? []).map((t) => ({id: t.id, description: t.description})); }"
         )
         target = next((tx for tx in posted_txs if tx.get("description") == "E2E Service Sale"), None)
@@ -517,16 +553,25 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
         )
         backup = json.loads(backup_text)
         page.fill('form[aria-label="Restore WORM backup"] #field-wormRestoreManifest', backup["manifestId"])
-        page.select_option('form[aria-label="Restore WORM backup"] #field-wormRestoreReplay', "false")
+        page.select_option('form[aria-label="Restore WORM backup"] #field-wormRestoreReplay', "true")
+        secret_key = (Path(WORK) / "offline-keys" / "backup-secret-key.json").read_text(encoding="utf-8")
+        page.fill('form[aria-label="Restore WORM backup"] #field-wormRestoreSecretKey', secret_key)
         _submit(page, "Restore WORM backup", "Restore backup")
-        _poll(
+        restore_text = _poll(
             lambda: page.locator("pre.sa-pre").first.inner_text(),
             lambda text: "\"restored\": true" in text,
             timeout=30,
             message="WORM restore result not rendered",
         )
-        _wait_body(page, "WORM archival")
-        return "WORM screen: status strict, sync, full verify, proof export, encrypted backup and restore"
+        restore_result = json.loads(restore_text)
+        if not restore_result.get("replay") or not restore_result["replay"].get("ok"):
+            raise AssertionError(f"restore replay did not succeed: {restore_result}")
+        if not restore_result.get("sessionsInvalidated"):
+            raise AssertionError("restore did not invalidate sessions")
+        # Restore invalidates all sessions; sign the owner back in for later steps.
+        _login(page, OWNER_EMAIL, OWNER_PASSWORD)
+        _wait_body(page, "WORM")
+        return "WORM screen: status strict, sync, full verify, proof export, encrypted backup and replay=true restore (sessions invalidated)"
 
     step("WORM archival UI flows", worm_ui)
 

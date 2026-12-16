@@ -6,18 +6,23 @@ An agentic-friendly, multi-platform double-entry accounting system built on the
 `sure-document`, `sure-wasm-helper`, `sure-android-helper`, `sure-mail`,
 optional `sure-gentic`, and optional Positronic memory).
 
-> **Status: Phase 5 complete (S3 WORM archival, hybrid PQC provenance & epoch DB backups).**
+> **Status: Phase 5 complete & review remediation closed (S3 WORM archival,
+> hybrid PQC provenance & epoch DB backups).**
 > Phases 3–4B delivered the canonical schemas, checked `i64` rational
 > `core.wasm`, SQLite/Turso/PostgreSQL store layer with lazy opt-in
 > auth/MFA/RBAC/locks, GL verbs, 7 MIT COA templates, clean-room GnuCash
 > bridge, zero-hydration Web UI (`sure-factor@0.8.2` + `sure-ui` +
 > `sure-state`) and packed SEA server. Phase 5 integrates published
-> `@shing.wong/sure-worm@^0.1.1` lazily: Tier 1+2 WORM events, hybrid
-> Ed25519+ML-DSA-65 chains, per-company strict/outbox modes with crash
-> recovery and `E_WORM_PENDING_BLOCKED`, period year-end close, epoch-pinned
-> encrypted DB backups with offline-key restore + replay, WORM CLI verbs and
-> Web UI, plus offline three-engine tests and a passing opt-in live LAN S3
-> Object Lock suite. See [`docs/PLAN.md`](docs/PLAN.md),
+> `@shing.wong/sure-worm@^0.1.2` (multi-key `verifyKeys` keyring +
+> recipient-scoped chunk dedup) and `@shing.wong/sure-wasm-helper@^0.2.1`
+> (minified SEA + code cache) lazily: Tier 1+2 WORM events, hybrid
+> Ed25519+ML-DSA-65 chains, per-company strict/outbox modes with atomic crash
+> recovery and `E_WORM_PENDING_BLOCKED` gates in all modes, transactional
+> multi-currency period year-end close, transactional epoch-pinned encrypted
+> DB backups with offline public-key-only custody and multi-book replay,
+> WORM CLI verbs and RBAC-gated Web UI, plus offline three-engine tests, a
+> passing opt-in live LAN S3 Object Lock suite and closed findings
+> `REV-ACC-5-001`..`019`. See [`docs/PLAN.md`](docs/PLAN.md),
 > [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md), [`docs/WEB-UI.md`](docs/WEB-UI.md)
 > and [`session-state.md`](session-state.md).
 
@@ -103,8 +108,8 @@ npm run bench:sea
 - **Optional S3 WORM archival & proof of provenance:** `@shing.wong/sure-worm`
   Tier 1+2 SHA-256 hash chain with Hybrid `Ed25519 + ML-DSA-65` signatures,
   `strict`/`outbox` per-company modes, and epoch-pinned AES-256-GCM /
-  `X25519 + ML-KEM-768` encrypted backups with signed manifests and
-  restore + replay.
+  `X25519 + ML-KEM-768` encrypted backups with signed per-book manifests,
+  offline public-key-only host custody and multi-key-verified restore + replay.
 - **Deterministic GL reports:** Print-ready, point-accurate financial
   statements rendered via `@shing.wong/sure-document` (zero headless browser).
 

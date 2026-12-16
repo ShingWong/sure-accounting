@@ -3,7 +3,8 @@
 // backups, restore and post-snapshot replay. @shing.wong/sure-worm is imported
 // dynamically so default worm_enabled=false boot never pays for PQC code.
 
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import type { StoreDriver, StoreExecutor, StoreValue } from "@shing.wong/sure-store";
 import type {
@@ -33,7 +34,7 @@ type SimulatorLib = typeof import("@shing.wong/sure-worm/simulator");
 type MaybePromise<T> = T | Promise<T>;
 
 export type WormMode = "strict" | "outbox";
-export type WormBackend = "injected" | "s3" | "fs" | "memory";
+export type WormBackend = "injected" | "s3" | "fs" | "memory" | "unconfigured";
 
 export interface WormStoreOptions {
   /** Inject a WormObjectStore (memory/FS/mock S3/S3) directly. */
@@ -165,6 +166,22 @@ let wormLibPromise: Promise<SureWormLib> | undefined;
 let simulatorLibPromise: Promise<SimulatorLib> | undefined;
 const storeCache = new Map<string, WormObjectStore>();
 const keyCache = new Map<string, SigningKeyPair>();
+const optionsCacheIds = new WeakMap<object, number>();
+let nextOptionsCacheId = 1;
+
+function optionsCacheId(options: WormStoreOptions | undefined): string {
+  if (!options) return "env";
+  let id = optionsCacheIds.get(options);
+  if (id === undefined) {
+    id = nextOptionsCacheId++;
+    optionsCacheIds.set(options, id);
+  }
+  return String(id);
+}
+
+export function sanitizeWormText(message: unknown): string | null {
+  return sanitizeWormMessage(message);
+}
 
 export function clearWormCachesForTests(): void {
   storeCache.clear();
@@ -196,6 +213,81 @@ function normalizeMode(value: unknown, fallback: WormMode = "outbox"): WormMode 
 function normalizeLockMode(value: unknown, fallback: ObjectLockMode = "GOVERNANCE"): ObjectLockMode {
   const raw = typeof value === "string" ? value.toUpperCase() : "";
   return raw === "COMPLIANCE" || raw === "GOVERNANCE" ? raw : fallback;
+}
+
+export const WORM_CHUNK_SIZE_MIN = 65536;
+export const WORM_CHUNK_SIZE_MAX = 64 * 1024 * 1024;
+export const WORM_MAX_BACKUP_CHUNKS = 4096;
+export const WORM_MAX_RESTORE_BYTES = 256 * 1024 * 1024;
+export const WORM_MAX_RESTORE_CHUNKS = WORM_MAX_BACKUP_CHUNKS;
+const WORM_PREFIX_RE = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,255}$/;
+const WORM_BUCKET_RE = /^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/;
+const WORM_BACKUP_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+
+export function validateWormPrefix(value: unknown, label = "prefix"): string {
+  if (typeof value !== "string") {
+    throw new AccountingError("E_CLI_ARGS", `${label} must be a string`);
+  }
+  const trimmed = value.trim().replace(/^\/+|\/+$/g, "");
+  if (
+    trimmed.length === 0 ||
+    !WORM_PREFIX_RE.test(trimmed) ||
+    trimmed.split("/").some((segment) => segment === ".." || segment === "." || segment.length === 0)
+  ) {
+    throw new AccountingError(
+      "E_CLI_ARGS",
+      `${label} must match ${WORM_PREFIX_RE} and must not contain "." or ".." path segments`,
+    );
+  }
+  return trimmed;
+}
+
+export function validateWormBucket(value: unknown, label = "bucket"): string {
+  if (typeof value !== "string") throw new AccountingError("E_CLI_ARGS", `${label} must be a string`);
+  const trimmed = value.trim();
+  if (!WORM_BUCKET_RE.test(trimmed) || trimmed.includes("..")) {
+    throw new AccountingError("E_CLI_ARGS", `${label} must be a valid S3 bucket name`);
+  }
+  return trimmed;
+}
+
+export function validateWormRetentionDays(value: unknown, label = "retentionDays"): number {
+  const num = typeof value === "number" ? value : Number(String(value ?? ""));
+  if (!Number.isInteger(num) || !Number.isFinite(num) || num < 1 || num > 36500) {
+    throw new AccountingError("E_CLI_ARGS", `${label} must be an integer between 1 and 36500`);
+  }
+  return num;
+}
+
+export function validateWormChunkSize(value: unknown, label = "chunkSize", enforceHttpBounds = true): number {
+  const num = typeof value === "number" ? value : Number(String(value ?? ""));
+  const min = enforceHttpBounds ? WORM_CHUNK_SIZE_MIN : 64;
+  const max = WORM_CHUNK_SIZE_MAX;
+  if (!Number.isInteger(num) || !Number.isFinite(num) || num < min || num > max) {
+    throw new AccountingError("E_CLI_ARGS", `${label} must be an integer between ${min} and ${max} bytes`);
+  }
+  return num;
+}
+
+export function validateWormBackupId(value: unknown, label = "backupId"): string {
+  if (typeof value !== "string") throw new AccountingError("E_CLI_ARGS", `${label} must be a string`);
+  const trimmed = value.trim();
+  if (!WORM_BACKUP_ID_RE.test(trimmed) || trimmed.includes("..")) {
+    throw new AccountingError("E_CLI_ARGS", `${label} must match ${WORM_BACKUP_ID_RE} and must not contain ".."`);
+  }
+  return trimmed;
+}
+
+function sanitizeWormMessage(message: unknown): string | null {
+  if (message === null || message === undefined) return null;
+  const text = String(message);
+  // Never leak absolute host paths (key directories, tmp dirs, DB files) in
+  // status payloads or HTTP error messages.
+  return text
+    .split("\n")
+    .map((line) => line.replace(/(?:[A-Za-z]:)?(?:\/[A-Za-z0-9._-]+){2,}/g, "<redacted-path>"))
+    .join("\n")
+    .replace(/(?:[A-Za-z]:\\[^\s"']+)/g, "<redacted-path>");
 }
 
 export function parseJsonColumn(value: unknown): unknown {
@@ -244,7 +336,10 @@ function buildResolvedConfig(
     enabled = options?.enabled !== undefined ? options.enabled : readBool(row.worm_enabled);
     mode = normalizeMode(row.worm_mode ?? options?.mode, defaultMode);
   } else {
-    enabled = options?.enabled !== undefined ? options.enabled : envEnabled !== undefined ? envEnabled : true;
+    // Without a companies row (for example the `worm` module installed
+    // without `multi-company`), WORM defaults to disabled rather than
+    // silently enabling an unscoped stream.
+    enabled = options?.enabled !== undefined ? options.enabled : envEnabled !== undefined ? envEnabled : false;
     const envModeRaw = env.SURE_ACCOUNTING_WORM_MODE;
     mode = normalizeMode(options?.mode ?? (envModeRaw ? envMode : undefined) ?? defaultMode, defaultMode);
   }
@@ -253,12 +348,13 @@ function buildResolvedConfig(
     env.SURE_ACCOUNTING_WORM_PREFIX ??
     options?.prefix ??
     "worm";
-  const prefix = prefixRaw.replace(/^\/+|\/+$/g, "") || "worm";
+  const prefix = validateWormPrefix(prefixRaw);
   const bucketRaw =
     (row && typeof row.worm_bucket === "string" && row.worm_bucket.trim().length > 0 ? row.worm_bucket : undefined) ??
     env.SURE_ACCOUNTING_WORM_BUCKET ??
     options?.bucket ??
     null;
+  const bucket = bucketRaw == null ? null : validateWormBucket(bucketRaw);
   const lockRaw =
     (row && typeof row.worm_lock_mode === "string" && row.worm_lock_mode.length > 0 ? row.worm_lock_mode : undefined) ??
     env.SURE_ACCOUNTING_WORM_LOCK_MODE ??
@@ -271,13 +367,29 @@ function buildResolvedConfig(
       : Number.isFinite(envRetention) && envRetention > 0
         ? envRetention
         : options?.retentionDays ?? 2555;
-  const retentionDays = Number.isFinite(retentionRaw) && retentionRaw >= 0 ? Math.floor(retentionRaw) : 2555;
+  const retentionDays =
+    Number.isFinite(retentionRaw) && retentionRaw >= 1 && retentionRaw <= 36500
+      ? Math.floor(retentionRaw)
+      : 2555;
   const backupPolicyRaw = row ? parseJsonColumn(row.worm_backup_policy_json) : null;
   const backupPolicy =
     backupPolicyRaw && typeof backupPolicyRaw === "object" && !Array.isArray(backupPolicyRaw)
       ? (backupPolicyRaw as Record<string, unknown>)
       : null;
   const simulatorRaw = options?.simulator ?? env.SURE_ACCOUNTING_WORM_SIMULATOR;
+  if (
+    simulatorRaw !== undefined &&
+    simulatorRaw !== null &&
+    simulatorRaw !== "" &&
+    simulatorRaw !== "memory" &&
+    simulatorRaw !== "fs" &&
+    simulatorRaw !== "s3"
+  ) {
+    throw new AccountingError(
+      "E_CLI_ARGS",
+      "SURE_ACCOUNTING_WORM_SIMULATOR must be memory, fs or s3",
+    );
+  }
   const simulator =
     simulatorRaw === "memory" || simulatorRaw === "fs" || simulatorRaw === "s3" ? simulatorRaw : null;
   const storeDirRaw = options?.storeDir ?? env.SURE_ACCOUNTING_WORM_STORE_DIR ?? null;
@@ -289,13 +401,15 @@ function buildResolvedConfig(
     ? "injected"
     : simulator === "memory"
       ? "memory"
-      : (simulator === "s3" || (simulator !== "fs" && endpoint && (options?.storeDir ?? storeDirRaw) == null))
-        ? "s3"
-        : "fs";
+      : simulator === "fs"
+        ? "fs"
+        : simulator === "s3" || (simulator === null && endpoint && (options?.storeDir ?? storeDirRaw) == null)
+          ? "s3"
+          : "unconfigured";
   return {
     enabled,
     mode,
-    bucket: bucketRaw,
+    bucket,
     prefix,
     lockMode,
     retentionDays,
@@ -319,12 +433,29 @@ function buildResolvedConfig(
 async function readCompanyRowWithExecutor(
   executor: StoreExecutor,
   companyId: string,
+  inTransaction = false,
 ): Promise<Record<string, unknown> | null> {
+  const ph = placeholderFor(executor as never, 1);
+  const useSavepoint =
+    inTransaction && (executor as { engineName?: string }).engineName === "postgres";
+  if (useSavepoint) {
+    try {
+      await executor.execute("SAVEPOINT sure_worm_company_probe");
+    } catch {
+      // ignore; query below still runs
+    }
+  }
   try {
-    const ph = placeholderFor(executor as never, 1);
     const rows = await executor.query(`SELECT * FROM companies WHERE id = ${ph}`, [companyId]);
+    if (useSavepoint) {
+      await executor.execute("RELEASE SAVEPOINT sure_worm_company_probe").catch(() => undefined);
+    }
     return rows[0] ?? null;
   } catch {
+    if (useSavepoint) {
+      await executor.execute("ROLLBACK TO SAVEPOINT sure_worm_company_probe").catch(() => undefined);
+      await executor.execute("RELEASE SAVEPOINT sure_worm_company_probe").catch(() => undefined);
+    }
     return null;
   }
 }
@@ -334,7 +465,7 @@ export async function resolveWormConfig(
   companyId: string,
   bookId: string,
 ): Promise<ResolvedWormConfig> {
-  const row = await readCompanyRowWithExecutor(runtime.driver, companyId);
+  const row = await readCompanyRowWithExecutor(runtime.driver, companyId, false);
   return buildResolvedConfig(runtime.options, companyId, bookId, row, process.env);
 }
 
@@ -344,13 +475,15 @@ export async function resolveWormConfigWithExecutor(
   companyId: string,
   bookId: string,
 ): Promise<ResolvedWormConfig> {
-  const row = await readCompanyRowWithExecutor(executor, companyId);
+  const row = await readCompanyRowWithExecutor(executor, companyId, executor !== runtime.driver);
   return buildResolvedConfig(runtime.options, companyId, bookId, row, process.env);
 }
 
 function writeKeyFile(path: string, value: unknown): void {
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-  writeFileSync(path, `${JSON.stringify(value, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
+  const tmp = `${path}.tmp-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+  writeFileSync(tmp, `${JSON.stringify(value, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
+  renameSync(tmp, path);
 }
 
 function readJsonFileIfExists<T>(path: string): T | null {
@@ -360,11 +493,69 @@ function readJsonFileIfExists<T>(path: string): T | null {
   } catch (error) {
     throw new AccountingError(
       "E_WORM_BACKUP_FAILED",
-      `WORM key file "${path}" is unreadable or corrupt`,
-      { path },
+      "WORM key file is unreadable or corrupt",
+      { file: path.split(/[\\/]/).pop() ?? "key.json" },
       { cause: error },
     );
   }
+}
+
+function parseVerifyKeyringValue(raw: unknown, label: string): HybridSignaturePublicKey[] {
+  if (Array.isArray(raw)) {
+    return raw.flatMap((entry, index) => parseVerifyKeyringValue(entry, `${label}[${index}]`));
+  }
+  if (!raw || typeof raw !== "object") {
+    throw new AccountingError("E_WORM_BACKUP_FAILED", `${label} must be a hybrid verify public key`);
+  }
+  const key = raw as Partial<HybridSignaturePublicKey>;
+  if (
+    !key.ed25519 ||
+    typeof key.ed25519.keyId !== "string" ||
+    typeof key.ed25519.publicKey !== "string" ||
+    !key.mlDsa65 ||
+    typeof key.mlDsa65.keyId !== "string" ||
+    typeof key.mlDsa65.publicKey !== "string"
+  ) {
+    throw new AccountingError("E_WORM_BACKUP_FAILED", `${label} is not a valid hybrid verify public key`);
+  }
+  return [key as HybridSignaturePublicKey];
+}
+
+export function loadOldVerifyKeysFromEnv(env: NodeJS.ProcessEnv = process.env): HybridSignaturePublicKey[] {
+  const raw = env.SURE_ACCOUNTING_WORM_OLD_KEYS ?? "";
+  const keys: HybridSignaturePublicKey[] = [];
+  for (const [index, part] of raw.split(",").map((item) => item.trim()).filter(Boolean).entries()) {
+    const label = `SURE_ACCOUNTING_WORM_OLD_KEYS[${index}]`;
+    if (part.startsWith("{") || part.startsWith("[")) {
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(part);
+      } catch (error) {
+        throw new AccountingError("E_WORM_BACKUP_FAILED", `${label} is not valid JSON`, undefined, { cause: error });
+      }
+      keys.push(...parseVerifyKeyringValue(parsed, label));
+      continue;
+    }
+    const file = resolve(part);
+    const loaded = readJsonFileIfExists<unknown>(file);
+    if (!loaded) {
+      throw new AccountingError("E_WORM_BACKUP_FAILED", `${label} key file does not exist`);
+    }
+    keys.push(...parseVerifyKeyringValue(loaded, label));
+  }
+  return keys;
+}
+
+function dedupeVerifyKeys(keys: HybridSignaturePublicKey[]): HybridSignaturePublicKey[] {
+  const seen = new Set<string>();
+  const out: HybridSignaturePublicKey[] = [];
+  for (const key of keys) {
+    const id = `${key.ed25519.keyId}|${key.mlDsa65.keyId}`;
+    if (seen.has(id)) continue;
+    seen.add(id);
+    out.push(key);
+  }
+  return out;
 }
 
 export async function loadSigningKeyring(
@@ -380,14 +571,18 @@ export async function loadSigningKeyring(
   const lib = await loadWormLib();
   const oldFilePath = join(config.keyDir, "signing-keys-old.json");
   const oldKeys = readJsonFileIfExists<HybridSignaturePublicKey[]>(oldFilePath) ?? [];
-  const extra = [...oldKeys, ...(options?.verifyKeys ?? [])];
+  const extra = dedupeVerifyKeys([
+    ...oldKeys,
+    ...(options?.verifyKeys ?? []),
+    ...loadOldVerifyKeysFromEnv(),
+  ]);
   if (options?.signingKeyPair) {
     const pair = options.signingKeyPair;
     return {
       secretKey: pair.secretKey,
       signingKeyPair: pair,
       publicKey: pair.publicKey,
-      verifyKeys: [pair.publicKey, ...extra, ...(options.verifyKey ? [options.verifyKey] : [])],
+      verifyKeys: dedupeVerifyKeys([pair.publicKey, ...extra, ...(options.verifyKey ? [options.verifyKey] : [])]),
       keyFile: null,
     };
   }
@@ -397,7 +592,7 @@ export async function loadSigningKeyring(
       secretKey: options.signingKeys,
       signingKeyPair: null,
       publicKey,
-      verifyKeys: [publicKey, ...extra],
+      verifyKeys: dedupeVerifyKeys([publicKey, ...extra]),
       keyFile: null,
     };
   }
@@ -416,7 +611,7 @@ export async function loadSigningKeyring(
     secretKey: pair.secretKey,
     signingKeyPair: pair,
     publicKey: pair.publicKey,
-    verifyKeys: [pair.publicKey, ...extra, ...(options?.verifyKey ? [options.verifyKey] : [])],
+    verifyKeys: dedupeVerifyKeys([pair.publicKey, ...extra, ...(options?.verifyKey ? [options.verifyKey] : [])]),
     keyFile,
   };
 }
@@ -424,41 +619,42 @@ export async function loadSigningKeyring(
 export async function loadBackupPublicKey(
   config: ResolvedWormConfig,
   options?: WormStoreOptions,
-  allowGenerate = true,
+  allowGenerate = false,
 ): Promise<{ publicKey: BackupPublicKey; generated: boolean; file: string | null }> {
+  if (options?.backupSecretKey) {
+    throw new AccountingError(
+      "E_WORM_BACKUP_FAILED",
+      "backup private decryption key must stay offline; the live host holds only backup-public-key.json",
+    );
+  }
+  const liveSecretPath = join(config.keyDir, "backup-secret-key.json");
+  if (existsSync(liveSecretPath)) {
+    throw new AccountingError(
+      "E_WORM_BACKUP_FAILED",
+      "backup private decryption key was found in the live key directory; move it offline and keep only backup-public-key.json on the live host",
+    );
+  }
+  if (
+    process.env.SURE_ACCOUNTING_WORM_BACKUP_SECRET_KEY &&
+    existsSync(resolve(process.env.SURE_ACCOUNTING_WORM_BACKUP_SECRET_KEY))
+  ) {
+    throw new AccountingError(
+      "E_WORM_BACKUP_FAILED",
+      "backup private decryption key is configured on the live host (SURE_ACCOUNTING_WORM_BACKUP_SECRET_KEY); keep it offline-only",
+    );
+  }
   if (options?.backupPublicKey) {
     return { publicKey: options.backupPublicKey, generated: false, file: null };
   }
-  const lib = await loadWormLib();
   const envPath = process.env.SURE_ACCOUNTING_WORM_BACKUP_PUBLIC_KEY;
   const file = envPath ? resolve(envPath) : join(config.keyDir, "backup-public-key.json");
   const stored = readJsonFileIfExists<BackupPublicKey>(file);
   if (stored) return { publicKey: stored, generated: false, file };
-  const secretFile = process.env.SURE_ACCOUNTING_WORM_BACKUP_SECRET_KEY
-    ? resolve(process.env.SURE_ACCOUNTING_WORM_BACKUP_SECRET_KEY)
-    : join(config.keyDir, "backup-secret-key.json");
-  const secret = options?.backupSecretKey ?? readJsonFileIfExists<BackupSecretKey>(secretFile);
-  if (secret) {
-    const pair = await lib.generateBackupKeyPair();
-    // Derive public from the stored secret by re-deriving through encrypt? The
-    // package stores public and secret halves together; if only secret is
-    // available we cannot reconstruct X25519/ML-KEM public keys, so require the
-    // public key file alongside it.
-    void pair;
-    throw new AccountingError(
-      "E_WORM_BACKUP_FAILED",
-      "backup public key is required on the live host (backup-public-key.json); secret key custody stays offline",
-      { file },
-    );
-  }
-  if (!allowGenerate) {
-    throw new AccountingError("E_WORM_BACKUP_FAILED", "backup recipient public key is not configured", { file });
-  }
-  const pair = await lib.generateBackupKeyPair();
-  writeKeyFile(file, pair.publicKey);
-  const secretPath = join(config.keyDir, "backup-secret-key.json");
-  if (!existsSync(secretPath)) writeKeyFile(secretPath, pair.secretKey);
-  return { publicKey: pair.publicKey, generated: true, file };
+  void allowGenerate;
+  throw new AccountingError(
+    "E_WORM_BACKUP_FAILED",
+    "backup recipient public key is not configured; run the offline worm keygen-backup step and place only backup-public-key.json on the live host",
+  );
 }
 
 export async function loadBackupSecretKey(
@@ -467,17 +663,21 @@ export async function loadBackupSecretKey(
   explicitPath?: string | null,
 ): Promise<BackupSecretKey> {
   if (options?.backupSecretKey) return options.backupSecretKey;
-  const file = explicitPath
-    ? resolve(explicitPath)
-    : process.env.SURE_ACCOUNTING_WORM_BACKUP_SECRET_KEY
-      ? resolve(process.env.SURE_ACCOUNTING_WORM_BACKUP_SECRET_KEY)
-      : join(config.keyDir, "backup-secret-key.json");
+  const envPath = process.env.SURE_ACCOUNTING_WORM_BACKUP_SECRET_KEY
+    ? resolve(process.env.SURE_ACCOUNTING_WORM_BACKUP_SECRET_KEY)
+    : null;
+  const file = explicitPath ? resolve(explicitPath) : envPath;
+  if (!file) {
+    throw new AccountingError(
+      "E_WORM_BACKUP_FAILED",
+      "restore requires the offline backup private key via --backup-secret-key or SURE_ACCOUNTING_WORM_BACKUP_SECRET_KEY",
+    );
+  }
   const stored = readJsonFileIfExists<BackupSecretKey>(file);
   if (!stored) {
     throw new AccountingError(
       "E_WORM_BACKUP_FAILED",
-      `backup secret key not found at "${file}"; restore requires the offline private key`,
-      { file },
+      "backup secret key not found at the supplied offline key path; restore requires the offline private key",
     );
   }
   return stored;
@@ -488,12 +688,24 @@ async function resolveWormStore(
   options?: WormStoreOptions,
 ): Promise<WormObjectStore> {
   if (options?.store) return options.store;
+  if (config.backend === "unconfigured") {
+    throw new AccountingError(
+      "E_WORM_WRITE_FAILED",
+      "WORM storage backend is not configured; set SURE_ACCOUNTING_WORM_ENDPOINT with S3 credentials, or explicitly opt in to the offline simulator with SURE_ACCOUNTING_WORM_SIMULATOR=fs|memory",
+    );
+  }
+  const credentialDigest =
+    config.backend === "s3"
+      ? createHash("sha256")
+          .update(`${config.accessKeyId ?? ""}\u0000${config.secretAccessKey ?? ""}\u0000${config.sessionToken ?? ""}`)
+          .digest("hex")
+      : "";
   const cacheKey =
     config.backend === "memory"
-      ? "memory"
+      ? `memory:${optionsCacheId(options)}:${config.keyDir}:${config.companyId}:${config.bookId}`
       : config.backend === "fs"
         ? `fs:${config.storeDir ?? join(config.keyDir, "store")}`
-        : `s3:${config.endpoint ?? ""}:${config.bucket ?? ""}:${config.region}`;
+        : `s3:${config.endpoint ?? ""}:${config.bucket ?? ""}:${config.region}:${credentialDigest}`;
   const cached = storeCache.get(cacheKey);
   if (cached) return cached;
   if (config.backend === "memory") {
@@ -663,6 +875,75 @@ function archiveFor(config: ResolvedWormConfig, store: WormObjectStore, lib: Sur
   });
 }
 
+async function promotePendingTransactionWithExecutor(
+  executor: StoreExecutor,
+  driver: StoreDriver,
+  scope: { companyId: string; bookId: string; txId: string; timestamp: string },
+): Promise<void> {
+  const ph = (index: number) => placeholderFor(executor as never, index);
+  const txRows = await executor.query(
+    `SELECT id FROM transactions WHERE id = ${ph(1)} AND company_id = ${ph(2)} AND book_id = ${ph(3)} AND status = 'posting_pending_worm'`,
+    [scope.txId, scope.companyId, scope.bookId],
+  );
+  if (!txRows[0]) return;
+  const pendingRows = await executor.query(
+    `SELECT COUNT(*) AS pending FROM worm_archives WHERE company_id = ${ph(1)} AND book_id = ${ph(2)} AND obj_id = ${ph(3)} AND event_type IN ('tx.posted', 'attachment.sealed') AND status IN ('pending', 'failed')`,
+    [scope.companyId, scope.bookId, scope.txId],
+  );
+  if (Number(pendingRows[0]?.pending ?? 0) > 0) return;
+  await executor.execute(
+    `UPDATE transactions SET status = ${ph(1)}, posted_at = COALESCE(posted_at, ${ph(2)}), updated_at = ${ph(3)}, version = version + 1 WHERE id = ${ph(4)} AND company_id = ${ph(5)} AND book_id = ${ph(6)} AND status = 'posting_pending_worm'`,
+    ["posted", scope.timestamp, scope.timestamp, scope.txId, scope.companyId, scope.bookId],
+  );
+  void driver;
+}
+
+async function recoverPromotedTransactions(
+  driver: StoreDriver,
+  filter: { companyId?: string; bookId?: string; timestamp: string },
+): Promise<number> {
+  const ph = (index: number) => placeholderFor(driver, index);
+  const params: string[] = [];
+  const clauses = [`t.status = 'posting_pending_worm'`];
+  if (filter.companyId) {
+    params.push(filter.companyId);
+    clauses.push(`t.company_id = ${ph(params.length)}`);
+  }
+  if (filter.bookId) {
+    params.push(filter.bookId);
+    clauses.push(`t.book_id = ${ph(params.length)}`);
+  }
+  const rows = await driver.query(
+    `SELECT t.id, t.company_id, t.book_id FROM transactions t
+      WHERE ${clauses.join(" AND ")}
+        AND EXISTS (
+          SELECT 1 FROM worm_archives w
+           WHERE w.company_id = t.company_id AND w.book_id = t.book_id AND w.obj_id = t.id
+             AND w.event_type = 'tx.posted' AND w.status IN ('archived', 'verified')
+        )
+        AND NOT EXISTS (
+          SELECT 1 FROM worm_archives w
+           WHERE w.company_id = t.company_id AND w.book_id = t.book_id AND w.obj_id = t.id
+             AND w.event_type IN ('tx.posted', 'attachment.sealed')
+             AND w.status IN ('pending', 'failed')
+        )`,
+    params,
+  );
+  let promoted = 0;
+  for (const row of rows) {
+    await driver.withTransaction(async (tx) => {
+      await promotePendingTransactionWithExecutor(tx, driver, {
+        companyId: String(row.company_id),
+        bookId: String(row.book_id),
+        txId: String(row.id),
+        timestamp: filter.timestamp,
+      });
+    });
+    promoted += 1;
+  }
+  return promoted;
+}
+
 export async function flushPendingWorm(
   runtime: WormRuntime,
   filter: { companyId?: string; bookId?: string; now?: () => Date } = {},
@@ -696,16 +977,22 @@ export async function flushPendingWorm(
       configCache.set(cacheKey, config);
     }
     const entry = entryFromRow(row);
-    const timestamp = now().toISOString();
+    const flushDate = now();
+    const timestamp = flushDate.toISOString();
     try {
       if (!entry) {
         throw new AccountingError("E_WORM_VERIFY_FAILED", `worm archive row ${String(row.id)} has no canonical entry`);
       }
       const store = await resolveWormStore(config, runtime.options);
+      const minimumRetain = retentionUntil(config, flushDate);
+      const storedRetain =
+        typeof row.retain_until === "string" && row.retain_until.length > 0 ? row.retain_until : null;
       const retainUntil =
-        typeof row.retain_until === "string" && row.retain_until.length > 0
-          ? row.retain_until
-          : retentionUntil(config, now());
+        storedRetain !== null &&
+        !Number.isNaN(Date.parse(storedRetain)) &&
+        Date.parse(storedRetain) >= Date.parse(minimumRetain)
+          ? storedRetain
+          : minimumRetain;
       const archive = archiveFor(config, store, lib, retainUntil);
       const streamId = config.streamId;
       const key = archive.entryKey(entry.streamId, entry.seqNo);
@@ -737,40 +1024,63 @@ export async function flushPendingWorm(
         }
       }
       const head = await store.headObject(key);
+      const object = await store.getObject(key).catch(() => null);
+      const versionId = object?.headers?.["x-amz-version-id"] ?? null;
       let retention: { mode: string; retainUntil: string } | null = null;
       try {
         const rawRetention = await store.getObjectRetention(key);
-        if (rawRetention) retention = { mode: rawRetention.mode, retainUntil: rawRetention.retainUntil };
-      } catch {
-        retention = null;
+        if (!rawRetention) {
+          throw new AccountingError(
+            "E_WORM_WRITE_FAILED",
+            `Object Lock retention could not be verified for ${key}`,
+          );
+        }
+        retention = { mode: rawRetention.mode, retainUntil: rawRetention.retainUntil };
+      } catch (error) {
+        throw wrapWormError(error, "E_WORM_WRITE_FAILED");
       }
-      const ph = (index: number) => placeholderFor(driver, index);
-      const effectiveRetain = retention?.retainUntil ?? retainUntil;
-      await driver.execute(
-        `UPDATE worm_archives SET status = ${ph(1)}, s3_bucket = ${ph(2)}, s3_key = ${ph(3)}, s3_version_id = ${ph(4)}, s3_etag = ${ph(5)}, s3_last_modified = ${ph(6)}, retention_mode = ${ph(7)}, retain_until = ${ph(8)}, archived_at = ${ph(9)}, last_error = NULL WHERE id = ${ph(10)}`,
-        [
-          "archived",
-          config.bucket,
-          key,
-          null,
-          head.etag ?? null,
-          head.lastModified ?? timestamp,
-          retention?.mode ?? config.lockMode,
-          effectiveRetain,
-          timestamp,
-          String(row.id),
-        ],
-      );
-      if (
-        config.mode === "strict" &&
-        row.event_type === "tx.posted" &&
-        typeof row.obj_id === "string"
-      ) {
-        await driver.execute(
-          `UPDATE transactions SET status = ${ph(1)}, posted_at = COALESCE(posted_at, ${ph(2)}), updated_at = ${ph(3)}, version = version + 1 WHERE id = ${ph(4)} AND company_id = ${ph(5)} AND book_id = ${ph(6)} AND status = 'posting_pending_worm'`,
-          ["posted", timestamp, timestamp, row.obj_id, companyId, bookId],
+      const effectiveRetain = retention.retainUntil ?? retainUntil;
+      const effectiveMode = retention.mode ?? config.lockMode;
+      const txIdForPromotion =
+        row.event_type === "tx.posted"
+          ? row.obj_id == null
+            ? null
+            : String(row.obj_id)
+          : row.event_type === "attachment.sealed"
+            ? row.obj_id != null
+              ? String(row.obj_id)
+              : entry.payload && typeof entry.payload === "object"
+                ? ((entry.payload as Record<string, unknown>).txId == null
+                    ? null
+                    : String((entry.payload as Record<string, unknown>).txId))
+                : null
+            : null;
+      await driver.withTransaction(async (tx) => {
+        const tph = (index: number) => placeholderFor(tx as never, index);
+        await tx.execute(
+          `UPDATE worm_archives SET status = ${tph(1)}, s3_bucket = ${tph(2)}, s3_key = ${tph(3)}, s3_version_id = ${tph(4)}, s3_etag = ${tph(5)}, s3_last_modified = ${tph(6)}, retention_mode = ${tph(7)}, retain_until = ${tph(8)}, archived_at = ${tph(9)}, last_error = NULL WHERE id = ${tph(10)}`,
+          [
+            "archived",
+            config.bucket,
+            key,
+            versionId,
+            head.etag ?? null,
+            head.lastModified ?? timestamp,
+            effectiveMode,
+            effectiveRetain,
+            timestamp,
+            String(row.id),
+          ],
         );
-      }
+        if (txIdForPromotion) {
+          await promotePendingTransactionWithExecutor(tx, driver, {
+            companyId,
+            bookId,
+            txId: txIdForPromotion,
+            timestamp,
+          });
+        }
+      });
       result.synced += 1;
       result.entries.push({
         id: String(row.id),
@@ -781,7 +1091,7 @@ export async function flushPendingWorm(
         s3Bucket: config.bucket,
         s3Etag: head.etag ?? null,
         s3LastModified: head.lastModified ?? null,
-        retentionMode: retention?.mode ?? config.lockMode,
+        retentionMode: effectiveMode,
         retainUntil: effectiveRetain,
         alreadyPresent,
       });
@@ -791,13 +1101,13 @@ export async function flushPendingWorm(
       await driver
         .execute(
           `UPDATE worm_archives SET status = ${ph(1)}, last_error = ${ph(2)} WHERE id = ${ph(3)}`,
-          ["failed", accounting.message, String(row.id)],
+          ["failed", sanitizeWormMessage(accounting.message), String(row.id)],
         )
         .catch(() => undefined);
       result.failed += 1;
       throw new AccountingError(
         "E_WORM_WRITE_FAILED",
-        `WORM flush failed: ${accounting.message}`,
+        `WORM flush failed: ${sanitizeWormMessage(accounting.message)}`,
         {
           synced: result.synced,
           failed: result.failed,
@@ -809,6 +1119,13 @@ export async function flushPendingWorm(
       );
     }
   }
+  // Mode-switch / crash recovery sweep: always promote posting_pending_worm
+  // rows whose WORM entries are already archived (independent of current mode).
+  await recoverPromotedTransactions(driver, {
+    ...(filter.companyId ? { companyId: filter.companyId } : {}),
+    ...(filter.bookId ? { bookId: filter.bookId } : {}),
+    timestamp: now().toISOString(),
+  });
   return result;
 }
 
@@ -825,8 +1142,13 @@ export async function countPendingWorm(
       [companyId, bookId],
     );
     return Number(rows[0]?.pending ?? 0);
-  } catch {
-    return 0;
+  } catch (error) {
+    throw new AccountingError(
+      "E_WORM_VERIFY_FAILED",
+      "WORM pending check failed; refusing to fail open",
+      { companyId, bookId },
+      { cause: error },
+    );
   }
 }
 
@@ -835,13 +1157,26 @@ export async function assertWormCloseGate(
   config: ResolvedWormConfig,
   bookId: string,
   operation: string,
+  executor?: StoreExecutor,
 ): Promise<void> {
-  if (!config.enabled || config.mode !== "outbox") return;
-  const pending = await countPendingWorm(runtime.driver, config.companyId, bookId);
+  if (!config.enabled) return;
+  const target = executor ?? runtime.driver;
+  // Schema presence is checked explicitly; a missing/unreadable worm table
+  // fails closed instead of reporting zero pending rows.
+  if (!executor) {
+    const exists = await tableExistsWithExecutor(runtime.driver, "worm_archives");
+    if (!exists) {
+      throw new AccountingError(
+        "E_WORM_VERIFY_FAILED",
+        "WORM is enabled but the worm_archives table is missing",
+      );
+    }
+  }
+  const pending = await countPendingWorm(target, config.companyId, bookId);
   if (pending > 0) {
     throw new AccountingError(
       "E_WORM_PENDING_BLOCKED",
-      `${operation} refused: outbox has ${pending} unarchived WORM item(s); run "worm sync" first`,
+      `${operation} refused: WORM chain has ${pending} unarchived item(s); run "worm sync" first`,
       { pending, operation, companyId: config.companyId, bookId },
     );
   }
@@ -875,14 +1210,17 @@ export async function putWormBlob(
         { key },
       );
     }
-    const retention = await store.getObjectRetention(key).catch(() => null);
+    const retention = await store.getObjectRetention(key);
+    if (!retention) {
+      throw new AccountingError("E_WORM_WRITE_FAILED", `Object Lock retention could not be verified for ${key}`);
+    }
     return {
       key,
       bucket: config.bucket,
       etag: existingHead.etag ?? null,
       lastModified: existingHead.lastModified ?? null,
-      retentionMode: retention?.mode ?? config.lockMode,
-      retainUntil: retention?.retainUntil ?? retentionUntil(config, now()),
+      retentionMode: retention.mode,
+      retainUntil: retention.retainUntil,
       alreadyPresent: true,
     };
   }
@@ -906,14 +1244,17 @@ export async function putWormBlob(
     }
   }
   const head = await store.headObject(key);
-  const retention = await store.getObjectRetention(key).catch(() => null);
+  const retention = await store.getObjectRetention(key);
+  if (!retention) {
+    throw new AccountingError("E_WORM_WRITE_FAILED", `Object Lock retention could not be verified for ${key}`);
+  }
   return {
     key,
     bucket: config.bucket,
     etag: head.etag ?? null,
     lastModified: head.lastModified ?? null,
-    retentionMode: retention?.mode ?? config.lockMode,
-    retainUntil: retention?.retainUntil ?? retainUntil,
+    retentionMode: retention.mode,
+    retainUntil: retention.retainUntil,
     alreadyPresent: false,
   };
 }
@@ -984,14 +1325,14 @@ export async function wormStatus(
     lockMode: config.lockMode,
     retentionDays: config.retentionDays,
     pending,
-    pendingBlocked: config.mode === "outbox" && pending > 0,
+    pendingBlocked: config.enabled && pending > 0,
     pendingItems: pendingRows.map((row) => ({
       id: String(row.id),
       seqNo: Number(row.seq_no),
       eventType: String(row.event_type),
       objId: row.obj_id == null ? null : String(row.obj_id),
       status: String(row.status),
-      lastError: row.last_error == null ? null : String(row.last_error),
+      lastError: sanitizeWormMessage(row.last_error),
       s3Key: row.s3_key == null ? null : String(row.s3_key),
     })),
     archived,
@@ -1004,7 +1345,6 @@ export async function wormStatus(
     signingKeyId: keyring
       ? `${keyring.publicKey.ed25519.keyId}/${keyring.publicKey.mlDsa65.keyId}`
       : null,
-    keyDir: config.keyDir,
     backupKeyId,
     checkedAt: now().toISOString(),
   };
@@ -1086,14 +1426,33 @@ export async function verifyWormChain(
   const archive = archiveFor(config, store, lib, retentionUntil(config, new Date()));
   const mode = scope.mode ?? "db-vs-s3";
   const streamId = config.streamId;
-  const s3Entries = await archive.listEntries(streamId);
+  let s3Entries: WormEntry[];
+  try {
+    s3Entries = await archive.listEntries(streamId);
+  } catch (error) {
+    throw new AccountingError(
+      "E_WORM_VERIFY_FAILED",
+      "WORM archive entries could not be read or parsed from the object store",
+      { streamId },
+      { cause: error },
+    );
+  }
   const errors = await verifyChainEntries(lib, s3Entries, keyring.verifyKeys, streamId);
   let retentionChecked = 0;
   if (scope.checkRetention) {
-    let lastModified: string | null = null;
     for (const entry of s3Entries) {
       const key = archive.entryKey(streamId, entry.seqNo);
-      const retention = await store.getObjectRetention(key).catch(() => null);
+      let retention: { mode: string; retainUntil: string } | null = null;
+      try {
+        retention = await store.getObjectRetention(key);
+      } catch (error) {
+        errors.push({
+          code: "E_RETENTION_MISSING",
+          seqNo: entry.seqNo,
+          message: `Object Lock retention lookup failed: ${sanitizeWormMessage(error instanceof Error ? error.message : String(error))}`,
+        });
+        continue;
+      }
       if (!retention) {
         errors.push({
           code: "E_RETENTION_MISSING",
@@ -1104,23 +1463,43 @@ export async function verifyWormChain(
         retentionChecked += 1;
         if (retention.mode !== "COMPLIANCE" && retention.mode !== "GOVERNANCE") {
           errors.push({ code: "E_RETENTION_MODE", seqNo: entry.seqNo, message: "invalid retention mode" });
+        } else if (retention.mode !== config.lockMode) {
+          errors.push({
+            code: "E_RETENTION_MODE",
+            seqNo: entry.seqNo,
+            message: `expected Object Lock mode ${config.lockMode}, found ${retention.mode}`,
+          });
         }
-        if (Number.isNaN(Date.parse(retention.retainUntil))) {
+        const retainMs = Date.parse(retention.retainUntil);
+        if (Number.isNaN(retainMs)) {
           errors.push({ code: "E_RETENTION_DATE", seqNo: entry.seqNo, message: "invalid retain-until date" });
-        }
-      }
-      if (scope.checkLastModified) {
-        const head = await store.headObject(key);
-        if (head.lastModified) {
-          if (lastModified && Date.parse(head.lastModified) < Date.parse(lastModified)) {
+        } else {
+          const expectedMin = Date.parse(entry.occurredAt) + config.retentionDays * 86_400_000;
+          if (Number.isFinite(expectedMin) && retainMs + 1000 < expectedMin) {
             errors.push({
-              code: "E_LAST_MODIFIED_ORDER",
+              code: "E_RETENTION_DATE",
               seqNo: entry.seqNo,
-              message: "S3 Last-Modified moved backwards along the chain",
+              message: "retain-until is earlier than the configured retention window",
             });
           }
-          lastModified = head.lastModified;
         }
+      }
+    }
+  }
+  if (scope.checkLastModified) {
+    let lastModified: string | null = null;
+    for (const entry of s3Entries) {
+      const key = archive.entryKey(streamId, entry.seqNo);
+      const head = await store.headObject(key);
+      if (head.lastModified) {
+        if (lastModified && Date.parse(head.lastModified) < Date.parse(lastModified)) {
+          errors.push({
+            code: "E_LAST_MODIFIED_ORDER",
+            seqNo: entry.seqNo,
+            message: "S3 Last-Modified moved backwards along the chain",
+          });
+        }
+        lastModified = head.lastModified;
       }
     }
   }
@@ -1219,9 +1598,7 @@ export async function exportWormProof(
   if (!config.enabled) {
     throw new AccountingError("E_WORM_VERIFY_FAILED", "WORM is not enabled for this company");
   }
-  if (config.mode === "outbox") {
-    await assertWormCloseGate(runtime, config, scope.bookId, "export-proof");
-  }
+  await assertWormCloseGate(runtime, config, scope.bookId, "export-proof");
   const ph = (index: number) => placeholderFor(driver, index);
   const rows = await driver.query(
     `SELECT * FROM worm_archives WHERE company_id = ${ph(1)} AND book_id = ${ph(2)} AND obj_id = ${ph(3)} ORDER BY seq_no`,
@@ -1233,6 +1610,16 @@ export async function exportWormProof(
       `no WORM provenance found for transaction "${scope.txGuid}"`,
       { txGuid: scope.txGuid },
     );
+  }
+  for (const row of rows) {
+    const status = String(row.status);
+    if ((status !== "archived" && status !== "verified") || row.s3_key == null || String(row.s3_key).length === 0) {
+      throw new AccountingError(
+        "E_WORM_PENDING_BLOCKED",
+        'export-proof refused: WORM entry is not archived with an S3 key; run "worm sync" first',
+        { operation: "export-proof", rowId: String(row.id), status, seqNo: Number(row.seq_no) },
+      );
+    }
   }
   const keyring = await loadSigningKeyring(config, runtime.options);
   const fullRows = await driver.query(
@@ -1365,15 +1752,25 @@ interface DatabaseSnapshot {
   tables: SnapshotTable[];
 }
 
+const EPHEMERAL_SNAPSHOT_TABLES = new Set([
+  "sure_state_sessions",
+  "sure_state_leases",
+]);
+
 export async function snapshotDatabase(
   runtime: WormRuntime,
   options: { createdAt?: string } = {},
-): Promise<{ bytes: Uint8Array; plaintextSha256: string; modules: ModuleName[]; tables: string[]; modulesTables: SnapshotTable[] }> {
+): Promise<{
+  bytes: Uint8Array;
+  plaintextSha256: string;
+  modules: ModuleName[];
+  tables: string[];
+  modulesTables: SnapshotTable[];
+  anchors: Record<string, { seqNo: number; hash: string }>;
+}> {
   const lib = await loadWormLib();
   const driver = runtime.driver;
   const createdAt = options.createdAt ?? new Date().toISOString();
-  const modules = new Set<ModuleName>(["core"]);
-  const snapshotTables: SnapshotTable[] = [];
   // Serialize stable reference tables before frequently-changing journal and
   // WORM outbox tables so fixed-size chunk dedup survives daily mutations.
   const tailTables = new Set([
@@ -1391,30 +1788,60 @@ export async function snapshotDatabase(
     ...TABLES.filter((table) => !tailTables.has(table.name)),
     ...TABLES.filter((table) => tailTables.has(table.name)),
   ];
+  const existingTables = new Set<string>();
   for (const table of orderedTables) {
-    if (!(await tableExistsWithExecutor(driver, table.name))) continue;
-    modules.add(table.module);
-    const columns = table.columns.map((column) => column.name);
-    const types = table.columns.map((column) => column.type);
-    const pk = effectivePrimaryKey(table);
-    const orderBy = pk.length > 0 ? ` ORDER BY ${pk.join(", ")}` : "";
-    const rows = await driver.query(
-      `SELECT ${columns.join(", ")} FROM ${table.name}${orderBy}`,
-    );
-    snapshotTables.push({
-      name: table.name,
-      columns,
-      types,
-      rows: rows.map((row) => columns.map((column) => valueForJson(row[column]))),
-    });
+    if (EPHEMERAL_SNAPSHOT_TABLES.has(table.name)) continue;
+    if (await tableExistsWithExecutor(driver, table.name)) existingTables.add(table.name);
   }
-  const orderedModules = ALL_MODULES.filter((module) => modules.has(module));
+  const snapshotData = await driver.withTransaction(async (tx) => {
+    if (driver.engineName === "postgres") {
+      await tx.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY");
+    }
+    const modules = new Set<ModuleName>(["core"]);
+    const snapshotTables: SnapshotTable[] = [];
+    for (const table of orderedTables) {
+      if (EPHEMERAL_SNAPSHOT_TABLES.has(table.name)) continue;
+      if (!existingTables.has(table.name)) continue;
+      modules.add(table.module);
+      const columns = table.columns.map((column) => column.name);
+      const types = table.columns.map((column) => column.type);
+      const pk = effectivePrimaryKey(table);
+      const orderBy = pk.length > 0 ? ` ORDER BY ${pk.join(", ")}` : "";
+      const rows = await tx.query(
+        `SELECT ${columns.join(", ")} FROM ${table.name}${orderBy}`,
+      );
+      snapshotTables.push({
+        name: table.name,
+        columns,
+        types,
+        rows: rows.map((row) => columns.map((column) => valueForJson(row[column]))),
+      });
+    }
+    const anchors: Record<string, { seqNo: number; hash: string }> = {};
+    if (existingTables.has("books")) {
+      const bookRows = await tx.query(
+        "SELECT id, company_id, worm_seq_no, worm_head_hash FROM books ORDER BY id",
+      );
+      for (const row of bookRows) {
+        const streamId = resolveStreamId(String(row.company_id), String(row.id));
+        anchors[streamId] = {
+          seqNo: Number(row.worm_seq_no ?? 0),
+          hash:
+            typeof row.worm_head_hash === "string" && /^[0-9a-f]{64}$/.test(row.worm_head_hash)
+              ? row.worm_head_hash
+              : lib.GENESIS_HASH,
+        };
+      }
+    }
+    return { modules, snapshotTables, anchors };
+  });
+  const orderedModules = ALL_MODULES.filter((module) => snapshotData.modules.has(module));
   const snapshot: DatabaseSnapshot = {
     snapshotVersion: 1,
     engine: driver.engineName,
     createdAt,
     modules: orderedModules,
-    tables: snapshotTables,
+    tables: snapshotData.snapshotTables,
   };
   const text = lib.canonicalJson(snapshot);
   const bytes = new TextEncoder().encode(text);
@@ -1423,8 +1850,9 @@ export async function snapshotDatabase(
     bytes,
     plaintextSha256,
     modules: orderedModules,
-    tables: snapshotTables.map((table) => table.name),
-    modulesTables: snapshotTables,
+    tables: snapshotData.snapshotTables.map((table) => table.name),
+    modulesTables: snapshotData.snapshotTables,
+    anchors: snapshotData.anchors,
   };
 }
 
@@ -1464,6 +1892,12 @@ export async function restoreDatabaseSnapshot(
   bytes: Uint8Array,
 ): Promise<{ tables: string[]; rows: number; modules: ModuleName[] }> {
   const driver = runtime.driver;
+  if (!(bytes instanceof Uint8Array) || bytes.byteLength > WORM_MAX_RESTORE_BYTES) {
+    throw new AccountingError(
+      "E_WORM_BACKUP_FAILED",
+      `backup snapshot exceeds the ${WORM_MAX_RESTORE_BYTES} byte restore limit`,
+    );
+  }
   let snapshot: DatabaseSnapshot;
   try {
     snapshot = JSON.parse(new TextDecoder().decode(bytes)) as DatabaseSnapshot;
@@ -1475,23 +1909,86 @@ export async function restoreDatabaseSnapshot(
   if (!snapshot || snapshot.snapshotVersion !== 1 || !Array.isArray(snapshot.tables)) {
     throw new AccountingError("E_WORM_BACKUP_FAILED", "unsupported backup snapshot format");
   }
-  const modules = (snapshot.modules ?? ["core"]).filter((module): module is ModuleName =>
+  const snapshotModules = Array.isArray(snapshot.modules) ? snapshot.modules : ["core"];
+  const modules = snapshotModules.filter((module): module is ModuleName =>
     (ALL_MODULES as readonly string[]).includes(module),
   );
   await applySchema(driver, { modules: modules.length > 0 ? modules : ["core"] });
   const tableByName = new Map(TABLES.map((table) => [table.name, table]));
-  const ordered = snapshot.tables
-    .filter((table) => tableByName.has(table.name))
+  const seenTables = new Set<string>();
+  const validatedTables: SnapshotTable[] = [];
+  for (const rawTable of snapshot.tables) {
+    if (!rawTable || typeof rawTable !== "object" || typeof rawTable.name !== "string") {
+      throw new AccountingError("E_WORM_BACKUP_FAILED", "backup snapshot contains an invalid table entry");
+    }
+    const spec = tableByName.get(rawTable.name);
+    if (!spec) {
+      throw new AccountingError("E_WORM_BACKUP_FAILED", `backup snapshot contains unknown table "${rawTable.name}"`);
+    }
+    if (seenTables.has(rawTable.name)) {
+      throw new AccountingError("E_WORM_BACKUP_FAILED", `backup snapshot contains duplicate table "${rawTable.name}"`);
+    }
+    seenTables.add(rawTable.name);
+    if (!Array.isArray(rawTable.columns) || !Array.isArray(rawTable.rows)) {
+      throw new AccountingError("E_WORM_BACKUP_FAILED", `backup snapshot table "${rawTable.name}" is malformed`);
+    }
+    const specColumns = new Map(spec.columns.map((column) => [column.name, column.type]));
+    const seenColumns = new Set<string>();
+    for (const column of rawTable.columns) {
+      if (typeof column !== "string" || !specColumns.has(column)) {
+        throw new AccountingError(
+          "E_WORM_BACKUP_FAILED",
+          `backup snapshot table "${rawTable.name}" contains an unknown column`,
+        );
+      }
+      if (seenColumns.has(column)) {
+        throw new AccountingError(
+          "E_WORM_BACKUP_FAILED",
+          `backup snapshot table "${rawTable.name}" contains a duplicate column`,
+        );
+      }
+      seenColumns.add(column);
+    }
+    for (const row of rawTable.rows) {
+      if (!Array.isArray(row) || row.length !== rawTable.columns.length) {
+        throw new AccountingError(
+          "E_WORM_BACKUP_FAILED",
+          `backup snapshot table "${rawTable.name}" has a row with the wrong column count`,
+        );
+      }
+    }
+    validatedTables.push({
+      name: rawTable.name,
+      columns: [...rawTable.columns],
+      types: rawTable.columns.map((column) => specColumns.get(column) ?? "text"),
+      rows: rawTable.rows,
+    });
+  }
+  const ordered = validatedTables
     .slice()
-    .sort((left, right) => TABLES.findIndex((table) => table.name === left.name) - TABLES.findIndex((table) => table.name === right.name));
+    .sort(
+      (left, right) =>
+        TABLES.findIndex((table) => table.name === left.name) -
+        TABLES.findIndex((table) => table.name === right.name),
+    );
+  const existingTables = new Set<string>();
+  for (const table of TABLES) {
+    if (await tableExistsWithExecutor(driver, table.name)) existingTables.add(table.name);
+  }
   await driver.withTransaction(async (tx) => {
     const ph = (index: number) => placeholderFor(tx as never, index);
-    for (const table of [...ordered].reverse()) {
-      try {
-        await tx.execute(`DELETE FROM ${table.name}`);
-      } catch {
-        // Keep original failure if table cannot be cleared; fresh databases are empty.
+    // Clear every existing table in reverse dependency order. Self-referential
+    // foreign keys are nulled first, and DELETE errors are never swallowed
+    // (a swallowed error leaves PostgreSQL transactions aborted with 25P02).
+    for (const table of [...TABLES].reverse()) {
+      if (!existingTables.has(table.name)) continue;
+      if (table.name === "accounts") {
+        await tx.execute("UPDATE accounts SET parent_id = NULL WHERE parent_id IS NOT NULL");
       }
+      if (table.name === "transactions") {
+        await tx.execute("UPDATE transactions SET reverses_tx_id = NULL WHERE reverses_tx_id IS NOT NULL");
+      }
+      await tx.execute(`DELETE FROM ${table.name}`);
     }
     for (const table of ordered) {
       const spec = tableByName.get(table.name)!;
@@ -1627,14 +2124,33 @@ export async function createWormBackup(
   }
   const now = input.now ?? runtime.now ?? runtime.options?.now ?? (() => new Date());
   const policy = config.backupPolicy ?? {};
+  if (input.granularity !== undefined && input.granularity !== "monthly" && input.granularity !== "weekly") {
+    throw new AccountingError("E_CLI_ARGS", "granularity must be monthly or weekly");
+  }
   const granularityRaw = input.granularity ?? (policy.granularity === "weekly" ? "weekly" : "monthly");
-  const retentionDays =
+  const retentionDays = validateWormRetentionDays(
     input.retentionDays ??
-    (typeof policy.retentionDays === "number" ? policy.retentionDays : config.retentionDays);
+      (typeof policy.retentionDays === "number" ? policy.retentionDays : config.retentionDays),
+  );
+  if (input.lockMode !== undefined && input.lockMode !== "COMPLIANCE" && input.lockMode !== "GOVERNANCE") {
+    throw new AccountingError("E_CLI_ARGS", "lockMode must be COMPLIANCE or GOVERNANCE");
+  }
   const modeRaw = input.mode ?? (policy.mode === "full" ? "baseline" : "incremental");
+  if (modeRaw !== "full" && modeRaw !== "baseline" && modeRaw !== "incremental") {
+    throw new AccountingError("E_CLI_ARGS", "backup mode must be full, baseline or incremental");
+  }
   const mode = modeRaw === "full" || modeRaw === "baseline" ? "baseline" : "incremental";
   const snapshotKind: "full" | "incremental" = mode === "baseline" ? "full" : "incremental";
   const dateInput = input.date ?? now();
+  const dateMs = typeof dateInput === "string" ? Date.parse(dateInput) : dateInput instanceof Date ? dateInput.getTime() : NaN;
+  if (!Number.isFinite(dateMs)) {
+    throw new AccountingError("E_CLI_ARGS", "backup date is not a valid date");
+  }
+  const backupId = input.backupId !== undefined ? validateWormBackupId(input.backupId) : undefined;
+  const chunkSize =
+    input.chunkSize !== undefined
+      ? validateWormChunkSize(input.chunkSize, "chunkSize", false)
+      : 65536;
   let epoch = lib.computeEpoch(dateInput, { granularity: granularityRaw, retentionDays });
   // Uniform per-epoch retainUntil: if the epoch already exists with a
   // different retention window, keep the existing epoch's retain-until.
@@ -1654,22 +2170,24 @@ export async function createWormBackup(
       }
     }
   }
-  const backupKeys = await loadBackupPublicKey(config, runtime.options, true);
+  const backupKeys = await loadBackupPublicKey(config, runtime.options, false);
   const store = await resolveWormStore(config, runtime.options);
   const keyring = await loadSigningKeyring(config, runtime.options);
   const snapshot = await snapshotDatabase(runtime, { createdAt: now().toISOString() });
-  const headRows = await driver.query(
-    `SELECT worm_seq_no, worm_head_hash FROM books WHERE id = ${ph(1)} AND company_id = ${ph(2)}`,
-    [input.bookId, input.companyId],
-  );
-  const head = headRows[0];
-  const anchor = {
-    seqNo: Number(head?.worm_seq_no ?? 0),
-    hash:
-      typeof head?.worm_head_hash === "string" && /^[0-9a-f]{64}$/.test(head.worm_head_hash)
-        ? head.worm_head_hash
-        : lib.GENESIS_HASH,
-  };
+  if (Math.ceil(snapshot.bytes.length / chunkSize) > WORM_MAX_BACKUP_CHUNKS) {
+    throw new AccountingError(
+      "E_CLI_ARGS",
+      `backup would split into more than ${WORM_MAX_BACKUP_CHUNKS} chunks; increase chunkSize`,
+      { chunkSize, bytes: snapshot.bytes.length },
+    );
+  }
+  const primaryStream = resolveStreamId(input.companyId, input.bookId);
+  const anchor = snapshot.anchors[primaryStream] ??
+    snapshot.anchors[Object.keys(snapshot.anchors)[0] ?? ""] ?? {
+      seqNo: 0,
+      hash: lib.GENESIS_HASH,
+    };
+  const headMap = snapshot.anchors;
   let created;
   try {
     created = await lib.createBackup({
@@ -1683,14 +2201,13 @@ export async function createWormBackup(
       mode,
       wormAnchor: anchor,
       lockMode: input.lockMode ?? config.lockMode,
-      ...(input.backupId ? { backupId: input.backupId } : {}),
-      ...(input.chunkSize ? { chunkSize: input.chunkSize } : {}),
+      ...(backupId ? { backupId } : {}),
+      chunkSize,
       now,
     });
   } catch (error) {
     throw wrapWormError(error, "E_WORM_BACKUP_FAILED");
   }
-  const headMap = { [config.streamId]: { seqNo: anchor.seqNo, hash: anchor.hash } };
   await upsertEpochAndManifest(driver, created.manifest, created.manifestKey, {
     engine: driver.engineName,
     bucket: config.bucket,
@@ -1716,6 +2233,7 @@ export async function createWormBackup(
     plaintextBytes: snapshot.bytes.length,
     tables: snapshot.tables,
     wormAnchor: anchor,
+    wormAnchors: headMap,
     signatures: created.manifest.signatures,
     encryption: created.manifest.encryption,
     backend: config.backend,
@@ -1731,7 +2249,7 @@ async function upsertAccountSnapshot(
   const ph = (index: number) => placeholderFor(executor as never, index);
   const id = String(account.id);
   const existing = await executor.query(`SELECT id FROM accounts WHERE id = ${ph(1)}`, [id]);
-  const values: Array<string | number | bigint | boolean | null> = [
+  const insertValues: Array<string | number | bigint | boolean | null> = [
     id,
     String(account.companyId ?? "default"),
     String(account.bookId ?? ""),
@@ -1752,16 +2270,18 @@ async function upsertAccountSnapshot(
     occurredAt,
   ];
   if (existing[0]) {
-    const marks = values.map((_, index) => ph(index + 1));
+    // Dedicated UPDATE parameter list matching placeholders 1..17 exactly.
+    const updateValues: Array<string | number | bigint | boolean | null> = [...insertValues.slice(1, 16), occurredAt, id];
+    const marks = updateValues.map((_, index) => ph(index + 1));
     await executor.execute(
-      `UPDATE accounts SET company_id = ${marks[1]}, book_id = ${marks[2]}, code = ${marks[3]}, name = ${marks[4]}, account_type = ${marks[5]}, commodity_id = ${marks[6]}, commodity_scu = ${marks[7]}, non_std_scu = ${marks[8]}, parent_id = ${marks[9]}, description = ${marks[10]}, hidden = ${marks[11]}, placeholder = ${marks[12]}, normal_balance = ${marks[13]}, archived = ${marks[14]}, version = ${marks[15]}, updated_at = ${marks[17]} WHERE id = ${marks[0]}`,
-      values as never[],
+      `UPDATE accounts SET company_id = ${marks[0]}, book_id = ${marks[1]}, code = ${marks[2]}, name = ${marks[3]}, account_type = ${marks[4]}, commodity_id = ${marks[5]}, commodity_scu = ${marks[6]}, non_std_scu = ${marks[7]}, parent_id = ${marks[8]}, description = ${marks[9]}, hidden = ${marks[10]}, placeholder = ${marks[11]}, normal_balance = ${marks[12]}, archived = ${marks[13]}, version = ${marks[14]}, updated_at = ${marks[15]} WHERE id = ${marks[16]}`,
+      updateValues as never[],
     );
   } else {
-    const marks = values.map((_, index) => ph(index + 1)).join(", ");
+    const marks = insertValues.map((_, index) => ph(index + 1)).join(", ");
     await executor.execute(
       `INSERT INTO accounts (id, company_id, book_id, code, name, account_type, commodity_id, commodity_scu, non_std_scu, parent_id, description, hidden, placeholder, normal_balance, archived, version, created_at, updated_at) VALUES (${marks})`,
-      values as never[],
+      insertValues as never[],
     );
   }
 }
@@ -1773,7 +2293,7 @@ async function upsertPeriodSnapshot(
 ): Promise<void> {
   const ph = (index: number) => placeholderFor(executor as never, index);
   const id = String(period.id);
-  const values: Array<string | number | null> = [
+  const insertValues: Array<string | number | null> = [
     id,
     String(period.companyId ?? "default"),
     String(period.bookId ?? ""),
@@ -1788,16 +2308,18 @@ async function upsertPeriodSnapshot(
   ];
   const existing = await executor.query(`SELECT id FROM accounting_periods WHERE id = ${ph(1)}`, [id]);
   if (existing[0]) {
-    const marks = values.map((_, index) => ph(index + 1));
+    // Dedicated UPDATE parameter list matching placeholders 1..11 exactly.
+    const updateValues: Array<string | number | null> = [...insertValues.slice(1, 11), id];
+    const marks = updateValues.map((_, index) => ph(index + 1));
     await executor.execute(
-      `UPDATE accounting_periods SET company_id = ${marks[1]}, book_id = ${marks[2]}, name = ${marks[3]}, start_date = ${marks[4]}, end_date = ${marks[5]}, status = ${marks[6]}, closed_by = ${marks[7]}, closed_at = ${marks[8]}, closing_tx_id = ${marks[9]}, version = ${marks[10]} WHERE id = ${marks[0]}`,
-      values as never[],
+      `UPDATE accounting_periods SET company_id = ${marks[0]}, book_id = ${marks[1]}, name = ${marks[2]}, start_date = ${marks[3]}, end_date = ${marks[4]}, status = ${marks[5]}, closed_by = ${marks[6]}, closed_at = ${marks[7]}, closing_tx_id = ${marks[8]}, version = ${marks[9]} WHERE id = ${marks[10]}`,
+      updateValues as never[],
     );
   } else {
-    const marks = values.map((_, index) => ph(index + 1)).join(", ");
+    const marks = insertValues.map((_, index) => ph(index + 1)).join(", ");
     await executor.execute(
       `INSERT INTO accounting_periods (id, company_id, book_id, name, start_date, end_date, status, closed_by, closed_at, closing_tx_id, version) VALUES (${marks})`,
-      values as never[],
+      insertValues as never[],
     );
   }
   void occurredAt;
@@ -1917,10 +2439,60 @@ export async function applyReplayedEntry(
       const account = (payload.account ?? payload) as Record<string, unknown>;
       if (account && account.id) await upsertAccountSnapshot(tx, driver, account, entry.occurredAt);
     } else if (entry.eventType === "coa.applied") {
-      const accounts = Array.isArray(payload.accounts) ? payload.accounts : [];
-      for (const raw of accounts) {
-        if (raw && typeof raw === "object") {
-          await upsertAccountSnapshot(tx, driver, raw as Record<string, unknown>, entry.occurredAt);
+      const accounts = (Array.isArray(payload.accounts) ? payload.accounts : [])
+        .filter((raw): raw is Record<string, unknown> => Boolean(raw) && typeof raw === "object");
+      const byId = new Map<string, Record<string, unknown>>();
+      for (const account of accounts) byId.set(String(account.id), account);
+      const ordered: Record<string, unknown>[] = [];
+      const placed = new Set<string>();
+      const place = (account: Record<string, unknown>): void => {
+        const id = String(account.id);
+        if (placed.has(id)) return;
+        const parentId = account.parentId == null ? null : String(account.parentId);
+        if (parentId && parentId !== id && byId.has(parentId) && !placed.has(parentId)) {
+          place(byId.get(parentId)!);
+        }
+        if (!placed.has(id)) {
+          placed.add(id);
+          ordered.push(account);
+        }
+      };
+      for (const account of accounts) place(account);
+      for (const account of ordered) {
+        await upsertAccountSnapshot(tx, driver, account, entry.occurredAt);
+      }
+    } else if (entry.eventType === "policy.changed") {
+      const next = (payload.next && typeof payload.next === "object" ? payload.next : payload) as Record<string, unknown>;
+      const companyId = String(entry.companyId ?? config.companyId);
+      if (await tableExistsWithExecutor(tx, "companies")) {
+        const sets: string[] = [];
+        const params: Array<string | number | boolean | null> = [];
+        const set = (column: string, value: string | number | boolean | null): void => {
+          params.push(value);
+          sets.push(`${column} = ${ph(params.length)}`);
+        };
+        if (typeof next.enabled === "boolean") set("worm_enabled", boolParam(driver, next.enabled));
+        if (next.mode === "strict" || next.mode === "outbox") set("worm_mode", next.mode);
+        if (next.bucket === null || typeof next.bucket === "string") set("worm_bucket", next.bucket as string | null);
+        if (next.prefix === null || typeof next.prefix === "string") set("worm_prefix", next.prefix as string | null);
+        if (next.lockMode === "COMPLIANCE" || next.lockMode === "GOVERNANCE" || next.lockMode === null) {
+          set("worm_lock_mode", next.lockMode as string | null);
+        }
+        if (next.retentionDays === null || typeof next.retentionDays === "number") {
+          set("worm_retention_days", next.retentionDays as number | null);
+        }
+        if (next.backupPolicy === null || (next.backupPolicy && typeof next.backupPolicy === "object")) {
+          set(
+            "worm_backup_policy_json",
+            next.backupPolicy === null ? null : JSON.stringify(next.backupPolicy),
+          );
+        }
+        if (sets.length > 0) {
+          params.push(companyId);
+          await tx.execute(
+            `UPDATE companies SET ${sets.join(", ")} WHERE id = ${ph(params.length)}`,
+            params as never[],
+          );
         }
       }
     } else if (entry.eventType.startsWith("period.")) {
@@ -1968,6 +2540,38 @@ export async function applyReplayedEntry(
     );
     const retainUntil =
       typeof payload.retainUntil === "string" ? payload.retainUntil : retentionUntil(config, new Date(entry.occurredAt));
+    const resolveObjId = (): string | null => {
+      const txId = payload.txId ?? payload.txGuid ?? payload.id;
+      switch (entry.eventType) {
+        case "tx.posted":
+        case "tx.voided":
+          return txId == null ? null : String(txId);
+        case "attachment.sealed": {
+          const attachment = (payload.attachment ?? payload) as Record<string, unknown>;
+          return String(attachment.attachmentId ?? attachment.id ?? payload.objId ?? txId ?? "") || null;
+        }
+        case "account.mutated": {
+          const account = (payload.account ?? payload) as Record<string, unknown>;
+          return account.id == null ? null : String(account.id);
+        }
+        case "coa.applied":
+          return payload.templateId == null ? null : String(payload.templateId);
+        case "policy.changed":
+          return companyId;
+        case "key.rotated":
+          return payload.newKeyId == null ? null : String(payload.newKeyId);
+        default: {
+          if (entry.eventType.startsWith("period.")) {
+            const period = (payload.period ?? payload) as Record<string, unknown>;
+            return period.id == null ? null : String(period.id);
+          }
+          return payload.documentId == null ? (txId == null ? null : String(txId)) : String(payload.documentId);
+        }
+      }
+    };
+    const streamId = entry.streamId ?? config.streamId;
+    const s3Key = `${config.prefix}/streams/${encodeURIComponent(streamId)}/entries/${String(entry.seqNo).padStart(12, "0")}.json`;
+    const archivedAt = new Date().toISOString();
     if (!existingWorm[0]) {
       const values: Array<string | number | bigint | null> = [
         newId(),
@@ -1975,9 +2579,7 @@ export async function applyReplayedEntry(
         bookId,
         BigInt(entry.seqNo),
         entry.eventType,
-        entry.payload && typeof entry.payload === "object" && "txId" in (entry.payload as Record<string, unknown>)
-          ? String((entry.payload as Record<string, unknown>).txId)
-          : null,
+        resolveObjId(),
         entry.payloadSha256,
         entry.prevEntryHash,
         entry.entryHash,
@@ -1985,7 +2587,7 @@ export async function applyReplayedEntry(
         JSON.stringify(entry),
         JSON.stringify(entry.signatures),
         config.bucket,
-        null,
+        s3Key,
         null,
         null,
         null,
@@ -1993,7 +2595,7 @@ export async function applyReplayedEntry(
         retainUntil,
         "archived",
         null,
-        new Date().toISOString(),
+        archivedAt,
         null,
       ];
       const marks = values.map((_, index) => ph(index + 1)).join(", ");
@@ -2001,11 +2603,43 @@ export async function applyReplayedEntry(
         `INSERT INTO worm_archives (id, company_id, book_id, seq_no, event_type, obj_id, payload_sha256, prev_entry_hash, entry_hash, occurred_at, entry_json, signatures_json, s3_bucket, s3_key, s3_version_id, s3_etag, s3_last_modified, retention_mode, retain_until, status, last_error, archived_at, verified_at) VALUES (${marks})`,
         values as never[],
       );
+    } else {
+      await tx.execute(
+        `UPDATE worm_archives SET status = ${ph(1)}, s3_bucket = COALESCE(s3_bucket, ${ph(2)}), s3_key = COALESCE(s3_key, ${ph(3)}), obj_id = COALESCE(obj_id, ${ph(4)}), entry_json = ${ph(5)}, signatures_json = ${ph(6)}, archived_at = COALESCE(archived_at, ${ph(7)}), last_error = NULL WHERE id = ${ph(8)}`,
+        [
+          "archived",
+          config.bucket,
+          s3Key,
+          resolveObjId(),
+          JSON.stringify(entry),
+          JSON.stringify(entry.signatures),
+          archivedAt,
+          String(existingWorm[0].id),
+        ],
+      );
     }
     await tx.execute(
       `UPDATE books SET worm_seq_no = ${ph(1)}, worm_head_hash = ${ph(2)} WHERE id = ${ph(3)} AND company_id = ${ph(4)} AND worm_seq_no < ${ph(5)}`,
       [BigInt(entry.seqNo), entry.entryHash, bookId, companyId, BigInt(entry.seqNo)],
     );
+    const promoteTxId =
+      entry.eventType === "tx.posted" || entry.eventType === "tx.voided"
+        ? resolveObjId()
+        : entry.eventType === "attachment.sealed"
+          ? payload.referenceOnly === true
+            ? payload.txId == null
+              ? null
+              : String(payload.txId)
+            : null
+          : null;
+    if (promoteTxId) {
+      await promotePendingTransactionWithExecutor(tx, driver, {
+        companyId,
+        bookId,
+        txId: promoteTxId,
+        timestamp: archivedAt,
+      });
+    }
   });
 }
 
@@ -2014,6 +2648,7 @@ export interface WormRestoreInput {
   replay?: boolean;
   companyId?: string;
   bookId?: string;
+  secretKey?: BackupSecretKey;
   secretKeyPath?: string | null;
   verifyKeyPath?: string | null;
   now?: () => Date;
@@ -2028,6 +2663,7 @@ export async function restoreWormBackup(
   if (!input.manifestId || input.manifestId.trim().length === 0) {
     throw new AccountingError("E_CLI_ARGS", "restore requires a manifest id");
   }
+  const manifestId = validateWormBackupId(input.manifestId, "manifestId");
   const now = input.now ?? runtime.now ?? runtime.options?.now ?? (() => new Date());
   // Resolve store/key config from explicit scope or the current default book.
   let companyId = input.companyId;
@@ -2041,34 +2677,45 @@ export async function restoreWormBackup(
       companyId = companyId ?? String(rows[0].company_id);
     }
   }
-  const hadBooks = Boolean(companyId && bookId);
   companyId = companyId ?? "default";
   bookId = bookId ?? "default";
-  void hadBooks;
   const config = await resolveWormConfig(runtime, companyId, bookId);
   const store = await resolveWormStore(config, runtime.options);
-  let verifyKey: HybridSignaturePublicKey;
-  if (input.verifyKeyPath) {
-    const parsed = readJsonFileIfExists<HybridSignaturePublicKey>(input.verifyKeyPath);
-    if (!parsed) {
-      throw new AccountingError("E_WORM_BACKUP_FAILED", `verify key not found at "${input.verifyKeyPath}"`);
-    }
-    verifyKey = parsed;
-  } else {
+  let verifyKeys: HybridSignaturePublicKey[];
+  {
     const keyring = await loadSigningKeyring(config, runtime.options);
-    verifyKey = keyring.publicKey;
+    verifyKeys = [...keyring.verifyKeys];
+    if (input.verifyKeyPath) {
+      const parsed = readJsonFileIfExists<HybridSignaturePublicKey | HybridSignaturePublicKey[]>(input.verifyKeyPath);
+      if (!parsed) {
+        throw new AccountingError("E_WORM_BACKUP_FAILED", "verify key not found at the supplied offline key path");
+      }
+      verifyKeys = dedupeVerifyKeys([...verifyKeys, ...parseVerifyKeyringValue(parsed, "verify-key")]);
+    }
   }
-  const secretKey = await loadBackupSecretKey(config, runtime.options, input.secretKeyPath);
+  const secretKey = input.secretKey ?? (await loadBackupSecretKey(config, runtime.options, input.secretKeyPath));
   let restored;
   try {
     restored = await lib.restoreBackup({
       store,
-      manifestId: input.manifestId,
+      manifestId,
       secretKey,
-      verifyKeys: verifyKey,
+      verifyKeys,
     });
   } catch (error) {
     throw wrapWormError(error, "E_WORM_BACKUP_FAILED");
+  }
+  if (restored.manifest.snapshot.chunkCount > WORM_MAX_RESTORE_CHUNKS) {
+    throw new AccountingError(
+      "E_WORM_BACKUP_FAILED",
+      `backup manifest exceeds the ${WORM_MAX_RESTORE_CHUNKS} chunk restore limit`,
+    );
+  }
+  if (restored.bytes.byteLength > WORM_MAX_RESTORE_BYTES) {
+    throw new AccountingError(
+      "E_WORM_BACKUP_FAILED",
+      `backup snapshot exceeds the ${WORM_MAX_RESTORE_BYTES} byte restore limit`,
+    );
   }
   let snapshotInfo: { tables: string[]; rows: number; modules: ModuleName[] };
   try {
@@ -2077,7 +2724,25 @@ export async function restoreWormBackup(
     throw wrapWormError(error, "E_WORM_BACKUP_FAILED");
   }
   const manifest = restored.manifest;
-  const headMap = { [config.streamId]: { seqNo: manifest.wormAnchor.seqNo, hash: manifest.wormAnchor.hash } };
+  const seededHeadMap: Record<string, { seqNo: number; hash: string }> = {};
+  if (await tableExistsWithExecutor(driver, "books")) {
+    const restoredBooks = await driver.query(
+      "SELECT id, company_id, worm_seq_no, worm_head_hash FROM books ORDER BY id",
+    );
+    for (const row of restoredBooks) {
+      const streamId = resolveStreamId(String(row.company_id), String(row.id));
+      seededHeadMap[streamId] = {
+        seqNo: Number(row.worm_seq_no ?? 0),
+        hash:
+          typeof row.worm_head_hash === "string" && /^[0-9a-f]{64}$/.test(row.worm_head_hash)
+            ? row.worm_head_hash
+            : lib.GENESIS_HASH,
+      };
+    }
+  }
+  const headMap = Object.keys(seededHeadMap).length > 0
+    ? seededHeadMap
+    : { [config.streamId]: { seqNo: manifest.wormAnchor.seqNo, hash: manifest.wormAnchor.hash } };
   await upsertEpochAndManifest(driver, manifest, restored.manifestKey, {
     engine: driver.engineName,
     bucket: config.bucket,
@@ -2089,44 +2754,90 @@ export async function restoreWormBackup(
   });
   let replayResult: Record<string, unknown> | null = null;
   if (input.replay) {
-    // Determine the restored book scope if not supplied explicitly.
-    const bookRows =
-      input.bookId && input.companyId
-        ? [{ id: input.bookId, company_id: input.companyId }]
-        : await driver.query("SELECT id, company_id FROM books ORDER BY created_at");
-    if (bookRows.length > 1 && !(input.bookId && input.companyId)) {
-      throw new AccountingError(
-        "E_WORM_BACKUP_FAILED",
-        "restore --replay needs --book-id/--company-id when the database has multiple books",
-      );
+    const bookRows = await driver.query("SELECT id, company_id FROM books ORDER BY created_at");
+    if (bookRows.length === 0) {
+      throw new AccountingError("E_WORM_BACKUP_FAILED", "restore --replay found no restored books to anchor");
     }
-    const targetBookId = input.bookId ?? String(bookRows[0]?.id ?? bookId);
-    const targetCompanyId = input.companyId ?? String(bookRows[0]?.company_id ?? companyId);
-    const replayConfig = await resolveWormConfig(runtime, targetCompanyId, targetBookId);
-    const archive = archiveFor(replayConfig, store, lib, retentionUntil(replayConfig, now()));
-    const entries = await archive.listEntries(replayConfig.streamId);
-    const replay = await lib.replayEvents({
-      entries,
-      afterSeqNo: manifest.wormAnchor.seqNo,
-      afterHash: manifest.wormAnchor.hash,
-      verifyKeys: verifyKey,
-      streamId: replayConfig.streamId,
-      apply: async (entry) => {
-        await applyReplayedEntry(runtime, replayConfig, entry);
-      },
-    });
-    if (!replay.ok) {
-      throw new AccountingError("E_WORM_BACKUP_FAILED", "post-snapshot WORM replay failed", {
-        replay,
+    const replayBooks = bookRows.map((row) => ({
+      bookId: String(row.id),
+      companyId: String(row.company_id),
+    }));
+    // Multi-book snapshots must have every book anchored and replayed; a
+    // partial single-book replay would leave the other chains inconsistent.
+    for (const book of replayBooks) {
+      const streamId = resolveStreamId(book.companyId, book.bookId);
+      if (!headMap[streamId] && replayBooks.length > 1) {
+        throw new AccountingError(
+          "E_WORM_BACKUP_FAILED",
+          "restore --replay refused: multi-book snapshot is missing a per-book WORM anchor",
+          { streamId },
+        );
+      }
+    }
+    const perBookResults: Array<Record<string, unknown>> = [];
+    let totalReplayed = 0;
+    let totalSkipped = 0;
+    let lastSeqNo = manifest.wormAnchor.seqNo;
+    let lastHash = manifest.wormAnchor.hash;
+    for (const book of replayBooks) {
+      const replayConfig = await resolveWormConfig(runtime, book.companyId, book.bookId);
+      const anchor = headMap[replayConfig.streamId] ?? {
+        seqNo: manifest.wormAnchor.seqNo,
+        hash: manifest.wormAnchor.hash,
+      };
+      const bookStore = await resolveWormStore(replayConfig, runtime.options);
+      const archive = archiveFor(replayConfig, bookStore, lib, retentionUntil(replayConfig, now()));
+      let entries: WormEntry[];
+      try {
+        entries = await archive.listEntries(replayConfig.streamId);
+      } catch (error) {
+        throw new AccountingError(
+          "E_WORM_BACKUP_FAILED",
+          "post-snapshot WORM replay could not read archive entries",
+          { streamId: replayConfig.streamId },
+          { cause: error },
+        );
+      }
+      const replay = await lib.replayEvents({
+        entries,
+        afterSeqNo: anchor.seqNo,
+        afterHash: anchor.hash,
+        verifyKeys,
+        streamId: replayConfig.streamId,
+        apply: async (entry) => {
+          await applyReplayedEntry(runtime, replayConfig, entry);
+        },
+      });
+      if (!replay.ok) {
+        throw new AccountingError("E_WORM_BACKUP_FAILED", "post-snapshot WORM replay failed", {
+          replay,
+          streamId: replayConfig.streamId,
+        });
+      }
+      totalReplayed += replay.replayed;
+      totalSkipped += replay.skipped;
+      lastSeqNo = replay.lastSeqNo;
+      lastHash = replay.lastHash;
+      perBookResults.push({
+        ok: replay.ok,
+        replayed: replay.replayed,
+        skipped: replay.skipped,
+        lastSeqNo: replay.lastSeqNo,
+        lastHash: replay.lastHash,
+        streamId: replayConfig.streamId,
+        companyId: book.companyId,
+        bookId: book.bookId,
+        afterSeqNo: anchor.seqNo,
       });
     }
     replayResult = {
-      ok: replay.ok,
-      replayed: replay.replayed,
-      skipped: replay.skipped,
-      lastSeqNo: replay.lastSeqNo,
-      lastHash: replay.lastHash,
-      streamId: replayConfig.streamId,
+      ok: true,
+      replayed: totalReplayed,
+      skipped: totalSkipped,
+      lastSeqNo,
+      lastHash,
+      streamId: perBookResults.length === 1 ? perBookResults[0]!.streamId : "multi-book",
+      ...(perBookResults.length > 1 ? { books: perBookResults } : {}),
     };
   }
   const ph = (index: number) => placeholderFor(driver, index);
@@ -2155,6 +2866,7 @@ export async function restoreWormBackup(
 export async function rotateWormSigningKey(
   runtime: WormRuntime,
   config: ResolvedWormConfig,
+  onRotated?: (info: { previousKeyId: string; newKeyId: string; newPublicKey: HybridSignaturePublicKey }) => Promise<void>,
 ): Promise<{ previousKeyId: string; newKeyId: string; newPublicKey: HybridSignaturePublicKey }> {
   const lib = await loadWormLib();
   if (runtime.options?.signingKeyPair || runtime.options?.signingKeys) {
@@ -2169,19 +2881,43 @@ export async function rotateWormSigningKey(
   if (!current) {
     throw new AccountingError("E_WORM_BACKUP_FAILED", "no current signing key to rotate");
   }
-  const oldKeys = readJsonFileIfExists<HybridSignaturePublicKey[]>(oldFile) ?? [];
+  const previousOldKeys = readJsonFileIfExists<HybridSignaturePublicKey[]>(oldFile) ?? [];
+  const oldKeys = [...previousOldKeys];
   if (!oldKeys.some((key) => key.ed25519.keyId === current.publicKey.ed25519.keyId)) {
     oldKeys.push(current.publicKey);
   }
-  writeKeyFile(oldFile, oldKeys);
   const next = await lib.generateSigningKeyPair();
+  // Atomic rotate: write old-key ring and new signing key via temp files +
+  // chmod 0600 + rename; roll back both files if the key.rotated event fails.
+  writeKeyFile(oldFile, oldKeys);
   writeKeyFile(keyFile, next);
   keyCache.set(keyFile, next);
-  return {
+  const result = {
     previousKeyId: current.publicKey.ed25519.keyId,
     newKeyId: next.publicKey.ed25519.keyId,
     newPublicKey: next.publicKey,
   };
+  try {
+    await onRotated?.(result);
+  } catch (error) {
+    try {
+      writeKeyFile(keyFile, current);
+      if (previousOldKeys.length === 0) {
+        try {
+          unlinkSync(oldFile);
+        } catch {
+          // old file may not have existed before rotation
+        }
+      } else {
+        writeKeyFile(oldFile, previousOldKeys);
+      }
+      keyCache.set(keyFile, current);
+    } catch {
+      // preserve original rotation error
+    }
+    throw error;
+  }
+  return result;
 }
 
 export function wormStoreTableExists(driver: StoreDriver): Promise<boolean> {

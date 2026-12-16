@@ -18,7 +18,15 @@ import { applySchema, initCoreBook, readSchemaVersionSafe, SCHEMA_VERSION } from
 import { createAccountingStore, type AccountRecord, type PeriodRecord, type TransactionRecord, type SplitRecordInput } from "./store.js";
 import { openDriver, type OpenDriverOptions } from "./driver.js";
 import { listCoaTemplates, applyCoaTemplate } from "./coa.js";
-import type { WormStoreOptions } from "./worm.js";
+import {
+  sanitizeWormText,
+  validateWormBackupId,
+  validateWormBucket,
+  validateWormChunkSize,
+  validateWormPrefix,
+  validateWormRetentionDays,
+  type WormStoreOptions,
+} from "./worm.js";
 
 const SESSION_COOKIE = "sure_accounting_session";
 const CSRF_COOKIE = "sure_accounting_csrf";
@@ -236,15 +244,32 @@ function sendJson(res: ServerResponse, status: number, body: unknown, extraHeade
   res.end(payload);
 }
 
+function redactHostValue(value: unknown): unknown {
+  if (typeof value === "string") return sanitizeWormText(value);
+  if (Array.isArray(value)) return value.map(redactHostValue);
+  if (value && typeof value === "object") {
+    const out: Record<string, unknown> = {};
+    for (const [key, child] of Object.entries(value as Record<string, unknown>)) {
+      if (/^(path|keyDir|storeDir|file|dbPath|databasePath)$/i.test(key)) continue;
+      out[key] = redactHostValue(child);
+    }
+    return out;
+  }
+  return value;
+}
+
 function sendError(res: ServerResponse, error: unknown, log?: (message: string) => void): void {
   if (res.headersSent) return;
   if (error instanceof AccountingError) {
     const status = error.httpStatus >= 400 ? error.httpStatus : error.code === "E_CLI_ARGS" || error.code === "E_CLI_AGENT" ? 400 : 500;
+    const wormError = error.code.startsWith("E_WORM_");
     sendJson(res, status, {
       ok: false,
       code: error.code,
-      error: error.message,
-      ...(error.details !== undefined ? { details: error.details } : {}),
+      error: wormError ? (sanitizeWormText(error.message) ?? error.message) : error.message,
+      ...(error.details !== undefined
+        ? { details: wormError ? redactHostValue(error.details) : error.details }
+        : {}),
     });
     return;
   }
@@ -257,11 +282,14 @@ function sendError(res: ServerResponse, error: unknown, log?: (message: string) 
     }
     if (code.startsWith("E_")) {
       const status = typeof raw.httpStatus === "number" && raw.httpStatus >= 400 ? raw.httpStatus : 400;
+      const wormError = code.startsWith("E_WORM_");
       sendJson(res, status, {
         ok: false,
         code,
-        error: String(raw.message ?? code),
-        ...(raw.details !== undefined ? { details: raw.details } : {}),
+        error: wormError ? (sanitizeWormText(raw.message ?? code) ?? code) : String(raw.message ?? code),
+        ...(raw.details !== undefined
+          ? { details: wormError ? redactHostValue(raw.details) : raw.details }
+          : {}),
       });
       return;
     }
@@ -670,6 +698,22 @@ async function requireAuthorized(
     ...(extra.creatorId ? { creatorId: extra.creatorId } : {}),
     ...(extra.resource ? { resource: extra.resource } : {}),
   });
+}
+
+function requireGlobalWormAdmin(
+  state: ServerState,
+  scope: { roles: string[] },
+  action: string,
+): void {
+  if (!state.authActive) return;
+  const multiCompany = Boolean(state.modules["multi-company"]) || state.companies.length > 1;
+  if (!multiCompany) return;
+  if (!scope.roles.includes("system_admin")) {
+    throw new AccountingError(
+      "E_AUTH_DENIED",
+      `${action} requires system_admin in an auth-active multi-company instance`,
+    );
+  }
 }
 
 async function resolveScope(state: ServerState, ctx: RequestContext): Promise<{ companyId: string; bookId: string; roles: string[] }> {
@@ -1608,40 +1652,11 @@ async function handleRequest(state: ServerState, req: IncomingMessage, res: Serv
       const periodId = decodeURIComponent(periodMatch[1]!);
       const action = periodMatch[2];
       const body = await readJsonBody(req);
-      const period = await state.store.getPeriod(periodId, { companyId: scope.companyId, bookId: scope.bookId });
-      if (!period) throw new AccountingError("E_PERIOD_NOT_FOUND", `period "${periodId}" does not exist`);
+      // Authorize before looking up the period so unprivileged callers cannot
+      // distinguish existing vs nonexistent period ids (404/403 oracle).
       if (action === "year-end-close") {
         await requireAuthorized(state, ctx, "period:year-end-close", scope.companyId);
-        const expectedVersion = parsePositiveInt(body.expectedVersion, "expectedVersion");
-        const closed = await state.store.yearEndClose({
-          companyId: scope.companyId,
-          bookId: scope.bookId,
-          periodId: period.id,
-          actor: ctx.session?.identity.id ?? null,
-          ...roleOptions(state.authActive, scope.roles),
-          ...(expectedVersion !== undefined ? { expectedVersion } : {}),
-        });
-        const wire = wirePeriod(closed.period);
-        await broadcast(state, { entityType: "period", type: "updated", entity: wire, companyId: scope.companyId, bookId: scope.bookId });
-        if (closed.closingTransaction) {
-          await broadcast(state, {
-            entityType: "transaction",
-            type: "created",
-            entity: wireTransaction(closed.closingTransaction),
-            companyId: scope.companyId,
-            bookId: scope.bookId,
-          });
-        }
-        sendJson(res, 200, {
-          ok: true,
-          data: {
-            period: wire,
-            closingTransaction: closed.closingTransaction ? wireTransaction(closed.closingTransaction) : null,
-          },
-        });
-        return true;
-      }
-      if (action === "close") {
+      } else if (action === "close") {
         const statusRaw = String(body.status ?? "hard_closed");
         if (statusRaw !== "soft_closed" && statusRaw !== "hard_closed") {
           throw new AccountingError("E_CLI_ARGS", "status must be soft_closed or hard_closed");
@@ -1652,6 +1667,50 @@ async function handleRequest(state: ServerState, req: IncomingMessage, res: Serv
           statusRaw === "soft_closed" ? "period:soft-close" : "period:hard-close",
           scope.companyId,
         );
+      } else {
+        await requireAuthorized(state, ctx, "period:reopen", scope.companyId);
+      }
+      const period = await state.store.getPeriod(periodId, { companyId: scope.companyId, bookId: scope.bookId });
+      if (!period) throw new AccountingError("E_PERIOD_NOT_FOUND", `period "${periodId}" does not exist`);
+      if (action === "year-end-close") {
+        const expectedVersion = parsePositiveInt(body.expectedVersion, "expectedVersion");
+        const closingAccountIdRaw = asOptionalString(body.closingAccountId ?? body.closingAccount);
+        const closingAccountId = closingAccountIdRaw && closingAccountIdRaw.trim().length > 0 ? closingAccountIdRaw.trim() : null;
+        const closed = await state.store.yearEndClose({
+          companyId: scope.companyId,
+          bookId: scope.bookId,
+          periodId: period.id,
+          ...(closingAccountId ? { closingAccountId } : {}),
+          actor: ctx.session?.identity.id ?? null,
+          ...roleOptions(state.authActive, scope.roles),
+          ...(expectedVersion !== undefined ? { expectedVersion } : {}),
+        });
+        const wire = wirePeriod(closed.period);
+        await broadcast(state, { entityType: "period", type: "updated", entity: wire, companyId: scope.companyId, bookId: scope.bookId });
+        for (const closing of closed.closingTransactions ?? (closed.closingTransaction ? [closed.closingTransaction] : [])) {
+          await broadcast(state, {
+            entityType: "transaction",
+            type: "created",
+            entity: wireTransaction(closing),
+            companyId: scope.companyId,
+            bookId: scope.bookId,
+          });
+        }
+        sendJson(res, 200, {
+          ok: true,
+          data: {
+            period: wire,
+            closingTransaction: closed.closingTransaction ? wireTransaction(closed.closingTransaction) : null,
+            closingTransactions: (closed.closingTransactions ?? []).map(wireTransaction),
+          },
+        });
+        return true;
+      }
+      if (action === "close") {
+        const statusRaw = String(body.status ?? "hard_closed");
+        if (statusRaw !== "soft_closed" && statusRaw !== "hard_closed") {
+          throw new AccountingError("E_CLI_ARGS", "status must be soft_closed or hard_closed");
+        }
         const expectedVersion = parsePositiveInt(body.expectedVersion, "expectedVersion");
         const closed = await state.store.closePeriod({
           companyId: scope.companyId,
@@ -1667,7 +1726,6 @@ async function handleRequest(state: ServerState, req: IncomingMessage, res: Serv
         sendJson(res, 200, { ok: true, data: { period: wire } });
         return true;
       }
-      await requireAuthorized(state, ctx, "period:reopen", scope.companyId);
       const expectedVersion = parsePositiveInt(body.expectedVersion, "expectedVersion");
       const reopened = await state.store.openPeriod({
         companyId: scope.companyId,
@@ -1944,30 +2002,44 @@ async function handleRequest(state: ServerState, req: IncomingMessage, res: Serv
     }
     if (method === "POST" && path === "/api/worm/backup") {
       await requireAuthorized(state, ctx, "backup:run", scope.companyId);
+      requireGlobalWormAdmin(state, scope, "database backup");
       const body = await readJsonBody(req);
       const modeRaw = asOptionalString(body.mode);
       if (modeRaw && !["full", "incremental", "baseline"].includes(modeRaw)) {
-        throw new AccountingError("E_CLI_ARGS", "mode must be full or incremental");
+        throw new AccountingError("E_CLI_ARGS", "mode must be full, baseline or incremental");
       }
       const granularityRaw = asOptionalString(body.granularity ?? body.epoch);
       if (granularityRaw && granularityRaw !== "monthly" && granularityRaw !== "weekly") {
         throw new AccountingError("E_CLI_ARGS", "granularity must be monthly or weekly");
       }
-      const retentionDaysRaw = body.retentionDays;
+      const dateRaw = asOptionalString(body.date);
+      if (dateRaw !== undefined && Number.isNaN(Date.parse(dateRaw))) {
+        throw new AccountingError("E_CLI_ARGS", "date must be a valid ISO date");
+      }
+      const retentionDays =
+        body.retentionDays !== undefined && body.retentionDays !== null
+          ? validateWormRetentionDays(body.retentionDays, "retentionDays")
+          : undefined;
+      if (body.lockMode !== undefined && body.lockMode !== null && body.lockMode !== "COMPLIANCE" && body.lockMode !== "GOVERNANCE") {
+        throw new AccountingError("E_CLI_ARGS", "lockMode must be COMPLIANCE or GOVERNANCE");
+      }
+      const chunkSize =
+        body.chunkSize !== undefined && body.chunkSize !== null
+          ? validateWormChunkSize(body.chunkSize, "chunkSize", true)
+          : undefined;
+      const backupId = body.backupId !== undefined && body.backupId !== null ? validateWormBackupId(body.backupId, "backupId") : undefined;
       const result = await state.store.wormBackup({
         companyId: scope.companyId,
         bookId: scope.bookId,
         ...(modeRaw ? { mode: modeRaw as "full" | "incremental" | "baseline" } : {}),
         ...(granularityRaw ? { granularity: granularityRaw as "monthly" | "weekly" } : {}),
-        ...(asOptionalString(body.date) ? { date: asOptionalString(body.date)! } : {}),
-        ...(retentionDaysRaw !== undefined && retentionDaysRaw !== null
-          ? { retentionDays: Number(retentionDaysRaw) }
-          : {}),
+        ...(dateRaw ? { date: dateRaw } : {}),
+        ...(retentionDays !== undefined ? { retentionDays } : {}),
         ...(body.lockMode === "COMPLIANCE" || body.lockMode === "GOVERNANCE"
           ? { lockMode: body.lockMode }
           : {}),
-        ...(body.chunkSize !== undefined ? { chunkSize: Number(body.chunkSize) } : {}),
-        ...(asOptionalString(body.backupId) ? { backupId: asOptionalString(body.backupId)! } : {}),
+        ...(chunkSize !== undefined ? { chunkSize } : {}),
+        ...(backupId !== undefined ? { backupId } : {}),
       });
       await broadcast(state, { entityType: "worm", type: "reload", companyId: scope.companyId, bookId: scope.bookId });
       sendJson(res, 200, { ok: true, data: result });
@@ -1975,20 +2047,53 @@ async function handleRequest(state: ServerState, req: IncomingMessage, res: Serv
     }
     if (method === "POST" && path === "/api/worm/restore") {
       await requireAuthorized(state, ctx, "backup:run", scope.companyId);
+      requireGlobalWormAdmin(state, scope, "database restore");
+      if (process.env.SURE_ACCOUNTING_ALLOW_HTTP_RESTORE !== "1") {
+        throw new AccountingError(
+          "E_AUTH_DENIED",
+          "HTTP backup restore is disabled by default; use the offline CLI restore flow (set SURE_ACCOUNTING_ALLOW_HTTP_RESTORE=1 and system_admin only for explicit remote recovery)",
+        );
+      }
+      if (!scope.roles.includes("system_admin")) {
+        throw new AccountingError("E_AUTH_DENIED", "HTTP backup restore requires system_admin");
+      }
       const body = await readJsonBody(req);
       const manifestId = asString(body.manifestId, "manifestId");
       const replay = booleanValue(body.replay);
+      const secretKeyRaw = body.secretKey;
+      if (
+        !secretKeyRaw ||
+        typeof secretKeyRaw !== "object" ||
+        Array.isArray(secretKeyRaw) ||
+        typeof (secretKeyRaw as any).x25519?.keyId !== "string" ||
+        typeof (secretKeyRaw as any).x25519?.secretKey !== "string" ||
+        typeof (secretKeyRaw as any).mlKem768?.keyId !== "string" ||
+        typeof (secretKeyRaw as any).mlKem768?.seed !== "string"
+      ) {
+        throw new AccountingError(
+          "E_CLI_ARGS",
+          "HTTP restore requires offline-provided secretKey material in the request; server-disk private keys are never read",
+        );
+      }
       const result = await state.store.wormRestore({
         manifestId: manifestId!,
         replay,
         companyId: scope.companyId,
         bookId: scope.bookId,
+        secretKey: secretKeyRaw as import("@shing.wong/sure-worm").BackupSecretKey,
       });
-      await broadcast(state, { entityType: "worm", type: "reload", companyId: scope.companyId, bookId: scope.bookId });
-      await broadcast(state, { entityType: "account", type: "reload", companyId: scope.companyId, bookId: scope.bookId });
-      await broadcast(state, { entityType: "transaction", type: "reload", companyId: scope.companyId, bookId: scope.bookId });
-      await broadcast(state, { entityType: "period", type: "reload", companyId: scope.companyId, bookId: scope.bookId });
-      sendJson(res, 200, { ok: true, data: result });
+      // Restore invalidates every active session and WebSocket connection.
+      try {
+        if (await tableExists(state.driver, "sure_state_sessions")) {
+          await state.driver.execute("DELETE FROM sure_state_sessions");
+        }
+      } catch {
+        // session store table may not exist
+      }
+      invalidateWsClients(state, () => true, "database restored; sign in again");
+      appendCookie(res, SESSION_COOKIE, "", { maxAge: 0, httpOnly: true, secure: secureCookieForRequest(state, req) });
+      ctx.session = null;
+      sendJson(res, 200, { ok: true, data: { ...result, sessionsInvalidated: true } });
       return true;
     }
     if (method === "PATCH" && path === "/api/worm/policy") {
@@ -1998,19 +2103,31 @@ async function handleRequest(state: ServerState, req: IncomingMessage, res: Serv
       if (modeRaw && modeRaw !== "strict" && modeRaw !== "outbox") {
         throw new AccountingError("E_CLI_ARGS", "mode must be strict or outbox");
       }
+      if (body.bucket !== undefined || body.prefix !== undefined) {
+        requireGlobalWormAdmin(state, scope, "WORM bucket/prefix policy changes");
+      }
+      const bucketRaw = body.bucket === undefined ? undefined : body.bucket === null ? null : validateWormBucket(body.bucket, "bucket");
+      const prefixRaw = body.prefix === undefined ? undefined : body.prefix === null ? null : validateWormPrefix(body.prefix, "prefix");
+      if (body.lockMode !== undefined && body.lockMode !== null && body.lockMode !== "COMPLIANCE" && body.lockMode !== "GOVERNANCE") {
+        throw new AccountingError("E_CLI_ARGS", "lockMode must be COMPLIANCE or GOVERNANCE");
+      }
+      const retentionDays =
+        body.retentionDays === undefined
+          ? undefined
+          : body.retentionDays === null
+            ? null
+            : validateWormRetentionDays(body.retentionDays, "retentionDays");
       const result = await state.store.updateWormPolicy({
         companyId: scope.companyId,
         bookId: scope.bookId,
         ...(body.enabled !== undefined ? { enabled: booleanValue(body.enabled) } : {}),
         ...(modeRaw ? { mode: modeRaw as "strict" | "outbox" } : {}),
-        ...(body.bucket !== undefined ? { bucket: asOptionalString(body.bucket) ?? null } : {}),
-        ...(body.prefix !== undefined ? { prefix: asOptionalString(body.prefix) ?? null } : {}),
+        ...(bucketRaw !== undefined ? { bucket: bucketRaw } : {}),
+        ...(prefixRaw !== undefined ? { prefix: prefixRaw } : {}),
         ...(body.lockMode !== undefined
           ? { lockMode: body.lockMode === "COMPLIANCE" || body.lockMode === "GOVERNANCE" ? body.lockMode : null }
           : {}),
-        ...(body.retentionDays !== undefined
-          ? { retentionDays: body.retentionDays === null ? null : Number(body.retentionDays) }
-          : {}),
+        ...(retentionDays !== undefined ? { retentionDays } : {}),
         ...(body.backupPolicy !== undefined
           ? {
               backupPolicy:

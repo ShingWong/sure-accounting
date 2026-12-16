@@ -321,6 +321,9 @@ export async function applyCoaTemplate(
   const timestamp = now().toISOString();
   const driver = store.driver;
 
+  let strictFlush = false;
+  let resolvedCompanyId = options.companyId ?? "default";
+  const hasWorm = await store.hasWormSchema();
   const result = await driver.withTransaction(async (tx) => {
     const ph = (index: number) => placeholderFor(tx as never, index);
     const bookClauses: string[] = [];
@@ -344,6 +347,7 @@ export async function applyCoaTemplate(
     }
     const bookId = String(bookRow.id);
     const companyId = String(bookRow.company_id);
+    resolvedCompanyId = companyId;
     if (options.companyId && options.companyId !== companyId) {
       throw new AccountingError(
         "E_COMPANY_NOT_FOUND",
@@ -497,6 +501,49 @@ export async function applyCoaTemplate(
         [rootAccountId, template.id, timestamp, bookId],
       );
     }
+    const resultIds = new Set(accounts.map((account) => account.id));
+    const snapshotRows = await tx.query(
+      `SELECT * FROM accounts WHERE book_id = ${ph(1)} AND company_id = ${ph(2)}`,
+      [bookId, companyId],
+    );
+    const snapshots = snapshotRows
+      .filter((row) => resultIds.has(String(row.id)))
+      .map((row) => ({
+        id: String(row.id),
+        companyId: String(row.company_id),
+        bookId: String(row.book_id),
+        code: row.code == null ? null : String(row.code),
+        name: String(row.name),
+        accountType: String(row.account_type),
+        commodityId: String(row.commodity_id),
+        commodityScu: String(row.commodity_scu),
+        nonStdScu: readBool(row.non_std_scu),
+        parentId: row.parent_id == null ? null : String(row.parent_id),
+        description: row.description == null ? null : String(row.description),
+        hidden: readBool(row.hidden),
+        placeholder: readBool(row.placeholder),
+        normalBalance: String(row.normal_balance),
+        archived: readBool(row.archived),
+        version: Number(row.version),
+      }));
+    if (hasWorm) {
+      const appended = await store.appendWormEventInTransaction(tx, {
+        companyId,
+        bookId,
+        eventType: "coa.applied",
+        objId: template.id,
+        payload: {
+          templateId: template.id,
+          templateName: template.name,
+          applied,
+          skipped,
+          accounts: snapshots,
+        },
+        occurredAt: timestamp,
+        ...(options.now ? { now: options.now } : {}),
+      });
+      if (appended?.strict) strictFlush = true;
+    }
     return {
       templateId: template.id,
       templateName: template.name,
@@ -506,51 +553,6 @@ export async function applyCoaTemplate(
       accounts,
     };
   });
-  try {
-    const resolvedCompanyId = (await store.getBook(result.bookId))?.companyId ?? options.companyId ?? "default";
-    const allAccounts = await store.listAccounts(result.bookId, {
-      companyId: resolvedCompanyId,
-      includeArchived: true,
-    });
-    const resultIds = new Set(result.accounts.map((account) => account.id));
-    const snapshots = allAccounts
-      .filter((account) => resultIds.has(account.id))
-      .map((account) => ({
-        id: account.id,
-        companyId: account.companyId,
-        bookId: account.bookId,
-        code: account.code,
-        name: account.name,
-        accountType: account.accountType,
-        commodityId: account.commodityId,
-        commodityScu: account.commodityScu.toString(),
-        nonStdScu: account.nonStdScu,
-        parentId: account.parentId,
-        description: account.description,
-        hidden: account.hidden,
-        placeholder: account.placeholder,
-        normalBalance: account.normalBalance,
-        archived: account.archived,
-        version: account.version,
-      }));
-    await store.recordWormEvent({
-      companyId: resolvedCompanyId,
-      bookId: result.bookId,
-      eventType: "coa.applied",
-      objId: result.templateId,
-      payload: {
-        templateId: result.templateId,
-        templateName: result.templateName,
-        applied: result.applied,
-        skipped: result.skipped,
-        accounts: snapshots,
-      },
-      occurredAt: timestamp,
-      ...(options.now ? { now: options.now } : {}),
-    });
-  } catch (error) {
-    if (error instanceof AccountingError) throw error;
-    throw error;
-  }
+  if (strictFlush) await store.flushStrictWorm(resolvedCompanyId, result.bookId);
   return result;
 }

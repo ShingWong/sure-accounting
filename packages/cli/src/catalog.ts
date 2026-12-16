@@ -228,6 +228,7 @@ export const COMMAND_SCHEMA: Record<string, CommandInfo> = {
       "name",
       "date",
       "closing-account",
+      "closing-account-id",
       "actor",
       "role",
       "expected-version",
@@ -241,7 +242,7 @@ export const COMMAND_SCHEMA: Record<string, CommandInfo> = {
   "worm.sync": {
     summary:
       "Flush pending/failed WORM outbox entries in seqNo order to S3 Object Lock and promote strict posting_pending_worm transactions to posted.",
-    flags: [...DB_FLAGS, "actor", "role"],
+    flags: [...DB_FLAGS],
   },
   "worm.verify": {
     summary:
@@ -267,6 +268,11 @@ export const COMMAND_SCHEMA: Record<string, CommandInfo> = {
       "backup-id",
       "lock-mode",
     ],
+  },
+  "worm.keygen-backup": {
+    summary:
+      "Generate an offline hybrid X25519 + ML-KEM-768 backup key pair into an explicit offline directory (public key only is copied to the live host).",
+    flags: ["out-dir", "force"],
   },
   "worm.restore": {
     summary:
@@ -334,6 +340,13 @@ export const AGENT_ENVELOPE = {
     "secretKey",
     "totpSecret",
     "apiKey",
+    "secretAccessKey",
+    "awsSecretAccessKey",
+    "privateKey",
+    "signingKey",
+    "signingSecretKey",
+    "signingPrivateKey",
+    "backupPrivateKey",
   ],
   notes: [
     "No interactive prompts; stdout is exactly one JSON object.",

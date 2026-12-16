@@ -6,7 +6,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createHash, randomBytes } from "node:crypto";
-import { mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync, readdirSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync, readdirSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -659,6 +659,11 @@ for (const engine of ENGINES) {
       const dir = tempDir(t);
       const memory = createMemoryWormStore();
       const keyDir = join(dir, "keys");
+      mkdirSync(keyDir, { recursive: true });
+      const backupKeys = await generateBackupKeyPair();
+      writeFileSync(join(keyDir, "backup-public-key.json"), `${JSON.stringify(backupKeys.publicKey, null, 2)}\n`, { mode: 0o600 });
+      const secretPath = join(dir, "offline-backup-secret.json");
+      writeFileSync(secretPath, `${JSON.stringify(backupKeys.secretKey, null, 2)}\n`, { mode: 0o600 });
       const store = createAccountingStore(driver, {
         worm: { store: memory, keyDir },
       });
@@ -687,12 +692,7 @@ for (const engine of ENGINES) {
         ["ed25519", "ml-dsa-65"],
       );
       assert.ok(readFileSync(join(keyDir, "backup-public-key.json")).length > 0);
-      // Move offline private key outside the live key dir and remove it there
-      // to prove backup creation only needs the public key.
-      const secretPath = join(dir, "offline-backup-secret.json");
-      const secretBytes = readFileSync(join(keyDir, "backup-secret-key.json"));
-      writeFileSync(secretPath, secretBytes, { mode: 0o600 });
-      unlinkSync(join(keyDir, "backup-secret-key.json"));
+      assert.equal(existsSync(join(keyDir, "backup-secret-key.json")), false);
       const backup1PlainSha = backup1.plaintextSha256;
 
       const tx2 = await postEntry(store, ctx, "Backup Two", 2500n, { postDate: "2026-12-16" });

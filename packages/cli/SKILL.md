@@ -35,9 +35,13 @@ export live in a separate lazy module loaded only by `gnucash import` /
    Exit codes: `0` ok, `1` domain/runtime, `2` CLI/envelope, `3` auth/MFA/RBAC,
    `4` conflict or active lock.
 3. **Secrets never travel in argv.** Fields `password`, `passphrase`, `token`,
-   `secretKey`, `totpSecret`, `apiKey` in an inline `--agent` payload are
-   rejected with `E_CLI_AGENT` (exit 2). Pipe the envelope on stdin instead and
-   supply credentials through environment variables.
+   `secretKey`, `totpSecret`, `apiKey`, `secretAccessKey`,
+   `awsSecretAccessKey`, `privateKey`, `signingKey`, `signingSecretKey`,
+   `signingPrivateKey`, `backupPrivateKey` in an inline `--agent` payload are
+   rejected with `E_CLI_AGENT` (exit 2). `--backup-secret-key` accepts only an
+   offline file path; inline JSON/PEM key material is rejected. Pipe the
+   envelope on stdin instead and supply credentials through environment
+   variables.
 4. **Discover the surface cheaply.** Run
    `sure-accounting --agent '{"command":"help.schema"}'` instead of reading the
    CLI source; it returns the command catalog, envelope schema, and exit codes.
@@ -89,9 +93,15 @@ export live in a separate lazy module loaded only by `gnucash import` /
     hash chain. `worm verify` supports `--s3-only` and DB-vs-S3 (detects local
     tampering) and checks Object Lock retention. `worm backup` creates
     epoch-pinned chunked encrypted backups (AES-256-GCM + X25519 + ML-KEM-768)
-    with signed chain-anchored manifests; `worm restore <id> --replay` restores
-    and replays verified post-snapshot WORM events using the offline backup
-    secret key (the live host keeps only the public key).
+    with signed chain-anchored manifests. Generate the hybrid X25519 +
+    ML-KEM-768 key pair offline with `worm keygen-backup --out-dir <offline>`,
+    copy only `backup-public-key.json` to the live host, and keep
+    `backup-secret-key.json` offline. `worm backup` never auto-generates keys.
+    `worm restore <id> --replay` restores and replays verified post-snapshot
+    WORM events using the explicitly supplied offline backup secret key file
+    (never the live key directory). HTTP restore is disabled by default and
+    requires explicit `SURE_ACCOUNTING_ALLOW_HTTP_RESTORE=1` + `system_admin`
+    plus offline key material in the request.
 11. **Amounts are exact rationals.** Split lines accept decimal strings
     (`"100.50"`), rational strings (`"100/3"`), or raw
     `valueNum`/`valueDenom` exact integers. `splits` is an array of objects:
@@ -137,8 +147,9 @@ export live in a separate lazy module loaded only by `gnucash import` /
 | `worm.sync` | Flush pending/failed outbox entries to S3 Object Lock and promote strict pending postings. |
 | `worm.verify` | Verify hash chain + both hybrid signatures from S3 only or DB-vs-S3 (with retention). |
 | `worm.export-proof` | Export a verifiable provenance proof for a transaction GUID. |
-| `worm.backup` | Create epoch-pinned chunked encrypted DB backup (`full`/`incremental`). |
-| `worm.restore` | Restore a signed manifest in one step and optionally `--replay` post-snapshot events. |
+| `worm.backup` | Create epoch-pinned chunked encrypted DB backup (`full`/`incremental`) using the public key only. |
+| `worm.keygen-backup` | Generate an offline hybrid X25519 + ML-KEM-768 backup key pair into an explicit offline directory. |
+| `worm.restore` | Restore a signed manifest in one step with an explicit offline private key path and optionally `--replay` post-snapshot events. |
 | `gnucash.import` | Lazily import GnuCash XML or SQLite accounts, commodities, transactions/splits and prices. |
 | `gnucash.export` | Lazily export accounts/transactions/splits/prices to GnuCash XML or SQLite. |
 | `serve` | Start the server-hosted Web UI, JSON API and WebSocket push on a loopback-safe bind (`--host`, `--port`, `--ui-dir`, `--allow-remote`, `--secure-cookies`, `--trust-proxy`; long-running human command; `--agent serve` fails with `E_CLI_UNSUPPORTED`). |
@@ -191,8 +202,10 @@ sure-accounting --agent '{"command":"period.close","args":{"db":"./data/accounti
 sure-accounting worm status --db ./data/accounting.db
 sure-accounting worm verify --db ./data/accounting.db --full
 sure-accounting worm export-proof <tx-id> --db ./data/accounting.db
+sure-accounting worm keygen-backup --out-dir ./offline-keys
+#   copy only ./offline-keys/backup-public-key.json to the live host key dir; keep backup-secret-key.json offline
 sure-accounting --agent '{"command":"worm.backup","args":{"db":"./data/accounting.db","mode":"full","granularity":"monthly"}}'
-sure-accounting worm restore <manifest-id> --replay --db ./data/accounting.db --backup-secret-key ./offline-backup-secret.json
+sure-accounting worm restore <manifest-id> --replay --db ./data/accounting.db --backup-secret-key ./offline-keys/backup-secret-key.json
 
 # Period year-end close (closing entries + WORM zero-pending gate)
 sure-accounting --agent '{"command":"period.year-end-close","args":{"db":"./data/accounting.db","name":"2026-12"}}'

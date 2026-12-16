@@ -19,6 +19,7 @@ import {
 } from "../dist/index.js";
 import { startAccountingServer } from "../dist/server.js";
 import { createMemoryWormStore } from "@shing.wong/sure-worm/simulator";
+import { generateBackupKeyPair } from "@shing.wong/sure-worm";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const UI_DIR = resolve(here, "..", "..", "..", "ui", "dist");
@@ -167,7 +168,8 @@ test("WORM API: status, sync, verify, proof, backup, policy, RBAC and tenant sco
   const dbPath = join(dir, "api.db");
   const memory = createMemoryWormStore();
   const keyDir = join(dir, "keys");
-  const wormOptions = { store: memory, keyDir, defaultMode: "outbox", retentionDays: 30 };
+  const backupKeys = await generateBackupKeyPair();
+  const wormOptions = { store: memory, keyDir, defaultMode: "outbox", retentionDays: 30, backupPublicKey: backupKeys.publicKey };
   const driver = await openDriver({ engine: "sqlite", path: dbPath });
   let txA;
   const users = {
@@ -176,6 +178,7 @@ test("WORM API: status, sync, verify, proof, backup, policy, RBAC and tenant sco
     bookA: { email: "book-a@example.test", password: password() },
     agentA: { email: "agent-a@example.test", password: password() },
     ownerB: { email: "owner-b@example.test", password: password() },
+    sysadmin: { email: "sysadmin@example.test", password: password() },
   };
   try {
     await initCoreBook(driver, {
@@ -202,6 +205,8 @@ test("WORM API: status, sync, verify, proof, backup, policy, RBAC and tenant sco
     await auth.assignRole({ companyId: "company-a", userId: users.bookA.id, role: "bookkeeper" });
     await auth.assignRole({ companyId: "company-a", userId: users.agentA.id, role: "agent_scoped" });
     await auth.assignRole({ companyId: "company-b", userId: users.ownerB.id, role: "company_owner" });
+    const p = (i) => (driver.engineName === "postgres" ? `$${i}` : "?");
+    await driver.execute(`UPDATE users SET is_system_admin = ${driver.engineName === "postgres" ? "TRUE" : "1"} WHERE id = ${p(1)}`, [users.sysadmin.id]);
 
     const setupStore = createAccountingStore(driver, { worm: wormOptions });
     const bookA = await setupStore.getBook(undefined, "company-a");
@@ -272,6 +277,8 @@ test("WORM API: status, sync, verify, proof, backup, policy, RBAC and tenant sco
   assert.equal(agentA.response.status, 200, JSON.stringify(agentA.response.body));
   const ownerB = await loginClient(base, "owner-b@example.test", users.ownerB.password);
   assert.equal(ownerB.response.status, 200, JSON.stringify(ownerB.response.body));
+  const sysadmin = await loginClient(base, "sysadmin@example.test", users.sysadmin.password);
+  assert.equal(sysadmin.response.status, 200, JSON.stringify(sysadmin.response.body));
 
   const statusA = await ownerA.client.request("/api/worm/status", {
     headers: { "x-company-id": "company-a" },
@@ -340,7 +347,14 @@ test("WORM API: status, sync, verify, proof, backup, policy, RBAC and tenant sco
   assert.equal(crossProof.status, 500);
   assert.equal(crossProof.body.code, "E_WORM_VERIFY_FAILED");
 
-  const backup = await ownerA.client.request("/api/worm/backup", {
+  const ownerBackupDenied = await ownerA.client.request("/api/worm/backup", {
+    method: "POST",
+    headers: { "x-company-id": "company-a" },
+    body: { mode: "full" },
+  });
+  assert.equal(ownerBackupDenied.status, 403, JSON.stringify(ownerBackupDenied.body));
+  assert.equal(ownerBackupDenied.body.code, "E_AUTH_DENIED");
+  const backup = await sysadmin.client.request("/api/worm/backup", {
     method: "POST",
     headers: { "x-company-id": "company-a" },
     body: {
@@ -348,7 +362,7 @@ test("WORM API: status, sync, verify, proof, backup, policy, RBAC and tenant sco
       granularity: "monthly",
       date: "2026-12-15T00:00:00.000Z",
       retentionDays: 30,
-      chunkSize: 256,
+      chunkSize: 65536,
     },
   });
   assert.equal(backup.status, 200, JSON.stringify(backup.body));
