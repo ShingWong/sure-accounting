@@ -1,0 +1,75 @@
+# SPDX-License-Identifier: MIT
+name: ar-aging
+description: Accounts receivable aging by invoice with exact rational outstanding balances and aging buckets.
+tier: prototype
+parameters:
+  fields:
+    - name: columns
+      type: text
+      required: true
+    - name: rows
+      type: text
+      required: true
+behavior:
+  notificationModes: []
+  audio: { errorBell: false, successChime: false }
+  voiceHelp: false
+  autoFocus: false
+  confirmBeforeCancel: false
+family: data
+data:
+  entity: accounting
+  projection: [number, contactName, outstandingGuard, currentGuard, days1to30Guard, days31to60Guard, days61to90Guard, days90plusGuard]
+  shape: rows
+print:
+  keepTogether: false
+  breakBefore: false
+  repeatHeader: true
+  mode: flow
+  paper: letter
+  orientation: landscape
+guards:
+  - totals.outstanding == totals.current + totals.days1to30 + totals.days31to60 + totals.days61to90 + totals.days90plus
+  - (count(rows.number) == 0 and totals.outstanding == 0) or (count(rows.number) > 0 and totals.outstanding == sum(rows.outstandingGuard))
+  - (count(rows.number) == 0 and totals.current == 0) or (count(rows.number) > 0 and totals.current == sum(rows.currentGuard))
+  - (count(rows.number) == 0 and totals.days1to30 == 0) or (count(rows.number) > 0 and totals.days1to30 == sum(rows.days1to30Guard))
+  - (count(rows.number) == 0 and totals.days31to60 == 0) or (count(rows.number) > 0 and totals.days31to60 == sum(rows.days31to60Guard))
+  - (count(rows.number) == 0 and totals.days61to90 == 0) or (count(rows.number) > 0 and totals.days61to90 == sum(rows.days61to90Guard))
+  - (count(rows.number) == 0 and totals.days90plus == 0) or (count(rows.number) > 0 and totals.days90plus == sum(rows.days90plusGuard))
+fixture:
+  input:
+    synthetic: true
+    seed: 20261215
+    generatedAt: '2026-12-31'
+    shape: rows
+    rows:
+      - number: INV-1001
+        contactName: Acme
+        outstandingGuard: 100
+        currentGuard: 100
+        days1to30Guard: 0
+        days31to60Guard: 0
+        days61to90Guard: 0
+        days90plusGuard: 0
+      - number: INV-1002
+        contactName: Beta
+        outstandingGuard: 50
+        currentGuard: 0
+        days1to30Guard: 50
+        days31to60Guard: 0
+        days61to90Guard: 0
+        days90plusGuard: 0
+    totals: { outstanding: 150, current: 100, days1to30: 50, days31to60: 0, days61to90: 0, days90plus: 0 }
+  expect:
+    html_contains: ['Accounts Receivable Aging', '150.00']
+    guards_pass: true
+sure_ui: [document, table, form, buttons]
+cssClasses:
+  document: sure-document
+  table: sure-table
+  row: sure-table__row
+  cell: sure-table__cell
+  header: sure-table__header
+  print: sure-table--print
+example:
+  usage: Render AR aging buckets with current, 1-30, 31-60, 61-90 and 90+ outstanding balances.

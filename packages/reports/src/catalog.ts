@@ -19,6 +19,10 @@ export const REPORT_TYPE_TITLES: Record<ReportType, string> = {
   "cash-flow": "Statement of Cash Flows (indirect)",
   "journal-register": "Journal Entry Register & Audit Trail",
   "worm-certificate": "WORM Provenance Verification Certificate",
+  "ar-aging": "Accounts Receivable Aging",
+  "ap-aging": "Accounts Payable Aging",
+  "vendor-tax": "Vendor 1099 / Tax Summary",
+  "budget-variance": "Budget vs Actual",
 };
 
 export const REPORT_CATALOG: readonly ReportCatalogEntry[] = [
@@ -75,6 +79,34 @@ export const REPORT_CATALOG: readonly ReportCatalogEntry[] = [
     description:
       "WORM provenance verification certificate with chain root, per-entry hashes, hybrid signature algorithms and S3 Object Lock retention receipts.",
     requiresWorm: true,
+    formats: ["html", "json", "csv"],
+  },
+  {
+    type: "ar-aging",
+    title: REPORT_TYPE_TITLES["ar-aging"],
+    description: "Accounts receivable aging by invoice with current, 1-30, 31-60, 61-90 and 90+ buckets.",
+    requiresWorm: false,
+    formats: ["html", "json", "csv"],
+  },
+  {
+    type: "ap-aging",
+    title: REPORT_TYPE_TITLES["ap-aging"],
+    description: "Accounts payable aging by bill with current, 1-30, 31-60, 61-90 and 90+ buckets.",
+    requiresWorm: false,
+    formats: ["html", "json", "csv"],
+  },
+  {
+    type: "vendor-tax",
+    title: REPORT_TYPE_TITLES["vendor-tax"],
+    description: "Vendor 1099/tax summary of billed and paid amounts for a calendar year.",
+    requiresWorm: false,
+    formats: ["html", "json", "csv"],
+  },
+  {
+    type: "budget-variance",
+    title: REPORT_TYPE_TITLES["budget-variance"],
+    description: "Budget vs actual by account/period/dimension with exact variance.",
+    requiresWorm: false,
     formats: ["html", "json", "csv"],
   },
 ];

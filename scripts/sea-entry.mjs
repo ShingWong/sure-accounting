@@ -27,6 +27,7 @@ const SERVER_FLAGS = new Set([
   "--worm",
   "--advanced-gl",
   "--ai",
+  "--subledgers",
   "--ui-dir",
   "--allow-remote",
   "--secure-cookies",

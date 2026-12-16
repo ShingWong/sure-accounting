@@ -1,0 +1,59 @@
+# SPDX-License-Identifier: MIT
+name: vendor-tax
+description: Vendor 1099/tax summary of billed and paid amounts for a calendar year.
+tier: prototype
+parameters:
+  fields:
+    - name: columns
+      type: text
+      required: true
+    - name: rows
+      type: text
+      required: true
+behavior:
+  notificationModes: []
+  audio: { errorBell: false, successChime: false }
+  voiceHelp: false
+  autoFocus: false
+  confirmBeforeCancel: false
+family: data
+data:
+  entity: accounting
+  projection: [name, totalBilledGuard, totalPaidGuard]
+  shape: rows
+print:
+  keepTogether: false
+  breakBefore: false
+  repeatHeader: true
+  mode: flow
+  paper: letter
+guards:
+  - (count(rows.name) == 0 and totals.total_billed == 0) or (count(rows.name) > 0 and totals.total_billed == sum(rows.totalBilledGuard))
+  - (count(rows.name) == 0 and totals.total_paid == 0) or (count(rows.name) > 0 and totals.total_paid == sum(rows.totalPaidGuard))
+fixture:
+  input:
+    synthetic: true
+    seed: 20261215
+    generatedAt: '2026-12-31'
+    shape: rows
+    rows:
+      - name: Acme Contractors
+        totalBilledGuard: 250
+        totalPaidGuard: 200
+      - name: Beta Supply
+        totalBilledGuard: 150
+        totalPaidGuard: 150
+    totals: { total_billed: 400, total_paid: 350 }
+  expect:
+    html_contains: ['Vendor 1099', '400.00']
+    guards_pass: true
+sure_ui: [document, table, form, buttons]
+cssClasses:
+  document: sure-document
+  table: sure-table
+  row: sure-table__row
+  cell: sure-table__cell
+  header: sure-table__header
+  print: sure-table--print
+example:
+  usage: Render the annual 1099/tax summary for vendors with billed and paid totals.

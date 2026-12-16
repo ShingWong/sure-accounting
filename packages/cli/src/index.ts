@@ -129,9 +129,90 @@ const VALUE_FLAGS = new Set([
   "generated-at",
   "accounts",
   "title",
+  "email",
+  "phone",
+  "address",
+  "billing-address",
+  "terms-days",
+  "tax-id",
+  "default-expense-account",
+  "doc-type",
+  "contact-type",
+  "contact-id",
+  "customer-id",
+  "vendor-id",
+  "issue-date",
+  "due-date",
+  "memo",
+  "lines",
+  "amount",
+  "quantity",
+  "unit-price",
+  "tax-amount",
+  "tax-code",
+  "cost-center",
+  "job",
+  "account-id",
+  "payment-date",
+  "method",
+  "reference",
+  "bank-account",
+  "batch-date",
+  "items",
+  "invoice-ids",
+  "budget-id",
+  "fiscal-year",
+  "year",
+  "statement-id",
+  "statement",
+  "filename",
+  "content",
+  "line-id",
+  "split-id",
+  "tx-id",
+  "session-id",
+  "priority",
+  "pattern",
+  "match-field",
+  "rule-id",
+  "from-currency",
+  "to-currency",
+  "base-currency",
+  "rate",
+  "settlement-date",
+  "settlement-rate",
+  "issue-rate",
+  "frequency",
+  "interval-count",
+  "start-date",
+  "end-date",
+  "day-of-month",
+  "template",
+  "scheduled-id",
+  "proposal-id",
+  "question",
+  "attachment-id",
+  "mail-file",
+  "subject",
+  "body",
+  "source",
+  "started-by",
+  "closed-by",
+  "reviewed-by",
+  "ar-account",
+  "ap-account",
+  "tax-account",
 ]);
 
 const BOOL_FLAGS = new Set([
+  "subledgers",
+  "is-1099",
+  "only-1099",
+  "base64",
+  "post",
+  "mfa-verified",
+  "approved",
+  "replayed",
   "multi-company",
   "auth",
   "worm",
@@ -180,6 +261,17 @@ const COMMAND_ALIASES: Record<string, string> = {
   "trial.balance": "trial-balance",
   trial_balance: "trial-balance",
   trialbalance: "trial-balance",
+  customer: "customer.list",
+  vendor: "vendor.list",
+  invoice: "invoice.list",
+  bill: "bill.list",
+  payment: "payment.apply",
+  bank: "bank.statement.list",
+  fx: "fx.rate.get",
+  budget: "budget.list",
+  dimension: "dimension.cost-center.list",
+  scheduled: "scheduled.list",
+  ai: "ai.proposals",
 };
 
 const USAGE = `sure-accounting ${CLI_VERSION} — double-entry accounting with a zero-I/O WASM core
@@ -203,7 +295,11 @@ commands:
   trial-balance                  exact trial balance (debits == credits)
   report <type>                  print-ready sure-document report (trial-balance,
                                  gl-detail, income-statement, balance-sheet,
-                                 cash-flow, journal-register, worm-certificate)
+                                 cash-flow, journal-register, worm-certificate,
+                                 ar-aging, ap-aging, vendor-tax, budget-variance)
+  customer|vendor|invoice|bill|payment|payment-batch|bank|fx|budget|dimension|
+  scheduled|ai <verb>            extended subledgers, reconciliation, FX,
+                                 budgets, schedules and optional AI workflows
   period list|open|close|soft-close|hard-close|year-end-close
                                  accounting period lifecycle
   worm status|sync|verify|export-proof|backup|restore|keygen-backup
@@ -224,8 +320,8 @@ Common flags:
                                  select an explicit book/company scope
   --profile <simple|all>         schema profile (default: simple = 7 core tables)
   --modules a,b,c                opt-in modules: multi-company, auth, worm,
-                                 advanced-gl, ai (core is always included)
-  --multi-company --auth --worm --advanced-gl --ai
+                                 advanced-gl, ai, subledgers (core is always included)
+  --multi-company --auth --worm --advanced-gl --ai --subledgers
                                  shorthand module toggles
   --book-name <name>             default book name on init
   --base-currency <ISO4217>      base currency on init (default: USD)
@@ -554,8 +650,12 @@ function parseAgentEnvelope(
   return { command, merged: { ...topLevel, ...argsRecord }, secrets };
 }
 
+function jsonStringify(value: unknown, space?: number): string {
+  return JSON.stringify(value, (_key, child) => (typeof child === "bigint" ? child.toString() : child), space);
+}
+
 function writeJson(value: unknown): void {
-  process.stdout.write(`${JSON.stringify(value)}\n`);
+  process.stdout.write(`${jsonStringify(value)}\n`);
 }
 
 function selectedModules(flags: Flags): { profile?: "simple" | "all"; modules?: string[] } {
@@ -580,6 +680,7 @@ function selectedModules(flags: Flags): { profile?: "simple" | "all"; modules?: 
   if (flagBool(flags, "worm")) modules.add("worm");
   if (flagBool(flags, "advanced-gl")) modules.add("advanced-gl");
   if (flagBool(flags, "ai")) modules.add("ai");
+  if (flagBool(flags, "subledgers")) modules.add("subledgers");
   if (modules.size === 0) {
     return profile ? { profile } : {};
   }
@@ -732,6 +833,9 @@ async function commandDoctor(flags: Flags, ctx: Context): Promise<Record<string,
       "gnucash-xml",
       "gnucash-sqlite",
       "sure-accounting-reports",
+      "sure-accounting-host-node/subledgers",
+      "sure-accounting-host-node/ai-workflows",
+      "sure-accounting-host-node/bank-import",
       "sure-document",
       "sure-factor",
       "sure-ui",
@@ -764,7 +868,9 @@ async function commandInit(flags: Flags, ctx: Context): Promise<Record<string, u
   const legalName = flagString(flags, "legal-name");
   const requestedModules =
     moduleSelection.modules ??
-    (moduleSelection.profile === "all" ? ["multi-company", "auth", "worm", "advanced-gl", "ai"] : []);
+    (moduleSelection.profile === "all"
+      ? ["multi-company", "auth", "worm", "advanced-gl", "ai", "subledgers"]
+      : []);
   const wormRequested = requestedModules.includes("worm") || flagBool(flags, "worm");
   const result = await host.initAccountingHost({
     engine: target.engine,
@@ -975,10 +1081,29 @@ async function commandServe(flags: Flags, ctx: Context, stdout: (text: string) =
   return 0;
 }
 
+const OPTIN_COMMAND_PREFIXES = [
+  "customer.",
+  "vendor.",
+  "invoice.",
+  "bill.",
+  "payment.",
+  "payment-batch.",
+  "bank.",
+  "fx.",
+  "dimension.",
+  "budget.",
+  "scheduled.",
+  "ai.",
+];
+
 async function dispatch(name: string, flags: Flags, ctx: Context): Promise<Record<string, unknown>> {
   if (GL_COMMANDS.has(name) || WORM_COMMANDS.has(name)) {
     const { runGlCommand } = await import("./gl.js");
     return runGlCommand(name, flags, ctx);
+  }
+  if (OPTIN_COMMAND_PREFIXES.some((prefix) => name.startsWith(prefix))) {
+    const { runSubledgerCommand } = await import("./subledgers.js");
+    return runSubledgerCommand(name, flags, ctx);
   }
   switch (name) {
     case "doctor":
@@ -1165,9 +1290,9 @@ function humanOutput(command: string, data: Record<string, unknown>): string {
     return `WORM offline backup keys written to ${String(data.outDir)} (public key: ${String(data.publicKeyPath)}; keep ${String(data.secretKeyPath)} offline)`;
   }
   if (command === "worm.export-proof") {
-    return JSON.stringify(data, null, 2);
+    return jsonStringify(data, 2);
   }
-  return JSON.stringify(data, null, 2);
+  return jsonStringify(data, 2);
 }
 
 function formatError(error: unknown, agent: boolean, command: string | null, env: NodeJS.ProcessEnv): { payload?: Record<string, unknown>; code: string; message: string; exitCode: number; details?: unknown } {
@@ -1245,7 +1370,7 @@ export async function main(argv: string[] = process.argv.slice(2), io: CliIo = {
       const ctx: Context = { json: true, env, inputs: envelope.secrets };
       const data = await dispatch(alias, flags, ctx);
       stdout(
-        `${JSON.stringify({
+        `${jsonStringify({
           ok: true,
           command: alias,
           data,
@@ -1264,7 +1389,7 @@ export async function main(argv: string[] = process.argv.slice(2), io: CliIo = {
         meta: { version: CLI_VERSION },
       };
       if (formatted.details !== undefined) payload.details = formatted.details;
-      stdout(`${JSON.stringify(payload)}\n`);
+      stdout(`${jsonStringify(payload)}\n`);
       return formatted.exitCode;
     }
   }

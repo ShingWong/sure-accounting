@@ -74,6 +74,7 @@ export interface ScreenContext {
   refreshSession: () => Promise<void>;
   setActiveCompany: (companyId: string) => Promise<void>;
   resync: (error: unknown, refresh: () => Promise<void>) => Promise<boolean>;
+  subscribePush?: (entityType: string, handler: () => void) => () => void;
 }
 
 export interface ScreenHandle {

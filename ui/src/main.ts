@@ -25,6 +25,7 @@ import {
 } from "./screens.ts";
 import renderMenu from "./generated/menu.ts";
 import renderForm from "./generated/form.ts";
+import { subledgersScreen } from "./subledgers-screen.ts";
 const renderLoginForm = renderForm;
 const renderRegisterForm = renderForm;
 import { val } from "./helpers.ts";
@@ -179,6 +180,7 @@ function createContext(): ScreenContext {
       await refresh();
       return true;
     },
+    subscribePush: (entityType, handler) => pushBus.subscribe(entityType, () => handler()),
   };
 }
 
@@ -194,6 +196,8 @@ function buildScreen(name: string, ctx: ScreenContext): ScreenHandle {
       return trialBalanceScreen(ctx);
     case "reports":
       return reportsScreen(ctx);
+    case "subledgers":
+      return subledgersScreen(ctx);
     case "periods":
       return periodsScreen(ctx);
     case "gnucash":
@@ -242,6 +246,9 @@ function navItems(): Array<Record<string, unknown>> {
     { id: "trial-balance", label: "Trial Balance", title: "Trial balance", active: currentScreen === "trial-balance" },
     ...(session && canReportRead(session)
       ? [{ id: "reports", label: "Reports", title: "Financial reports & exports", active: currentScreen === "reports" }]
+      : []),
+    ...(session?.modules?.subledgers
+      ? [{ id: "subledgers", label: "Subledgers", title: "AR, AP, bank, FX, budgets & AI", active: currentScreen === "subledgers" }]
       : []),
     { id: "periods", label: "Periods", title: "Accounting periods & locks", active: currentScreen === "periods" },
     { id: "gnucash", label: "GnuCash", title: "GnuCash import/export", active: currentScreen === "gnucash" },

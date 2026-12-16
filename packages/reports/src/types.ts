@@ -12,6 +12,10 @@ export const REPORT_TYPES = [
   "cash-flow",
   "journal-register",
   "worm-certificate",
+  "ar-aging",
+  "ap-aging",
+  "vendor-tax",
+  "budget-variance",
 ] as const;
 export type ReportType = (typeof REPORT_TYPES)[number];
 export type ReportFormat = "html" | "json" | "csv";
@@ -53,6 +57,8 @@ export interface ReportOptions {
   statuses?: readonly string[];
   generatedAt?: string;
   title?: string;
+  budgetId?: string;
+  year?: number;
   wormVerify?: (scope: { companyId: string; bookId: string }) => Promise<Record<string, unknown>>;
 }
 
@@ -333,6 +339,96 @@ export interface WormCertificatePayload {
   verification: Record<string, unknown> | null;
 }
 
+export type SubledgerReportPayload =
+  | AgingReportPayload
+  | VendorTaxPayload
+  | BudgetVariancePayload;
+
+export type AgingReportType = "ar-aging" | "ap-aging";
+
+export interface AgingReportRow {
+  invoiceId: string;
+  number: string;
+  contactName: string;
+  issueDate: string;
+  dueDate: string;
+  outstanding: RationalWire;
+  ageDays: number;
+  bucket: "current" | "1_30" | "31_60" | "61_90" | "90_plus";
+}
+
+export interface AgingReportPayload {
+  reportType: AgingReportType;
+  title: string;
+  generatedAt: string;
+  scope: ReportScopeInfo;
+  currency: ReportCurrencyInfo;
+  asOf: string;
+  rows: AgingReportRow[];
+  totals: {
+    current: RationalWire;
+    days1to30: RationalWire;
+    days31to60: RationalWire;
+    days61to90: RationalWire;
+    days90plus: RationalWire;
+    outstanding: RationalWire;
+  };
+}
+
+export interface VendorTaxSummaryRow {
+  vendorId: string;
+  name: string;
+  taxIdLast4: string | null;
+  billCount: number;
+  paymentCount: number;
+  totalBilled: RationalWire;
+  totalPaid: RationalWire;
+}
+
+export interface VendorTaxPayload {
+  reportType: "vendor-tax";
+  title: string;
+  generatedAt: string;
+  scope: ReportScopeInfo;
+  currency: ReportCurrencyInfo;
+  year: number;
+  rows: VendorTaxSummaryRow[];
+  totals: {
+    totalBilled: RationalWire;
+    totalPaid: RationalWire;
+  };
+}
+
+export interface BudgetVarianceRow {
+  accountId: string;
+  code: string | null;
+  name: string;
+  accountType: string;
+  period: string;
+  costCenterId: string | null;
+  jobId: string | null;
+  budget: RationalWire;
+  actual: RationalWire;
+  variance: RationalWire;
+}
+
+export interface BudgetVariancePayload {
+  reportType: "budget-variance";
+  title: string;
+  generatedAt: string;
+  scope: ReportScopeInfo;
+  currency: ReportCurrencyInfo;
+  budgetId: string;
+  budgetName: string;
+  fiscalYear: number;
+  rows: BudgetVarianceRow[];
+  totals: {
+    budget: RationalWire;
+    actual: RationalWire;
+    variance: RationalWire;
+  };
+}
+
 export type ReportPayload =
   | TrialBalancePayload
   | GlDetailPayload
@@ -340,7 +436,8 @@ export type ReportPayload =
   | BalanceSheetPayload
   | CashFlowPayload
   | JournalRegisterPayload
-  | WormCertificatePayload;
+  | WormCertificatePayload
+  | SubledgerReportPayload;
 
 export interface ReportColumn {
   key: string;

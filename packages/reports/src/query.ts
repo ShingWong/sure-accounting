@@ -41,6 +41,11 @@ import type {
   WormCertificatePayload,
 } from "./types.js";
 import { REPORT_TYPES } from "./types.js";
+import {
+  buildAgingReportPayload,
+  buildBudgetVariancePayload,
+  buildVendorTaxPayload,
+} from "./subledger.js";
 
 const GENESIS_HASH = "0".repeat(64);
 const ALL_TX_STATUSES = ["draft", "pending_approval", "posting_pending_worm", "posted", "reversed", "voided"];
@@ -609,6 +614,14 @@ function defaultTitle(type: ReportType): string {
       return "Journal Entry Register & Audit Trail";
     case "worm-certificate":
       return "WORM Provenance Verification Certificate";
+    case "ar-aging":
+      return "Accounts Receivable Aging";
+    case "ap-aging":
+      return "Accounts Payable Aging";
+    case "vendor-tax":
+      return "Vendor 1099 / Tax Summary";
+    case "budget-variance":
+      return "Budget vs Actual";
   }
 }
 
@@ -2036,5 +2049,13 @@ export async function buildReportPayload(
       return buildJournalRegisterPayload(driver, scope, options);
     case "worm-certificate":
       return buildWormCertificatePayload(driver, scope, options);
+    case "ar-aging":
+      return buildAgingReportPayload(driver, scope, options, "ar-aging");
+    case "ap-aging":
+      return buildAgingReportPayload(driver, scope, options, "ap-aging");
+    case "vendor-tax":
+      return buildVendorTaxPayload(driver, scope, options);
+    case "budget-variance":
+      return buildBudgetVariancePayload(driver, scope, options);
   }
 }

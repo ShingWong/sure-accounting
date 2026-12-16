@@ -34,6 +34,11 @@ export type {
 } from "./types.js";
 export { ReportError } from "./errors.js";
 export { REPORT_PARTS } from "./generated/index.js";
+export {
+  buildAgingReportPayload,
+  buildVendorTaxPayload,
+  buildBudgetVariancePayload,
+} from "./subledger.js";
 export { buildReportView } from "./views.js";
 export type { ReportView } from "./views.js";
 export { REPORT_CATALOG, REPORT_TYPE_TITLES } from "./catalog.js";

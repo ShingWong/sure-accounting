@@ -1,0 +1,942 @@
+// SPDX-License-Identifier: MIT
+// Extended subledger, bank reconciliation, FX, budget, recurring schedule and
+// optional AI workflow CLI handlers. Loaded lazily by command prefix so the
+// default Core GL boot path never imports subledgers or host extensions.
+
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { basename, resolve } from "node:path";
+import {
+  CliError,
+  flagBool,
+  flagString,
+  isRecord,
+  type Context,
+  type Flags,
+} from "./framework.js";
+import {
+  authorizeGl,
+  openHost,
+  resolveAccountOrThrow,
+  resolveBook,
+} from "./gl.js";
+
+function parseJsonFlag(flags: Flags, name: string): unknown {
+  const structured = flags.structured.get(name);
+  if (structured !== undefined) return structured;
+  const raw = flagString(flags, name);
+  if (raw === undefined) return undefined;
+  try {
+    return JSON.parse(raw) as unknown;
+  } catch (error) {
+    throw new CliError("E_CLI_ARGS", `--${name} must be valid JSON: ${error instanceof Error ? error.message : String(error)}`, 2);
+  }
+}
+
+function requiredFlag(flags: Flags, name: string, label = `--${name}`): string {
+  const value = flagString(flags, name);
+  if (value === undefined || value.trim() === "") {
+    throw new CliError("E_CLI_ARGS", `${label} is required`, 2);
+  }
+  return value;
+}
+
+function optionalPositiveInt(flags: Flags, name: string): number | undefined {
+  const raw = flagString(flags, name);
+  if (raw === undefined) return undefined;
+  if (!/^\d+$/.test(raw.trim())) {
+    throw new CliError("E_CLI_ARGS", `--${name} must be a positive integer`, 2);
+  }
+  const value = Number(raw.trim());
+  if (!Number.isSafeInteger(value) || value < 1) {
+    throw new CliError("E_CLI_ARGS", `--${name} must be a positive integer`, 2);
+  }
+  return value;
+}
+
+function actorFields(auth: { identity: { id: string }; roles: string[] } | null, flags: Flags, kind: "created" | "approved" | "posted"): {
+  actorRoles?: string[];
+  actorRole?: string;
+  createdBy?: string;
+  approvedBy?: string;
+  postedBy?: string;
+} {
+  if (auth) {
+    return {
+      actorRoles: auth.roles,
+      ...(auth.roles[0] ? { actorRole: auth.roles[0] } : {}),
+      ...(kind === "created" ? { createdBy: auth.identity.id } : {}),
+      ...(kind === "approved" ? { approvedBy: auth.identity.id } : {}),
+      ...(kind === "posted" ? { postedBy: auth.identity.id } : {}),
+    };
+  }
+  const actorFlag = flagString(flags, kind === "created" ? "created-by" : kind === "approved" ? "approved-by" : "posted-by");
+  const role = flagString(flags, "role");
+  const actor = flagString(flags, "actor");
+  const id = actorFlag ?? actor;
+  return {
+    ...(role ? { actorRole: role, actorRoles: [role] } : {}),
+    ...(id ? (kind === "created" ? { createdBy: id } : kind === "approved" ? { approvedBy: id } : { postedBy: id }) : {}),
+  };
+}
+
+function actorId(auth: { identity: { id: string } } | null, flags: Flags, kind: "created" | "approved" | "posted" | "reviewed" | "closed" | "started" = "created"): string | null {
+  if (auth) return auth.identity.id;
+  const flagName =
+    kind === "created"
+      ? "created-by"
+      : kind === "approved"
+        ? "approved-by"
+        : kind === "posted"
+          ? "posted-by"
+          : kind === "reviewed"
+            ? "reviewed-by"
+            : kind === "closed"
+              ? "closed-by"
+              : "started-by";
+  const value = flagString(flags, flagName) ?? flagString(flags, "actor");
+  return value && value.trim().length > 0 ? value.trim() : null;
+}
+
+function parseLines(flags: Flags, bookId: string, companyId: string, store: import("@shing.wong/sure-accounting-host-node").AccountingStore, auth: { identity: { id: string }; roles: string[] } | null): Promise<Array<Record<string, unknown>>> | Array<Record<string, unknown>> {
+  const raw = parseJsonFlag(flags, "lines");
+  if (!Array.isArray(raw) || raw.length === 0) {
+    throw new CliError("E_CLI_ARGS", "--lines must be a JSON array of invoice/bill line objects", 2);
+  }
+  const result: Array<Record<string, unknown>> = [];
+  return (async () => {
+    for (let index = 0; index < raw.length; index += 1) {
+      const item = raw[index];
+      if (!isRecord(item)) throw new CliError("E_CLI_ARGS", `--lines[${index}] must be an object`, 2);
+      const accountRef = item.accountId ?? item.account;
+      if (typeof accountRef !== "string" || accountRef.length === 0) {
+        throw new CliError("E_CLI_ARGS", `--lines[${index}].account is required`, 2);
+      }
+      const account = await resolveAccountOrThrow(store, bookId, accountRef, companyId);
+      result.push({
+        ...item,
+        accountId: account.id,
+      });
+    }
+    void auth;
+    return result;
+  })();
+}
+
+export async function runSubledgerCommand(name: string, flags: Flags, ctx: Context): Promise<Record<string, unknown>> {
+  const opened = await openHost(flags, ctx);
+  const { host, driver, store } = opened;
+  try {
+    const sub = await import("@shing.wong/sure-accounting-host-node/subledgers");
+    const ai = name.startsWith("ai.") || name === "invoice.email"
+      ? await import("@shing.wong/sure-accounting-host-node/ai-workflows")
+      : null;
+
+    const { book, companyId } = await resolveBook(store, flags);
+    const scope = { companyId, bookId: book.id };
+    const authorize = async (action: string, extra: { creatorId?: string } = {}): Promise<{ identity: { id: string }; roles: string[] } | null> => {
+      return await authorizeGl(host, driver, flags, ctx, action, companyId, extra);
+    };
+    const authFields = (auth: { identity: { id: string }; roles: string[] } | null, kind: "created" | "approved" | "posted") =>
+      actorFields(auth, flags, kind);
+
+    if (name === "customer.add") {
+      const auth = await authorize("customer:manage");
+      const customer = await sub.createCustomer(driver, store, {
+        companyId,
+        bookId: book.id,
+        name: requiredFlag(flags, "name", "--name"),
+        email: flagString(flags, "email") ?? null,
+        phone: flagString(flags, "phone") ?? null,
+        billingAddress: flagString(flags, "billing-address") ?? flagString(flags, "address") ?? null,
+        currencyId: flagString(flags, "currency") ?? null,
+        ...(flagString(flags, "terms-days") ? { termsDays: Number(requiredFlag(flags, "terms-days")) } : {}),
+        taxId: flagString(flags, "tax-id") ?? null,
+      });
+      void auth;
+      return { customer };
+    }
+    if (name === "customer.list") {
+      await authorize("report:read");
+      const customers = await sub.listCustomers(driver, {
+        companyId,
+        bookId: book.id,
+        includeArchived: flagBool(flags, "include-archived"),
+      });
+      return { count: customers.length, customers };
+    }
+    if (name === "customer.archive") {
+      await authorize("customer:manage");
+      const id = flagString(flags, "id") ?? requiredFlag(flags, "id", "--id");
+      const customer = await sub.archiveContact(driver, store, "customer", {
+        companyId,
+        bookId: book.id,
+        id,
+        ...(optionalPositiveInt(flags, "expected-version") !== undefined
+          ? { expectedVersion: optionalPositiveInt(flags, "expected-version")! }
+          : {}),
+      });
+      return { customer };
+    }
+    if (name === "vendor.add") {
+      await authorize("vendor:manage");
+      const vendor = await sub.createVendor(driver, store, {
+        companyId,
+        bookId: book.id,
+        name: requiredFlag(flags, "name", "--name"),
+        email: flagString(flags, "email") ?? null,
+        phone: flagString(flags, "phone") ?? null,
+        address: flagString(flags, "address") ?? null,
+        currencyId: flagString(flags, "currency") ?? null,
+        ...(flagString(flags, "terms-days") ? { termsDays: Number(requiredFlag(flags, "terms-days")) } : {}),
+        taxId: flagString(flags, "tax-id") ?? null,
+        is1099: flagBool(flags, "is-1099"),
+        defaultExpenseAccountId: flagString(flags, "default-expense-account") ?? null,
+      });
+      return { vendor };
+    }
+    if (name === "vendor.list") {
+      await authorize("report:read");
+      const vendors = await sub.listVendors(driver, {
+        companyId,
+        bookId: book.id,
+        includeArchived: flagBool(flags, "include-archived"),
+        only1099: flagBool(flags, "only-1099"),
+      });
+      return { count: vendors.length, vendors };
+    }
+    if (name === "vendor.archive") {
+      await authorize("vendor:manage");
+      const id = requiredFlag(flags, "id", "--id");
+      const vendor = await sub.archiveContact(driver, store, "vendor", {
+        companyId,
+        bookId: book.id,
+        id,
+        ...(optionalPositiveInt(flags, "expected-version") !== undefined
+          ? { expectedVersion: optionalPositiveInt(flags, "expected-version")! }
+          : {}),
+      });
+      return { vendor };
+    }
+
+    if (name === "invoice.create" || name === "bill.create") {
+      const isBill = name === "bill.create";
+      const auth = await authorize(isBill ? "bill:manage" : "invoice:manage");
+      const lines = await parseLines(flags, book.id, companyId, store, auth);
+      const docTypeRaw = flagString(flags, "doc-type");
+      const defaultDocType = isBill ? "bill" : "invoice";
+      const docType = docTypeRaw ?? defaultDocType;
+      if (isBill && !["bill", "bill_credit"].includes(docType)) {
+        throw new CliError("E_CLI_ARGS", "bill create --doc-type must be bill or bill_credit", 2);
+      }
+      if (!isBill && !["invoice", "credit_note"].includes(docType)) {
+        throw new CliError("E_CLI_ARGS", "invoice create --doc-type must be invoice or credit_note", 2);
+      }
+      const contactId = requiredFlag(flags, isBill ? "vendor-id" : "customer-id", isBill ? "--vendor-id" : "--customer-id");
+      const created = await sub.createInvoice(driver, store, {
+        companyId,
+        bookId: book.id,
+        docType: docType as "invoice" | "credit_note" | "bill" | "bill_credit",
+        number: requiredFlag(flags, "number", "--number"),
+        contactId,
+        issueDate: requiredFlag(flags, "issue-date", "--issue-date"),
+        ...(flagString(flags, "due-date") ? { dueDate: flagString(flags, "due-date")! } : {}),
+        currencyId: requiredFlag(flags, "currency", "--currency"),
+        memo: flagString(flags, "memo") ?? null,
+        lines: lines as never,
+        ...actorFields(auth, flags, "created"),
+        ...(flagString(flags, "idempotency-key") ? { idempotencyKey: flagString(flags, "idempotency-key")! } : {}),
+      });
+      return { invoice: created.invoice, replayed: created.replayed };
+    }
+    if (name === "invoice.list" || name === "bill.list") {
+      await authorize("report:read");
+      const isBill = name === "bill.list";
+      const docTypeRaw = flagString(flags, "doc-type") ?? (isBill ? "bill" : "invoice");
+      const inventory = await sub.listInvoices(driver, {
+        companyId,
+        bookId: book.id,
+        docType: docTypeRaw as never,
+        ...(flagString(flags, "status") ? { status: flagString(flags, "status")! } : {}),
+        ...(flagString(flags, "contact-id") ? { contactId: flagString(flags, "contact-id")! } : {}),
+        ...(optionalPositiveInt(flags, "limit") !== undefined ? { limit: optionalPositiveInt(flags, "limit")! } : {}),
+      });
+      return { count: inventory.length, invoices: inventory };
+    }
+    if (name === "invoice.get") {
+      await authorize("report:read");
+      const invoice = await sub.getInvoice(driver, { ...scope, id: requiredFlag(flags, "id", "--id") });
+      return { invoice };
+    }
+    if (name === "invoice.approve" || name === "bill.approve") {
+      const isBill = name === "bill.approve";
+      const auth = await authorize(isBill ? "bill:manage" : "invoice:manage");
+      const approvedBy = actorId(auth, flags, "approved") ?? requiredFlag(flags, "approved-by", "--approved-by");
+      const invoice = await sub.approveInvoice(driver, store, {
+        ...scope,
+        id: requiredFlag(flags, "id", "--id"),
+        approvedBy,
+        ...(optionalPositiveInt(flags, "expected-version") !== undefined
+          ? { expectedVersion: optionalPositiveInt(flags, "expected-version")! }
+          : {}),
+      });
+      return { invoice };
+    }
+    if (name === "invoice.post" || name === "bill.post") {
+      const isBill = name === "bill.post";
+      const auth = await authorize(isBill ? "bill:manage" : "invoice:manage");
+      const postId = requiredFlag(flags, "id", "--id");
+      const existingInvoice = await sub.getInvoice(driver, { ...scope, id: postId });
+      await authorize("journal:post", existingInvoice.createdBy ? { creatorId: existingInvoice.createdBy } : {});
+      const postedBy = actorId(auth, flags, "posted") ?? requiredFlag(flags, "posted-by", "--posted-by");
+      const result = await sub.postInvoice(driver, store, {
+        ...scope,
+        id: postId,
+        postedBy,
+        ...(isBill
+          ? flagString(flags, "ap-account")
+            ? { apAccountId: (await resolveAccountOrThrow(store, book.id, flagString(flags, "ap-account")!, companyId)).id }
+            : {}
+          : flagString(flags, "ar-account")
+            ? { arAccountId: (await resolveAccountOrThrow(store, book.id, flagString(flags, "ar-account")!, companyId)).id }
+            : {}),
+        ...(flagString(flags, "tax-account")
+          ? { taxAccountId: (await resolveAccountOrThrow(store, book.id, flagString(flags, "tax-account")!, companyId)).id }
+          : {}),
+        ...(auth ? { actorRoles: auth.roles } : {}),
+        ...(flagString(flags, "role") ? { actorRole: flagString(flags, "role")! } : {}),
+      });
+      return { invoice: result.invoice, transaction: result.transaction, replayed: result.replayed };
+    }
+    if (name === "invoice.void" || name === "bill.void") {
+      const isBill = name === "bill.void";
+      const auth = await authorize(isBill ? "bill:manage" : "invoice:manage");
+      const invoice = await sub.voidInvoice(driver, store, {
+        ...scope,
+        id: requiredFlag(flags, "id", "--id"),
+        actor: actorId(auth, flags, "created"),
+        ...(optionalPositiveInt(flags, "expected-version") !== undefined
+          ? { expectedVersion: optionalPositiveInt(flags, "expected-version")! }
+          : {}),
+      });
+      return { invoice };
+    }
+    if (name === "invoice.email") {
+      await authorize("invoice:manage");
+      if (!ai) throw new CliError("E_MAIL_DISABLED", "mail module is unavailable", 1);
+      const result = await ai.emailInvoice(driver, store, {
+        ...scope,
+        invoiceId: requiredFlag(flags, "id", "--id"),
+        from: requiredFlag(flags, "from", "--from"),
+        to: requiredFlag(flags, "to", "--to"),
+        ...(flagString(flags, "subject") ? { subject: flagString(flags, "subject")! } : {}),
+        ...(flagString(flags, "body") ? { body: flagString(flags, "body")! } : {}),
+      });
+      return result as unknown as Record<string, unknown>;
+    }
+
+    if (name === "payment.apply") {
+      const auth = await authorize("payment:manage");
+      const bankAccount = flagString(flags, "bank-account");
+      const payment = await sub.applyPayment(driver, store, {
+        companyId,
+        bookId: book.id,
+        invoiceId: requiredFlag(flags, "invoice-id", "--invoice-id"),
+        paymentDate: flagString(flags, "payment-date") ?? new Date().toISOString().slice(0, 10),
+        ...(flagString(flags, "amount") ? { amount: flagString(flags, "amount")! } : {}),
+        method: flagString(flags, "method") ?? null,
+        reference: flagString(flags, "reference") ?? null,
+        ...(bankAccount ? { bankAccountId: (await resolveAccountOrThrow(store, book.id, bankAccount, companyId)).id } : {}),
+        ...(flagString(flags, "idempotency-key") ? { idempotencyKey: flagString(flags, "idempotency-key")! } : {}),
+        ...actorFields(auth, flags, "created"),
+        ...(auth ? { actorRoles: auth.roles } : {}),
+        ...(flagString(flags, "role") ? { actorRole: flagString(flags, "role")! } : {}),
+        ...(auth ? { postedBy: auth.identity.id } : flagString(flags, "posted-by") ? { postedBy: flagString(flags, "posted-by")! } : {}),
+      });
+      return { payment: payment.payment, invoice: payment.invoice, transaction: payment.transaction, replayed: payment.replayed };
+    }
+    if (name === "payment-batch.create") {
+      const auth = await authorize("payment:manage");
+      let itemsRaw = parseJsonFlag(flags, "items");
+      if (itemsRaw === undefined) {
+        const ids = flagString(flags, "invoice-ids");
+        if (ids) {
+          itemsRaw = ids.split(",").map((item) => ({ invoiceId: item.trim() })).filter((item) => item.invoiceId);
+        }
+      }
+      if (!Array.isArray(itemsRaw) || itemsRaw.length === 0) {
+        throw new CliError("E_CLI_ARGS", "payment-batch create requires --items JSON array or --invoice-ids csv", 2);
+      }
+      const batch = await sub.createPaymentBatch(driver, store, {
+        companyId,
+        bookId: book.id,
+        batchDate: flagString(flags, "batch-date") ?? new Date().toISOString().slice(0, 10),
+        items: itemsRaw.map((item, index) => {
+          if (!isRecord(item) || typeof item.invoiceId !== "string") {
+            throw new CliError("E_CLI_ARGS", `--items[${index}] must be {invoiceId, amount?}`, 2);
+          }
+          return item as { invoiceId: string; amount?: string };
+        }),
+        memo: flagString(flags, "memo") ?? null,
+        ...actorFields(auth, flags, "created"),
+      });
+      return { batch };
+    }
+    if (name === "payment-batch.approve") {
+      const auth = await authorize("payment:manage");
+      const approvedBy = actorId(auth, flags, "approved") ?? requiredFlag(flags, "approved-by", "--approved-by");
+      const batch = await sub.approvePaymentBatch(driver, store, {
+        ...scope,
+        id: requiredFlag(flags, "id", "--id"),
+        approvedBy,
+        ...(optionalPositiveInt(flags, "expected-version") !== undefined
+          ? { expectedVersion: optionalPositiveInt(flags, "expected-version")! }
+          : {}),
+      });
+      return { batch };
+    }
+    if (name === "payment-batch.post") {
+      const auth = await authorize("payment:manage");
+      const bankAccount = flagString(flags, "bank-account");
+      const result = await sub.postPaymentBatch(driver, store, {
+        ...scope,
+        id: requiredFlag(flags, "id", "--id"),
+        ...(bankAccount ? { bankAccountId: (await resolveAccountOrThrow(store, book.id, bankAccount, companyId)).id } : {}),
+        ...(auth ? { actorRoles: auth.roles } : {}),
+        ...(flagString(flags, "role") ? { actorRole: flagString(flags, "role")! } : {}),
+        ...(auth ? { postedBy: auth.identity.id } : flagString(flags, "posted-by") ? { postedBy: flagString(flags, "posted-by")! } : {}),
+      });
+      return { batch: result.batch, transaction: result.transaction, replayed: result.replayed };
+    }
+
+    if (name === "bank.import") {
+      const auth = await authorize("bank:import");
+      const accountRef = flagString(flags, "account") ?? requiredFlag(flags, "account-id", "--account or --account-id");
+      const account = await resolveAccountOrThrow(store, book.id, accountRef, companyId);
+      const fileRaw = flagString(flags, "file");
+      let content: string | Uint8Array;
+      if (fileRaw) {
+        content = readFileSync(resolve(fileRaw));
+      } else {
+        const rawContent = flagString(flags, "content");
+        if (rawContent === undefined) {
+          throw new CliError("E_CLI_ARGS", "bank import requires --file <path> or --content <text>", 2);
+        }
+        content = flagBool(flags, "base64") ? Buffer.from(rawContent, "base64") : rawContent;
+      }
+      const format = flagString(flags, "format");
+      const filename = flagString(flags, "filename") ?? (fileRaw ? basename(fileRaw) : "statement.txt");
+      const result = await sub.importBankStatement(driver, store, {
+        companyId,
+        bookId: book.id,
+        accountId: account.id,
+        filename,
+        content,
+        ...(format ? { format: format as never } : {}),
+        importedBy: actorId(auth, flags, "created"),
+      });
+      return { statement: result.statement, parsed: { format: result.parsed.format, lineCount: result.parsed.lines.length } };
+    }
+    if (name === "bank.statement.list") {
+      await authorize("report:read");
+      const accountRef = flagString(flags, "account") ?? flagString(flags, "account-id");
+      const accountId = accountRef ? (await resolveAccountOrThrow(store, book.id, accountRef, companyId)).id : undefined;
+      const statements = await sub.listBankStatements(driver, { companyId, bookId: book.id, ...(accountId ? { accountId } : {}) });
+      return { count: statements.length, statements };
+    }
+    if (name === "bank.statement.get") {
+      await authorize("report:read");
+      const statement = await sub.getBankStatement(driver, { companyId, bookId: book.id, id: requiredFlag(flags, "id", "--id") });
+      return { statement };
+    }
+    if (name === "bank.rule.add") {
+      await authorize("reconciliation:manage");
+      const accountRef = flagString(flags, "account") ?? flagString(flags, "account-id");
+      const rule = await sub.createBankRule(driver, {
+        companyId,
+        bookId: book.id,
+        name: requiredFlag(flags, "name", "--name"),
+        pattern: requiredFlag(flags, "pattern", "--pattern"),
+        ...(flagString(flags, "match-field") ? { matchField: flagString(flags, "match-field") as never } : {}),
+        ...(accountRef ? { accountId: (await resolveAccountOrThrow(store, book.id, accountRef, companyId)).id } : {}),
+        memo: flagString(flags, "memo") ?? null,
+        ...(flagString(flags, "priority") ? { priority: Number(flagString(flags, "priority")) } : {}),
+      });
+      return { rule };
+    }
+    if (name === "bank.rule.list") {
+      await authorize("report:read");
+      const rules = await sub.listBankRules(driver, { companyId, bookId: book.id });
+      return { count: rules.length, rules };
+    }
+    if (name === "bank.match") {
+      const auth = await authorize("reconciliation:manage");
+      const statementId = flagString(flags, "statement-id") ?? requiredFlag(flags, "id", "--statement-id or --id");
+      const result = await sub.matchBankStatement(driver, store, {
+        ...scope,
+        statementId,
+        actor: actorId(auth, flags, "created"),
+      });
+      return result as unknown as Record<string, unknown>;
+    }
+    if (name === "bank.reconcile") {
+      const auth = await authorize("reconciliation:manage");
+      const splitId = flagString(flags, "split-id");
+      const line = await sub.reconcileBankLine(driver, store, {
+        ...scope,
+        lineId: requiredFlag(flags, "line-id", "--line-id"),
+        txId: requiredFlag(flags, "tx-id", "--tx-id"),
+        ...(splitId ? { splitId } : {}),
+        actor: actorId(auth, flags, "created"),
+      });
+      return { line };
+    }
+    if (name === "bank.session.start") {
+      const auth = await authorize("reconciliation:manage");
+      const accountRef = flagString(flags, "account") ?? requiredFlag(flags, "account-id", "--account or --account-id");
+      const account = await resolveAccountOrThrow(store, book.id, accountRef, companyId);
+      const session = await sub.startReconciliationSession(driver, store, {
+        companyId,
+        bookId: book.id,
+        accountId: account.id,
+        statementId: flagString(flags, "statement-id") ?? null,
+        startedBy: actorId(auth, flags, "started"),
+      });
+      return { session };
+    }
+    if (name === "bank.session.complete") {
+      const auth = await authorize("reconciliation:manage");
+      const sessionId = flagString(flags, "session-id") ?? requiredFlag(flags, "id", "--session-id or --id");
+      const closedBy = actorId(auth, flags, "closed") ?? requiredFlag(flags, "closed-by", "--closed-by");
+      const session = await sub.completeReconciliationSession(driver, store, {
+        ...scope,
+        sessionId,
+        closedBy,
+      });
+      return { session };
+    }
+
+    if (name === "fx.rate.set") {
+      await authorize("fx:manage");
+      const rate = await sub.setFxRate(driver, {
+        companyId,
+        fromCurrency: requiredFlag(flags, "from-currency", "--from-currency"),
+        toCurrency: requiredFlag(flags, "to-currency", "--to-currency"),
+        rate: requiredFlag(flags, "rate", "--rate"),
+        ...(flagString(flags, "date") ? { date: flagString(flags, "date")! } : {}),
+        source: flagString(flags, "source") ?? null,
+      });
+      return rate;
+    }
+    if (name === "fx.rate.get") {
+      await authorize("report:read");
+      const rate = await sub.getFxRate(driver, {
+        companyId,
+        fromCurrency: requiredFlag(flags, "from-currency", "--from-currency"),
+        toCurrency: requiredFlag(flags, "to-currency", "--to-currency"),
+        ...(flagString(flags, "date") ? { date: flagString(flags, "date")! } : {}),
+      });
+      return { ...rate, rate: sub.wireRational(rate.rate) };
+    }
+    if (name === "fx.revalue") {
+      const auth = await authorize("fx:manage");
+      const result = await sub.postFxRevaluation(driver, store, {
+        companyId,
+        bookId: book.id,
+        ...(flagString(flags, "as-of") ? { asOf: flagString(flags, "as-of")! } : {}),
+        ...(flagString(flags, "base-currency") ? { baseCurrency: flagString(flags, "base-currency")! } : {}),
+        ...actorFields(auth, flags, "created"),
+        ...(auth ? { actorRoles: auth.roles } : {}),
+        ...(flagString(flags, "role") ? { actorRole: flagString(flags, "role")! } : {}),
+      });
+      return result as unknown as Record<string, unknown>;
+    }
+    if (name === "fx.realized") {
+      const auth = await authorize("fx:manage");
+      const result = await sub.postRealizedFx(driver, store, {
+        companyId,
+        bookId: book.id,
+        invoiceId: requiredFlag(flags, "invoice-id", "--invoice-id"),
+        ...(flagString(flags, "settlement-date") ? { settlementDate: flagString(flags, "settlement-date")! } : {}),
+        ...(flagString(flags, "settlement-rate") ? { settlementRate: flagString(flags, "settlement-rate")! } : {}),
+        ...(flagString(flags, "issue-rate") ? { issueRate: flagString(flags, "issue-rate")! } : {}),
+        baseCurrency: requiredFlag(flags, "base-currency", "--base-currency"),
+        ...actorFields(auth, flags, "created"),
+        ...(auth ? { actorRoles: auth.roles } : {}),
+        ...(flagString(flags, "role") ? { actorRole: flagString(flags, "role")! } : {}),
+      });
+      return {
+        invoiceId: result.invoiceId,
+        baseCurrency: result.baseCurrency,
+        gainLoss: sub.wireRational(result.gainLoss),
+        transaction: result.transaction,
+        replayed: result.replayed,
+      };
+    }
+    if (name === "fx.consolidation") {
+      await authorize("report:read");
+      return await sub.fxConsolidationReport(driver, {
+        companyId,
+        bookId: book.id,
+        ...(flagString(flags, "as-of") ? { asOf: flagString(flags, "as-of")! } : {}),
+        baseCurrency: requiredFlag(flags, "base-currency", "--base-currency"),
+      });
+    }
+
+    if (name === "dimension.cost-center.add") {
+      await authorize("dimension:manage");
+      const costCenter = await sub.createCostCenter(driver, {
+        companyId,
+        bookId: book.id,
+        code: requiredFlag(flags, "code", "--code"),
+        name: requiredFlag(flags, "name", "--name"),
+        parentId: flagString(flags, "parent") ?? null,
+      });
+      return { costCenter };
+    }
+    if (name === "dimension.cost-center.list") {
+      await authorize("report:read");
+      const costCenters = await sub.listCostCenters(driver, {
+        companyId,
+        bookId: book.id,
+        includeArchived: flagBool(flags, "include-archived"),
+      });
+      return { count: costCenters.length, costCenters };
+    }
+    if (name === "dimension.job.add") {
+      await authorize("dimension:manage");
+      const job = await sub.createJob(driver, {
+        companyId,
+        bookId: book.id,
+        code: requiredFlag(flags, "code", "--code"),
+        name: requiredFlag(flags, "name", "--name"),
+        customerId: flagString(flags, "customer-id") ?? null,
+      });
+      return { job };
+    }
+    if (name === "dimension.job.list") {
+      await authorize("report:read");
+      const jobs = await sub.listJobs(driver, { companyId, bookId: book.id });
+      return { count: jobs.length, jobs };
+    }
+    if (name === "dimension.tag") {
+      await authorize("dimension:manage");
+      const costCenterRef = flagString(flags, "cost-center");
+      const jobRef = flagString(flags, "job");
+      const costCenterId = costCenterRef ? (await sub.listCostCenters(driver, { companyId, bookId: book.id, includeArchived: true })).find((cc) => cc.id === costCenterRef || cc.code === costCenterRef)?.id ?? costCenterRef : null;
+      const jobId = jobRef ? (await sub.listJobs(driver, { companyId, bookId: book.id })).find((item) => item.id === jobRef || item.code === jobRef)?.id ?? jobRef : null;
+      const tag = await sub.tagTransactionDimension(driver, store, {
+        ...scope,
+        txId: requiredFlag(flags, "tx-id", "--tx-id"),
+        costCenterId,
+        jobId,
+      });
+      return { tag };
+    }
+    if (name === "budget.create") {
+      const auth = await authorize("budget:manage");
+      const budget = await sub.createBudget(driver, {
+        companyId,
+        bookId: book.id,
+        name: requiredFlag(flags, "name", "--name"),
+        fiscalYear: Number(requiredFlag(flags, "fiscal-year", "--fiscal-year")),
+        ...(flagString(flags, "status") ? { status: flagString(flags, "status") as never } : {}),
+        createdBy: actorId(auth, flags, "created"),
+      });
+      return { budget };
+    }
+    if (name === "budget.list") {
+      await authorize("report:read");
+      const yearRaw = flagString(flags, "fiscal-year");
+      const budgets = await sub.listBudgets(driver, {
+        companyId,
+        bookId: book.id,
+        ...(yearRaw ? { fiscalYear: Number(yearRaw) } : {}),
+      });
+      return { count: budgets.length, budgets };
+    }
+    if (name === "budget.amount.set") {
+      await authorize("budget:manage");
+      const accountRef = flagString(flags, "account") ?? flagString(flags, "account-id");
+      if (!accountRef) throw new CliError("E_CLI_ARGS", "budget amount set requires --account or --account-id", 2);
+      const account = await resolveAccountOrThrow(store, book.id, accountRef, companyId);
+      const costCenterRef = flagString(flags, "cost-center");
+      const jobRef = flagString(flags, "job");
+      const costCenterId = costCenterRef ? (await sub.listCostCenters(driver, { companyId, bookId: book.id, includeArchived: true })).find((cc) => cc.id === costCenterRef || cc.code === costCenterRef)?.id ?? costCenterRef : null;
+      const jobId = jobRef ? (await sub.listJobs(driver, { companyId, bookId: book.id })).find((item) => item.id === jobRef || item.code === jobRef)?.id ?? jobRef : null;
+      const amount = await sub.setBudgetAmount(driver, {
+        companyId,
+        bookId: book.id,
+        budgetId: requiredFlag(flags, "budget-id", "--budget-id"),
+        accountId: account.id,
+        period: requiredFlag(flags, "period", "--period"),
+        amount: requiredFlag(flags, "amount", "--amount"),
+        costCenterId,
+        jobId,
+      });
+      return { amount: { ...amount, amount: sub.wireRational(amount.amount) } };
+    }
+    if (name === "budget.variance") {
+      await authorize("report:read");
+      const report = await sub.budgetVarianceReport(driver, {
+        companyId,
+        bookId: book.id,
+        budgetId: requiredFlag(flags, "budget-id", "--budget-id"),
+        ...(flagString(flags, "from-date") ? { fromDate: flagString(flags, "from-date")! } : {}),
+        ...(flagString(flags, "to-date") ? { toDate: flagString(flags, "to-date")! } : {}),
+        ...(flagString(flags, "currency") ? { currency: flagString(flags, "currency")! } : {}),
+      });
+      return {
+        ...report,
+        rows: report.rows.map((row) => ({
+          ...row,
+          budget: sub.wireRational(row.budget),
+          actual: sub.wireRational(row.actual),
+          variance: sub.wireRational(row.variance),
+        })),
+        totals: report.totals
+          ? {
+              budget: sub.wireRational(report.totals.budget),
+              actual: sub.wireRational(report.totals.actual),
+              variance: sub.wireRational(report.totals.variance),
+            }
+          : null,
+      };
+    }
+
+    if (name === "scheduled.create") {
+      const auth = await authorize("scheduled:manage");
+      const templateRaw = parseJsonFlag(flags, "template");
+      if (!isRecord(templateRaw)) throw new CliError("E_CLI_ARGS", "--template must be a JSON object", 2);
+      const template = { ...templateRaw };
+      if (Array.isArray(template.splits)) {
+        template.splits = await Promise.all(
+          template.splits.map(async (item) => {
+            if (!isRecord(item)) return item;
+            const ref = item.accountId ?? item.account;
+            if (typeof ref !== "string") return item;
+            const account = await resolveAccountOrThrow(store, book.id, ref, companyId);
+            return { ...item, accountId: account.id };
+          }),
+        );
+      }
+      const scheduled = await sub.createScheduledTransaction(driver, store, {
+        companyId,
+        bookId: book.id,
+        name: requiredFlag(flags, "name", "--name"),
+        template,
+        frequency: requiredFlag(flags, "frequency", "--frequency") as never,
+        ...(flagString(flags, "interval-count") ? { intervalCount: Number(flagString(flags, "interval-count")) } : {}),
+        startDate: requiredFlag(flags, "start-date", "--start-date"),
+        endDate: flagString(flags, "end-date") ?? null,
+        ...(flagString(flags, "day-of-month") ? { dayOfMonth: Number(flagString(flags, "day-of-month")) } : {}),
+        createdBy: actorId(auth, flags, "created"),
+      });
+      return { scheduled };
+    }
+    if (name === "scheduled.list") {
+      await authorize("report:read");
+      const scheduled = await sub.listScheduledTransactions(driver, {
+        companyId,
+        bookId: book.id,
+        ...(flagString(flags, "status") ? { status: flagString(flags, "status")! } : {}),
+      });
+      return { count: scheduled.length, scheduled };
+    }
+    if (name === "scheduled.run") {
+      const auth = await authorize("scheduled:manage");
+      const result = await sub.runScheduledTransactions(driver, store, {
+        companyId,
+        bookId: book.id,
+        ...(flagString(flags, "as-of") ? { asOf: flagString(flags, "as-of")! } : {}),
+        ...(auth ? { createdBy: auth.identity.id, postedBy: auth.identity.id, actorRoles: auth.roles } : {}),
+        ...(!auth && flagString(flags, "created-by") ? { createdBy: flagString(flags, "created-by")! } : {}),
+        ...(!auth && flagString(flags, "posted-by") ? { postedBy: flagString(flags, "posted-by")! } : {}),
+        ...(flagString(flags, "role") ? { actorRole: flagString(flags, "role")! } : {}),
+      });
+      return result as unknown as Record<string, unknown>;
+    }
+    if (name === "scheduled.pause" || name === "scheduled.resume") {
+      await authorize("scheduled:manage");
+      const scheduled = await sub.setScheduledStatus(driver, {
+        ...scope,
+        id: requiredFlag(flags, "id", "--id"),
+        status: name === "scheduled.pause" ? "paused" : "active",
+      });
+      return { scheduled };
+    }
+    if (name === "scheduled.runs") {
+      await authorize("report:read");
+      const runs = await sub.listScheduledRuns(driver, {
+        companyId,
+        bookId: book.id,
+        ...(flagString(flags, "scheduled-id") ? { scheduledId: flagString(flags, "scheduled-id")! } : {}),
+      });
+      return { count: runs.length, runs };
+    }
+
+    if (name.startsWith("ai.")) {
+      if (!ai) throw new CliError("E_AI_DISABLED", "AI workflows module is unavailable", 1);
+      if (name === "ai.ingest") {
+        const auth = await authorize("ai:manage");
+        const fileRaw = flagString(flags, "file");
+        const contentRaw = flagString(flags, "content");
+        if (!fileRaw && contentRaw === undefined) throw new CliError("E_CLI_ARGS", "ai ingest requires --file <path> or --content <text>", 2);
+        const bytes = fileRaw ? readFileSync(resolve(fileRaw)) : Buffer.from(contentRaw!, "utf8");
+        const filename = flagString(flags, "filename") ?? (fileRaw ? basename(fileRaw) : "document.txt");
+        const mimeType = flagString(flags, "format") ?? "text/plain";
+        const result = await ai.ingestDocument(driver, store, {
+          companyId,
+          bookId: book.id,
+          filename,
+          mimeType,
+          bytes,
+          createdBy: actorId(auth, flags, "created"),
+          ...(flagString(flags, "currency") ? { currencyId: flagString(flags, "currency")! } : {}),
+        });
+        return {
+          proposal: result.proposal,
+          attachment: result.attachment,
+          sourceSha256: result.sourceSha256,
+        };
+      }
+      if (name === "ai.mail.ingest") {
+        const auth = await authorize("ai:manage");
+        const mailFile = flagString(flags, "mail-file");
+        let mailPort: import("@shing.wong/sure-accounting-host-node/ports").MailPort;
+        if (mailFile) {
+          const parsed = JSON.parse(readFileSync(resolve(mailFile), "utf8")) as unknown;
+          const list = Array.isArray(parsed)
+            ? parsed
+            : isRecord(parsed) && Array.isArray(parsed.inbound)
+              ? parsed.inbound
+              : null;
+          if (!list) throw new CliError("E_CLI_ARGS", "--mail-file must be a JSON array or {inbound:[...]}", 2);
+          const inbound = list.map((item, index) => {
+            if (!isRecord(item)) throw new CliError("E_CLI_ARGS", `--mail-file[${index}] must be an object`, 2);
+            const attachments = Array.isArray(item.attachments)
+              ? item.attachments.map((att) => {
+                  if (!isRecord(att)) throw new CliError("E_CLI_ARGS", "mail attachment must be an object", 2);
+                  const contentBase64 = typeof att.contentBase64 === "string" ? att.contentBase64 : "";
+                  const bytes = Buffer.from(contentBase64, "base64");
+                  return {
+                    filename: String(att.filename ?? "attachment.bin"),
+                    mimeType: String(att.mimeType ?? "application/octet-stream"),
+                    contentBase64,
+                    sha256: createHash("sha256").update(bytes).digest("hex"),
+                  };
+                })
+              : [];
+            return {
+              id: String(item.id ?? `mail-${index + 1}`),
+              from: String(item.from ?? ""),
+              subject: String(item.subject ?? ""),
+              receivedAt: String(item.receivedAt ?? new Date(0).toISOString()),
+              attachments,
+            };
+          });
+          mailPort = {
+            async send() {
+              throw new CliError("E_MAIL_DISABLED", "offline mail fixture is read-only", 1);
+            },
+            async ingest() {
+              return inbound;
+            },
+          };
+        } else {
+          const envPort = ai.mailPortFromEnv(ctx.env);
+          if (!envPort) {
+            throw new CliError("E_MAIL_DISABLED", "ai mail ingest requires --mail-file or SURE_ACCOUNTING_MAIL_ENABLED=1 with SURE_ACCOUNTING_MAIL_OUTBOX_DIR", 1);
+          }
+          mailPort = envPort;
+        }
+        const result = await ai.ingestMailInbox(driver, store, {
+          companyId,
+          bookId: book.id,
+          mailPort,
+          createdBy: actorId(auth, flags, "created"),
+          ...(flagString(flags, "currency") ? { currencyId: flagString(flags, "currency")! } : {}),
+          brainPort: host.createFakeBrainPort({}),
+        });
+        return result as unknown as Record<string, unknown>;
+      }
+      if (name === "ai.categorize") {
+        await authorize("ai:manage");
+        const proposal = await ai.autoCategorizeProposal(driver, store, {
+          companyId,
+          bookId: book.id,
+          description: requiredFlag(flags, "description", "--description"),
+          contactName: flagString(flags, "name") ?? null,
+          ...(flagString(flags, "amount") ? { amount: flagString(flags, "amount")! } : {}),
+          ...(flagString(flags, "created-by") ? { createdBy: flagString(flags, "created-by")! } : {}),
+        });
+        return { proposal };
+      }
+      if (name === "ai.anomalies") {
+        const auth = await authorize("ai:manage");
+        const proposals = await ai.detectAnomalies(driver, store, {
+          companyId,
+          bookId: book.id,
+          ...(flagString(flags, "as-of") ? { asOf: flagString(flags, "as-of")! } : {}),
+          createdBy: actorId(auth, flags, "created"),
+        });
+        return { count: proposals.length, proposals };
+      }
+      if (name === "ai.proposals") {
+        await authorize("ai:read");
+        const proposals = await ai.listAiProposals(driver, {
+          companyId,
+          bookId: book.id,
+          ...(flagString(flags, "status") ? { status: flagString(flags, "status")! } : {}),
+          ...(optionalPositiveInt(flags, "limit") !== undefined ? { limit: optionalPositiveInt(flags, "limit")! } : {}),
+        });
+        return { count: proposals.length, proposals };
+      }
+      if (name === "ai.approve") {
+        const auth = await authorize("ai:approve");
+        const proposalId = flagString(flags, "proposal-id") ?? requiredFlag(flags, "id", "--proposal-id or --id");
+        const approvedBy = actorId(auth, flags, "approved") ?? requiredFlag(flags, "approved-by", "--approved-by");
+        const mfaVerified = flagBool(flags, "mfa-verified") || Boolean(auth);
+        const result = await ai.approveAiProposal(driver, store, {
+          companyId,
+          bookId: book.id,
+          proposalId,
+          approvedBy,
+          mfaVerified,
+          post: flagBool(flags, "post"),
+          ...(auth ? { actorRoles: auth.roles } : flagString(flags, "role") ? { actorRole: flagString(flags, "role")!, actorRoles: [flagString(flags, "role")!] } : {}),
+        });
+        return result as unknown as Record<string, unknown>;
+      }
+      if (name === "ai.reject") {
+        const auth = await authorize("ai:approve");
+        const proposalId = flagString(flags, "proposal-id") ?? requiredFlag(flags, "id", "--proposal-id or --id");
+        const reviewedBy = actorId(auth, flags, "reviewed") ?? requiredFlag(flags, "reviewed-by", "--reviewed-by");
+        const proposal = await ai.rejectAiProposal(driver, { companyId, id: proposalId, reviewedBy });
+        return { proposal };
+      }
+      if (name === "ai.qa") {
+        await authorize("ai:read");
+        const result = await ai.qaFinancial(driver, store, {
+          companyId,
+          bookId: book.id,
+          question: requiredFlag(flags, "question", "--question"),
+        });
+        return result as unknown as Record<string, unknown>;
+      }
+      if (name === "ai.checklist") {
+        await authorize("ai:read");
+        const result = await ai.monthEndChecklist(driver, store, {
+          companyId,
+          bookId: book.id,
+          ...(flagString(flags, "as-of") ? { asOf: flagString(flags, "as-of")! } : {}),
+        });
+        return result as unknown as Record<string, unknown>;
+      }
+    }
+
+    throw new CliError("E_CLI_UNSUPPORTED", `unknown subledger command '${name}'`, 2);
+  } finally {
+    await driver.close().catch(() => undefined);
+  }
+}

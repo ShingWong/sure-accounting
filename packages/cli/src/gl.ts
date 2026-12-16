@@ -43,7 +43,7 @@ interface AuthzResult {
   roles: string[];
 }
 
-async function authorizeGl(
+export async function authorizeGl(
   host: HostModule,
   driver: import("@shing.wong/sure-store").StoreDriver,
   flags: Flags,
@@ -305,7 +305,7 @@ function wirePeriod(period: import("@shing.wong/sure-accounting-host-node").Peri
   };
 }
 
-async function openHost(flags: Flags, ctx: Context): Promise<OpenHost> {
+export async function openHost(flags: Flags, ctx: Context): Promise<OpenHost> {
   const target = dbTarget(flags, ctx.env);
   if (target.engine !== "sqlite" && target.engine !== "turso" && target.engine !== "postgres") {
     throw new CliError("E_CLI_ARGS", `unsupported engine "${target.engine}"`, 2);
@@ -320,7 +320,7 @@ async function openHost(flags: Flags, ctx: Context): Promise<OpenHost> {
   return { host, driver, store };
 }
 
-async function resolveBook(
+export async function resolveBook(
   store: Store,
   flags: Flags,
 ): Promise<{ book: NonNullable<Awaited<ReturnType<Store["getBook"]>>>; companyId: string }> {
@@ -338,7 +338,7 @@ async function resolveBook(
   return { book, companyId: book.companyId };
 }
 
-async function resolveAccountOrThrow(
+export async function resolveAccountOrThrow(
   store: Store,
   bookId: string,
   identifier: string,
@@ -668,12 +668,20 @@ export async function runGlCommand(
         "journal-audit": "journal-register",
         "worm-certificate": "worm-certificate",
         "worm-proof-certificate": "worm-certificate",
+        "ar-aging": "ar-aging",
+        "ar_aging": "ar-aging",
+        "ap-aging": "ap-aging",
+        "ap_aging": "ap-aging",
+        "vendor-tax": "vendor-tax",
+        "vendor-1099": "vendor-tax",
+        "budget-variance": "budget-variance",
+        "budget_vs_actual": "budget-variance",
       };
       const reportType = REPORT_TYPE_ALIASES[typeRaw.toLowerCase()];
       if (!reportType) {
         throw new CliError(
           "E_CLI_ARGS",
-          `unknown report type "${typeRaw}" (expected: trial-balance, gl-detail, income-statement, balance-sheet, cash-flow, journal-register, worm-certificate)`,
+          `unknown report type "${typeRaw}" (expected: trial-balance, gl-detail, income-statement, balance-sheet, cash-flow, journal-register, worm-certificate, ar-aging, ap-aging, vendor-tax, budget-variance)`,
           2,
         );
       }
@@ -730,6 +738,12 @@ export async function runGlCommand(
       if (statusesRaw) options.statuses = statusesRaw.split(",").map((item) => item.trim()).filter(Boolean);
       if (flagString(flags, "generated-at")) options.generatedAt = flagString(flags, "generated-at");
       if (flagString(flags, "title")) options.title = flagString(flags, "title");
+      if (flagString(flags, "budget-id")) options.budgetId = flagString(flags, "budget-id");
+      if (flagString(flags, "year") !== undefined) {
+        const yearRaw = flagString(flags, "year")!;
+        if (!/^\d{4}$/.test(yearRaw.trim())) throw new CliError("E_CLI_ARGS", "--year must be a four-digit year", 2);
+        options.year = Number(yearRaw.trim());
+      }
       if (reportType === "worm-certificate") {
         options.wormVerify = (target: { companyId: string; bookId: string }) =>
           store.wormVerify(target, { mode: "db-vs-s3" });

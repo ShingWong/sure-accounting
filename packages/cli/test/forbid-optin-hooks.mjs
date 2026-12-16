@@ -14,6 +14,7 @@ const FORBIDDEN = [
   /^@shing\.wong\/sure-factor(\/.*)?$/,
   /^@shing\.wong\/sure-ui(\/.*)?$/,
   /^@shing\.wong\/sure-accounting-host-node\/gnucash$/,
+  /^@shing\.wong\/sure-accounting-host-node\/(subledgers|ai-workflows|bank-import)$/,
   /^@shing\.wong\/sure-accounting-reports(\/.*)?$/,
 ];
 

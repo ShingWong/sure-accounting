@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: MIT -->
 # @shing.wong/sure-accounting-reports
 
-**Status:** Phase 6A implemented and verified (2026-12-15).
+**Status:** Phase 6B offline flagship implemented and verified (2026-12-16); 11 report types (Phase 6A GL/governance + Phase 6B subledger projections).
 
 Deterministic, print-ready financial reports built on
 `@shing.wong/sure-document@^0.2.2` and `sure-factor` document-part definitions.
@@ -19,10 +19,14 @@ point ledger arithmetic.
 | `cash-flow` | Indirect-method operating, investing and financing cash flows reconciled from beginning cash to ending cash. |
 | `journal-register` | Journal entry register and audit trail (lifecycle actors, reversals, attachments, WORM links) with balanced debit/credit guards. |
 | `worm-certificate` | WORM provenance verification certificate with chain genesis/root/head, per-entry hashes, hybrid signature algorithms and complete S3 Object Lock retention receipts; fails closed when enabled/empty books lack a successful `wormVerify` callback, canonical JSON is missing/corrupt, receipts are incomplete, or chain links/signatures/statuses fail. |
+| `ar-aging` | Accounts-receivable aging projection over posted/paid invoices and applied payments with exact rational outstanding totals and 1–30 / 31–60 / 61–90 / 90+ buckets; supports `--as-of` and currency scoping. |
+| `ap-aging` | Accounts-payable aging projection over posted/paid bills and payments with the same exact bucket/total contract. |
+| `vendor-tax` | 1099/tax vendor summary over a calendar year with bill/payment counts, exact total billed/paid and masked tax-id last 4 (`--year`, `--currency`). |
+| `budget-variance` | Budget vs actual projection for a budget id with exact budget, actual and variance columns/totals plus multi-currency guard (`--budget-id`, optional dates/currency). |
 
 ## Declarative layout + document parts
 
-- `catalog/components/*.yaml` holds the seven `sure-factor` document parts
+- `catalog/components/*.yaml` holds the eleven `sure-factor` document parts
   (`family`, `data.projection`, `print`, `guards`, `fixture`, `sure_ui`).
 - `scripts/generate-parts.mjs` loads each YAML, runs
   `validateDocumentPart` / `unpublishedBlocks` / `generateReportModule` from
@@ -121,13 +125,15 @@ node --test packages/reports/test/*.test.mjs
 npm run bench:reports
 ```
 
-- Golden snapshots for all seven reports (exact HTML/JSON/CSV bytes) live in
+- Golden snapshots for all eleven reports (exact HTML/JSON/CSV bytes) live in
   `test/goldens/`; fixtures live in `test/fixtures/` and are regenerated with
   `node packages/reports/scripts/update-goldens.mjs` only on intentional
   layout/format changes.
 - Real GL integration tests exercise SQLite, Turso and PostgreSQL, tenant/book
   scoping, multi-currency filtering, multi-sheet GL detail pagination, live WORM
-  certificate verification and tamper detection.
+  certificate verification and tamper detection; Phase 6B subledger tests cover
+  aging/vendor-tax/budget-variance on all three engines, guard tampering,
+  missing-budget/schema fail-closed paths and mixed-currency behavior.
 - `npm run bench:reports` enforces a 5-run median **`< 10 ms`** deterministically
   for 100-row Trial Balance and 100-row GL Detail renders.
 - The package is imported lazily by the CLI `report` command and HTTP report

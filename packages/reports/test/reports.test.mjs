@@ -51,12 +51,16 @@ function parseJson(text) {
 
 test("golden snapshots: every report renders deterministic HTML/JSON/CSV with guards", () => {
   assert.deepEqual([...REPORT_TYPES].sort(), [
+    "ap-aging",
+    "ar-aging",
     "balance-sheet",
+    "budget-variance",
     "cash-flow",
     "gl-detail",
     "income-statement",
     "journal-register",
     "trial-balance",
+    "vendor-tax",
     "worm-certificate",
   ]);
   for (const type of REPORT_TYPES) {
@@ -154,6 +158,18 @@ test("synthetic imbalance fixtures fail closed with E_GUARD before any output", 
     "worm-certificate": (p) => {
       p.chain.errors = [{ code: "E_DB_MISMATCH", message: "synthetic imbalance" }];
     },
+    "ar-aging": (p) => {
+      p.totals.outstanding = { num: "1", denom: "1" };
+    },
+    "ap-aging": (p) => {
+      p.totals.outstanding = { num: "1", denom: "1" };
+    },
+    "vendor-tax": (p) => {
+      p.totals.totalBilled = { num: "1", denom: "1" };
+    },
+    "budget-variance": (p) => {
+      p.totals.variance = { num: "1", denom: "1" };
+    },
   };
   for (const type of REPORT_TYPES) {
     for (const format of ["html", "json", "csv"]) {
@@ -192,7 +208,12 @@ function d(day) {
 }
 
 async function seedGl(driver) {
-  const init = await initCoreBook(driver, { companyId: "co-reports", bookName: "Reports Book", baseCurrency: "USD" });
+  const init = await initCoreBook(driver, {
+    companyId: "co-reports",
+    bookName: "Reports Book",
+    baseCurrency: "USD",
+    modules: ["subledgers"],
+  });
   const store = new AccountingStore(driver);
   const usd = await store.getCommodity(init.baseCurrencyId, init.companyId);
   const eur = await store.ensureCommodity({ companyId: init.companyId, mnemonic: "EUR", fullname: "Euro" });
@@ -297,6 +318,13 @@ async function runReportsScenario(engine, t) {
     const seeded = await seedGl(driver);
     const scope = { companyId: seeded.init.companyId, bookId: seeded.init.bookId };
     const base = { currency: "USD", generatedAt: "2026-12-31" };
+    const sub = await import("@shing.wong/sure-accounting-host-node/subledgers");
+    const budget = await sub.createBudget(driver, {
+      companyId: seeded.init.companyId,
+      bookId: seeded.init.bookId,
+      name: "Reports Budget",
+      fiscalYear: 2026,
+    });
 
     const reports = {};
     const htmlReports = {};
@@ -314,7 +342,13 @@ async function runReportsScenario(engine, t) {
                   ? { ...base, fromDate: "2026-01-01", toDate: "2026-12-31", comparative: true }
                   : type === "journal-register"
                     ? { ...base, fromDate: "2026-01-01", toDate: "2026-12-31" }
-                    : { ...base };
+                    : type === "ar-aging" || type === "ap-aging"
+                      ? { ...base, asOf: "2026-12-31" }
+                      : type === "vendor-tax"
+                        ? { ...base, year: 2026 }
+                        : type === "budget-variance"
+                          ? { ...base, budgetId: budget.id }
+                          : { ...base };
       const htmlArtifact = await generateReport({
         type,
         driver,
@@ -522,7 +556,7 @@ test("real GL report queries, guards, multi-currency and tenant scoping across S
     if (result) results.push(result);
   }
   if (REQUIRE_ALL) assert.equal(results.length, 3);
-  for (const result of results) assert.equal(result.reportsChecked, 7);
+  for (const result of results) assert.equal(result.reportsChecked, 11);
 });
 
 test("GL detail paginates 100+ rows across multiple sheets with running balances", async (t) => {

@@ -1,0 +1,74 @@
+{
+  "$comment": "SPDX-License-Identifier: MIT",
+  "payload": {
+    "reportType": "ar-aging",
+    "title": "Accounts Receivable Aging",
+    "generatedAt": "2026-12-31",
+    "scope": {
+      "companyId": "default",
+      "bookId": "demo-book",
+      "bookName": "Demo Books"
+    },
+    "currency": {
+      "id": "currency-usd",
+      "mnemonic": "USD",
+      "fraction": "100",
+      "decimals": 2
+    },
+    "asOf": "2026-12-31",
+    "rows": [
+      {
+        "invoiceId": "inv-1",
+        "number": "INV-1001",
+        "contactName": "Acme Corp",
+        "issueDate": "2026-11-01",
+        "dueDate": "2026-12-01",
+        "outstanding": {
+          "num": "100",
+          "denom": "1"
+        },
+        "ageDays": 30,
+        "bucket": "1_30"
+      },
+      {
+        "invoiceId": "inv-2",
+        "number": "INV-1002",
+        "contactName": "Beta LLC",
+        "issueDate": "2026-12-15",
+        "dueDate": "2026-12-20",
+        "outstanding": {
+          "num": "50",
+          "denom": "1"
+        },
+        "ageDays": 11,
+        "bucket": "1_30"
+      }
+    ],
+    "totals": {
+      "current": {
+        "num": "0",
+        "denom": "1"
+      },
+      "days1to30": {
+        "num": "150",
+        "denom": "1"
+      },
+      "days31to60": {
+        "num": "0",
+        "denom": "1"
+      },
+      "days61to90": {
+        "num": "0",
+        "denom": "1"
+      },
+      "days90plus": {
+        "num": "0",
+        "denom": "1"
+      },
+      "outstanding": {
+        "num": "150",
+        "denom": "1"
+      }
+    }
+  }
+}

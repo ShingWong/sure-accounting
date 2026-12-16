@@ -1,0 +1,62 @@
+{
+  "$comment": "SPDX-License-Identifier: MIT",
+  "payload": {
+    "reportType": "vendor-tax",
+    "title": "Vendor 1099 / Tax Summary",
+    "generatedAt": "2026-12-31",
+    "scope": {
+      "companyId": "default",
+      "bookId": "demo-book",
+      "bookName": "Demo Books"
+    },
+    "currency": {
+      "id": "currency-usd",
+      "mnemonic": "USD",
+      "fraction": "100",
+      "decimals": 2
+    },
+    "year": 2026,
+    "rows": [
+      {
+        "vendorId": "v1",
+        "name": "Acme Contractors",
+        "taxIdLast4": "4321",
+        "billCount": 2,
+        "paymentCount": 2,
+        "totalBilled": {
+          "num": "250",
+          "denom": "1"
+        },
+        "totalPaid": {
+          "num": "200",
+          "denom": "1"
+        }
+      },
+      {
+        "vendorId": "v2",
+        "name": "Beta Supply",
+        "taxIdLast4": null,
+        "billCount": 1,
+        "paymentCount": 1,
+        "totalBilled": {
+          "num": "150",
+          "denom": "1"
+        },
+        "totalPaid": {
+          "num": "150",
+          "denom": "1"
+        }
+      }
+    ],
+    "totals": {
+      "totalBilled": {
+        "num": "400",
+        "denom": "1"
+      },
+      "totalPaid": {
+        "num": "350",
+        "denom": "1"
+      }
+    }
+  }
+}

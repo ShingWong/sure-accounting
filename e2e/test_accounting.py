@@ -935,14 +935,305 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
         _poll(lambda: page_m.locator(".sure-table__row").count(), lambda count: count > 0, timeout=10, message="mobile comparative report rows")
         if not _no_horizontal_overflow(page_m):
             raise AssertionError("mobile comparative report overflows horizontally")
+        _click_nav(page_m, "Subledgers")
+        _wait_body(page_m, "Customers and vendors")
+        if not _no_horizontal_overflow(page_m):
+            raise AssertionError("subledgers screen overflows horizontally on mobile")
         _click_nav(page_m, "Settings")
         _wait_body(page_m, "Appearance")
         if not _no_horizontal_overflow(page_m):
             raise AssertionError("settings screen overflows horizontally on mobile")
         page_m.close()
-        return "390x844 mobile: accounts, journals, register, trial balance, periods, settings"
+        return "390x844 mobile: accounts, journals, register, trial balance, periods, reports, subledgers, settings"
 
     step("mobile viewport GL screens", mobile_matrix)
+
+    def subledgers_ui() -> str:
+        context_sub = new_context()
+        page_ctrl = context_sub.new_page()
+        track(page_ctrl, "subledger-controller")
+        _login(page_ctrl, CONTROLLER_EMAIL, CONTROLLER_PASSWORD)
+        _click_nav(page, "Subledgers")
+        _wait_body(page, "Customers and vendors")
+        _click_nav(page_ctrl, "Subledgers")
+        _wait_body(page_ctrl, "Customers and vendors")
+
+        def fetch_json(page_obj, path: str):
+            return page_obj.evaluate(
+                "async (path) => { const response = await fetch(path); return await response.json(); }",
+                path,
+            )
+
+        # Contacts + live cross-session push.
+        page.fill('form[aria-label="New customer"] #field-customerName', "E2E Sub Customer")
+        page.fill('form[aria-label="New customer"] #field-customerEmail', "sub@example.test")
+        _submit(page, "New customer", "Add customer")
+        _wait_body(page, "E2E Sub Customer")
+        _poll(
+            lambda: _body(page_ctrl),
+            lambda text: "E2E Sub Customer" in text,
+            timeout=8,
+            message="controller did not receive live customer push",
+        )
+        page.fill('form[aria-label="New vendor"] #field-vendorName', "E2E Sub Vendor")
+        page.fill('form[aria-label="New vendor"] #field-vendorTaxId', "12-3456789")
+        page.select_option('form[aria-label="New vendor"] #field-vendorIs1099', "true")
+        _submit(page, "New vendor", "Add vendor")
+        _wait_body(page, "E2E Sub Vendor")
+
+        customers = fetch_json(page, "/api/customers")["data"]["customers"]
+        vendors = fetch_json(page, "/api/vendors")["data"]["vendors"]
+        customer_id = next(item["id"] for item in customers if item["name"] == "E2E Sub Customer")
+        vendor_id = next(item["id"] for item in vendors if item["name"] == "E2E Sub Vendor")
+
+        # Invoice + bill draft creation through generated forms.
+        inv_form = 'form[aria-label="New invoice or bill"]'
+        page.select_option(f"{inv_form} #field-invoiceDocType", "invoice")
+        page.fill(f"{inv_form} #field-invoiceNumber", "E2E-INV-1")
+        page.fill(f"{inv_form} #field-invoiceContactId", customer_id)
+        page.fill(f"{inv_form} #field-invoiceIssueDate", "2026-03-01")
+        page.fill(f"{inv_form} #field-invoiceDueDate", "2026-04-01")
+        page.fill(f"{inv_form} #field-invoiceCurrency", "USD")
+        page.fill(
+            f"{inv_form} #field-invoiceLines",
+            '[{"account":"4020","description":"UI services","amount":"100.00"}]',
+        )
+        _submit(page, "New invoice or bill", "Create draft")
+        _wait_body(page, "E2E-INV-1")
+        _poll(
+            lambda: _body(page_ctrl),
+            lambda text: "E2E-INV-1" in text,
+            timeout=8,
+            message="controller did not receive live invoice push",
+        )
+        page.select_option(f"{inv_form} #field-invoiceDocType", "bill")
+        page.fill(f"{inv_form} #field-invoiceNumber", "E2E-BILL-1")
+        page.fill(f"{inv_form} #field-invoiceContactId", vendor_id)
+        page.fill(f"{inv_form} #field-invoiceIssueDate", "2026-03-05")
+        page.fill(f"{inv_form} #field-invoiceDueDate", "2026-04-05")
+        page.fill(f"{inv_form} #field-invoiceCurrency", "USD")
+        page.fill(
+            f"{inv_form} #field-invoiceLines",
+            '[{"account":"5100","description":"UI supplies","amount":"40.00"}]',
+        )
+        _submit(page, "New invoice or bill", "Create draft")
+        _wait_body(page, "E2E-BILL-1")
+
+        invoices = fetch_json(page, "/api/invoices?docType=invoice")["data"]["invoices"]
+        bills = fetch_json(page, "/api/bills?docType=bill")["data"]["invoices"]
+        invoice_id = next(item["id"] for item in invoices if item["number"] == "E2E-INV-1")
+        bill_id = next(item["id"] for item in bills if item["number"] == "E2E-BILL-1")
+
+        # Controller approves/posts owner-created documents (SoD across users).
+        wf = 'form[aria-label="Invoice/bill workflow"]'
+        page_ctrl.fill(f"{wf} #field-workflowInvoiceId", invoice_id)
+        page_ctrl.select_option(f"{wf} #field-workflowKind", "invoice")
+        page_ctrl.select_option(f"{wf} #field-workflowAction", "approve")
+        _submit(page_ctrl, "Invoice/bill workflow", "Run workflow action")
+        _poll(
+            lambda: page.locator(".sure-table__row", has_text="E2E-INV-1").first.inner_text(),
+            lambda text: "approved" in text,
+            timeout=10,
+            message="invoice approved row",
+        )
+        page_ctrl.select_option(f"{wf} #field-workflowAction", "post")
+        _submit(page_ctrl, "Invoice/bill workflow", "Run workflow action")
+        _poll(
+            lambda: page.locator(".sure-table__row", has_text="E2E-INV-1").first.inner_text(),
+            lambda text: "posted" in text,
+            timeout=10,
+            message="invoice posted row",
+        )
+        page_ctrl.fill(f"{wf} #field-workflowInvoiceId", bill_id)
+        page_ctrl.select_option(f"{wf} #field-workflowKind", "bill")
+        page_ctrl.select_option(f"{wf} #field-workflowAction", "approve")
+        _submit(page_ctrl, "Invoice/bill workflow", "Run workflow action")
+        _poll(
+            lambda: page.locator(".sure-table__row", has_text="E2E-BILL-1").first.inner_text(),
+            lambda text: "approved" in text,
+            timeout=10,
+            message="bill approved row",
+        )
+        page_ctrl.select_option(f"{wf} #field-workflowAction", "post")
+        _submit(page_ctrl, "Invoice/bill workflow", "Run workflow action")
+        _poll(
+            lambda: page.locator(".sure-table__row", has_text="E2E-BILL-1").first.inner_text(),
+            lambda text: "posted" in text,
+            timeout=10,
+            message="bill posted row",
+        )
+
+        # Payment application closes the invoice and posts the bank receipt.
+        pay_form = 'form[aria-label="Apply invoice or bill payment"]'
+        page.fill(f"{pay_form} #field-paymentInvoiceId", invoice_id)
+        page.fill(f"{pay_form} #field-paymentDate", "2026-03-15")
+        page.fill(f"{pay_form} #field-paymentAmount", "100.00")
+        page.fill(f"{pay_form} #field-paymentMethod", "bank")
+        page.fill(f"{pay_form} #field-paymentReference", "PAY-UI-1")
+        _submit(page, "Apply invoice or bill payment", "Apply payment")
+        _poll(
+            lambda: page.locator(".sure-table__row", has_text="E2E-INV-1").first.inner_text(),
+            lambda text: "paid" in text,
+            timeout=10,
+            message="invoice paid row",
+        )
+
+        # Bank statement import + rule/candidate matching through UI.
+        bank = 'form[aria-label="Import bank statement"]'
+        page.select_option(f"{bank} #field-bankAccount", "1010")
+        page.fill(f"{bank} #field-bankFilename", "e2e-statement.csv")
+        page.select_option(f"{bank} #field-bankFormat", "csv")
+        page.fill(
+            f"{bank} #field-bankContent",
+            "Date,Description,Amount,Reference\n2026-03-15,CUSTOMER PAYMENT E2E-INV-1,100.00,PAY-UI-1",
+        )
+        _submit(page, "Import bank statement", "Import statement")
+        _wait_body(page, "e2e-statement.csv")
+        statements = fetch_json(page, "/api/bank/statements")["data"]["statements"]
+        statement_id = next(item["id"] for item in statements if item["filename"] == "e2e-statement.csv")
+        rec = 'form[aria-label="Match and reconcile"]'
+        page.fill(f"{rec} #field-matchStatementId", statement_id)
+        page.select_option(f"{rec} #field-matchAction", "match")
+        _submit(page, "Match and reconcile", "Run reconciliation action")
+        _poll(
+            lambda: page.evaluate(
+                "async (id) => { const r = await (await fetch('/api/bank/statements')).json(); "
+                "const s = r.data.statements.find((x) => x.id === id); "
+                "return s && s.lines ? s.lines.filter((l) => l.reconcileState === 'matched').length : 0; }",
+                statement_id,
+            ),
+            lambda count: count >= 1,
+            timeout=10,
+            message="bank statement line did not match",
+        )
+
+        # FX rate feed (seeded 3-decimal KWD currency).
+        fx = 'form[aria-label="Exchange rate / FX actions"]'
+        page.fill(f"{fx} #field-fxFrom", "KWD")
+        page.fill(f"{fx} #field-fxTo", "USD")
+        page.fill(f"{fx} #field-fxRate", "3.25")
+        page.fill(f"{fx} #field-fxDate", "2026-03-31")
+        page.select_option(f"{fx} #field-fxAction", "set-rate")
+        _submit(page, "Exchange rate / FX actions", "Run FX action")
+        _wait_body(page, "Rate KWD/USD stored for 2026-03-31.")
+
+        # Budget setup + variance against posted bill actuals.
+        bud = 'form[aria-label="Budget setup"]'
+        page.select_option(f"{bud} #field-budgetAction", "create")
+        page.fill(f"{bud} #field-budgetName", "E2E Budget")
+        page.fill(f"{bud} #field-budgetYear", "2026")
+        _submit(page, "Budget setup", "Save budget")
+        _wait_body(page, "E2E Budget")
+        budgets = fetch_json(page, "/api/budgets")["data"]["budgets"]
+        budget_id = next(item["id"] for item in budgets if item["name"] == "E2E Budget")
+        page.select_option(f"{bud} #field-budgetAction", "set-amount")
+        page.fill(f"{bud} #field-budgetId", budget_id)
+        page.select_option(f"{bud} #field-budgetAccount", "5100")
+        page.fill(f"{bud} #field-budgetPeriod", "2026-03")
+        page.fill(f"{bud} #field-budgetAmount", "500.00")
+        _submit(page, "Budget setup", "Save budget")
+        _poll(
+            lambda: page.evaluate(
+                "async (id) => { const r = await (await fetch('/api/budgets')).json(); "
+                "const b = r.data.budgets.find((x) => x.id === id); return b && b.amounts ? b.amounts.length : 0; }",
+                budget_id,
+            ),
+            lambda count: count >= 1,
+            timeout=10,
+            message="budget amount not saved",
+        )
+        page.select_option(f"{bud} #field-budgetAction", "variance")
+        page.fill(f"{bud} #field-budgetId", budget_id)
+        _submit(page, "Budget setup", "Save budget")
+        _wait_body(page, "460.00")
+
+        # Recurring journal create + idempotent run through UI.
+        sch = 'form[aria-label="Recurring journal"]'
+        page.fill(f"{sch} #field-scheduleName", "E2E Monthly Rent")
+        page.select_option(f"{sch} #field-scheduleFrequency", "monthly")
+        page.fill(f"{sch} #field-scheduleStart", "2026-03-01")
+        page.select_option(f"{sch} #field-scheduleAction", "create")
+        _submit(page, "Recurring journal", "Run schedule action")
+        _wait_body(page, "E2E Monthly Rent")
+        page.fill(f"{sch} #field-scheduleRunAsOf", "2026-03-20")
+        page.select_option(f"{sch} #field-scheduleAction", "run")
+        _submit(page, "Recurring journal", "Run schedule action")
+        _poll(
+            lambda: fetch_json(page, "/api/scheduled/runs")["data"].get("runs", []),
+            lambda runs: len(runs) >= 1,
+            timeout=10,
+            message="scheduled run not recorded",
+        )
+
+        # AI document ingestion -> controller MFA/RBAC approval with post -> posted bill.
+        ai = 'form[aria-label="AI document ingestion"]'
+        page.fill(f"{ai} #field-aiFilename", "ui-receipt.txt")
+        page.fill(f"{ai} #field-aiMimeType", "text/plain")
+        page.fill(
+            f"{ai} #field-aiContent",
+            "Vendor: E2E Sub Vendor\nDate: 2026-03-20\nTotal: 30.00\nAccount: 5100\n",
+        )
+        _submit(page, "AI document ingestion", "Create AI proposal")
+        _poll(
+            lambda: page.locator(".sure-table__row", has_text="document-ingestion").count(),
+            bool,
+            timeout=10,
+            message="AI proposal row not rendered",
+        )
+        proposals = fetch_json(page, "/api/ai/proposals")["data"]["proposals"]
+        proposal = next(item for item in proposals if item["skillName"] == "document-ingestion" and item["status"] == "pending")
+        _poll(
+            lambda: _body(page_ctrl),
+            lambda text: "document-ingestion" in text,
+            timeout=8,
+            message="controller did not receive AI proposal push",
+        )
+        review = 'form[aria-label="Review AI proposal"]'
+        page_ctrl.fill(f"{review} #field-aiProposalId", proposal["id"])
+        page_ctrl.select_option(f"{review} #field-aiDecision", "approve")
+        page_ctrl.select_option(f"{review} #field-aiPost", "true")
+        _submit(page_ctrl, "Review AI proposal", "Submit review")
+        _poll(
+            lambda: page.evaluate(
+                "async (id) => { const r = await (await fetch('/api/ai/proposals')).json(); "
+                "const p = r.data.proposals.find((x) => x.id === id); return p ? p.status : ''; }",
+                proposal["id"],
+            ),
+            lambda status: status == "applied",
+            timeout=15,
+            message="AI proposal not applied",
+        )
+        ai_bill_number = f"AI-{proposal['id'][:8]}"
+        _wait_body(page, ai_bill_number)
+
+        # Read-only financial Q&A + month-end checklist.
+        qa = 'form[aria-label="Financial Q&A / month-end checklist"]'
+        page.fill(f"{qa} #field-aiQuestion", "What is the cash balance?")
+        page.select_option(f"{qa} #field-aiQaAction", "ask")
+        _submit(page, "Financial Q&A / month-end checklist", "Ask / run checklist")
+        _poll(
+            lambda: page.evaluate(
+                "() => [...document.querySelectorAll('p.sa-muted[role=\"status\"]')].map((el) => el.textContent).join(' | ')"
+            ),
+            lambda text: "Matching accounts" in text or "No ledger accounts" in text,
+            timeout=10,
+            message="QA answer not rendered",
+        )
+        page.fill(f"{qa} #field-aiAsOf", "2026-12-31")
+        page.select_option(f"{qa} #field-aiQaAction", "checklist")
+        _submit(page, "Financial Q&A / month-end checklist", "Ask / run checklist")
+        _poll(
+            lambda: page.locator(".sure-table__row", has_text="Pending WORM archival").count(),
+            bool,
+            timeout=10,
+            message="month-end checklist not rendered",
+        )
+        return (
+            "subledgers UI: customers/vendors, invoice+bill create/approve/post across users, payment, "
+            "bank import+match, FX rate, budget variance, scheduled run, AI ingest/approve/GL post, Q&A/checklist"
+        )
+
+    step("Phase 6B subledgers, bank, FX, budget, schedule and AI UI flows", subledgers_ui)
 
     def logout_step() -> str:
         _click_nav(page, "Sign out")

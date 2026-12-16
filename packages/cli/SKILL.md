@@ -46,9 +46,12 @@ export live in a separate lazy module loaded only by `gnucash import` /
    `sure-accounting --agent '{"command":"help.schema"}'` instead of reading the
    CLI source; it returns the command catalog, envelope schema, and exit codes.
 5. **Schema modules are additive.** `core` is always applied. Enable
-   `multi-company`, `auth`, `worm`, `advanced-gl`, or `ai` only when needed via
-   `--modules` or the shorthand `--multi-company --auth --worm --advanced-gl
-   --ai`. `--profile all` applies every module.
+   `multi-company`, `auth`, `worm`, `advanced-gl`, `ai`, or `subledgers` only
+   when needed via `--modules` or the shorthand `--multi-company --auth --worm
+   --advanced-gl --ai --subledgers`. `--profile all` applies every module.
+   Subledgers adds AR/AP (invoices, bills, payments, aging, vendor 1099/tax),
+   bank statements/rules/reconciliation, budgets/dimensions, and scheduled
+   runs; FX rates and recurring templates use `advanced-gl` too.
 6. **Database credentials come from the environment.** For `--engine postgres`,
    the connection URL is read from `SURE_ACCOUNTING_DB_URL` (or `PGURL` /
    `DATABASE_URL`); it is never accepted as a flag and never logged.
@@ -154,6 +157,66 @@ export live in a separate lazy module loaded only by `gnucash import` /
 | `worm.restore` | Restore a signed manifest in one step with an explicit offline private key path and optionally `--replay` post-snapshot events. |
 | `gnucash.import` | Lazily import GnuCash XML or SQLite accounts, commodities, transactions/splits and prices. |
 | `gnucash.export` | Lazily export accounts/transactions/splits/prices to GnuCash XML or SQLite. |
+| `customer.add` | Create an AR customer (subledgers module). |
+| `customer.list` | List AR customers. |
+| `customer.archive` | Archive an AR customer. |
+| `vendor.add` | Create an AP vendor with 1099/tax flags and optional default expense account. |
+| `vendor.list` | List AP vendors (optional `--only-1099`). |
+| `vendor.archive` | Archive an AP vendor. |
+| `invoice.create` | Create a draft AR invoice/credit note with exact rational lines, tax and dimensions. |
+| `invoice.list` | List AR invoices/credit notes. |
+| `invoice.get` | Fetch one AR invoice/credit note. |
+| `invoice.approve` | Approve an invoice with maker-checker separation of duties. |
+| `invoice.post` | Post an approved invoice to GL (AR control, revenue/tax) with Tier 2 WORM seal. |
+| `invoice.void` | Void an unposted invoice; posted documents are immutable. |
+| `invoice.email` | Email an approved/posted invoice through an env-gated/injected `MailPort` (no SMTP duplication). |
+| `bill.create` | Create a draft AP bill/bill credit with exact rational lines, tax and dimensions. |
+| `bill.list` | List AP bills/bill credits. |
+| `bill.approve` | Approve a bill with maker-checker separation of duties. |
+| `bill.post` | Post an approved bill to GL (AP control, expense/tax) with Tier 2 WORM seal. |
+| `bill.void` | Void an unposted bill; posted bills are immutable. |
+| `payment.apply` | Apply payment to a posted invoice/bill and post the GL settlement entry. |
+| `payment-batch.create` | Create a draft payment batch (`--items` JSON or `--invoice-ids`). |
+| `payment-batch.approve` | Approve a draft payment batch (maker-checker). |
+| `payment-batch.post` | Post an approved payment batch to the GL and apply payments. |
+| `bank.import` | Import bounded OFX/QFX/QIF/CSV/MT940 statements with SHA-256 provenance. |
+| `bank.statement.list` | List imported bank statements. |
+| `bank.statement.get` | Fetch one bank statement with lines. |
+| `bank.rule.add` | Create a deterministic matching rule. |
+| `bank.rule.list` | List bank matching rules. |
+| `bank.match` | Run rule-based matching of statement lines against posted bank splits. |
+| `bank.reconcile` | Manually reconcile one statement line to an exact posted split. |
+| `bank.session.start` | Start an exclusive reconciliation session. |
+| `bank.session.complete` | Complete/lock a reconciliation session when balanced. |
+| `fx.rate.set` | Record an exact exchange rate in `prices` for a pair/date. |
+| `fx.rate.get` | Resolve the latest rate on/before a date (direct or inverse). |
+| `fx.revalue` | Post unrealized FX revaluation gains/losses. |
+| `fx.realized` | Post realized FX gain/loss for a foreign-currency invoice/bill. |
+| `fx.consolidation` | Translate account balances into a base currency. |
+| `dimension.cost-center.add` | Create a cost-center dimension. |
+| `dimension.cost-center.list` | List cost centers. |
+| `dimension.job.add` | Create a job/project dimension. |
+| `dimension.job.list` | List jobs. |
+| `dimension.tag` | Tag a transaction with cost-center/job metadata. |
+| `budget.create` | Create a fiscal-year budget. |
+| `budget.list` | List budgets. |
+| `budget.amount.set` | Set an exact rational budget amount per account/period/dimensions. |
+| `budget.variance` | Return budget-vs-actual rows/totals (JSON). |
+| `scheduled.create` | Create a recurring balanced journal template. |
+| `scheduled.list` | List recurring journal templates. |
+| `scheduled.run` | Idempotently run due schedule occurrences through period/WORM gates. |
+| `scheduled.pause` | Pause a recurring template. |
+| `scheduled.resume` | Resume a paused template. |
+| `scheduled.runs` | List executed schedule-run audit rows. |
+| `ai.ingest` | Ingest a receipt/invoice into a pending AI proposal with source SHA-256 and WORM attachment seal. |
+| `ai.mail.ingest` | Ingest inbound mail attachments from an offline fixture/MailPort into pending proposals. |
+| `ai.categorize` | Propose account categorization using optional BrainPort memory (draft only). |
+| `ai.anomalies` | Queue duplicate-payment anomaly proposals. |
+| `ai.proposals` | List AI proposals. |
+| `ai.approve` | MFA-verified human approve a proposal (optionally post the draft bill/invoice) and seal `ai.decision_sealed`. |
+| `ai.reject` | Reject a pending AI proposal. |
+| `ai.qa` | Read-only natural-language financial Q&A with exact-rational citations. |
+| `ai.checklist` | Read-only month-end close checklist. |
 | `serve` | Start the server-hosted Web UI, JSON API and WebSocket push on a loopback-safe bind (`--host`, `--port`, `--ui-dir`, `--allow-remote`, `--secure-cookies`, `--trust-proxy`; long-running human command; `--agent serve` fails with `E_CLI_UNSUPPORTED`). |
 | `help.schema` | Return the machine-readable command catalog and envelope contract. |
 
@@ -225,6 +288,12 @@ sure-accounting --agent '{"command":"gnucash.import","args":{"db":"./data/accoun
 # Read a larger envelope from stdin
 echo '{"command":"db.status","args":{"db":"./data/accounting.db"}}' | sure-accounting --agent -
 
+# Extended subledgers (opt-in modules)
+sure-accounting db migrate --db ./data/accounting.db --subledgers --advanced-gl --ai --worm
+sure-accounting customer add --db ./data/accounting.db --name "Acme Corp"
+sure-accounting --agent '{"command":"invoice.create","args":{"db":"./data/accounting.db","doc-type":"invoice","number":"INV-1","customer-id":"<customer-id>","issue-date":"2026-01-10","currency":"USD","lines":[{"account":"4020","quantity":"1","unitPrice":"100.00"}]}}'
+sure-accounting report ar-aging --db ./data/accounting.db --as-of 2026-12-31 --currency USD --format html --out ./data/ar-aging.html
+
 # Opt-in modules on an existing database
 sure-accounting db migrate --db ./data/accounting.db --auth --worm
 
@@ -266,4 +335,7 @@ command), `E_CLI_ARGS` (bad flag/unknown key/invalid split), `E_WASM_ABI_MISMATC
 `E_AUTH_DENIED`, `E_MFA_INVALID`, `E_MFA_REQUIRED`, `E_MFA_CONFIG`,
 `E_RATE_LIMITED`, `E_WORM_WRITE_FAILED`, `E_WORM_VERIFY_FAILED`,
 `E_WORM_PENDING_BLOCKED`, `E_WORM_BACKUP_FAILED`, `E_REPORT_GUARD`
-(closed-grammar `E_GUARD` accounting equation failure), `E_REPORT_NUMERIC`.
+(closed-grammar `E_GUARD` accounting equation failure), `E_REPORT_NUMERIC`,
+`E_SUBLEDGER_NOT_FOUND`, `E_SUBLEDGER_IMMUTABLE`, `E_FX_RATE_MISSING`,
+`E_BANK_IMPORT_INVALID`, `E_RECONCILIATION_MISMATCH`, `E_MAIL_DISABLED`,
+`E_AI_DISABLED`, `E_AI_POLICY_DENIED`.

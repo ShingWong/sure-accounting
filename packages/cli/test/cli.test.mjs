@@ -297,7 +297,7 @@ test("init opt-in modules, db status and db migrate", async (t) => {
   const migrate = run(["--agent", JSON.stringify({ command: "db.migrate", args: { db: dbPath, profile: "all" } })]);
   assert.equal(migrate.code, 0, migrate.stdout);
   const migrateBody = parseAgent(migrate);
-  assert.equal(migrateBody.data.tableCount, 23);
+  assert.equal(migrateBody.data.tableCount, 38);
   assert.ok(migrateBody.data.tables.includes("ai_proposals"));
   // idempotent second migrate
   const migrateAgain = run(["--agent", JSON.stringify({ command: "db.migrate", args: { db: dbPath, profile: "all" } })]);
@@ -334,10 +334,10 @@ test("db.status reports actual introspected tables alongside expected tables", a
   ]);
   assert.equal(before.code, 0, before.stdout + before.stderr);
   const beforeBody = parseAgent(before);
-  assert.equal(beforeBody.data.expectedTables.length, 23);
+  assert.equal(beforeBody.data.expectedTables.length, 38);
   assert.equal(beforeBody.data.actualTableCount, 7);
   assert.deepEqual([...beforeBody.data.actualTables].sort(), [...expectedBody.data.tables].sort());
-  assert.equal(beforeBody.data.missingTables.length, 16);
+  assert.equal(beforeBody.data.missingTables.length, 31);
   assert.ok(beforeBody.data.missingTables.includes("ai_proposals"));
   assert.deepEqual(beforeBody.data.unexpectedTables, []);
 

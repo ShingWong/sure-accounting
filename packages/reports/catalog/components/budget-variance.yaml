@@ -1,0 +1,66 @@
+# SPDX-License-Identifier: MIT
+name: budget-variance
+description: Budget vs actual by account, period and optional cost-center/job dimension.
+tier: prototype
+parameters:
+  fields:
+    - name: columns
+      type: text
+      required: true
+    - name: rows
+      type: text
+      required: true
+behavior:
+  notificationModes: []
+  audio: { errorBell: false, successChime: false }
+  voiceHelp: false
+  autoFocus: false
+  confirmBeforeCancel: false
+family: data
+data:
+  entity: accounting
+  projection: [account, period, budgetGuard, actualGuard, varianceGuard]
+  shape: rows
+print:
+  keepTogether: false
+  breakBefore: false
+  repeatHeader: true
+  mode: flow
+  paper: letter
+  orientation: landscape
+guards:
+  - totals.variance == totals.budget - totals.actual
+  - (count(rows.account) == 0 and totals.budget == 0) or (count(rows.account) > 0 and totals.budget == sum(rows.budgetGuard))
+  - (count(rows.account) == 0 and totals.actual == 0) or (count(rows.account) > 0 and totals.actual == sum(rows.actualGuard))
+  - (count(rows.account) == 0 and totals.variance == 0) or (count(rows.account) > 0 and totals.variance == sum(rows.varianceGuard))
+fixture:
+  input:
+    synthetic: true
+    seed: 20261215
+    generatedAt: '2026-12-31'
+    shape: rows
+    rows:
+      - account: '5100 Rent'
+        period: '2026-01'
+        budgetGuard: 100
+        actualGuard: 80
+        varianceGuard: 20
+      - account: '5200 Supplies'
+        period: '2026-01'
+        budgetGuard: 50
+        actualGuard: 60
+        varianceGuard: -10
+    totals: { budget: 150, actual: 140, variance: 10 }
+  expect:
+    html_contains: ['Budget vs Actual', '150.00']
+    guards_pass: true
+sure_ui: [document, table, form, buttons]
+cssClasses:
+  document: sure-document
+  table: sure-table
+  row: sure-table__row
+  cell: sure-table__cell
+  header: sure-table__header
+  print: sure-table--print
+example:
+  usage: Render budget vs actual with exact budget, actual and variance amounts.

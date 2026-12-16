@@ -9,8 +9,11 @@ import { createGuardScaler, moneyDisplay, moneyCsv } from "./format.js";
 import { add, compare, ratFromWire, sub, ZERO, type Rat } from "./rational.js";
 import { REPORT_PARTS } from "./generated/index.js";
 import type {
+  AgingReportPayload,
+  AgingReportRow,
   BalanceSheetLine,
   BalanceSheetPayload,
+  BudgetVariancePayload,
   CashFlowPayload,
   GlDetailPayload,
   IncomeStatementPayload,
@@ -19,6 +22,7 @@ import type {
   ReportCurrencyInfo,
   ReportPayload,
   TrialBalancePayload,
+  VendorTaxPayload,
   WormCertificatePayload,
 } from "./types.js";
 
@@ -397,6 +401,85 @@ function assertWormCertificateIdentities(payload: WormCertificatePayload): void 
   }
 }
 
+function assertAgingIdentities(payload: AgingReportPayload): void {
+  let current = ZERO;
+  let days1to30 = ZERO;
+  let days31to60 = ZERO;
+  let days61to90 = ZERO;
+  let days90plus = ZERO;
+  let total = ZERO;
+  for (const row of payload.rows) {
+    const outstanding = money(row.outstanding);
+    if (outstanding.num <= 0n) {
+      throw reportGuardError("row.outstanding > 0", `aging row ${row.number} has non-positive outstanding balance`);
+    }
+    const expectedBucket =
+      row.ageDays <= 0
+        ? "current"
+        : row.ageDays <= 30
+          ? "1_30"
+          : row.ageDays <= 60
+            ? "31_60"
+            : row.ageDays <= 90
+              ? "61_90"
+              : "90_plus";
+    if (row.bucket !== expectedBucket) {
+      throw reportGuardError(`row.bucket == ${expectedBucket}`, `aging row ${row.number} bucket does not match ageDays`);
+    }
+    total = add(total, outstanding);
+    if (row.bucket === "current") current = add(current, outstanding);
+    else if (row.bucket === "1_30") days1to30 = add(days1to30, outstanding);
+    else if (row.bucket === "31_60") days31to60 = add(days31to60, outstanding);
+    else if (row.bucket === "61_90") days61to90 = add(days61to90, outstanding);
+    else days90plus = add(days90plus, outstanding);
+  }
+  exactEqual("totals.current == sum(rows.current)", "aging current bucket mismatch", money(payload.totals.current), current);
+  exactEqual("totals.days1to30 == sum(rows.days1to30)", "aging 1-30 bucket mismatch", money(payload.totals.days1to30), days1to30);
+  exactEqual("totals.days31to60 == sum(rows.days31to60)", "aging 31-60 bucket mismatch", money(payload.totals.days31to60), days31to60);
+  exactEqual("totals.days61to90 == sum(rows.days61to90)", "aging 61-90 bucket mismatch", money(payload.totals.days61to90), days61to90);
+  exactEqual("totals.days90plus == sum(rows.days90plus)", "aging 90+ bucket mismatch", money(payload.totals.days90plus), days90plus);
+  exactEqual("totals.outstanding == sum(rows.outstanding)", "aging total outstanding mismatch", money(payload.totals.outstanding), total);
+  exactEqual(
+    "totals.outstanding == current + 1_30 + 31_60 + 61_90 + 90_plus",
+    "aging buckets do not sum to total outstanding",
+    money(payload.totals.outstanding),
+    add(add(add(add(current, days1to30), days31to60), days61to90), days90plus),
+  );
+}
+
+function assertVendorTaxIdentities(payload: VendorTaxPayload): void {
+  let billed = ZERO;
+  let paid = ZERO;
+  for (const row of payload.rows) {
+    billed = add(billed, money(row.totalBilled));
+    paid = add(paid, money(row.totalPaid));
+    if (!Number.isInteger(row.billCount) || row.billCount < 0 || !Number.isInteger(row.paymentCount) || row.paymentCount < 0) {
+      throw reportGuardError("row.counts >= 0", `vendor-tax row ${row.name} has invalid counts`);
+    }
+  }
+  exactEqual("totals.total_billed == sum(rows.totalBilled)", "vendor tax billed total mismatch", money(payload.totals.totalBilled), billed);
+  exactEqual("totals.total_paid == sum(rows.totalPaid)", "vendor tax paid total mismatch", money(payload.totals.totalPaid), paid);
+}
+
+function assertBudgetVarianceIdentities(payload: BudgetVariancePayload): void {
+  let budget = ZERO;
+  let actual = ZERO;
+  let variance = ZERO;
+  for (const row of payload.rows) {
+    const rowBudget = money(row.budget);
+    const rowActual = money(row.actual);
+    const rowVariance = money(row.variance);
+    exactEqual("row.variance == row.budget - row.actual", `budget-variance row ${row.accountId}/${row.period} variance mismatch`, rowVariance, sub(rowBudget, rowActual));
+    budget = add(budget, rowBudget);
+    actual = add(actual, rowActual);
+    variance = add(variance, rowVariance);
+  }
+  exactEqual("totals.budget == sum(rows.budget)", "budget-variance budget total mismatch", money(payload.totals.budget), budget);
+  exactEqual("totals.actual == sum(rows.actual)", "budget-variance actual total mismatch", money(payload.totals.actual), actual);
+  exactEqual("totals.variance == sum(rows.variance)", "budget-variance variance total mismatch", money(payload.totals.variance), variance);
+  exactEqual("totals.variance == totals.budget - totals.actual", "budget-variance identity failed", money(payload.totals.variance), sub(money(payload.totals.budget), money(payload.totals.actual)));
+}
+
 export function assertReportIdentities(payload: ReportPayload): void {
   switch (payload.reportType) {
     case "trial-balance":
@@ -419,6 +502,16 @@ export function assertReportIdentities(payload: ReportPayload): void {
       return;
     case "worm-certificate":
       assertWormCertificateIdentities(payload);
+      return;
+    case "ar-aging":
+    case "ap-aging":
+      assertAgingIdentities(payload);
+      return;
+    case "vendor-tax":
+      assertVendorTaxIdentities(payload);
+      return;
+    case "budget-variance":
+      assertBudgetVarianceIdentities(payload);
       return;
   }
 }
@@ -1425,6 +1518,316 @@ export function wormCertificateView(payload: WormCertificatePayload): ReportView
   };
 }
 
+export function agingView(payload: AgingReportPayload): ReportView {
+  const decimals = payload.currency.decimals;
+  const totals = payload.totals;
+  const scaler = createGuardScaler([
+    ...payload.rows.map((row) => money(row.outstanding)),
+    money(totals.current),
+    money(totals.days1to30),
+    money(totals.days31to60),
+    money(totals.days61to90),
+    money(totals.days90plus),
+    money(totals.outstanding),
+  ]);
+  const columns: ReportColumn[] = [
+    { key: "number", label: "Document", align: "left" },
+    { key: "contactName", label: payload.reportType === "ar-aging" ? "Customer" : "Vendor", align: "left" },
+    { key: "issueDate", label: "Issue date", align: "left" },
+    { key: "dueDate", label: "Due date", align: "left" },
+    { key: "bucket", label: "Bucket", align: "left" },
+    { key: "ageDays", label: "Days past due", align: "right" },
+    { key: "outstanding", label: "Outstanding", align: "right" },
+  ];
+  const displayRows: Array<Record<string, string>> = [];
+  const csvRows: Array<Record<string, string>> = [];
+  const jsonRows: Array<Record<string, unknown>> = [];
+  const renderRows: Array<Record<string, unknown>> = [];
+  const bucketLabel: Record<AgingReportRow["bucket"], string> = {
+    current: "Current",
+    "1_30": "1-30 days",
+    "31_60": "31-60 days",
+    "61_90": "61-90 days",
+    "90_plus": "90+ days",
+  };
+  for (const row of payload.rows) {
+    const outstanding = money(row.outstanding);
+    const display: Record<string, string> = {
+      number: row.number,
+      contactName: row.contactName,
+      issueDate: row.issueDate,
+      dueDate: row.dueDate,
+      bucket: bucketLabel[row.bucket],
+      ageDays: String(row.ageDays),
+      outstanding: moneyDisplay(outstanding, decimals),
+    };
+    displayRows.push(display);
+    csvRows.push({ ...display, outstanding: moneyCsv(outstanding, decimals) });
+    jsonRows.push({
+      ...row,
+      invoiceId: row.invoiceId,
+      exact: { outstanding: row.outstanding },
+    });
+    const scaled = scaler.scaleOf(outstanding);
+    renderRows.push({
+      ...display,
+      outstandingGuard: scaled,
+      currentGuard: row.bucket === "current" ? scaled : 0,
+      days1to30Guard: row.bucket === "1_30" ? scaled : 0,
+      days31to60Guard: row.bucket === "31_60" ? scaled : 0,
+      days61to90Guard: row.bucket === "61_90" ? scaled : 0,
+      days90plusGuard: row.bucket === "90_plus" ? scaled : 0,
+    });
+  }
+  const totalsDisplay: Record<string, string> = {
+    current: moneyDisplay(money(totals.current), decimals),
+    days1to30: moneyDisplay(money(totals.days1to30), decimals),
+    days31to60: moneyDisplay(money(totals.days31to60), decimals),
+    days61to90: moneyDisplay(money(totals.days61to90), decimals),
+    days90plus: moneyDisplay(money(totals.days90plus), decimals),
+    outstanding: moneyDisplay(money(totals.outstanding), decimals),
+  };
+  const totalsParams = {
+    current: scaler.scaleOf(money(totals.current)),
+    days1to30: scaler.scaleOf(money(totals.days1to30)),
+    days31to60: scaler.scaleOf(money(totals.days31to60)),
+    days61to90: scaler.scaleOf(money(totals.days61to90)),
+    days90plus: scaler.scaleOf(money(totals.days90plus)),
+    outstanding: scaler.scaleOf(money(totals.outstanding)),
+  };
+  const guards = partGuards(payload.reportType);
+  const summaryLines = [
+    `As of ${payload.asOf} · Currency: ${payload.currency.mnemonic}`,
+    `Current ${totalsDisplay.current} · 1-30 ${totalsDisplay.days1to30} · 31-60 ${totalsDisplay.days31to60} · 61-90 ${totalsDisplay.days61to90} · 90+ ${totalsDisplay.days90plus} · Total ${totalsDisplay.outstanding}`,
+  ];
+  const layout = buildLayout({
+    title: payload.title,
+    generatedAt: payload.generatedAt,
+    bookName: payload.scope.bookName,
+    orientation: "landscape",
+    subtitle: `${payload.title} · ${payload.currency.mnemonic}`,
+    summaryLines,
+    columns,
+    guards,
+    renderRows,
+    params: { ...headerParams(payload.generatedAt), totals: totalsParams },
+    rowHeight: 11,
+  });
+  return {
+    reportType: payload.reportType,
+    title: payload.title,
+    generatedAt: payload.generatedAt,
+    scope: payload.scope,
+    currency: payload.currency,
+    parameters: { asOf: payload.asOf, currency: payload.currency.mnemonic },
+    columns,
+    displayRows,
+    csvRows,
+    jsonRows,
+    totalsDisplay,
+    exactTotals: { ...totals },
+    guards,
+    layout,
+    renderData: {
+      params: { ...headerParams(payload.generatedAt), totals: totalsParams },
+      rows: renderRows,
+    },
+  };
+}
+
+export function vendorTaxView(payload: VendorTaxPayload): ReportView {
+  const decimals = payload.currency.decimals;
+  const totals = payload.totals;
+  const scaler = createGuardScaler([
+    ...payload.rows.flatMap((row) => [money(row.totalBilled), money(row.totalPaid)]),
+    money(totals.totalBilled),
+    money(totals.totalPaid),
+  ]);
+  const columns: ReportColumn[] = [
+    { key: "name", label: "Vendor", align: "left" },
+    { key: "taxIdLast4", label: "Tax ID last 4", align: "left" },
+    { key: "billCount", label: "Bills", align: "right" },
+    { key: "paymentCount", label: "Payments", align: "right" },
+    { key: "totalBilled", label: "Total billed", align: "right" },
+    { key: "totalPaid", label: "Total paid", align: "right" },
+  ];
+  const displayRows: Array<Record<string, string>> = [];
+  const csvRows: Array<Record<string, string>> = [];
+  const jsonRows: Array<Record<string, unknown>> = [];
+  const renderRows: Array<Record<string, unknown>> = [];
+  for (const row of payload.rows) {
+    const billed = money(row.totalBilled);
+    const paid = money(row.totalPaid);
+    const display: Record<string, string> = {
+      name: row.name,
+      taxIdLast4: row.taxIdLast4 ?? "",
+      billCount: String(row.billCount),
+      paymentCount: String(row.paymentCount),
+      totalBilled: moneyDisplay(billed, decimals),
+      totalPaid: moneyDisplay(paid, decimals),
+    };
+    displayRows.push(display);
+    csvRows.push({
+      ...display,
+      totalBilled: moneyCsv(billed, decimals),
+      totalPaid: moneyCsv(paid, decimals),
+    });
+    jsonRows.push({ ...row, vendorId: row.vendorId, exact: { totalBilled: row.totalBilled, totalPaid: row.totalPaid } });
+    renderRows.push({
+      ...display,
+      totalBilledGuard: scaler.scaleOf(billed),
+      totalPaidGuard: scaler.scaleOf(paid),
+    });
+  }
+  const totalsDisplay: Record<string, string> = {
+    totalBilled: moneyDisplay(money(totals.totalBilled), decimals),
+    totalPaid: moneyDisplay(money(totals.totalPaid), decimals),
+  };
+  const totalsParams = {
+    total_billed: scaler.scaleOf(money(totals.totalBilled)),
+    total_paid: scaler.scaleOf(money(totals.totalPaid)),
+  };
+  const guards = partGuards("vendor-tax");
+  const layout = buildLayout({
+    title: payload.title,
+    generatedAt: payload.generatedAt,
+    bookName: payload.scope.bookName,
+    orientation: "landscape",
+    subtitle: `Tax year ${payload.year} · ${payload.currency.mnemonic}`,
+    summaryLines: [
+      `Calendar year ${payload.year} · Currency ${payload.currency.mnemonic}`,
+      `Billed ${totalsDisplay.totalBilled} · Paid ${totalsDisplay.totalPaid}`,
+    ],
+    columns,
+    guards,
+    renderRows,
+    params: { ...headerParams(payload.generatedAt), totals: totalsParams },
+    rowHeight: 11,
+  });
+  return {
+    reportType: "vendor-tax",
+    title: payload.title,
+    generatedAt: payload.generatedAt,
+    scope: payload.scope,
+    currency: payload.currency,
+    parameters: { year: payload.year, currency: payload.currency.mnemonic },
+    columns,
+    displayRows,
+    csvRows,
+    jsonRows,
+    totalsDisplay,
+    exactTotals: { ...payload.totals },
+    guards,
+    layout,
+    renderData: {
+      params: { ...headerParams(payload.generatedAt), totals: totalsParams },
+      rows: renderRows,
+    },
+  };
+}
+
+export function budgetVarianceView(payload: BudgetVariancePayload): ReportView {
+  const decimals = payload.currency.decimals;
+  const totals = payload.totals;
+  const scaler = createGuardScaler([
+    ...payload.rows.flatMap((row) => [money(row.budget), money(row.actual), money(row.variance)]),
+    money(totals.budget),
+    money(totals.actual),
+    money(totals.variance),
+  ]);
+  const columns: ReportColumn[] = [
+    { key: "account", label: "Account", align: "left" },
+    { key: "period", label: "Period", align: "left" },
+    { key: "dimension", label: "Dimension", align: "left" },
+    { key: "budget", label: "Budget", align: "right" },
+    { key: "actual", label: "Actual", align: "right" },
+    { key: "variance", label: "Variance (budget - actual)", align: "right" },
+  ];
+  const displayRows: Array<Record<string, string>> = [];
+  const csvRows: Array<Record<string, string>> = [];
+  const jsonRows: Array<Record<string, unknown>> = [];
+  const renderRows: Array<Record<string, unknown>> = [];
+  for (const row of payload.rows) {
+    const budget = money(row.budget);
+    const actual = money(row.actual);
+    const variance = money(row.variance);
+    const accountLabel = row.code ? `${row.code} ${row.name}` : row.name;
+    const dims = [
+      row.costCenterId ? `CC ${row.costCenterId}` : null,
+      row.jobId ? `Job ${row.jobId}` : null,
+    ].filter(Boolean);
+    const display: Record<string, string> = {
+      account: accountLabel,
+      period: row.period,
+      dimension: dims.length > 0 ? dims.join(" · ") : "—",
+      budget: moneyDisplay(budget, decimals),
+      actual: moneyDisplay(actual, decimals),
+      variance: moneyDisplay(variance, decimals),
+    };
+    displayRows.push(display);
+    csvRows.push({
+      ...display,
+      budget: moneyCsv(budget, decimals),
+      actual: moneyCsv(actual, decimals),
+      variance: moneyCsv(variance, decimals),
+    });
+    jsonRows.push({ ...row, exact: { budget: row.budget, actual: row.actual, variance: row.variance } });
+    renderRows.push({
+      ...display,
+      budgetGuard: scaler.scaleOf(budget),
+      actualGuard: scaler.scaleOf(actual),
+      varianceGuard: scaler.scaleOf(variance),
+    });
+  }
+  const totalsDisplay: Record<string, string> = {
+    budget: moneyDisplay(money(totals.budget), decimals),
+    actual: moneyDisplay(money(totals.actual), decimals),
+    variance: moneyDisplay(money(totals.variance), decimals),
+  };
+  const totalsParams = {
+    budget: scaler.scaleOf(money(totals.budget)),
+    actual: scaler.scaleOf(money(totals.actual)),
+    variance: scaler.scaleOf(money(totals.variance)),
+  };
+  const guards = partGuards("budget-variance");
+  const layout = buildLayout({
+    title: payload.title,
+    generatedAt: payload.generatedAt,
+    bookName: payload.scope.bookName,
+    orientation: "landscape",
+    subtitle: `${payload.budgetName} · FY${payload.fiscalYear} · ${payload.currency.mnemonic}`,
+    summaryLines: [
+      `Budget ${payload.budgetName} · Fiscal year ${payload.fiscalYear} · Currency ${payload.currency.mnemonic}`,
+      `Budget ${totalsDisplay.budget} · Actual ${totalsDisplay.actual} · Variance ${totalsDisplay.variance}`,
+    ],
+    columns,
+    guards,
+    renderRows,
+    params: { ...headerParams(payload.generatedAt), totals: totalsParams },
+    rowHeight: 11,
+  });
+  return {
+    reportType: "budget-variance",
+    title: payload.title,
+    generatedAt: payload.generatedAt,
+    scope: payload.scope,
+    currency: payload.currency,
+    parameters: { budgetId: payload.budgetId, fiscalYear: payload.fiscalYear, currency: payload.currency.mnemonic },
+    columns,
+    displayRows,
+    csvRows,
+    jsonRows,
+    totalsDisplay,
+    exactTotals: { ...payload.totals },
+    guards,
+    layout,
+    renderData: {
+      params: { ...headerParams(payload.generatedAt), totals: totalsParams },
+      rows: renderRows,
+    },
+  };
+}
+
 export function buildReportView(payload: ReportPayload): ReportView {
   assertReportIdentities(payload);
   switch (payload.reportType) {
@@ -1442,5 +1845,12 @@ export function buildReportView(payload: ReportPayload): ReportView {
       return journalRegisterView(payload);
     case "worm-certificate":
       return wormCertificateView(payload);
+    case "ar-aging":
+    case "ap-aging":
+      return agingView(payload);
+    case "vendor-tax":
+      return vendorTaxView(payload);
+    case "budget-variance":
+      return budgetVarianceView(payload);
   }
 }

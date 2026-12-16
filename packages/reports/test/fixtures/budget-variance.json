@@ -1,0 +1,80 @@
+{
+  "$comment": "SPDX-License-Identifier: MIT",
+  "payload": {
+    "reportType": "budget-variance",
+    "title": "Budget vs Actual",
+    "generatedAt": "2026-12-31",
+    "scope": {
+      "companyId": "default",
+      "bookId": "demo-book",
+      "bookName": "Demo Books"
+    },
+    "currency": {
+      "id": "currency-usd",
+      "mnemonic": "USD",
+      "fraction": "100",
+      "decimals": 2
+    },
+    "budgetId": "budget-1",
+    "budgetName": "FY2026 Operating Budget",
+    "fiscalYear": 2026,
+    "rows": [
+      {
+        "accountId": "acc-rent",
+        "code": "5100",
+        "name": "Rent Expense",
+        "accountType": "EXPENSE",
+        "period": "2026-01",
+        "costCenterId": null,
+        "jobId": null,
+        "budget": {
+          "num": "100",
+          "denom": "1"
+        },
+        "actual": {
+          "num": "80",
+          "denom": "1"
+        },
+        "variance": {
+          "num": "20",
+          "denom": "1"
+        }
+      },
+      {
+        "accountId": "acc-supplies",
+        "code": "5200",
+        "name": "Office Supplies",
+        "accountType": "EXPENSE",
+        "period": "2026-01",
+        "costCenterId": "cc-ops",
+        "jobId": null,
+        "budget": {
+          "num": "50",
+          "denom": "1"
+        },
+        "actual": {
+          "num": "60",
+          "denom": "1"
+        },
+        "variance": {
+          "num": "-10",
+          "denom": "1"
+        }
+      }
+    ],
+    "totals": {
+      "budget": {
+        "num": "150",
+        "denom": "1"
+      },
+      "actual": {
+        "num": "140",
+        "denom": "1"
+      },
+      "variance": {
+        "num": "10",
+        "denom": "1"
+      }
+    }
+  }
+}

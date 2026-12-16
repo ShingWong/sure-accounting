@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: MIT -->
 # @shing.wong/sure-accounting-cli
 
-**Status:** Phase 6A implemented (GL + COA + GnuCash + WORM + `report` CLI + `serve` Web UI host).
+**Status:** Phase 6B offline flagship implemented (GL + COA + GnuCash + WORM + 11 reports + AR/AP/bank/FX/budgets/schedules/AI CLI + `serve` Web UI host).
 
 Dual-mode command-line interface matching the Sure stack `--agent` contract
 (identical envelope semantics to `sure-agent-term`):
@@ -31,16 +31,27 @@ Dual-mode command-line interface matching the Sure stack `--agent` contract
 | `journal draft\|approve\|post\|reverse\|void\|list\|get` | Exact rational journal lifecycle with idempotency, immutability and linked reversals. |
 | `register` | Account register with running balance and date/reconcile filters. |
 | `trial-balance` | Exact trial balance with as-of filter and zero-sum proof. |
-| `report <type>` | Lazy sure-document report renderer: `trial-balance`, `gl-detail`, `income-statement`, `balance-sheet`, `cash-flow`, `journal-register`, `worm-certificate`; `--format html\|json\|csv`, `--out <path>`, `--currency`, `--as-of`, `--from`, `--to`, `--basis`, `--comparative`, filters; fails closed with `E_REPORT_GUARD` (`E_GUARD`) on imbalance. |
+| `report <type>` | Lazy sure-document report renderer: `trial-balance`, `gl-detail`, `income-statement`, `balance-sheet`, `cash-flow`, `journal-register`, `worm-certificate`, `ar-aging`, `ap-aging`, `vendor-tax`, `budget-variance`; `--format html\|json\|csv`, `--out <path>`, `--currency`, `--as-of`, `--from`, `--to`, `--basis`, `--comparative`, `--budget-id`, `--year`, filters; fails closed with `E_REPORT_GUARD` (`E_GUARD`) on imbalance. |
 | `period list\|open\|close\|soft-close\|hard-close\|year-end-close` | Accounting period lifecycle and closed-period enforcement. |
 | `worm status\|sync\|verify\|export-proof\|backup\|restore\|keygen-backup` | Lazy S3 WORM chain, hybrid PQC proofs and epoch-pinned encrypted backups. |
 | `gnucash import\|export` | Lazily loaded clean-room GnuCash XML/SQLite bridge. |
 | `serve` | Start the server-hosted Web UI + JSON API + WebSocket push on a loopback-safe bind (`--host`, `--port`, `--ui-dir`, `--no-open`, `--auth`; long-running human command; `--agent serve` fails `E_CLI_UNSUPPORTED`). |
+| `customer.*`, `vendor.*` | Contacts (add/list/archive/1099 filter) scoped to company/book. |
+| `invoice.*`, `bill.*` | AR invoices/credit notes and AP bills/credits: create (idempotent), get/list, approve (SoD), post (exact GL + WORM seal, tenant scope), void drafts; optional email via lazy mail adapter. |
+| `payment.apply`, `payment-batch.*` | Exact-rational payment application, batch create/approve/post with SoD/RBAC and GL settlement. |
+| `bank.*` | Offline OFX/QFX/QIF/CSV/MT940 import (bounded/clean-room), list, rule creation/match, manual line reconciliation, reconciliation sessions start/complete. |
+| `fx.*` | Exchange rate set/get (direct/inverse rational), unrealized revaluation, realized FX gain/loss, consolidation report over `prices`. |
+| `dimension.*`, `budget.*` | Cost centers/jobs, transaction dimension tagging, budgets/amounts and budget-variance report. |
+| `scheduled.*` | Recurring journal create/list/get/pause/resume/run with idempotent scheduled runs. |
+| `ai.*` | Optional document ingestion (SHA-256 + attachment seal), categorization/anomaly proposals, MFA/RBAC/SoD-gated approval/rejection, read-only Q&A, month-end checklist, mailbox ingestion (`--mail-file` offline fixture) and invoice email. |
 | `help.schema` | Machine-readable command catalog + envelope contract. |
 
 Bundled `SKILL.md` documents the agent workflow and is kept in sync with the
 command catalog by `node scripts/verify-skill.mjs`. Headless `--agent` cold
 start (`doctor`) is gated at `< 150 ms` 5-run median by
 `node scripts/bench-cli-cold.mjs`. `sure-accounting-reports` / `sure-document`
-are imported dynamically only inside the `report` handler, so default
-`doctor`/`init`/GL boot stays on the tiny lazy path.
+are imported dynamically only inside the `report` handler; extended
+subledger/AI verbs dynamically import `@shing.wong/sure-accounting-host-node/subledgers`,
+`./ai-workflows` and `./bank-import`, so default `doctor`/`init`/GL boot stays
+on the tiny lazy path. All 98 commands are documented in `SKILL.md` and
+verified by `npm run verify:skill`.
