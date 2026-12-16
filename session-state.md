@@ -1385,6 +1385,8 @@ work started.
   WORM certificate UI and mobile comparative table tests, and SEA smoke HTTP
   `GET /api/reports` + `GET /api/reports/:type` JSON/HTML CSP checks.
 
+**Commit:** `2112166` (2026-12-16) — all 16 findings closed with regression tests; no upstream changes required. Push confirmation: `CI` run `49769683018` and pinned `Security gate` run `49769684079` green on `2112166` (history scan enabled).
+
 **Exact gate evidence (2026-12-16):**
 - `SURE_ACCOUNTING_REQUIRE_ALL_ENGINES=1 npm run ci` **PASS** — build clean
   (`core.wasm` 3,956 B / 0 imports; 7 generated document parts; UI 189,671 B);
