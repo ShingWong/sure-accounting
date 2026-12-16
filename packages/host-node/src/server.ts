@@ -4,7 +4,7 @@
 // and CSRF enforcement, HttpOnly sessions, durable RBAC/MFA, and lazy opt-in
 // imports (GnuCash bridge is loaded only for its routes).
 
-import { randomBytes, timingSafeEqual } from "node:crypto";
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { existsSync } from "node:fs";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
@@ -15,7 +15,7 @@ import type { StoreDriver } from "@shing.wong/sure-store";
 import { AccountingError, type AccountingErrorCode } from "./errors.js";
 import { createAccountingAuth, type AccountingAuth, type RoleIdentity } from "./auth.js";
 import { placeholderFor } from "./driver.js";
-import { applySchema, initCoreBook, readSchemaVersionSafe, SCHEMA_VERSION } from "./schema.js";
+import { applySchema, createCompany, initCoreBook, listCompanies as discoverCompanies, readSchemaVersionSafe, SCHEMA_VERSION, type CompanySummary } from "./schema.js";
 import { createAccountingStore, type AccountRecord, type PeriodRecord, type TransactionRecord, type SplitRecordInput } from "./store.js";
 import { openDriver, type OpenDriverOptions } from "./driver.js";
 import { listCoaTemplates, applyCoaTemplate } from "./coa.js";
@@ -103,7 +103,7 @@ interface ServerState {
   auth: AccountingAuth | null;
   authActive: boolean;
   modules: Record<string, boolean>;
-  companies: Array<{ id: string; name: string; baseCurrency: string }>;
+  companies: CompanySummary[];
   coreInfo: { abiVersion: number; bytes: number; imports: number };
   indexHtml: string;
   uiIndexPath: string;
@@ -637,43 +637,56 @@ function contextUser(authActive: boolean, session: WebSession | null): {
   };
 }
 
-function listCompaniesFromDb(companies: Array<{ id: string; name: string; baseCurrency: string }>): Array<{ id: string; name: string; baseCurrency: string }> {
-  return companies.length > 0 ? companies : [{ id: "default", name: "Default Company", baseCurrency: "USD" }];
+async function refreshCompanies(state: ServerState): Promise<CompanySummary[]> {
+  state.companies = await discoverCompanies(state.driver);
+  return state.companies;
 }
 
-async function discoverCompanies(driver: StoreDriver, store: ReturnType<typeof createAccountingStore>): Promise<Array<{ id: string; name: string; baseCurrency: string }>> {
-  const result: Array<{ id: string; name: string; baseCurrency: string }> = [];
+async function recordAuditEvent(
+  state: ServerState,
+  ctx: RequestContext,
+  companyId: string,
+  eventType: string,
+  objType: string,
+  objId: string | null,
+  summary: Record<string, unknown>,
+): Promise<void> {
+  if (!(await tableExists(state.driver, "audit_events"))) return;
+  const now = new Date().toISOString();
   try {
-    const rows = await driver.query("SELECT id, legal_name, base_currency_code FROM companies WHERE status = 'active' ORDER BY legal_name, id");
-    for (const row of rows) {
-      result.push({
-        id: String(row.id),
-        name: String(row.legal_name ?? row.id),
-        baseCurrency: String(row.base_currency_code ?? "USD"),
-      });
-    }
-  } catch {
-    // multi-company module not enabled
+    await state.driver.withTransaction(async (tx) => {
+      const p = (index: number) => placeholderFor(tx as never, index);
+      const prevRows = await tx.query(
+        `SELECT audit_hash FROM audit_events WHERE company_id = ${p(1)} ORDER BY created_at DESC, id DESC LIMIT 1`,
+        [companyId],
+      );
+      const prev = prevRows[0]?.audit_hash ? String(prevRows[0].audit_hash) : "";
+      const id = randomBytes(16).toString("hex");
+      const hash = createHash("sha256")
+        .update(`${prev}|${companyId}|${eventType}|${objType}|${objId ?? ""}|${JSON.stringify(summary)}|${now}`, "utf8")
+        .digest("hex");
+      const values = [
+        id,
+        companyId,
+        ctx.session?.identity.id ?? null,
+        ctx.session ? (ctx.scope?.roles?.[0] ?? null) : "local",
+        eventType,
+        objType,
+        objId,
+        JSON.stringify(summary),
+        prev || null,
+        hash,
+        now,
+      ];
+      const marks = values.map((_, index) => p(index + 1)).join(", ");
+      await tx.execute(
+        `INSERT INTO audit_events (id, company_id, actor_user_id, actor_role, event_type, obj_type, obj_id, summary_json, prev_audit_hash, audit_hash, created_at) VALUES (${marks})`,
+        values as never[],
+      );
+    });
+  } catch (error) {
+    state.log(`audit event failed: ${error instanceof Error ? error.message : String(error)}`);
   }
-  if (result.length === 0) {
-    try {
-      const rows = await driver.query("SELECT DISTINCT company_id FROM books ORDER BY company_id");
-      for (const row of rows) {
-        const id = String(row.company_id);
-        const books = await store.listBooks(id);
-        let currency = "USD";
-        try {
-          currency = (await store.getDefaultCommodity(id)).mnemonic;
-        } catch {
-          // ignore missing commodity
-        }
-        result.push({ id, name: books[0]?.name ?? id, baseCurrency: currency });
-      }
-    } catch {
-      // ignore
-    }
-  }
-  return listCompaniesFromDb(result);
 }
 
 function reportQueryBool(url: URL, ...names: string[]): boolean | undefined {
@@ -1086,7 +1099,7 @@ async function sessionPayload(
     };
   }
   const companies = await discoverCompanies(state.driver, state.store);
-  const available: Array<{ id: string; name: string; baseCurrency: string; roles: string[] }> = [];
+  const available: Array<CompanySummary & { roles: string[] }> = [];
   if (state.authActive && state.auth && ctx.session) {
     const [memberships, account] = await Promise.all([
       state.auth.membershipsForUser(ctx.session.identity.id),
@@ -1149,6 +1162,58 @@ async function registrationOpen(state: ServerState): Promise<boolean> {
   } catch {
     return false;
   }
+}
+
+function sendInvoiceArtifact(
+  res: ServerResponse,
+  artifact: {
+    format: string;
+    content: string;
+    json: string;
+    payload: { number: string; generatedAt: string };
+    contentSha256: string;
+    htmlSha256: string;
+    sheetCount: number;
+    guards: string[];
+  },
+  download: boolean,
+): void {
+  const format = artifact.format;
+  if (download || format !== "json") {
+    const contentType = format === "html" ? "text/html; charset=utf-8" : "application/json; charset=utf-8";
+    const stamp = artifact.payload.generatedAt.slice(0, 10).replace(/[^0-9A-Za-z-]/g, "-");
+    const safeNumber = artifact.payload.number.replace(/[^A-Za-z0-9._-]/g, "_").slice(0, 80);
+    res.writeHead(200, {
+      "content-type": contentType,
+      "cache-control": "no-store",
+      "x-content-type-options": "nosniff",
+      "content-disposition": `${download ? "attachment" : "inline"}; filename="invoice-${safeNumber || "document"}-${stamp}.${format}"`,
+      "x-sure-report-type": "invoice",
+      "x-sure-report-sha256": artifact.contentSha256,
+      "x-sure-report-sheets": String(artifact.sheetCount),
+      "x-sure-report-guards": String(artifact.guards.length),
+      ...(format === "html"
+        ? {
+            "content-security-policy":
+              "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; sandbox",
+            "x-frame-options": "DENY",
+            "referrer-policy": "no-referrer",
+            "cross-origin-opener-policy": "same-origin",
+          }
+        : {}),
+    });
+    res.end(artifact.content);
+    return;
+  }
+  const parsed = JSON.parse(artifact.json) as Record<string, unknown>;
+  sendJson(res, 200, {
+    ok: true,
+    data: {
+      ...parsed,
+      htmlSha256: artifact.htmlSha256,
+      sheetCount: artifact.sheetCount,
+    },
+  });
 }
 
 async function handleRequest(state: ServerState, req: IncomingMessage, res: ServerResponse): Promise<boolean> {
@@ -1415,6 +1480,249 @@ async function handleRequest(state: ServerState, req: IncomingMessage, res: Serv
       }
     }
 
+    if (method === "GET" && path === "/api/companies") {
+      const companies = await refreshCompanies(state);
+      let visible: CompanySummary[] = companies;
+      if (state.authActive && state.auth && ctx.session) {
+        const [memberships, account] = await Promise.all([
+          state.auth.membershipsForUser(ctx.session.identity.id),
+          state.auth.getUser(ctx.session.identity.id),
+        ]);
+        const isAdmin = Boolean(account?.isSystemAdmin);
+        const allowed = new Set(memberships.map((entry) => entry.companyId));
+        visible = isAdmin ? companies : companies.filter((company) => allowed.has(company.id));
+      }
+      sendJson(res, 200, { ok: true, data: { companies: visible, count: visible.length } });
+      return true;
+    }
+    if (method === "POST" && path === "/api/companies") {
+      await requireAuthorized(state, ctx, "company:manage", scope.companyId);
+      if (state.authActive && !scope.roles.some((role) => role === "system_admin" || role === "company_owner")) {
+        throw new AccountingError("E_AUTH_DENIED", "creating a company requires system_admin or company_owner");
+      }
+      const body = await readJsonBody(req);
+      const created = await createCompany(state.driver, {
+        ...(asOptionalString(body.id) ? { id: asOptionalString(body.id)! } : {}),
+        ...(asOptionalString(body.slug) ? { slug: asOptionalString(body.slug)! } : {}),
+        ...(asOptionalString(body.legalName ?? body.name) ? { legalName: asOptionalString(body.legalName ?? body.name)! } : {}),
+        ...(asOptionalString(body.baseCurrency) ? { baseCurrency: asOptionalString(body.baseCurrency)! } : {}),
+        ...(body.fiscalYearStartMonth !== undefined
+          ? { fiscalYearStartMonth: parsePositiveInt(body.fiscalYearStartMonth, "fiscalYearStartMonth")! }
+          : {}),
+        ...(asOptionalString(body.bookName) ? { bookName: asOptionalString(body.bookName)! } : {}),
+      });
+      if (state.authActive && state.auth && ctx.session) {
+        await state.auth.assignRole({
+          companyId: created.company.id,
+          userId: ctx.session.identity.id,
+          role: "company_owner",
+        }).catch(() => undefined);
+      }
+      state.modules["multi-company"] = true;
+      await refreshCompanies(state);
+      await broadcast(state, { entityType: "company", type: "reload", companyId: scope.companyId, bookId: scope.bookId });
+      sendJson(res, 200, { ok: true, data: created });
+      return true;
+    }
+
+    if (path === "/api/branding" || path === "/api/branding/logo") {
+      const branding = await import("./branding.js");
+      if (method === "GET" && path === "/api/branding") {
+        await requireAuthorized(state, ctx, "report:read", scope.companyId);
+        const record = await branding.getBranding(state.driver, { companyId: scope.companyId });
+        sendJson(res, 200, { ok: true, data: { branding: record } });
+        return true;
+      }
+      if (method === "PUT" && path === "/api/branding") {
+        await requireAuthorized(state, ctx, "company:manage", scope.companyId);
+        const body = await readJsonBody(req);
+        const allowed = new Set([
+          "expectedVersion", "displayName", "legalName", "addressLines", "email", "phone", "website", "taxId",
+          "invoiceFooter", "invoiceTerms", "paymentInstructions", "invoicePrefix", "invoiceNumberPattern", "accentColor",
+        ]);
+        for (const key of Object.keys(body)) {
+          if (!allowed.has(key)) throw new AccountingError("E_CLI_ARGS", `unknown branding field "${key}"`);
+        }
+        const expectedVersion = parsePositiveInt(body.expectedVersion, "expectedVersion");
+        const record = await branding.setBranding(state.driver, {
+          companyId: scope.companyId,
+          ...(expectedVersion !== undefined ? { expectedVersion } : {}),
+          ...(body.displayName !== undefined ? { displayName: body.displayName === null ? null : asString(body.displayName, "displayName")! } : {}),
+          ...(body.legalName !== undefined ? { legalName: body.legalName === null ? null : asString(body.legalName, "legalName")! } : {}),
+          ...(body.addressLines !== undefined
+            ? {
+                addressLines: body.addressLines === null
+                  ? null
+                  : Array.isArray(body.addressLines)
+                    ? body.addressLines.map((item) => String(item))
+                    : (() => { throw new AccountingError("E_CLI_ARGS", "addressLines must be an array of strings"); })(),
+              }
+            : {}),
+          ...(body.email !== undefined ? { email: body.email === null ? null : asString(body.email, "email")! } : {}),
+          ...(body.phone !== undefined ? { phone: body.phone === null ? null : asString(body.phone, "phone")! } : {}),
+          ...(body.website !== undefined ? { website: body.website === null ? null : asString(body.website, "website")! } : {}),
+          ...(body.taxId !== undefined ? { taxId: body.taxId === null ? null : asString(body.taxId, "taxId")! } : {}),
+          ...(body.invoiceFooter !== undefined ? { invoiceFooter: body.invoiceFooter === null ? null : asString(body.invoiceFooter, "invoiceFooter")! } : {}),
+          ...(body.invoiceTerms !== undefined ? { invoiceTerms: body.invoiceTerms === null ? null : asString(body.invoiceTerms, "invoiceTerms")! } : {}),
+          ...(body.paymentInstructions !== undefined ? { paymentInstructions: body.paymentInstructions === null ? null : asString(body.paymentInstructions, "paymentInstructions")! } : {}),
+          ...(body.invoicePrefix !== undefined ? { invoicePrefix: body.invoicePrefix === null ? null : asString(body.invoicePrefix, "invoicePrefix")! } : {}),
+          ...(body.invoiceNumberPattern !== undefined ? { invoiceNumberPattern: body.invoiceNumberPattern === null ? null : asString(body.invoiceNumberPattern, "invoiceNumberPattern")! } : {}),
+          ...(body.accentColor !== undefined ? { accentColor: body.accentColor === null ? null : asString(body.accentColor, "accentColor")! } : {}),
+        });
+        await recordAuditEvent(state, ctx, scope.companyId, "branding.updated", "company_branding", scope.companyId, {
+          version: record.version,
+          hasLogo: Boolean(record.logoSha256),
+        });
+        sendJson(res, 200, { ok: true, data: { branding: record } });
+        return true;
+      }
+      if (method === "POST" && path === "/api/branding/logo") {
+        await requireAuthorized(state, ctx, "company:manage", scope.companyId);
+        const body = await readJsonBody(req);
+        for (const forbidden of ["src", "url", "imageUrl", "uri", "href"]) {
+          if (body[forbidden] !== undefined) {
+            throw new AccountingError("E_BRANDING_INVALID", `logo ${forbidden} is not accepted; supply inline SVG or base64 SVG`);
+          }
+        }
+        const allowed = new Set(["svg", "base64", "alt", "maxHeight", "monochrome", "expectedVersion"]);
+        for (const key of Object.keys(body)) {
+          if (!allowed.has(key)) throw new AccountingError("E_CLI_ARGS", `unknown logo field "${key}"`);
+        }
+        if (body.svg === undefined && body.base64 === undefined) {
+          throw new AccountingError("E_BRANDING_INVALID", "svg or base64 is required");
+        }
+        const expectedVersion = parsePositiveInt(body.expectedVersion, "expectedVersion");
+        const maxHeight = body.maxHeight === undefined ? undefined : parsePositiveInt(body.maxHeight, "maxHeight");
+        const record = await branding.setBrandingLogo(state.driver, {
+          companyId: scope.companyId,
+          ...(body.svg !== undefined ? { svg: body.svg as string } : {}),
+          ...(body.base64 !== undefined ? { base64: body.base64 as string } : {}),
+          ...(body.alt !== undefined ? { alt: body.alt === null ? null : asString(body.alt, "alt")! } : {}),
+          ...(maxHeight !== undefined ? { maxHeight } : {}),
+          ...(body.monochrome !== undefined ? { monochrome: booleanValue(body.monochrome) } : {}),
+          ...(expectedVersion !== undefined ? { expectedVersion } : {}),
+        });
+        await recordAuditEvent(state, ctx, scope.companyId, "branding.logo.updated", "company_branding", scope.companyId, {
+          version: record.version,
+          logoSha256: record.logoSha256,
+          bytes: record.logoSvg ? Buffer.byteLength(record.logoSvg, "utf8") : 0,
+        });
+        sendJson(res, 200, { ok: true, data: { branding: record } });
+        return true;
+      }
+      if (method === "DELETE" && path === "/api/branding/logo") {
+        await requireAuthorized(state, ctx, "company:manage", scope.companyId);
+        const body = await readJsonBody(req);
+        const expectedVersion = parsePositiveInt(body.expectedVersion, "expectedVersion");
+        const record = await branding.clearBrandingLogo(state.driver, {
+          companyId: scope.companyId,
+          ...(expectedVersion !== undefined ? { expectedVersion } : {}),
+        });
+        await recordAuditEvent(state, ctx, scope.companyId, "branding.logo.cleared", "company_branding", scope.companyId, {
+          version: record.version,
+        });
+        sendJson(res, 200, { ok: true, data: { branding: record } });
+        return true;
+      }
+    }
+
+    if (path === "/api/demo" || path === "/api/demo/status" || path === "/api/demo/create" || path === "/api/demo/reset") {
+      const demo = await import("./demo-company.js");
+      const requireDemoAdmin = async (): Promise<void> => {
+        await requireAuthorized(state, ctx, "company:manage", scope.companyId);
+        if (state.authActive && !scope.roles.some((role) => role === "system_admin" || role === "company_owner")) {
+          throw new AccountingError("E_AUTH_DENIED", "demo create/reset/remove requires system_admin or company_owner");
+        }
+      };
+      if (method === "GET" && path === "/api/demo/status") {
+        await requireAuthorized(state, ctx, "report:read", scope.companyId);
+        const status = await demo.demoStatus(state.driver, state.store, { companyId: demo.EXAMPLE_COMPANY_ID });
+        sendJson(res, 200, { ok: true, data: { status, isDemo: status.isDemo && status.seeded } });
+        return true;
+      }
+      if (method === "POST" && path === "/api/demo/create") {
+        await requireDemoAdmin();
+        const body = await readJsonBody(req);
+        const allowed = new Set(["asOf", "assignEmail", "confirm"]);
+        for (const key of Object.keys(body)) {
+          if (!allowed.has(key)) throw new AccountingError("E_CLI_ARGS", `unknown demo field "${key}"`);
+        }
+        const asOf = asOptionalString(body.asOf);
+        const assignEmail = asOptionalString(body.assignEmail);
+        const result = await demo.createDemoCompany(state.driver, state.store, {
+          companyId: demo.EXAMPLE_COMPANY_ID,
+          ...(asOf ? { asOf } : {}),
+          ...(assignEmail ? { assignEmail } : {}),
+          ...(state.authActive && ctx.session ? { actorId: ctx.session.identity.id, actorRoles: scope.roles } : {}),
+          ...(body.confirm !== undefined ? { confirm: booleanValue(body.confirm) } : {}),
+        });
+        state.modules["multi-company"] = true;
+        state.modules.subledgers = true;
+        state.modules["advanced-gl"] = true;
+        state.modules.ai = true;
+        await refreshCompanies(state);
+        const demoAuditCompany = scope.companyId === demo.EXAMPLE_COMPANY_ID ? "default" : scope.companyId;
+        await recordAuditEvent(state, ctx, demoAuditCompany, "demo.seeded", "company", demo.EXAMPLE_COMPANY_ID, {
+          created: result.created,
+          asOf: result.status.asOf,
+          counts: result.status.counts,
+        });
+        await broadcast(state, { entityType: "company", type: "reload", companyId: scope.companyId, bookId: scope.bookId });
+        await broadcast(state, { entityType: "company", type: "reload", companyId: demo.EXAMPLE_COMPANY_ID });
+        sendJson(res, 200, { ok: true, data: { ...result, isDemo: true } });
+        return true;
+      }
+      if (method === "POST" && path === "/api/demo/reset") {
+        await requireDemoAdmin();
+        const body = await readJsonBody(req);
+        const allowed = new Set(["asOf", "assignEmail", "confirm"]);
+        for (const key of Object.keys(body)) {
+          if (!allowed.has(key)) throw new AccountingError("E_CLI_ARGS", `unknown demo field "${key}"`);
+        }
+        if (body.confirm !== true) {
+          throw new AccountingError("E_CLI_ARGS", "demo reset requires confirm:true");
+        }
+        const asOf = asOptionalString(body.asOf);
+        const assignEmail = asOptionalString(body.assignEmail);
+        const result = await demo.resetDemoCompany(state.driver, state.store, {
+          companyId: demo.EXAMPLE_COMPANY_ID,
+          ...(asOf ? { asOf } : {}),
+          confirm: true,
+          ...(assignEmail ? { assignEmail } : {}),
+          ...(state.authActive && ctx.session ? { actorId: ctx.session.identity.id, actorRoles: scope.roles } : {}),
+        });
+        await refreshCompanies(state);
+        const demoAuditCompany = scope.companyId === demo.EXAMPLE_COMPANY_ID ? "default" : scope.companyId;
+        await recordAuditEvent(state, ctx, demoAuditCompany, "demo.reset", "company", demo.EXAMPLE_COMPANY_ID, {
+          asOf: result.status.asOf,
+          counts: result.status.counts,
+        });
+        await broadcast(state, { entityType: "company", type: "reload", companyId: demo.EXAMPLE_COMPANY_ID });
+        sendJson(res, 200, { ok: true, data: { ...result, isDemo: true } });
+        return true;
+      }
+      if (method === "DELETE" && path === "/api/demo") {
+        await requireDemoAdmin();
+        const body = await readJsonBody(req);
+        if (body.confirm !== true) {
+          throw new AccountingError("E_CLI_ARGS", "demo remove requires confirm:true");
+        }
+        const result = await demo.removeDemoCompany(state.driver, state.store, {
+          companyId: demo.EXAMPLE_COMPANY_ID,
+          confirm: true,
+          ...(state.authActive && ctx.session ? { actorId: ctx.session.identity.id, actorRoles: scope.roles } : {}),
+        });
+        await refreshCompanies(state);
+        await recordAuditEvent(state, ctx, scope.companyId, "demo.removed", "company", demo.EXAMPLE_COMPANY_ID, {
+          removed: result.removed,
+          deletedRows: result.deletedRows,
+        });
+        await broadcast(state, { entityType: "company", type: "reload", companyId: scope.companyId, bookId: scope.bookId });
+        sendJson(res, 200, { ok: true, data: { ...result, isDemo: false } });
+        return true;
+      }
+    }
+
     if (method === "GET" && path === "/api/coa") {
       sendJson(res, 200, { ok: true, data: { templates: listCoaTemplates() } });
       return true;
@@ -1541,15 +1849,40 @@ async function handleRequest(state: ServerState, req: IncomingMessage, res: Serv
 
     if (method === "GET" && path === "/api/transactions") {
       await requireAuthorized(state, ctx, "journal:read", scope.companyId);
-      const statuses = parseStatusList(url.searchParams.get("statuses") ?? undefined);
+      const statuses = parseStatusList(url.searchParams.get("status") ?? url.searchParams.get("statuses") ?? undefined);
       const limitRaw = url.searchParams.get("limit");
       const limit = limitRaw ? parsePositiveInt(limitRaw, "limit") : 100;
+      const cursor = url.searchParams.get("cursor") ?? undefined;
+      const fromDate = url.searchParams.get("from") ?? url.searchParams.get("fromDate") ?? undefined;
+      const toDate = url.searchParams.get("to") ?? url.searchParams.get("toDate") ?? undefined;
+      const accountRef = url.searchParams.get("account") ?? url.searchParams.get("accountId") ?? undefined;
+      let accountId: string | undefined;
+      if (accountRef) {
+        const account = await state.store.resolveAccount(scope.bookId, accountRef, scope.companyId);
+        if (!account) throw new AccountingError("E_ACCOUNT_NOT_FOUND", `account "${accountRef}" does not exist`);
+        accountId = account.id;
+      }
+      const q = url.searchParams.get("q") ?? undefined;
+      const currencyId = url.searchParams.get("currency") ?? url.searchParams.get("currencyId") ?? undefined;
       const transactions = await state.store.listTransactions(scope.bookId, {
         companyId: scope.companyId,
         ...(statuses ? { statuses } : {}),
         ...(limit !== undefined ? { limit } : {}),
+        ...(cursor ? { cursor } : {}),
+        ...(fromDate ? { fromDate } : {}),
+        ...(toDate ? { toDate } : {}),
+        ...(accountId ? { accountId } : {}),
+        ...(q ? { q } : {}),
+        ...(currencyId ? { currencyId } : {}),
       });
-      sendJson(res, 200, { ok: true, data: { transactions: transactions.map(wireTransaction) } });
+      const nextCursor =
+        limit !== undefined && transactions.length === limit
+          ? Buffer.from(`o:${((cursor ? Number(Buffer.from(cursor, "base64url").toString("utf8").slice(2)) : 0) || 0) + transactions.length}`, "utf8").toString("base64url")
+          : undefined;
+      sendJson(res, 200, {
+        ok: true,
+        data: { transactions: transactions.map(wireTransaction), count: transactions.length, ...(nextCursor ? { nextCursor } : {}) },
+      });
       return true;
     }
 
@@ -1600,14 +1933,34 @@ async function handleRequest(state: ServerState, req: IncomingMessage, res: Serv
         const splits = body.splits !== undefined || body.lines !== undefined
           ? await parseUiSplits(state, scope.bookId, scope.companyId, body.splits ?? body.lines)
           : undefined;
+        let currencyId: string | undefined;
+        if (body.currency !== undefined || body.currencyId !== undefined) {
+          const ref = asOptionalString(body.currencyId ?? body.currency);
+          if (ref) {
+            const commodity = await state.store.getCommodity(ref, scope.companyId);
+            if (!commodity) throw new AccountingError("E_COMPANY_NOT_FOUND", `currency "${ref}" does not exist`);
+            currencyId = commodity.id;
+          }
+        }
+        let attachmentList: string[] | undefined;
+        if (body.attachments !== undefined) {
+          if (!Array.isArray(body.attachments) || body.attachments.some((item) => typeof item !== "string" || !/^[0-9a-f]{64}$/i.test(item))) {
+            throw new AccountingError("E_CLI_ARGS", "attachments must be an array of 64-char SHA-256 hex digests");
+          }
+          attachmentList = body.attachments.map((item) => String(item).toLowerCase());
+        }
         const updated = await state.store.updateDraft(
           existing.id,
           {
             ...(body.description !== undefined ? { description: body.description === null ? null : String(body.description) } : {}),
             ...(body.num !== undefined ? { num: body.num === null ? null : String(body.num) } : {}),
             ...(body.postDate !== undefined ? { postDate: asString(body.postDate, "postDate")! } : {}),
+            ...(currencyId ? { currencyId } : {}),
+            ...(body.idempotencyKey !== undefined ? { idempotencyKey: body.idempotencyKey === null ? null : String(body.idempotencyKey) } : {}),
+            ...(attachmentList ? { attachments: attachmentList } : {}),
             ...(splits ? { splits } : {}),
             ...(expectedVersion !== undefined ? { expectedVersion } : {}),
+            ...roleOptions(state.authActive, scope.roles),
           },
           { companyId: scope.companyId, bookId: scope.bookId },
         );
@@ -1831,6 +2184,66 @@ async function handleRequest(state: ServerState, req: IncomingMessage, res: Serv
       return true;
     }
 
+    if (method === "GET" && path === "/api/reports/invoice") {
+      await requireAuthorized(state, ctx, "report:read", scope.companyId);
+      const invoiceId = url.searchParams.get("invoiceId") ?? url.searchParams.get("invoice-id") ?? url.searchParams.get("id");
+      if (!invoiceId) throw new AccountingError("E_CLI_ARGS", "invoiceId query parameter is required");
+      const format = (url.searchParams.get("format") ?? "html").toLowerCase();
+      if (format !== "html" && format !== "json") {
+        throw new AccountingError("E_CLI_ARGS", "format must be html or json");
+      }
+      const downloadRaw = (url.searchParams.get("download") ?? "").toLowerCase();
+      if (downloadRaw !== "" && !["0", "1", "true", "false"].includes(downloadRaw)) {
+        throw new AccountingError("E_CLI_ARGS", "download must be true or false");
+      }
+      const download = downloadRaw === "1" || downloadRaw === "true";
+      const reports = await import("@shing.wong/sure-accounting-reports");
+      const artifact = await reports.generateInvoiceDocument({
+        driver: state.driver,
+        scope: { companyId: scope.companyId, bookId: scope.bookId },
+        invoiceId,
+        format,
+        ...(url.searchParams.get("generatedAt") ?? url.searchParams.get("generated-at")
+          ? { generatedAt: (url.searchParams.get("generatedAt") ?? url.searchParams.get("generated-at"))! }
+          : {}),
+        ...(url.searchParams.get("title") ? { title: url.searchParams.get("title")! } : {}),
+      });
+      sendInvoiceArtifact(res, artifact, download);
+      return true;
+    }
+    const invoiceDocumentMatch = /^\/api\/(invoices|bills)\/([^/]+)\/document$/.exec(path);
+    if (method === "GET" && invoiceDocumentMatch) {
+      await requireAuthorized(state, ctx, "report:read", scope.companyId);
+      const kind = invoiceDocumentMatch[1] === "bills" ? "bill" : "invoice";
+      const invoiceId = decodePathParam(invoiceDocumentMatch[2]!);
+      const format = (url.searchParams.get("format") ?? "html").toLowerCase();
+      if (format !== "html" && format !== "json") {
+        throw new AccountingError("E_CLI_ARGS", "format must be html or json");
+      }
+      const downloadRaw = (url.searchParams.get("download") ?? "").toLowerCase();
+      if (downloadRaw !== "" && !["0", "1", "true", "false"].includes(downloadRaw)) {
+        throw new AccountingError("E_CLI_ARGS", "download must be true or false");
+      }
+      const download = downloadRaw === "1" || downloadRaw === "true";
+      const reports = await import("@shing.wong/sure-accounting-reports");
+      const artifact = await reports.generateInvoiceDocument({
+        driver: state.driver,
+        scope: { companyId: scope.companyId, bookId: scope.bookId },
+        invoiceId,
+        format,
+        ...(url.searchParams.get("generatedAt") ?? url.searchParams.get("generated-at")
+          ? { generatedAt: (url.searchParams.get("generatedAt") ?? url.searchParams.get("generated-at"))! }
+          : {}),
+        ...(url.searchParams.get("title") ? { title: url.searchParams.get("title")! } : {}),
+      });
+      const docType = artifact.payload.documentType;
+      const valid = kind === "bill" ? ["bill", "bill_credit"] : ["invoice", "credit_note"];
+      if (!valid.includes(docType)) {
+        throw new AccountingError("E_SUBLEDGER_NOT_FOUND", "document not found on this route");
+      }
+      sendInvoiceArtifact(res, artifact, download);
+      return true;
+    }
     const reportMatch = /^\/api\/reports\/([^/]+)$/.exec(path);
     if (method === "GET" && reportMatch) {
       let reportType: string;
@@ -2552,16 +2965,48 @@ async function handleRequest(state: ServerState, req: IncomingMessage, res: Serv
         if (!Number.isInteger(parsed)) throw new AccountingError("E_CLI_ARGS", "expected an integer value");
         return parsed;
       };
+      const pagingFromUrl = (defaultLimit = 100, maxLimit = 1000): { limit: number; cursor?: string; offset: number } => {
+        const limitRaw = url.searchParams.get("limit");
+        const limit = limitRaw === null || limitRaw === "" ? defaultLimit : Number(limitRaw);
+        if (!Number.isInteger(limit) || limit < 1 || limit > maxLimit) {
+          throw new AccountingError("E_CLI_ARGS", `limit must be an integer between 1 and ${maxLimit}`);
+        }
+        const cursor = url.searchParams.get("cursor") ?? undefined;
+        return { limit, ...(cursor ? { cursor } : {}), offset: sub.decodeListCursor(cursor) };
+      };
+      const nextCursorFor = (count: number, limit: number, offset: number): string | undefined =>
+        count === limit ? sub.encodeListCursor(offset + count) : undefined;
+      const cursorFromUrl = (...names: string[]): string | undefined => {
+        for (const name of names) {
+          const value = url.searchParams.get(name);
+          if (value !== null && value !== "") return value;
+        }
+        return undefined;
+      };
+      const dateFromUrl = (...names: string[]): string | undefined => cursorFromUrl(...names);
+      const resolveOptionalCurrencyId = async (value: unknown): Promise<string | undefined> => {
+        const ref = optionalString(value);
+        if (!ref) return undefined;
+        const commodity = await state.store.getCommodity(ref, scope.companyId);
+        if (!commodity) throw new AccountingError("E_COMPANY_NOT_FOUND", `currency "${ref}" does not exist`);
+        return commodity.id;
+      };
 
       // ------------------------------------------------------------ customers/vendors
       if (path === "/api/customers") {
         if (method === "GET") {
           await requireAuthorized(state, ctx, "report:read", scope.companyId);
+          const page = pagingFromUrl();
           const customers = await sub.listCustomers(state.driver, {
             ...scopeOpts,
             includeArchived: url.searchParams.get("includeArchived") === "true",
+            ...(url.searchParams.get("status") ? { status: url.searchParams.get("status")! } : {}),
+            ...(url.searchParams.get("q") ? { q: url.searchParams.get("q")! } : {}),
+            limit: page.limit,
+            ...(page.cursor ? { cursor: page.cursor } : {}),
           });
-          sendJson(res, 200, { ok: true, data: { customers, count: customers.length } });
+          const nextCursor = nextCursorFor(customers.length, page.limit, page.offset);
+          sendJson(res, 200, { ok: true, data: { customers, count: customers.length, ...(nextCursor ? { nextCursor } : {}) } });
           return true;
         }
         if (method === "POST") {
@@ -2596,15 +3041,46 @@ async function handleRequest(state: ServerState, req: IncomingMessage, res: Serv
         sendJson(res, 200, { ok: true, data: { customer } });
         return true;
       }
+      const customerPatch = /^\/api\/customers\/([^/]+)$/.exec(path);
+      if (method === "PATCH" && customerPatch) {
+        await requireAuthorized(state, ctx, "customer:manage", scope.companyId);
+        const body = await bodyParam();
+        const currencyId = await resolveOptionalCurrencyId(body.currencyId);
+        const customer = await sub.updateContact(state.driver, state.store, "customer", {
+          ...scopeOpts,
+          id: decodePathParam(customerPatch[1]!),
+          ...(body.name !== undefined ? { name: asString(body.name, "name")! } : {}),
+          ...(body.email !== undefined ? { email: body.email === null ? null : optionalString(body.email) ?? null } : {}),
+          ...(body.phone !== undefined ? { phone: body.phone === null ? null : optionalString(body.phone) ?? null } : {}),
+          ...(body.billingAddress !== undefined ? { billingAddress: body.billingAddress === null ? null : optionalString(body.billingAddress) ?? null } : {}),
+          ...(body.address !== undefined && body.billingAddress === undefined
+            ? { billingAddress: body.address === null ? null : optionalString(body.address) ?? null }
+            : {}),
+          ...(body.currencyId !== undefined ? { currencyId: currencyId ?? null } : {}),
+          ...(optionalInteger(body.termsDays) !== undefined ? { termsDays: optionalInteger(body.termsDays)! } : {}),
+          ...(body.taxId !== undefined ? { taxId: body.taxId === null ? null : optionalString(body.taxId) ?? null } : {}),
+          ...(optionalInteger(body.expectedVersion) !== undefined ? { expectedVersion: optionalInteger(body.expectedVersion)! } : {}),
+          actor: actorId,
+        });
+        await notify();
+        sendJson(res, 200, { ok: true, data: { customer } });
+        return true;
+      }
       if (path === "/api/vendors") {
         if (method === "GET") {
           await requireAuthorized(state, ctx, "report:read", scope.companyId);
+          const page = pagingFromUrl();
           const vendors = await sub.listVendors(state.driver, {
             ...scopeOpts,
             includeArchived: url.searchParams.get("includeArchived") === "true",
             only1099: url.searchParams.get("only1099") === "true",
+            ...(url.searchParams.get("status") ? { status: url.searchParams.get("status")! } : {}),
+            ...(url.searchParams.get("q") ? { q: url.searchParams.get("q")! } : {}),
+            limit: page.limit,
+            ...(page.cursor ? { cursor: page.cursor } : {}),
           });
-          sendJson(res, 200, { ok: true, data: { vendors, count: vendors.length } });
+          const nextCursor = nextCursorFor(vendors.length, page.limit, page.offset);
+          sendJson(res, 200, { ok: true, data: { vendors, count: vendors.length, ...(nextCursor ? { nextCursor } : {}) } });
           return true;
         }
         if (method === "POST") {
@@ -2641,6 +3117,35 @@ async function handleRequest(state: ServerState, req: IncomingMessage, res: Serv
         sendJson(res, 200, { ok: true, data: { vendor } });
         return true;
       }
+      const vendorPatch = /^\/api\/vendors\/([^/]+)$/.exec(path);
+      if (method === "PATCH" && vendorPatch) {
+        await requireAuthorized(state, ctx, "vendor:manage", scope.companyId);
+        const body = await bodyParam();
+        const currencyId = await resolveOptionalCurrencyId(body.currencyId);
+        let defaultExpenseAccountId: string | null | undefined;
+        if (body.defaultExpenseAccountId !== undefined) {
+          if (body.defaultExpenseAccountId === null || body.defaultExpenseAccountId === "") defaultExpenseAccountId = null;
+          else defaultExpenseAccountId = await resolveAccountRef(body.defaultExpenseAccountId, "defaultExpenseAccountId");
+        }
+        const vendor = await sub.updateContact(state.driver, state.store, "vendor", {
+          ...scopeOpts,
+          id: decodePathParam(vendorPatch[1]!),
+          ...(body.name !== undefined ? { name: asString(body.name, "name")! } : {}),
+          ...(body.email !== undefined ? { email: body.email === null ? null : optionalString(body.email) ?? null } : {}),
+          ...(body.phone !== undefined ? { phone: body.phone === null ? null : optionalString(body.phone) ?? null } : {}),
+          ...(body.address !== undefined ? { address: body.address === null ? null : optionalString(body.address) ?? null } : {}),
+          ...(body.currencyId !== undefined ? { currencyId: currencyId ?? null } : {}),
+          ...(optionalInteger(body.termsDays) !== undefined ? { termsDays: optionalInteger(body.termsDays)! } : {}),
+          ...(body.taxId !== undefined ? { taxId: body.taxId === null ? null : optionalString(body.taxId) ?? null } : {}),
+          ...(body.is1099 !== undefined ? { is1099: booleanValue(body.is1099) } : {}),
+          ...(defaultExpenseAccountId !== undefined ? { defaultExpenseAccountId } : {}),
+          ...(optionalInteger(body.expectedVersion) !== undefined ? { expectedVersion: optionalInteger(body.expectedVersion)! } : {}),
+          actor: actorId,
+        });
+        await notify();
+        sendJson(res, 200, { ok: true, data: { vendor } });
+        return true;
+      }
 
       // -------------------------------------------------------- invoices and bills
       const documentKind = /^\/api\/bills(\/|$)/.test(path) ? "bill" : /^\/api\/invoices(\/|$)/.test(path) ? "invoice" : null;
@@ -2660,16 +3165,22 @@ async function handleRequest(state: ServerState, req: IncomingMessage, res: Serv
             if (!allowedDocTypes.includes(docType)) {
               throw new AccountingError("E_CLI_ARGS", `${documentKind} docType must be one of ${allowedDocTypes.join(", ")}`);
             }
-            const limitRaw = url.searchParams.get("limit");
-            const limit = limitRaw ? Number(limitRaw) : undefined;
+            const page = pagingFromUrl(500, 5000);
+            const currencyFilter = await resolveOptionalCurrencyId(url.searchParams.get("currency") ?? url.searchParams.get("currencyId") ?? undefined);
             const invoices = await sub.listInvoices(state.driver, {
               ...scopeOpts,
               docType: docType as never,
               ...(url.searchParams.get("status") ? { status: url.searchParams.get("status")! } : {}),
               ...(url.searchParams.get("contactId") ? { contactId: url.searchParams.get("contactId")! } : {}),
-              ...(limit !== undefined && Number.isInteger(limit) ? { limit } : {}),
+              ...(dateFromUrl("from", "fromDate") ? { fromDate: dateFromUrl("from", "fromDate")! } : {}),
+              ...(dateFromUrl("to", "toDate") ? { toDate: dateFromUrl("to", "toDate")! } : {}),
+              ...(currencyFilter ? { currencyId: currencyFilter } : {}),
+              ...(url.searchParams.get("q") ? { q: url.searchParams.get("q")! } : {}),
+              limit: page.limit,
+              ...(page.cursor ? { cursor: page.cursor } : {}),
             });
-            sendJson(res, 200, { ok: true, data: { invoices, count: invoices.length } });
+            const nextCursor = nextCursorFor(invoices.length, page.limit, page.offset);
+            sendJson(res, 200, { ok: true, data: { invoices, count: invoices.length, ...(nextCursor ? { nextCursor } : {}) } });
             return true;
           }
           if (method === "POST") {
@@ -2724,6 +3235,52 @@ async function handleRequest(state: ServerState, req: IncomingMessage, res: Serv
           await requireAuthorized(state, ctx, "report:read", scope.companyId);
           const invoice = await sub.getInvoice(state.driver, { ...scopeOpts, id: decodePathParam(getDocMatch[1]!) });
           requiresDocKind(invoice, documentKind);
+          sendJson(res, 200, { ok: true, data: { invoice } });
+          return true;
+        }
+        if (method === "PATCH" && getDocMatch) {
+          await requireAuthorized(state, ctx, documentKind === "bill" ? "bill:manage" : "invoice:manage", scope.companyId);
+          const id = decodePathParam(getDocMatch[1]!);
+          const existing = await sub.getInvoice(state.driver, { ...scopeOpts, id });
+          requiresDocKind(existing, documentKind);
+          const body = await bodyParam();
+          let lines: Array<Record<string, unknown>> | undefined;
+          if (body.lines !== undefined) {
+            if (!Array.isArray(body.lines) || body.lines.length === 0) {
+              throw new AccountingError("E_CLI_ARGS", "lines must be a non-empty array");
+            }
+            if (body.lines.length > 256) throw new AccountingError("E_CLI_ARGS", "document exceeds 256 lines");
+            lines = [];
+            for (let index = 0; index < body.lines.length; index += 1) {
+              const record = body.lines[index];
+              if (!record || typeof record !== "object" || Array.isArray(record)) {
+                throw new AccountingError("E_CLI_ARGS", `lines[${index}] must be an object`);
+              }
+              const line = record as Record<string, unknown>;
+              const accountId = await resolveAccountRef(line.accountId ?? line.account, `lines[${index}].account`);
+              lines.push({ ...line, accountId });
+            }
+          }
+          let currencyId: string | undefined;
+          if (body.currencyId !== undefined || body.currency !== undefined) {
+            currencyId = optionalString(body.currencyId ?? body.currency);
+            if (!currencyId) throw new AccountingError("E_CLI_ARGS", "currencyId is required");
+          }
+          const invoice = await sub.updateInvoice(state.driver, state.store, {
+            ...scopeOpts,
+            id,
+            ...(optionalInteger(body.expectedVersion) !== undefined ? { expectedVersion: optionalInteger(body.expectedVersion)! } : {}),
+            ...(body.number !== undefined ? { number: asString(body.number, "number")! } : {}),
+            ...(body.contactId !== undefined || (documentKind === "bill" ? body.vendorId !== undefined : body.customerId !== undefined)
+              ? { contactId: asString(body.contactId ?? (documentKind === "bill" ? body.vendorId : body.customerId), "contactId")! }
+              : {}),
+            ...(body.issueDate !== undefined ? { issueDate: asString(body.issueDate, "issueDate")! } : {}),
+            ...(body.dueDate !== undefined ? { dueDate: asString(body.dueDate, "dueDate")! } : {}),
+            ...(currencyId !== undefined ? { currencyId } : {}),
+            ...(body.memo !== undefined ? { memo: body.memo === null ? null : String(body.memo) } : {}),
+            ...(lines !== undefined ? { lines: lines as never } : {}),
+          });
+          await notify();
           sendJson(res, 200, { ok: true, data: { invoice } });
           return true;
         }
@@ -2821,6 +3378,23 @@ async function handleRequest(state: ServerState, req: IncomingMessage, res: Serv
       }
 
       // ------------------------------------------------------ payments & batches
+      if (path === "/api/payments" && method === "GET") {
+        await requireAuthorized(state, ctx, "report:read", scope.companyId);
+        const page = pagingFromUrl();
+        const payments = await sub.listPayments(state.driver, {
+          ...scopeOpts,
+          ...(url.searchParams.get("invoiceId") ? { invoiceId: url.searchParams.get("invoiceId")! } : {}),
+          ...(url.searchParams.get("batchId") ? { batchId: url.searchParams.get("batchId")! } : {}),
+          ...(dateFromUrl("from", "fromDate", "from-date") ? { fromDate: dateFromUrl("from", "fromDate", "from-date")! } : {}),
+          ...(dateFromUrl("to", "toDate", "to-date") ? { toDate: dateFromUrl("to", "toDate", "to-date")! } : {}),
+          ...(url.searchParams.get("q") ? { q: url.searchParams.get("q")! } : {}),
+          limit: page.limit,
+          ...(page.cursor ? { cursor: page.cursor } : {}),
+        });
+        const nextCursor = nextCursorFor(payments.length, page.limit, page.offset);
+        sendJson(res, 200, { ok: true, data: { payments, count: payments.length, ...(nextCursor ? { nextCursor } : {}) } });
+        return true;
+      }
       if (path === "/api/payments" && method === "POST") {
         await requireAuthorized(state, ctx, "journal:post", scope.companyId, { creatorId: "__pending_creator__" });
         await requireAuthorized(state, ctx, "payment:manage", scope.companyId);
@@ -2847,6 +3421,22 @@ async function handleRequest(state: ServerState, req: IncomingMessage, res: Serv
         sendJson(res, 200, { ok: true, data: { payment: result.payment, invoice: result.invoice, transaction: result.transaction, replayed: result.replayed } });
         return true;
       }
+      if (path === "/api/payment-batches" && method === "GET") {
+        await requireAuthorized(state, ctx, "report:read", scope.companyId);
+        const page = pagingFromUrl();
+        const batches = await sub.listPaymentBatches(state.driver, {
+          ...scopeOpts,
+          ...(url.searchParams.get("status") ? { status: url.searchParams.get("status")! } : {}),
+          ...(dateFromUrl("from", "fromDate", "from-date") ? { fromDate: dateFromUrl("from", "fromDate", "from-date")! } : {}),
+          ...(dateFromUrl("to", "toDate", "to-date") ? { toDate: dateFromUrl("to", "toDate", "to-date")! } : {}),
+          ...(url.searchParams.get("q") ? { q: url.searchParams.get("q")! } : {}),
+          limit: page.limit,
+          ...(page.cursor ? { cursor: page.cursor } : {}),
+        });
+        const nextCursor = nextCursorFor(batches.length, page.limit, page.offset);
+        sendJson(res, 200, { ok: true, data: { batches, count: batches.length, ...(nextCursor ? { nextCursor } : {}) } });
+        return true;
+      }
       if (path === "/api/payment-batches" && method === "POST") {
         await requireAuthorized(state, ctx, "payment:manage", scope.companyId);
         const body = await bodyParam();
@@ -2860,6 +3450,13 @@ async function handleRequest(state: ServerState, req: IncomingMessage, res: Serv
           memo: optionalString(body.memo) ?? null,
         });
         await notify();
+        sendJson(res, 200, { ok: true, data: { batch } });
+        return true;
+      }
+      const batchGet = /^\/api\/payment-batches\/([^/]+)$/.exec(path);
+      if (method === "GET" && batchGet) {
+        await requireAuthorized(state, ctx, "report:read", scope.companyId);
+        const batch = await sub.getPaymentBatch(state.driver, { ...scopeOpts, id: decodePathParam(batchGet[1]!) });
         sendJson(res, 200, { ok: true, data: { batch } });
         return true;
       }
@@ -2936,11 +3533,19 @@ async function handleRequest(state: ServerState, req: IncomingMessage, res: Serv
         await requireAuthorized(state, ctx, "report:read", scope.companyId);
         const accountRef = url.searchParams.get("accountId") ?? url.searchParams.get("account");
         const accountId = accountRef ? await resolveAccountRef(accountRef, "account") : undefined;
+        const page = pagingFromUrl();
         const statements = await sub.listBankStatements(state.driver, {
           ...scopeOpts,
           ...(accountId ? { accountId } : {}),
+          ...(url.searchParams.get("status") ? { status: url.searchParams.get("status")! } : {}),
+          ...(dateFromUrl("from", "fromDate", "from-date") ? { fromDate: dateFromUrl("from", "fromDate", "from-date")! } : {}),
+          ...(dateFromUrl("to", "toDate", "to-date") ? { toDate: dateFromUrl("to", "toDate", "to-date")! } : {}),
+          ...(url.searchParams.get("q") ? { q: url.searchParams.get("q")! } : {}),
+          limit: page.limit,
+          ...(page.cursor ? { cursor: page.cursor } : {}),
         });
-        sendJson(res, 200, { ok: true, data: { statements, count: statements.length } });
+        const nextCursor = nextCursorFor(statements.length, page.limit, page.offset);
+        sendJson(res, 200, { ok: true, data: { statements, count: statements.length, ...(nextCursor ? { nextCursor } : {}) } });
         return true;
       }
       const statementMatch = /^\/api\/bank\/statements\/([^/]+)$/.exec(path);

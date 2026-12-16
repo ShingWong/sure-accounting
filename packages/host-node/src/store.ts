@@ -238,6 +238,8 @@ export interface UpdateDraftInput {
   attachments?: readonly string[];
   splits?: readonly SplitRecordInput[];
   expectedVersion?: number;
+  actorRoles?: readonly string[];
+  actorRole?: string | null;
   now?: () => Date;
 }
 
@@ -292,6 +294,10 @@ export interface ListTransactionsOptions {
   toDate?: string | null;
   limit?: number;
   companyId?: string;
+  q?: string;
+  accountId?: string;
+  currencyId?: string;
+  cursor?: string;
 }
 
 export interface AccountBalance {
@@ -2356,14 +2362,47 @@ export class AccountingStore {
       params.push(options.toDate);
       clauses.push(`post_date <= ${this.ph(params.length)}`);
     }
+    if (options.currencyId) {
+      const currencyRows = await this.driver.query(
+        `SELECT id FROM commodities WHERE company_id = ${this.ph(1)} AND (id = ${this.ph(2)} OR (namespace = ${this.ph(3)} AND upper(mnemonic) = upper(${this.ph(4)}))) LIMIT 1`,
+        [options.companyId ?? "default", options.currencyId, "CURRENCY", options.currencyId],
+      );
+      const resolvedCurrencyId = currencyRows[0]?.id ? String(currencyRows[0].id) : options.currencyId;
+      params.push(resolvedCurrencyId);
+      clauses.push(`currency_id = ${this.ph(params.length)}`);
+    }
+    if (options.accountId) {
+      params.push(options.accountId);
+      clauses.push(`EXISTS (SELECT 1 FROM splits s WHERE s.tx_id = transactions.id AND s.account_id = ${this.ph(params.length)})`);
+    }
+    if (options.q && options.q.trim() !== "") {
+      const escaped = options.q.trim().slice(0, 200).toLowerCase().replace(/[\\%_]/g, (ch) => `\\${ch}`);
+      params.push(`%${escaped}%`);
+      const mark = this.ph(params.length);
+      clauses.push(`lower(COALESCE(description, '') || ' ' || COALESCE(num, '')) LIKE ${mark} ESCAPE '\\'`);
+    }
     const where = clauses.length > 0 ? ` WHERE ${clauses.join(" AND ")}` : "";
     let sql = `SELECT id FROM transactions${where} ORDER BY post_date DESC, created_at DESC, id DESC`;
     if (options.limit !== undefined) {
-      if (!Number.isInteger(options.limit) || options.limit < 1) {
-        throw new AccountingError("E_CLI_ARGS", "limit must be a positive integer");
+      if (!Number.isInteger(options.limit) || options.limit < 1 || options.limit > 5000) {
+        throw new AccountingError("E_CLI_ARGS", "limit must be an integer between 1 and 5000");
+      }
+      let offset = 0;
+      if (options.cursor) {
+        try {
+          const decoded = Buffer.from(options.cursor, "base64url").toString("utf8");
+          const match = /^o:(\d+)$/.exec(decoded);
+          if (!match) throw new Error("bad cursor");
+          offset = Number(match[1]);
+          if (!Number.isSafeInteger(offset) || offset < 0 || offset > 10_000_000) throw new Error("bad cursor");
+        } catch {
+          throw new AccountingError("E_CLI_ARGS", "invalid list cursor");
+        }
       }
       params.push(options.limit);
       sql += ` LIMIT ${this.ph(params.length)}`;
+      params.push(offset);
+      sql += ` OFFSET ${this.ph(params.length)}`;
     }
     const rows = await this.driver.query(sql, params);
     const results: TransactionRecord[] = [];
@@ -2425,6 +2464,12 @@ export class AccountingStore {
             );
           }
         }
+        await this.assertPostingPeriodOpen(
+          tx,
+          existing.bookId,
+          nextPostDate,
+          updates.actorRoles ?? (updates.actorRole ? [updates.actorRole] : []),
+        );
         if (nextSplits) {
           await this.validateSplitsWithExecutor(tx, core, existing.bookId, existing.companyId, nextSplits);
           await tx.execute(`DELETE FROM splits WHERE tx_id = ${ph(1)}`, [existing.id]);

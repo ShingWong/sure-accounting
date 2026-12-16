@@ -693,6 +693,61 @@ export async function runGlCommand(
   try {
     const { host, store } = opened;
 
+    if (name === "company.list") {
+      await assertCliSession(host, opened.driver, flags, ctx);
+      const all = await host.listCompanies(opened.driver);
+      let visible = all;
+      const status = await host.schemaStatus(opened.driver, { profile: "all" });
+      const authActive = status.actualTables.includes("users") && status.actualTables.includes("sure_state_sessions");
+      if (authActive) {
+        const token = ctx.env.SURE_ACCOUNTING_SESSION_TOKEN ?? (typeof ctx.inputs["token"] === "string" ? ctx.inputs["token"] : undefined);
+        const auth = await host.createAccountingAuth({ driver: opened.driver });
+        const session = token ? await auth.getSession(token) : null;
+        if (!session) throw new CliError("E_AUTH_UNAUTHENTICATED", "invalid or expired session token", 3);
+        const memberships = await auth.membershipsForUser(session.identity.id);
+        const user = await auth.getUser(session.identity.id);
+        const memberSet = new Set(memberships.map((entry) => entry.companyId));
+        visible = user?.isSystemAdmin ? all : all.filter((entry) => memberSet.has(entry.id));
+      }
+      return { count: visible.length, companies: visible };
+    }
+    if (name === "company.create") {
+      await assertCliSession(host, opened.driver, flags, ctx);
+      const existing = await host.listCompanies(opened.driver);
+      const requestedCompany = flagString(flags, "company-id");
+      const targetCompany = requestedCompany ?? existing[0]?.id;
+      if (!targetCompany) throw new CliError("E_COMPANY_NOT_FOUND", "no company available for authorization", 1);
+      const auth = await authorizeGl(host, opened.driver, flags, ctx, "company:manage", targetCompany);
+      if (auth && !auth.roles.some((role) => role === "system_admin" || role === "company_owner")) {
+        throw new CliError("E_AUTH_DENIED", "creating a company requires system_admin or company_owner", 3);
+      }
+      const created = await host.createCompany(opened.driver, {
+        ...(flagString(flags, "id") ? { id: flagString(flags, "id")! } : {}),
+        ...(flagString(flags, "slug") ? { slug: flagString(flags, "slug")! } : {}),
+        ...(flagString(flags, "legal-name") ?? flagString(flags, "name")
+          ? { legalName: (flagString(flags, "legal-name") ?? flagString(flags, "name"))! }
+          : {}),
+        ...(flagString(flags, "base-currency") ? { baseCurrency: flagString(flags, "base-currency")! } : {}),
+        ...(flagString(flags, "book-name") ? { bookName: flagString(flags, "book-name")! } : {}),
+        ...(flagString(flags, "fiscal-year-start-month")
+          ? { fiscalYearStartMonth: Number(flagString(flags, "fiscal-year-start-month")) }
+          : {}),
+      });
+      if (auth) {
+        const authService = await host.createAccountingAuth({ driver: opened.driver });
+        const token = ctx.env.SURE_ACCOUNTING_SESSION_TOKEN ?? (typeof ctx.inputs["token"] === "string" ? ctx.inputs["token"] : undefined);
+        const session = token ? await authService.getSession(token) : null;
+        if (session) {
+          await authService.assignRole({
+            companyId: created.company.id,
+            userId: session.identity.id,
+            role: "company_owner",
+          }).catch(() => undefined);
+        }
+      }
+      return created as unknown as Record<string, unknown>;
+    }
+
     if (name === "report") {
       if (flags.positional.length > 1) {
         throw new CliError("E_CLI_ARGS", "report accepts at most one report-type positional argument", 2);
@@ -735,6 +790,9 @@ export async function runGlCommand(
         "vendor-1099": "vendor-tax",
         "budget-variance": "budget-variance",
         "budget_vs_actual": "budget-variance",
+        invoice: "invoice",
+        "invoice-document": "invoice",
+        "invoice_document": "invoice",
       };
       const reportType = REPORT_TYPE_ALIASES[typeRaw.toLowerCase()];
       if (!reportType) {
@@ -745,7 +803,11 @@ export async function runGlCommand(
         );
       }
       const format = (flagString(flags, "format") ?? "html").toLowerCase();
-      if (format !== "html" && format !== "json" && format !== "csv") {
+      if (reportType === "invoice") {
+        if (format !== "html" && format !== "json") {
+          throw new CliError("E_CLI_ARGS", "invoice document --format must be html or json", 2);
+        }
+      } else if (format !== "html" && format !== "json" && format !== "csv") {
         throw new CliError("E_CLI_ARGS", "--format must be html, json or csv", 2);
       }
       const authorizeReport = async (targetCompanyId: string): Promise<void> => {
@@ -807,13 +869,22 @@ export async function runGlCommand(
         options.wormVerify = (target: { companyId: string; bookId: string }) =>
           store.wormVerify(target, { mode: "db-vs-s3" });
       }
-      const artifact = await reports.generateReport({
-        type: reportType,
-        driver: opened.driver,
-        scope: { companyId, bookId: book.id },
-        options,
-        format,
-      });
+      const artifact = reportType === "invoice"
+        ? await reports.generateInvoiceDocument({
+            driver: opened.driver,
+            scope: { companyId, bookId: book.id },
+            invoiceId: flagString(flags, "invoice-id") ?? flagString(flags, "id") ?? "",
+            format,
+            ...(flagString(flags, "generated-at") ? { generatedAt: flagString(flags, "generated-at")! } : {}),
+            ...(flagString(flags, "title") ? { title: flagString(flags, "title")! } : {}),
+          })
+        : await reports.generateReport({
+            type: reportType,
+            driver: opened.driver,
+            scope: { companyId, bookId: book.id },
+            options,
+            format,
+          });
       const outRaw = flagString(flags, "out");
       if (outRaw) {
         const outPath = resolve(outRaw);
@@ -894,10 +965,14 @@ export async function runGlCommand(
         generatedAt: artifact.generatedAt,
         scope: artifact.scope,
         currency: artifact.currency,
-        columns: artifact.columns,
-        rows: artifact.rows,
-        totals: artifact.totals,
-        exactTotals: artifact.exactTotals,
+        ...(reportType === "invoice"
+          ? {}
+          : {
+              columns: (artifact as import("@shing.wong/sure-accounting-reports").ReportArtifact).columns,
+              rows: (artifact as import("@shing.wong/sure-accounting-reports").ReportArtifact).rows,
+              totals: (artifact as import("@shing.wong/sure-accounting-reports").ReportArtifact).totals,
+              exactTotals: (artifact as import("@shing.wong/sure-accounting-reports").ReportArtifact).exactTotals,
+            }),
       };
     }
 
@@ -1187,6 +1262,39 @@ export async function runGlCommand(
       return { transaction: wireTransaction(created) };
     }
 
+    if (name === "journal.update") {
+      const { book, companyId } = await resolveBook(store, flags);
+      const id = flagString(flags, "id");
+      if (!id) throw new CliError("E_CLI_ARGS", "journal update requires --id", 2);
+      const tx = await store.getTransaction(id, { companyId, bookId: book.id });
+      if (!tx || tx.bookId !== book.id) {
+        throw new CliError("E_TX_NOT_FOUND", `transaction "${id}" does not exist in the active book`, 1);
+      }
+      const auth = await authorizeGl(host, opened.driver, flags, ctx, "journal:draft", companyId, { creatorId: tx.createdBy });
+      const updates: import("@shing.wong/sure-accounting-host-node").UpdateDraftInput = {};
+      if (flagString(flags, "description") !== undefined) updates.description = flagString(flags, "description") ?? null;
+      if (flagString(flags, "num") !== undefined) updates.num = flagString(flags, "num") ?? null;
+      const postDate = flagString(flags, "post-date") ?? flagString(flags, "date");
+      if (postDate !== undefined) updates.postDate = postDate;
+      const currencyRef = flagString(flags, "currency") ?? flagString(flags, "commodity");
+      if (currencyRef) {
+        const currency = await store.getCommodity(currencyRef, companyId);
+        if (!currency) throw new CliError("E_COMPANY_NOT_FOUND", `currency "${currencyRef}" does not exist`, 1);
+        updates.currencyId = currency.id;
+      }
+      if (flagString(flags, "idempotency-key") !== undefined) updates.idempotencyKey = flagString(flags, "idempotency-key") ?? null;
+      const attachments = parseAttachments(flags);
+      if (attachments !== undefined) updates.attachments = attachments;
+      if (flags.structured.has("splits") || flagString(flags, "splits") !== undefined) {
+        updates.splits = await parseSplits(store, flags, book.id, companyId);
+      }
+      const expectedVersion = parsePositiveInt(flagString(flags, "expected-version"), "--expected-version");
+      if (expectedVersion !== undefined) updates.expectedVersion = expectedVersion;
+      Object.assign(updates, authRoleOptions(auth, flags));
+      const updated = await store.updateDraft(tx.id, updates, { companyId, bookId: book.id });
+      return { transaction: wireTransaction(updated) };
+    }
+
     if (name === "journal.approve") {
       const { book, companyId } = await resolveBook(store, flags);
       const id = flagString(flags, "id");
@@ -1359,20 +1467,46 @@ export async function runGlCommand(
     }
 
     if (name === "journal.list") {
-      const { book } = await resolveBook(store, flags);
+      const { book, companyId } = await resolveBook(store, flags);
       const statusRaw = flagString(flags, "status");
       const limit = parsePositiveInt(flagString(flags, "limit"), "--limit");
+      const accountRef = flagString(flags, "account");
+      let accountId: string | undefined;
+      if (accountRef) {
+        accountId = (await resolveAccountOrThrow(store, book.id, accountRef, companyId)).id;
+      }
+      const cursor = flagString(flags, "cursor");
       const transactions = await store.listTransactions(book.id, {
+        companyId,
         ...(statusRaw
           ? { statuses: statusRaw.split(",").map((item) => item.trim()).filter(Boolean) }
           : {}),
-        ...(flagString(flags, "from") ? { fromDate: flagString(flags, "from")! } : {}),
-        ...(flagString(flags, "to") ? { toDate: flagString(flags, "to")! } : {}),
+        ...(flagString(flags, "from") ?? flagString(flags, "from-date")
+          ? { fromDate: (flagString(flags, "from") ?? flagString(flags, "from-date"))! }
+          : {}),
+        ...(flagString(flags, "to") ?? flagString(flags, "to-date")
+          ? { toDate: (flagString(flags, "to") ?? flagString(flags, "to-date"))! }
+          : {}),
+        ...(accountId ? { accountId } : {}),
+        ...(flagString(flags, "currency") ? { currencyId: flagString(flags, "currency")! } : {}),
+        ...(flagString(flags, "q") ? { q: flagString(flags, "q")! } : {}),
+        ...(cursor ? { cursor } : {}),
         ...(limit !== undefined ? { limit } : {}),
       });
+      let nextCursor: string | undefined;
+      if (limit !== undefined && transactions.length === limit) {
+        let offset = 0;
+        if (cursor) {
+          const decoded = Buffer.from(cursor, "base64url").toString("utf8");
+          const match = /^o:(\d+)$/.exec(decoded);
+          if (match) offset = Number(match[1]);
+        }
+        nextCursor = Buffer.from(`o:${offset + transactions.length}`, "utf8").toString("base64url");
+      }
       return {
         bookId: book.id,
         count: transactions.length,
+        ...(nextCursor ? { nextCursor } : {}),
         transactions: transactions.map(wireTransaction),
       };
     }

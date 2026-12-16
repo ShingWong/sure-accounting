@@ -50,6 +50,36 @@ interface ReportScope extends SubledgerScope {
   companyId: string;
 }
 
+export function encodeListCursor(offset: number): string {
+  return Buffer.from(`o:${Math.max(0, Math.trunc(offset))}`, "utf8").toString("base64url");
+}
+
+export function decodeListCursor(cursor: string | undefined): number {
+  if (cursor === undefined || cursor === "") return 0;
+  try {
+    const decoded = Buffer.from(cursor, "base64url").toString("utf8");
+    const match = /^o:(\d+)$/.exec(decoded);
+    if (!match) throw new Error("bad cursor");
+    const offset = Number(match[1]);
+    if (!Number.isSafeInteger(offset) || offset < 0 || offset > 10_000_000) throw new Error("bad cursor");
+    return offset;
+  } catch {
+    throw new AccountingError("E_CLI_ARGS", "invalid list cursor");
+  }
+}
+
+function listLimit(value: number | undefined, fallback = 100, max = 1000): number {
+  const limit = value ?? fallback;
+  if (!Number.isInteger(limit) || limit < 1 || limit > max) {
+    throw new AccountingError("E_CLI_ARGS", `limit must be an integer between 1 and ${max}`);
+  }
+  return limit;
+}
+
+function escapeLikeText(value: string): string {
+  return value.replace(/[\\%_]/g, (ch) => `\\${ch}`);
+}
+
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
@@ -432,12 +462,14 @@ async function createContact(
   if (!Number.isInteger(termsDays) || termsDays < 0 || termsDays > 3650) {
     throw new AccountingError("E_CLI_ARGS", "termsDays must be an integer between 0 and 3650");
   }
+  let resolvedCurrencyId: string | null = input.currencyId ?? null;
   if (input.currencyId) {
     const commodity = await driver.query(
-      `SELECT id FROM commodities WHERE id = ${ph(driver, 1)} AND company_id = ${ph(driver, 2)}`,
-      [input.currencyId, scope.companyId],
+      `SELECT id FROM commodities WHERE company_id = ${ph(driver, 1)} AND (id = ${ph(driver, 2)} OR (namespace = ${ph(driver, 3)} AND upper(mnemonic) = upper(${ph(driver, 4)}))) LIMIT 1`,
+      [scope.companyId, input.currencyId, "CURRENCY", input.currencyId],
     );
     if (!commodity[0]) throw new AccountingError("E_CLI_ARGS", `currency "${input.currencyId}" does not exist in company`);
+    resolvedCurrencyId = String(commodity[0].id);
   }
   if (kind === "vendor" && input.defaultExpenseAccountId) {
     const account = await driver.query(
@@ -458,7 +490,7 @@ async function createContact(
   if (kind === "customer") {
     Object.assign(baseRow, {
       billing_address: optionalText(input.billingAddress ?? input.address, "billingAddress", 1000),
-      currency_id: input.currencyId ?? null,
+      currency_id: resolvedCurrencyId,
       terms_days: termsDays,
       tax_id: optionalText(input.taxId, "taxId", 64),
       status: "active",
@@ -469,7 +501,7 @@ async function createContact(
   } else {
     Object.assign(baseRow, {
       address: optionalText(input.address, "address", 1000),
-      currency_id: input.currencyId ?? null,
+      currency_id: resolvedCurrencyId,
       terms_days: termsDays,
       is_1099: Boolean(input.is1099),
       tax_id: optionalText(input.taxId, "taxId", 64),
@@ -499,26 +531,45 @@ export async function createVendor(driver: StoreDriver, store: AccountingStore, 
 
 export async function listCustomers(
   driver: StoreDriver,
-  input: { companyId?: string; bookId: string; includeArchived?: boolean },
+  input: { companyId?: string; bookId: string; includeArchived?: boolean; status?: string; q?: string; limit?: number; cursor?: string },
 ): Promise<ContactRecord[]> {
   await requireSubledgerSchema(driver);
   const scope = scopeOf(input);
-  const rows = await driver.query(
-    `SELECT * FROM customers WHERE company_id = ${ph(driver, 1)} AND book_id = ${ph(driver, 2)}${input.includeArchived ? "" : ` AND status = ${ph(driver, 3)}`} ORDER BY name`,
-    input.includeArchived ? [scope.companyId, scope.bookId] : [scope.companyId, scope.bookId, "active"],
-  );
+  const params: StoreValue[] = [scope.companyId, scope.bookId];
+  let sql = `SELECT * FROM customers WHERE company_id = ${ph(driver, 1)} AND book_id = ${ph(driver, 2)}`;
+  if (input.status) {
+    params.push(input.status);
+    sql += ` AND status = ${ph(driver, params.length)}`;
+  } else if (!input.includeArchived) {
+    params.push("active");
+    sql += ` AND status = ${ph(driver, params.length)}`;
+  }
+  if (input.q && input.q.trim() !== "") {
+    params.push(`%${escapeLikeText(input.q.trim().slice(0, 200).toLowerCase())}%`);
+    sql += ` AND lower(name || ' ' || COALESCE(email, '')) LIKE ${ph(driver, params.length)} ESCAPE '\\'`;
+  }
+  const limit = listLimit(input.limit);
+  const offset = decodeListCursor(input.cursor);
+  params.push(limit);
+  const limMark = ph(driver, params.length);
+  params.push(offset);
+  sql += ` ORDER BY name, id LIMIT ${limMark} OFFSET ${ph(driver, params.length)}`;
+  const rows = await driver.query(sql, params as never[]);
   return rows.map((row) => mapContact(row, "customer"));
 }
 
 export async function listVendors(
   driver: StoreDriver,
-  input: { companyId?: string; bookId: string; includeArchived?: boolean; only1099?: boolean },
+  input: { companyId?: string; bookId: string; includeArchived?: boolean; only1099?: boolean; status?: string; q?: string; limit?: number; cursor?: string },
 ): Promise<ContactRecord[]> {
   await requireSubledgerSchema(driver);
   const scope = scopeOf(input);
   const params: StoreValue[] = [scope.companyId, scope.bookId];
   let sql = `SELECT * FROM vendors WHERE company_id = ${ph(driver, 1)} AND book_id = ${ph(driver, 2)}`;
-  if (!input.includeArchived) {
+  if (input.status) {
+    params.push(input.status);
+    sql += ` AND status = ${ph(driver, params.length)}`;
+  } else if (!input.includeArchived) {
     params.push("active");
     sql += ` AND status = ${ph(driver, params.length)}`;
   }
@@ -526,7 +577,16 @@ export async function listVendors(
     params.push(boolParam(driver, true));
     sql += ` AND is_1099 = ${ph(driver, params.length)}`;
   }
-  sql += " ORDER BY name";
+  if (input.q && input.q.trim() !== "") {
+    params.push(`%${escapeLikeText(input.q.trim().slice(0, 200).toLowerCase())}%`);
+    sql += ` AND lower(name || ' ' || COALESCE(email, '')) LIKE ${ph(driver, params.length)} ESCAPE '\\'`;
+  }
+  const limit = listLimit(input.limit);
+  const offset = decodeListCursor(input.cursor);
+  params.push(limit);
+  const limMark = ph(driver, params.length);
+  params.push(offset);
+  sql += ` ORDER BY name, id LIMIT ${limMark} OFFSET ${ph(driver, params.length)}`;
   const rows = await driver.query(sql, params as never[]);
   return rows.map((row) => mapContact(row, "vendor"));
 }
@@ -579,6 +639,117 @@ export async function archiveContact(
       objId: record.id,
       payload: { id: record.id, kind, status: "archived" },
       actor: null,
+    }, hasWorm);
+    if (ev?.strict) strict = true;
+  });
+  await flushIfStrict(store, strict, scope.companyId, scope.bookId);
+  return kind === "customer" ? getCustomer(driver, { ...scope, id: input.id }) : getVendor(driver, { ...scope, id: input.id });
+}
+
+export interface ContactUpdateInput {
+  companyId?: string;
+  bookId: string;
+  id: string;
+  name?: string;
+  email?: string | null;
+  phone?: string | null;
+  address?: string | null;
+  billingAddress?: string | null;
+  currencyId?: string | null;
+  termsDays?: number;
+  taxId?: string | null;
+  is1099?: boolean;
+  defaultExpenseAccountId?: string | null;
+  expectedVersion?: number;
+  actor?: string | null;
+}
+
+export async function updateContact(
+  driver: StoreDriver,
+  store: AccountingStore,
+  kind: "customer" | "vendor",
+  input: ContactUpdateInput,
+): Promise<ContactRecord> {
+  const scope = scopeOf(input);
+  const table = kind === "customer" ? "customers" : "vendors";
+  const record = kind === "customer"
+    ? await getCustomer(driver, { ...scope, id: input.id })
+    : await getVendor(driver, { ...scope, id: input.id });
+  if (input.expectedVersion !== undefined && input.expectedVersion !== record.version) {
+    throw new AccountingError("E_CONFLICT", `${kind} version mismatch; re-fetch and retry`, {
+      expectedVersion: input.expectedVersion,
+      currentVersion: record.version,
+    });
+  }
+  if (input.termsDays !== undefined) {
+    if (!Number.isInteger(input.termsDays) || input.termsDays < 0 || input.termsDays > 3650) {
+      throw new AccountingError("E_CLI_ARGS", "termsDays must be an integer between 0 and 3650");
+    }
+  }
+  let resolvedCurrencyId: string | null | undefined = input.currencyId;
+  if (input.currencyId) {
+    const commodity = await driver.query(
+      `SELECT id FROM commodities WHERE company_id = ${ph(driver, 1)} AND (id = ${ph(driver, 2)} OR (namespace = ${ph(driver, 3)} AND upper(mnemonic) = upper(${ph(driver, 4)}))) LIMIT 1`,
+      [scope.companyId, input.currencyId, "CURRENCY", input.currencyId],
+    );
+    if (!commodity[0]) throw new AccountingError("E_CLI_ARGS", `currency "${input.currencyId}" does not exist in company`);
+    resolvedCurrencyId = String(commodity[0].id);
+  }
+  if (kind === "vendor" && input.defaultExpenseAccountId) {
+    const account = await driver.query(
+      `SELECT id FROM accounts WHERE id = ${ph(driver, 1)} AND book_id = ${ph(driver, 2)} AND company_id = ${ph(driver, 3)}`,
+      [input.defaultExpenseAccountId, scope.bookId, scope.companyId],
+    );
+    if (!account[0]) throw new AccountingError("E_CLI_ARGS", "defaultExpenseAccountId does not exist in the active book");
+  }
+  const assignments: string[] = [];
+  const values: StoreValue[] = [];
+  const add = (column: string, value: unknown): void => {
+    values.push(value as StoreValue);
+    assignments.push(`${quoteId(column)} = ${ph(driver, values.length)}`);
+  };
+  if (input.name !== undefined) add("name", requiredText(input.name, "name", 200));
+  if (input.email !== undefined) add("email", optionalText(input.email, "email", 254));
+  if (input.phone !== undefined) add("phone", optionalText(input.phone, "phone", 64));
+  if (kind === "customer") {
+    if (input.billingAddress !== undefined) add("billing_address", optionalText(input.billingAddress, "billingAddress", 1000));
+    else if (input.address !== undefined) add("billing_address", optionalText(input.address, "address", 1000));
+  } else {
+    if (input.address !== undefined) add("address", optionalText(input.address, "address", 1000));
+  }
+  if (input.currencyId !== undefined) add("currency_id", resolvedCurrencyId ?? null);
+  if (input.termsDays !== undefined) add("terms_days", input.termsDays);
+  if (input.taxId !== undefined) add("tax_id", optionalText(input.taxId, "taxId", 64));
+  if (kind === "vendor") {
+    if (input.is1099 !== undefined) add("is_1099", boolParam(driver, Boolean(input.is1099)));
+    if (input.defaultExpenseAccountId !== undefined) add("default_expense_account_id", input.defaultExpenseAccountId ?? null);
+  }
+  const now = new Date().toISOString();
+  add("updated_at", now);
+  values.push(input.id);
+  const idMark = ph(driver, values.length);
+  values.push(scope.companyId);
+  const companyMark = ph(driver, values.length);
+  values.push(scope.bookId);
+  const bookMark = ph(driver, values.length);
+  values.push(record.version);
+  const versionMark = ph(driver, values.length);
+  const hasWorm = await store.hasWormSchema();
+  let strict = false;
+  await driver.withTransaction(async (tx) => {
+    const result = await tx.execute(
+      `UPDATE ${quoteId(table)} SET ${assignments.join(", ")}, version = version + 1 WHERE id = ${idMark} AND company_id = ${companyMark} AND book_id = ${bookMark} AND version = ${versionMark}`,
+      values as never[],
+    );
+    if (result.affectedRows === 0) throw new AccountingError("E_CONFLICT", `${kind} changed concurrently; re-fetch and retry`);
+    const ev = await appendWormEventSafe(store, tx, {
+      companyId: scope.companyId,
+      bookId: scope.bookId,
+      eventType: `subledger.${kind}.updated`,
+      objId: record.id,
+      payload: { id: record.id, kind, updatedBy: input.actor ?? null },
+      actor: input.actor ?? null,
+      occurredAt: now,
     }, hasWorm);
     if (ev?.strict) strict = true;
   });
@@ -895,6 +1066,110 @@ function assertInvoiceStatusForMutation(invoice: InvoiceRecord, allowed: string[
   }
 }
 
+interface PreparedInvoiceLine {
+  description: string;
+  accountId: string;
+  quantity: RationalAmount;
+  unitPrice: RationalAmount;
+  amount: RationalAmount;
+  taxCode: string | null;
+  taxAmount: RationalAmount;
+  costCenterId: string | null;
+  jobId: string | null;
+}
+
+async function prepareInvoiceLines(
+  driver: StoreDriver,
+  scope: ReportScope,
+  currencyId: string,
+  lines: readonly InvoiceLineInput[],
+): Promise<{ prepared: PreparedInvoiceLine[]; subtotal: RationalAmount; tax: RationalAmount; total: RationalAmount }> {
+  if (!Array.isArray(lines) || lines.length === 0) {
+    throw new AccountingError("E_CLI_ARGS", "invoice requires at least one line");
+  }
+  if (lines.length > 256) throw new AccountingError("E_CLI_ARGS", "invoice exceeds 256 lines");
+  const prepared: PreparedInvoiceLine[] = [];
+  let subtotal = rationalZero();
+  let tax = rationalZero();
+  for (let index = 0; index < lines.length; index += 1) {
+    const line = lines[index]!;
+    const accountId = requiredText(line.accountId, `lines[${index}].accountId`, 64);
+    const accountRows = await driver.query(
+      `SELECT id, archived, placeholder, commodity_id, account_type FROM accounts WHERE id = ${ph(driver, 1)} AND company_id = ${ph(driver, 2)} AND book_id = ${ph(driver, 3)}`,
+      [accountId, scope.companyId, scope.bookId],
+    );
+    if (!accountRows[0]) throw new AccountingError("E_ACCOUNT_NOT_FOUND", `line account "${accountId}" not found`);
+    if (readBool(accountRows[0].archived)) {
+      throw new AccountingError("E_ACCOUNT_ARCHIVED", `line account "${accountId}" is archived`);
+    }
+    if (readBool(accountRows[0].placeholder)) {
+      throw new AccountingError("E_PLACEHOLDER_ACCOUNT", `line account "${accountId}" is a placeholder account`);
+    }
+    if (String(accountRows[0].account_type) === "ROOT") {
+      throw new AccountingError("E_CLI_ARGS", `line account "${accountId}" cannot be the root account`);
+    }
+    if (String(accountRows[0].commodity_id) !== currencyId) {
+      throw new AccountingError("E_CLI_ARGS", `line account "${accountId}" must use the document currency`);
+    }
+    let quantity = line.quantity !== undefined ? parseRationalInput(line.quantity, `lines[${index}].quantity`) : rationalOne();
+    let unitPrice = line.unitPrice !== undefined ? parseRationalInput(line.unitPrice, `lines[${index}].unitPrice`) : rationalOne();
+    let amount: RationalAmount;
+    if (line.amount !== undefined) {
+      amount = parseRationalInput(line.amount, `lines[${index}].amount`);
+      if (line.quantity !== undefined && line.unitPrice !== undefined) {
+        const product = rationalMul(quantity, unitPrice, `lines[${index}].amount`);
+        if (compareRational(product, amount) !== 0) {
+          throw new AccountingError(
+            "E_CLI_ARGS",
+            `lines[${index}].amount must equal quantity * unitPrice`,
+            { quantity: wireRational(quantity), unitPrice: wireRational(unitPrice), amount: wireRational(amount) },
+          );
+        }
+      } else if (line.quantity === undefined && line.unitPrice === undefined) {
+        unitPrice = amount;
+      } else if (line.unitPrice === undefined && quantity.num !== 0n) {
+        unitPrice = rationalDiv(amount, quantity, `lines[${index}].unitPrice`);
+      } else if (line.quantity === undefined && unitPrice.num !== 0n) {
+        quantity = rationalDiv(amount, unitPrice, `lines[${index}].quantity`);
+      }
+    } else {
+      amount = rationalMul(quantity, unitPrice, `lines[${index}].amount`);
+    }
+    if (amount.num <= 0n) throw new AccountingError("E_CLI_ARGS", `lines[${index}].amount must be positive`);
+    if (quantity.num <= 0n) throw new AccountingError("E_CLI_ARGS", `lines[${index}].quantity must be positive`);
+    const taxAmount = line.taxAmount !== undefined ? parseRationalInput(line.taxAmount, `lines[${index}].taxAmount`) : rationalZero();
+    if (taxAmount.num < 0n) throw new AccountingError("E_CLI_ARGS", `lines[${index}].taxAmount must not be negative`);
+    if (line.costCenterId) {
+      const cc = await driver.query(
+        `SELECT id FROM cost_centers WHERE id = ${ph(driver, 1)} AND company_id = ${ph(driver, 2)} AND book_id = ${ph(driver, 3)}`,
+        [line.costCenterId, scope.companyId, scope.bookId],
+      );
+      if (!cc[0]) throw new AccountingError("E_SUBLEDGER_NOT_FOUND", `cost center "${line.costCenterId}" not found`);
+    }
+    if (line.jobId) {
+      const job = await driver.query(
+        `SELECT id FROM jobs WHERE id = ${ph(driver, 1)} AND company_id = ${ph(driver, 2)} AND book_id = ${ph(driver, 3)}`,
+        [line.jobId, scope.companyId, scope.bookId],
+      );
+      if (!job[0]) throw new AccountingError("E_SUBLEDGER_NOT_FOUND", `job "${line.jobId}" not found`);
+    }
+    subtotal = rationalAdd(subtotal, amount, "invoice subtotal");
+    tax = rationalAdd(tax, taxAmount, "invoice tax");
+    prepared.push({
+      description: requiredText(line.description ?? `Line ${index + 1}`, `lines[${index}].description`, 500),
+      accountId,
+      quantity,
+      unitPrice,
+      amount,
+      taxCode: optionalText(line.taxCode, `lines[${index}].taxCode`, 64),
+      taxAmount,
+      costCenterId: line.costCenterId ?? null,
+      jobId: line.jobId ?? null,
+    });
+  }
+  return { prepared, subtotal, tax, total: rationalAdd(subtotal, tax, "invoice total") };
+}
+
 export async function createInvoice(
   driver: StoreDriver,
   store: AccountingStore,
@@ -955,84 +1230,8 @@ export async function createInvoice(
   if (duplicate[0]) {
     throw new AccountingError("E_CONFLICT", `${docType} number "${number}" already exists in the active book`);
   }
-  const prepared: Array<{
-    description: string;
-    accountId: string;
-    quantity: RationalAmount;
-    unitPrice: RationalAmount;
-    amount: RationalAmount;
-    taxCode: string | null;
-    taxAmount: RationalAmount;
-    costCenterId: string | null;
-    jobId: string | null;
-  }> = [];
-  let subtotal = rationalZero();
-  let tax = rationalZero();
-  for (let index = 0; index < input.lines.length; index += 1) {
-    const line = input.lines[index]!;
-    const accountId = requiredText(line.accountId, `lines[${index}].accountId`, 64);
-    const accountRows = await driver.query(
-      `SELECT id FROM accounts WHERE id = ${ph(driver, 1)} AND company_id = ${ph(driver, 2)} AND book_id = ${ph(driver, 3)} AND archived = ${ph(driver, 4)}`,
-      [accountId, scope.companyId, scope.bookId, boolParam(driver, false)],
-    );
-    if (!accountRows[0]) throw new AccountingError("E_ACCOUNT_NOT_FOUND", `line account "${accountId}" not found or archived`);
-    let quantity = line.quantity !== undefined ? parseRationalInput(line.quantity, `lines[${index}].quantity`) : rationalOne();
-    let unitPrice = line.unitPrice !== undefined ? parseRationalInput(line.unitPrice, `lines[${index}].unitPrice`) : rationalOne();
-    let amount: RationalAmount;
-    if (line.amount !== undefined) {
-      amount = parseRationalInput(line.amount, `lines[${index}].amount`);
-      if (line.quantity !== undefined && line.unitPrice !== undefined) {
-        const product = rationalMul(quantity, unitPrice, `lines[${index}].amount`);
-        if (compareRational(product, amount) !== 0) {
-          throw new AccountingError(
-            "E_CLI_ARGS",
-            `lines[${index}].amount must equal quantity * unitPrice`,
-            { quantity: wireRational(quantity), unitPrice: wireRational(unitPrice), amount: wireRational(amount) },
-          );
-        }
-      } else if (line.quantity === undefined && line.unitPrice === undefined) {
-        unitPrice = amount;
-      } else if (line.unitPrice === undefined && quantity.num !== 0n) {
-        unitPrice = rationalDiv(amount, quantity, `lines[${index}].unitPrice`);
-      } else if (line.quantity === undefined && unitPrice.num !== 0n) {
-        quantity = rationalDiv(amount, unitPrice, `lines[${index}].quantity`);
-      }
-    } else {
-      amount = rationalMul(quantity, unitPrice, `lines[${index}].amount`);
-    }
-    if (amount.num <= 0n) throw new AccountingError("E_CLI_ARGS", `lines[${index}].amount must be positive`);
-    if (quantity.num <= 0n) throw new AccountingError("E_CLI_ARGS", `lines[${index}].quantity must be positive`);
-    const taxAmount = line.taxAmount !== undefined ? parseRationalInput(line.taxAmount, `lines[${index}].taxAmount`) : rationalZero();
-    if (taxAmount.num < 0n) throw new AccountingError("E_CLI_ARGS", `lines[${index}].taxAmount must not be negative`);
-    if (line.costCenterId) {
-      const cc = await driver.query(
-        `SELECT id FROM cost_centers WHERE id = ${ph(driver, 1)} AND company_id = ${ph(driver, 2)} AND book_id = ${ph(driver, 3)}`,
-        [line.costCenterId, scope.companyId, scope.bookId],
-      );
-      if (!cc[0]) throw new AccountingError("E_SUBLEDGER_NOT_FOUND", `cost center "${line.costCenterId}" not found`);
-    }
-    if (line.jobId) {
-      const job = await driver.query(
-        `SELECT id FROM jobs WHERE id = ${ph(driver, 1)} AND company_id = ${ph(driver, 2)} AND book_id = ${ph(driver, 3)}`,
-        [line.jobId, scope.companyId, scope.bookId],
-      );
-      if (!job[0]) throw new AccountingError("E_SUBLEDGER_NOT_FOUND", `job "${line.jobId}" not found`);
-    }
-    subtotal = rationalAdd(subtotal, amount, "invoice subtotal");
-    tax = rationalAdd(tax, taxAmount, "invoice tax");
-    prepared.push({
-      description: requiredText(line.description ?? `Line ${index + 1}`, `lines[${index}].description`, 500),
-      accountId,
-      quantity,
-      unitPrice,
-      amount,
-      taxCode: optionalText(line.taxCode, `lines[${index}].taxCode`, 64),
-      taxAmount,
-      costCenterId: line.costCenterId ?? null,
-      jobId: line.jobId ?? null,
-    });
-  }
-  const total = rationalAdd(subtotal, tax, "invoice total");
+  const { prepared: preparedLines, subtotal, tax, total } = await prepareInvoiceLines(driver, scope, resolvedCurrencyId, input.lines);
+  const prepared = preparedLines;
   const id = input.id ?? newId();
   const now = new Date().toISOString();
   const hasWorm = await store.hasWormSchema();
@@ -1124,6 +1323,190 @@ export async function createInvoice(
   return { invoice: await getInvoice(driver, { ...scope, id }), replayed: false };
 }
 
+export interface UpdateInvoiceInput {
+  companyId?: string;
+  bookId: string;
+  id: string;
+  expectedVersion?: number;
+  number?: string;
+  contactId?: string;
+  issueDate?: string;
+  dueDate?: string;
+  currencyId?: string;
+  memo?: string | null;
+  lines?: readonly InvoiceLineInput[];
+}
+
+export async function updateInvoice(
+  driver: StoreDriver,
+  store: AccountingStore,
+  input: UpdateInvoiceInput,
+): Promise<InvoiceRecord> {
+  const scope = scopeOf(input);
+  await requireSubledgerSchema(driver);
+  await assertBookScope(driver, scope);
+  const invoice = await getInvoiceWith(driver, scope, input.id);
+  assertInvoiceStatusForMutation(invoice, ["draft"]);
+  if (input.expectedVersion !== undefined && input.expectedVersion !== invoice.version) {
+    throw new AccountingError("E_CONFLICT", "invoice version mismatch; re-fetch and retry", {
+      expectedVersion: input.expectedVersion,
+      currentVersion: invoice.version,
+    });
+  }
+  const number = input.number !== undefined ? requiredText(input.number, "number", 120) : invoice.number;
+  const issueDate = input.issueDate !== undefined ? assertIsoDate(input.issueDate, "issueDate") : invoice.issueDate;
+  const dueDate = input.dueDate !== undefined ? assertIsoDate(input.dueDate, "dueDate") : input.issueDate !== undefined ? issueDate : invoice.dueDate;
+  if (dueDate < issueDate) throw new AccountingError("E_CLI_ARGS", "dueDate must not precede issueDate");
+  const contactId = input.contactId !== undefined ? requiredText(input.contactId, "contactId", 64) : invoice.contactId;
+  if (invoice.contactType === "customer") await getCustomer(driver, { ...scope, id: contactId });
+  else await getVendor(driver, { ...scope, id: contactId });
+  let resolvedCurrencyId = invoice.currencyId;
+  if (input.currencyId !== undefined) {
+    if (!input.currencyId) throw new AccountingError("E_CLI_ARGS", "currencyId is required");
+    const currencyRows = await driver.query(
+      `SELECT id FROM commodities WHERE company_id = ${ph(driver, 1)} AND (id = ${ph(driver, 2)} OR (namespace = ${ph(driver, 3)} AND upper(mnemonic) = upper(${ph(driver, 4)}))) LIMIT 1`,
+      [scope.companyId, input.currencyId, "CURRENCY", input.currencyId],
+    );
+    if (!currencyRows[0]) throw new AccountingError("E_CLI_ARGS", `currency "${input.currencyId}" does not exist in company`);
+    resolvedCurrencyId = String(currencyRows[0].id);
+  }
+  const duplicate = await driver.query(
+    `SELECT id FROM invoices WHERE book_id = ${ph(driver, 1)} AND doc_type = ${ph(driver, 2)} AND number = ${ph(driver, 3)} AND id <> ${ph(driver, 4)}`,
+    [scope.bookId, invoice.docType, number, invoice.id],
+  );
+  if (duplicate[0]) {
+    throw new AccountingError("E_CONFLICT", `${invoice.docType} number "${number}" already exists in the active book`);
+  }
+  let prepared: PreparedInvoiceLine[];
+  let subtotal: RationalAmount;
+  let tax: RationalAmount;
+  let total: RationalAmount;
+  if (input.lines !== undefined) {
+    ({ prepared, subtotal, tax, total } = await prepareInvoiceLines(driver, scope, resolvedCurrencyId, input.lines));
+  } else {
+    prepared = invoice.entries.map((entry) => ({
+      description: entry.description,
+      accountId: entry.accountId,
+      quantity: entry.quantity,
+      unitPrice: entry.unitPrice,
+      amount: entry.amount,
+      taxCode: entry.taxCode,
+      taxAmount: entry.taxAmount,
+      costCenterId: entry.costCenterId,
+      jobId: entry.jobId,
+    }));
+    if (input.currencyId !== undefined) {
+      const accounts = await driver.query(
+        `SELECT id, commodity_id, archived, placeholder FROM accounts WHERE company_id = ${ph(driver, 1)} AND book_id = ${ph(driver, 2)}`,
+        [scope.companyId, scope.bookId],
+      );
+      const byId = new Map(accounts.map((row) => [String(row.id), row]));
+      for (const line of prepared) {
+        const row = byId.get(line.accountId);
+        if (!row) throw new AccountingError("E_ACCOUNT_NOT_FOUND", `line account "${line.accountId}" not found`);
+        if (String(row.commodity_id) !== resolvedCurrencyId) {
+          throw new AccountingError("E_CLI_ARGS", `line account "${line.accountId}" must use the document currency`);
+        }
+      }
+    }
+    subtotal = invoice.subtotal;
+    tax = invoice.tax;
+    total = invoice.total;
+  }
+  const memo = input.memo !== undefined ? optionalText(input.memo, "memo", 2000) : invoice.memo;
+  const now = new Date().toISOString();
+  const hasWorm = await store.hasWormSchema();
+  let strict = false;
+  try {
+    await driver.withTransaction(async (tx) => {
+      const result = await tx.execute(
+        `UPDATE invoices SET number = ${ph(tx, 1)}, contact_id = ${ph(tx, 2)}, issue_date = ${ph(tx, 3)}, due_date = ${ph(tx, 4)}, currency_id = ${ph(tx, 5)}, memo = ${ph(tx, 6)}, subtotal_num = ${ph(tx, 7)}, subtotal_denom = ${ph(tx, 8)}, tax_num = ${ph(tx, 9)}, tax_denom = ${ph(tx, 10)}, total_num = ${ph(tx, 11)}, total_denom = ${ph(tx, 12)}, updated_at = ${ph(tx, 13)}, version = version + 1 WHERE id = ${ph(tx, 14)} AND company_id = ${ph(tx, 15)} AND book_id = ${ph(tx, 16)} AND status = 'draft' AND version = ${ph(tx, 17)}`,
+        [
+          number,
+          contactId,
+          issueDate,
+          dueDate,
+          resolvedCurrencyId,
+          memo,
+          subtotal.num,
+          subtotal.denom,
+          tax.num,
+          tax.denom,
+          total.num,
+          total.denom,
+          now,
+          invoice.id,
+          scope.companyId,
+          scope.bookId,
+          input.expectedVersion ?? invoice.version,
+        ] as never[],
+      );
+      if (result.affectedRows === 0) {
+        throw new AccountingError("E_CONFLICT", "invoice changed concurrently or is no longer a draft");
+      }
+      if (input.lines !== undefined) {
+        await tx.execute(
+          `DELETE FROM invoice_entries WHERE invoice_id = ${ph(tx, 1)} AND company_id = ${ph(tx, 2)}`,
+          [invoice.id, scope.companyId],
+        );
+        for (let index = 0; index < prepared.length; index += 1) {
+          const line = prepared[index]!;
+          await insertRow(tx, "invoice_entries", {
+            id: newId(),
+            company_id: scope.companyId,
+            invoice_id: invoice.id,
+            line_no: index,
+            description: line.description,
+            account_id: line.accountId,
+            quantity_num: line.quantity.num,
+            quantity_denom: line.quantity.denom,
+            unit_price_num: line.unitPrice.num,
+            unit_price_denom: line.unitPrice.denom,
+            amount_num: line.amount.num,
+            amount_denom: line.amount.denom,
+            tax_code: line.taxCode,
+            tax_amount_num: line.taxAmount.num,
+            tax_amount_denom: line.taxAmount.denom,
+            cost_center_id: line.costCenterId,
+            job_id: line.jobId,
+          });
+        }
+      }
+      const ev = await appendWormEventSafe(store, tx, {
+        companyId: scope.companyId,
+        bookId: scope.bookId,
+        eventType: "subledger.invoice.updated",
+        objId: invoice.id,
+        payload: {
+          documentType: invoice.docType,
+          documentId: invoice.id,
+          number,
+          contactType: invoice.contactType,
+          contactId,
+          currencyId: resolvedCurrencyId,
+          issueDate,
+          dueDate,
+          subtotal: wireRational(subtotal),
+          tax: wireRational(tax),
+          total: wireRational(total),
+          lines: prepared.length,
+        },
+        actor: null,
+        occurredAt: now,
+      }, hasWorm);
+      if (ev?.strict) strict = true;
+    });
+  } catch (error) {
+    if (error instanceof AccountingError) throw error;
+    if (/unique constraint|duplicate key|UNIQUE constraint/i.test(errorMessage(error))) {
+      throw new AccountingError("E_CONFLICT", `${invoice.docType} number "${number}" already exists in the active book`);
+    }
+    throw error;
+  }
+  await flushIfStrict(store, strict, scope.companyId, scope.bookId);
+  return getInvoice(driver, { ...scope, id: invoice.id });
+}
+
 async function getInvoiceWith(
   executor: Executor,
   scope: ReportScope,
@@ -1152,7 +1535,19 @@ export async function getInvoice(
 
 export async function listInvoices(
   driver: StoreDriver,
-  input: { companyId?: string; bookId: string; docType?: InvoiceDocType; status?: string; contactId?: string; limit?: number },
+  input: {
+    companyId?: string;
+    bookId: string;
+    docType?: InvoiceDocType;
+    status?: string;
+    contactId?: string;
+    fromDate?: string;
+    toDate?: string;
+    currencyId?: string;
+    q?: string;
+    limit?: number;
+    cursor?: string;
+  },
 ): Promise<InvoiceRecord[]> {
   await requireSubledgerSchema(driver);
   const scope = scopeOf(input);
@@ -1170,11 +1565,30 @@ export async function listInvoices(
     params.push(input.contactId);
     sql += ` AND contact_id = ${ph(driver, params.length)}`;
   }
+  if (input.fromDate) {
+    params.push(assertIsoDate(input.fromDate, "fromDate"));
+    sql += ` AND issue_date >= ${ph(driver, params.length)}`;
+  }
+  if (input.toDate) {
+    params.push(assertIsoDate(input.toDate, "toDate"));
+    sql += ` AND issue_date <= ${ph(driver, params.length)}`;
+  }
+  if (input.currencyId) {
+    params.push(input.currencyId);
+    sql += ` AND currency_id = ${ph(driver, params.length)}`;
+  }
+  if (input.q && input.q.trim() !== "") {
+    params.push(`%${escapeLikeText(input.q.trim().slice(0, 200).toLowerCase())}%`);
+    sql += ` AND lower(number || ' ' || COALESCE(memo, '')) LIKE ${ph(driver, params.length)} ESCAPE '\\'`;
+  }
   sql += " ORDER BY issue_date, number, id";
   const limit = input.limit ?? 500;
   if (!Number.isInteger(limit) || limit < 1 || limit > 5000) throw new AccountingError("E_CLI_ARGS", "limit must be 1..5000");
+  const offset = decodeListCursor(input.cursor);
   params.push(limit);
   sql += ` LIMIT ${ph(driver, params.length)}`;
+  params.push(offset);
+  sql += ` OFFSET ${ph(driver, params.length)}`;
   const rows = await driver.query(sql, params as never[]);
   const result: InvoiceRecord[] = [];
   for (const row of rows) {
@@ -1183,6 +1597,109 @@ export async function listInvoices(
       [String(row.id), scope.companyId],
     );
     result.push(mapInvoice(row, entries.map(mapInvoiceEntry)));
+  }
+  return result;
+}
+
+export async function listPayments(
+  driver: StoreDriver,
+  input: {
+    companyId?: string;
+    bookId?: string;
+    invoiceId?: string;
+    fromDate?: string;
+    toDate?: string;
+    batchId?: string;
+    q?: string;
+    limit?: number;
+    cursor?: string;
+  },
+): Promise<InvoicePaymentRecord[]> {
+  await requireSubledgerSchema(driver, ["invoice_payments"]);
+  const companyId = input.companyId ?? "default";
+  const params: StoreValue[] = [companyId];
+  let sql = `SELECT * FROM invoice_payments WHERE company_id = ${ph(driver, 1)}`;
+  if (input.bookId) {
+    params.push(input.bookId);
+    sql += ` AND book_id = ${ph(driver, params.length)}`;
+  }
+  if (input.invoiceId) {
+    params.push(input.invoiceId);
+    sql += ` AND invoice_id = ${ph(driver, params.length)}`;
+  }
+  if (input.batchId) {
+    params.push(input.batchId);
+    sql += ` AND batch_id = ${ph(driver, params.length)}`;
+  }
+  if (input.fromDate) {
+    params.push(assertIsoDate(input.fromDate, "fromDate"));
+    sql += ` AND payment_date >= ${ph(driver, params.length)}`;
+  }
+  if (input.toDate) {
+    params.push(assertIsoDate(input.toDate, "toDate"));
+    sql += ` AND payment_date <= ${ph(driver, params.length)}`;
+  }
+  if (input.q && input.q.trim() !== "") {
+    params.push(`%${escapeLikeText(input.q.trim().slice(0, 200).toLowerCase())}%`);
+    sql += ` AND lower(COALESCE(reference, '') || ' ' || COALESCE(method, '')) LIKE ${ph(driver, params.length)} ESCAPE '\\'`;
+  }
+  const limit = listLimit(input.limit);
+  const offset = decodeListCursor(input.cursor);
+  params.push(limit);
+  const lim = ph(driver, params.length);
+  params.push(offset);
+  sql += ` ORDER BY payment_date DESC, created_at DESC, id DESC LIMIT ${lim} OFFSET ${ph(driver, params.length)}`;
+  const rows = await driver.query(sql, params as never[]);
+  return rows.map(mapPayment);
+}
+
+export async function listPaymentBatches(
+  driver: StoreDriver,
+  input: {
+    companyId?: string;
+    bookId: string;
+    status?: string;
+    fromDate?: string;
+    toDate?: string;
+    q?: string;
+    limit?: number;
+    cursor?: string;
+  },
+): Promise<PaymentBatchRecord[]> {
+  await requireSubledgerSchema(driver, ["payment_batches"]);
+  const scope = scopeOf(input);
+  const params: StoreValue[] = [scope.companyId, scope.bookId];
+  let sql = `SELECT * FROM payment_batches WHERE company_id = ${ph(driver, 1)} AND book_id = ${ph(driver, 2)}`;
+  if (input.status) {
+    params.push(input.status);
+    sql += ` AND status = ${ph(driver, params.length)}`;
+  }
+  if (input.fromDate) {
+    params.push(assertIsoDate(input.fromDate, "fromDate"));
+    sql += ` AND batch_date >= ${ph(driver, params.length)}`;
+  }
+  if (input.toDate) {
+    params.push(assertIsoDate(input.toDate, "toDate"));
+    sql += ` AND batch_date <= ${ph(driver, params.length)}`;
+  }
+  if (input.q && input.q.trim() !== "") {
+    params.push(`%${escapeLikeText(input.q.trim().slice(0, 200).toLowerCase())}%`);
+    sql += ` AND lower(COALESCE(memo, '')) LIKE ${ph(driver, params.length)} ESCAPE '\\'`;
+  }
+  const limit = listLimit(input.limit);
+  const offset = decodeListCursor(input.cursor);
+  params.push(limit);
+  const lim = ph(driver, params.length);
+  params.push(offset);
+  sql += ` ORDER BY batch_date DESC, created_at DESC, id DESC LIMIT ${lim} OFFSET ${ph(driver, params.length)}`;
+  const rows = await driver.query(sql, params as never[]);
+  const result: PaymentBatchRecord[] = [];
+  for (const row of rows) {
+    const payments = await driver.query(
+      `SELECT * FROM invoice_payments WHERE batch_id = ${ph(driver, 1)} AND company_id = ${ph(driver, 2)} AND book_id = ${ph(driver, 3)} ORDER BY created_at, id`,
+      [String(row.id), scope.companyId, scope.bookId],
+    );
+    result.push(mapBatch(row, payments.map(mapPayment)));
   }
   return result;
 }
@@ -2791,7 +3308,17 @@ export async function getBankStatement(
 
 export async function listBankStatements(
   driver: StoreDriver,
-  input: { companyId?: string; bookId: string; accountId?: string },
+  input: {
+    companyId?: string;
+    bookId: string;
+    accountId?: string;
+    status?: string;
+    fromDate?: string;
+    toDate?: string;
+    q?: string;
+    limit?: number;
+    cursor?: string;
+  },
 ): Promise<BankStatementRecord[]> {
   await requireBankSchema(driver);
   const scope = scopeOf(input);
@@ -2801,7 +3328,28 @@ export async function listBankStatements(
     params.push(input.accountId);
     sql += ` AND account_id = ${ph(driver, params.length)}`;
   }
-  sql += " ORDER BY imported_at, id";
+  if (input.status) {
+    params.push(input.status);
+    sql += ` AND status = ${ph(driver, params.length)}`;
+  }
+  if (input.fromDate) {
+    params.push(assertIsoDate(input.fromDate, "fromDate"));
+    sql += ` AND COALESCE(statement_end, substr(imported_at, 1, 10)) >= ${ph(driver, params.length)}`;
+  }
+  if (input.toDate) {
+    params.push(assertIsoDate(input.toDate, "toDate"));
+    sql += ` AND COALESCE(statement_start, substr(imported_at, 1, 10)) <= ${ph(driver, params.length)}`;
+  }
+  if (input.q && input.q.trim() !== "") {
+    params.push(`%${escapeLikeText(input.q.trim().slice(0, 200).toLowerCase())}%`);
+    sql += ` AND lower(filename) LIKE ${ph(driver, params.length)} ESCAPE '\\'`;
+  }
+  const limit = listLimit(input.limit);
+  const offset = decodeListCursor(input.cursor);
+  params.push(limit);
+  const lim = ph(driver, params.length);
+  params.push(offset);
+  sql += ` ORDER BY imported_at, id LIMIT ${lim} OFFSET ${ph(driver, params.length)}`;
   const rows = await driver.query(sql, params as never[]);
   const result: BankStatementRecord[] = [];
   for (const row of rows) {

@@ -204,6 +204,21 @@ const VALUE_FLAGS = new Set([
   "ar-account",
   "ap-account",
   "tax-account",
+  "q",
+  "cursor",
+  "slug",
+  "display-name",
+  "fiscal-year-start-month",
+  "color",
+  "website",
+  "footer",
+  "terms",
+  "payment-instructions",
+  "alt",
+  "max-height",
+  "assign",
+  "invoice-prefix",
+  "invoice-number-pattern",
 ]);
 
 const BOOL_FLAGS = new Set([
@@ -243,6 +258,8 @@ const BOOL_FLAGS = new Set([
   "check-last-modified",
   "force",
   "comparative",
+  "yes",
+  "monochrome",
 ]);
 
 const COMMAND_ALIASES: Record<string, string> = {
@@ -999,6 +1016,8 @@ async function commandHelpSchema(): Promise<Record<string, unknown>> {
 }
 
 const GL_COMMANDS = new Set([
+  "company.list",
+  "company.create",
   "coa.list",
   "coa.apply",
   "account.add",
@@ -1007,6 +1026,7 @@ const GL_COMMANDS = new Set([
   "account.update",
   "account.archive",
   "journal.draft",
+  "journal.update",
   "journal.approve",
   "journal.post",
   "journal.reverse",
@@ -1130,12 +1150,18 @@ const OPTIN_COMMAND_PREFIXES = [
   "budget.",
   "scheduled.",
   "ai.",
+  "branding.",
+  "demo.",
 ];
 
 async function dispatch(name: string, flags: Flags, ctx: Context): Promise<Record<string, unknown>> {
   if (GL_COMMANDS.has(name) || WORM_COMMANDS.has(name)) {
     const { runGlCommand } = await import("./gl.js");
     return runGlCommand(name, flags, ctx);
+  }
+  if (name.startsWith("branding.") || name.startsWith("demo.")) {
+    const { runOperationsCommand } = await import("./operations.js");
+    return runOperationsCommand(name, flags, ctx);
   }
   if (OPTIN_COMMAND_PREFIXES.some((prefix) => name.startsWith(prefix))) {
     const { runSubledgerCommand } = await import("./subledgers.js");
@@ -1275,6 +1301,53 @@ function humanOutput(command: string, data: Record<string, unknown>): string {
           `  ${String(item.code ?? "")} ${String(item.name)} debit ${rationalText(item.debit)} credit ${rationalText(item.credit)}`,
       ),
       `  totals debit ${rationalText(data.totalDebit)} credit ${rationalText(data.totalCredit)} difference ${rationalText(data.difference)}`,
+    ].join("\n");
+  }
+  if (command === "demo.status") {
+    const status = data.status as Record<string, unknown>;
+    return [
+      `Example Company demo: ${String(status.companyStatus)} · isDemo=${Boolean(status.isDemo)} · seeded=${Boolean(status.seeded)} · WORM=${String(status.wormEnabled)}`,
+      status.asOf ? `as-of ${String(status.asOf)} · book ${String(status.bookId ?? "n/a")}` : `book ${String(status.bookId ?? "n/a")}`,
+      `counts ${JSON.stringify(status.counts ?? {})}`,
+    ].join("\n");
+  }
+  if (command === "demo.create" || command === "demo.reset") {
+    const status = data.status as Record<string, unknown>;
+    return [
+      command === "demo.reset" ? "Example Company demo reset" : `Example Company demo ${data.existing ? "already installed" : "created"}`,
+      `company ${String(status.companyId)} · as-of ${String(status.asOf ?? "n/a")} · WORM disabled`,
+      `counts ${JSON.stringify(status.counts ?? {})} · reports validated ${String(data.reportsValidated ?? 0)}`,
+      data.invoiceDocument ? `branded invoice ${String((data.invoiceDocument as Record<string, unknown>).invoiceNumber)} (${String((data.invoiceDocument as Record<string, unknown>).format)})` : "",
+    ]
+      .filter(Boolean)
+      .join("\n");
+  }
+  if (command === "demo.remove") {
+    return data.removed
+      ? `Example Company demo removed (${String(data.deletedRows)} rows deleted; production data untouched)`
+      : "Example Company demo is not installed";
+  }
+  if (command === "company.list") {
+    const companies = (data.companies as Array<Record<string, unknown>>) ?? [];
+    return [
+      `companies (${companies.length})`,
+      ...companies.map(
+        (item) =>
+          `  ${String(item.id)} ${String(item.name)} [${String(item.baseCurrency)}] FY-start ${String(item.fiscalYearStartMonth)}${item.isDemo ? " (demo)" : ""}`,
+      ),
+    ].join("\n");
+  }
+  if (command === "company.create") {
+    const company = data.company as Record<string, unknown>;
+    return `created company ${String(company.id)} "${String(company.name)}" [${String(company.baseCurrency)}] · book ${String(data.bookId)}`;
+  }
+  if (command.startsWith("branding.")) {
+    const branding = data.branding as Record<string, unknown>;
+    if (!branding) return jsonStringify(data, 2);
+    return [
+      `${String(branding.displayName)} (${String(branding.legalName)}) · version ${String(branding.version)}`,
+      branding.logoSha256 ? `logo sha256 ${String(branding.logoSha256)} alt "${String(branding.logoAlt ?? "")}"` : "no logo (wordmark fallback)",
+      `prefix ${String(branding.invoicePrefix)} · accent ${String(branding.accentColor)}`,
     ].join("\n");
   }
   if (command === "report") {

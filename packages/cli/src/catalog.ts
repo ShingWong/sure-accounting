@@ -153,6 +153,46 @@ export const COMMAND_SCHEMA: Record<string, CommandInfo> = {
     summary: "Report database engine, schema version and expected tables for the selected modules.",
     flags: ["data-dir", "db", "engine", "profile", "modules"],
   },
+  "demo.status": {
+    summary: "Report whether the synthetic Example Company demo/training company is installed, seeded, safe and WORM-disabled.",
+    flags: [...DB_FLAGS],
+  },
+  "demo.create": {
+    summary: "Create the synthetic Example Company (Demo & Training) dataset idempotently, adding only multi-company/subledgers/advanced-gl/ai modules (never auth or worm).",
+    flags: [...DB_FLAGS, "as-of", "assign", "role", "actor"],
+  },
+  "demo.reset": {
+    summary: "Delete and recreate only the synthetic Example Company demo rows with explicit --yes confirmation and deterministic --as-of data.",
+    flags: [...DB_FLAGS, "as-of", "assign", "yes", "role", "actor"],
+  },
+  "demo.remove": {
+    summary: "Remove only the synthetic Example Company demo rows (never production companies) with explicit --yes confirmation.",
+    flags: [...DB_FLAGS, "yes", "role", "actor"],
+  },
+  "branding.show": {
+    summary: "Show company invoice/credit-note branding with text fallbacks to the company legal name.",
+    flags: [...DB_FLAGS],
+  },
+  "branding.set": {
+    summary: "Update company branding text (display/legal name, address, contact, tax id, invoice footer/terms/payment instructions, prefix/pattern, accent color) with optimistic concurrency.",
+    flags: [...DB_FLAGS, "display-name", "legal-name", "address", "email", "phone", "website", "tax-id", "footer", "terms", "payment-instructions", "invoice-prefix", "invoice-number-pattern", "color", "expected-version", "role", "actor"],
+  },
+  "branding.logo": {
+    summary: "Upload an inline SVG company logo (file/stdin/base64, <=32 KiB, sanitized by sure-document with alt/monochrome/max-height) with optimistic concurrency.",
+    flags: [...DB_FLAGS, "file", "content", "base64", "alt", "max-height", "monochrome", "expected-version", "role", "actor"],
+  },
+  "branding.clear-logo": {
+    summary: "Clear the company logo so invoice documents fall back to the brand wordmark.",
+    flags: [...DB_FLAGS, "expected-version", "role", "actor"],
+  },
+  "company.list": {
+    summary: "List active companies (including orphaned book companies and the isDemo flag) available to the session.",
+    flags: [...DB_FLAGS],
+  },
+  "company.create": {
+    summary: "Create a company with a validated slug/id, legal name, base currency and fiscal-year start month without overwriting existing companies.",
+    flags: [...DB_FLAGS, "id", "slug", "legal-name", "name", "base-currency", "book-name", "fiscal-year-start-month", "role", "actor"],
+  },
   "coa.list": {
     summary: "List the clean-room MIT sample Chart of Accounts templates available in the catalog.",
     flags: [...DB_FLAGS],
@@ -234,6 +274,10 @@ export const COMMAND_SCHEMA: Record<string, CommandInfo> = {
       "actor",
     ],
   },
+  "journal.update": {
+    summary: "Update a draft journal entry (description, date, num, currency, idempotency key, attachments, splits) with period/immutability and optimistic version rules.",
+    flags: [...DB_FLAGS, "id", "date", "post-date", "description", "num", "currency", "idempotency-key", "attachments", "splits", "expected-version", "role", "actor"],
+  },
   "journal.approve": {
     summary: "Approve a draft journal entry, moving it to pending_approval without posting it yet.",
     flags: [...DB_FLAGS, "id", "approved-by", "role", "actor", "expected-version"],
@@ -282,8 +326,8 @@ export const COMMAND_SCHEMA: Record<string, CommandInfo> = {
     flags: [...DB_FLAGS, "id", "actor", "role", "expected-version"],
   },
   "journal.list": {
-    summary: "List journal transactions in the active book with optional status, date range and limit filters.",
-    flags: [...DB_FLAGS, "status", "from", "to", "limit"],
+    summary: "List journal transactions in the active book with status/date/account/currency/search and cursor filters.",
+    flags: [...DB_FLAGS, "status", "from", "to", "to-date", "from-date", "account", "currency", "q", "limit", "cursor"],
   },
   "journal.get": {
     summary: "Fetch one journal transaction with its exact rational splits and lifecycle metadata.",
@@ -301,7 +345,7 @@ export const COMMAND_SCHEMA: Record<string, CommandInfo> = {
   },
   report: {
     summary:
-      "Render a deterministic print-ready GL report (trial-balance, gl-detail, income-statement, balance-sheet, cash-flow, journal-register, worm-certificate, ar-aging, ap-aging, vendor-tax, budget-variance) as sure-document HTML, exact JSON or CSV using closed-grammar E_GUARD checks.",
+      "Render a deterministic print-ready GL report (trial-balance, gl-detail, income-statement, balance-sheet, cash-flow, journal-register, worm-certificate, ar-aging, ap-aging, vendor-tax, budget-variance) or a branded invoice document (type invoice with --invoice-id) as sure-document HTML, exact JSON or CSV using closed-grammar E_GUARD checks.",
     flags: [
       ...DB_FLAGS,
       "type",
@@ -331,6 +375,8 @@ export const COMMAND_SCHEMA: Record<string, CommandInfo> = {
       "title",
       "budget-id",
       "year",
+      "invoice-id",
+      "id",
     ],
     defaults: { format: "html" },
   },
@@ -339,8 +385,12 @@ export const COMMAND_SCHEMA: Record<string, CommandInfo> = {
     flags: [...DB_FLAGS, "name", "email", "phone", "address", "billing-address", "terms-days", "tax-id", "currency", "role", "actor"],
   },
   "customer.list": {
-    summary: "List AR customers in the active book.",
-    flags: [...DB_FLAGS, "include-archived"],
+    summary: "List AR customers in the active book with optional search, status and cursor pagination.",
+    flags: [...DB_FLAGS, "include-archived", "status", "q", "limit", "cursor"],
+  },
+  "customer.update": {
+    summary: "Update an AR customer with optimistic version fencing.",
+    flags: [...DB_FLAGS, "id", "name", "email", "phone", "address", "billing-address", "terms-days", "tax-id", "currency", "expected-version", "role", "actor"],
   },
   "customer.archive": {
     summary: "Archive an AR customer with optimistic version fencing.",
@@ -351,8 +401,12 @@ export const COMMAND_SCHEMA: Record<string, CommandInfo> = {
     flags: [...DB_FLAGS, "name", "email", "phone", "address", "currency", "terms-days", "tax-id", "is-1099", "default-expense-account", "role", "actor"],
   },
   "vendor.list": {
-    summary: "List AP vendors in the active book (optionally only 1099 vendors).",
-    flags: [...DB_FLAGS, "include-archived", "only-1099"],
+    summary: "List AP vendors in the active book with search, status, 1099 flag and cursor pagination.",
+    flags: [...DB_FLAGS, "include-archived", "only-1099", "status", "q", "limit", "cursor"],
+  },
+  "vendor.update": {
+    summary: "Update an AP vendor (including 1099 status/default expense account) with optimistic version fencing.",
+    flags: [...DB_FLAGS, "id", "name", "email", "phone", "address", "terms-days", "tax-id", "is-1099", "default-expense-account", "currency", "expected-version", "role", "actor"],
   },
   "vendor.archive": {
     summary: "Archive an AP vendor with optimistic version fencing.",
@@ -363,8 +417,12 @@ export const COMMAND_SCHEMA: Record<string, CommandInfo> = {
     flags: [...DB_FLAGS, "doc-type", "number", "customer-id", "contact-id", "issue-date", "due-date", "currency", "memo", "lines", "created-by", "idempotency-key", "role", "actor"],
   },
   "invoice.list": {
-    summary: "List AR invoices/credit notes in the active book with doc-type/status/contact filters.",
-    flags: [...DB_FLAGS, "doc-type", "status", "contact-id", "limit"],
+    summary: "List AR invoices/credit notes in the active book with doc-type/status/contact/date/currency/search and cursor filters.",
+    flags: [...DB_FLAGS, "doc-type", "status", "contact-id", "from", "to", "from-date", "to-date", "currency", "q", "limit", "cursor"],
+  },
+  "invoice.update": {
+    summary: "Update a draft AR invoice/credit note header or lines with exact server-side rational recomputation and optimistic version fencing.",
+    flags: [...DB_FLAGS, "id", "number", "customer-id", "contact-id", "issue-date", "due-date", "currency", "memo", "lines", "expected-version", "role", "actor"],
   },
   "invoice.get": {
     summary: "Fetch one AR invoice/credit note with exact lines and lifecycle status.",
@@ -391,8 +449,12 @@ export const COMMAND_SCHEMA: Record<string, CommandInfo> = {
     flags: [...DB_FLAGS, "doc-type", "number", "vendor-id", "contact-id", "issue-date", "due-date", "currency", "memo", "lines", "created-by", "idempotency-key", "role", "actor"],
   },
   "bill.list": {
-    summary: "List AP bills/bill credits in the active book with status/contact filters.",
-    flags: [...DB_FLAGS, "doc-type", "status", "contact-id", "limit"],
+    summary: "List AP bills/bill credits in the active book with doc-type/status/contact/date/currency/search and cursor filters.",
+    flags: [...DB_FLAGS, "doc-type", "status", "contact-id", "from", "to", "from-date", "to-date", "currency", "q", "limit", "cursor"],
+  },
+  "bill.update": {
+    summary: "Update a draft AP bill/bill credit header or lines with exact server-side rational recomputation and optimistic version fencing.",
+    flags: [...DB_FLAGS, "id", "number", "vendor-id", "contact-id", "issue-date", "due-date", "currency", "memo", "lines", "expected-version", "role", "actor"],
   },
   "bill.approve": {
     summary: "Approve a draft AP bill with maker-checker separation of duties.",
@@ -405,6 +467,10 @@ export const COMMAND_SCHEMA: Record<string, CommandInfo> = {
   "bill.void": {
     summary: "Void an unposted AP bill; posted bills are immutable.",
     flags: [...DB_FLAGS, "id", "expected-version", "role", "actor"],
+  },
+  "payment.list": {
+    summary: "List payment applications in the active book with invoice/batch/date/search and cursor filters.",
+    flags: [...DB_FLAGS, "invoice-id", "batch-id", "from-date", "to-date", "from", "to", "q", "limit", "cursor"],
   },
   "payment.apply": {
     summary: "Apply a customer receipt or vendor payment to a posted invoice/bill and post the GL settlement entry.",
@@ -423,6 +489,14 @@ export const COMMAND_SCHEMA: Record<string, CommandInfo> = {
       "actor",
     ],
   },
+  "payment-batch.list": {
+    summary: "List payment batches in the active book with status/date/search and cursor filters.",
+    flags: [...DB_FLAGS, "status", "from-date", "to-date", "from", "to", "q", "limit", "cursor"],
+  },
+  "payment-batch.get": {
+    summary: "Fetch one payment batch with its payment applications.",
+    flags: [...DB_FLAGS, "id"],
+  },
   "payment-batch.create": {
     summary: "Create a draft payment batch for one or more posted invoices/bills with exact amounts.",
     flags: [...DB_FLAGS, "batch-date", "items", "invoice-ids", "created-by", "memo", "role", "actor"],
@@ -440,8 +514,8 @@ export const COMMAND_SCHEMA: Record<string, CommandInfo> = {
     flags: [...DB_FLAGS, "account", "account-id", "file", "format", "filename", "content", "base64", "created-by", "role", "actor"],
   },
   "bank.statement.list": {
-    summary: "List imported bank statements for an account or the active book.",
-    flags: [...DB_FLAGS, "account", "account-id"],
+    summary: "List imported bank statements with account/status/date/search and cursor filters.",
+    flags: [...DB_FLAGS, "account", "account-id", "status", "from", "to", "from-date", "to-date", "q", "limit", "cursor"],
   },
   "bank.statement.get": {
     summary: "Fetch one bank statement with its lines and match state.",

@@ -163,6 +163,19 @@ export async function runSubledgerCommand(name: string, flags: Flags, ctx: Conte
     };
     const authFields = (auth: { identity: { id: string }; roles: string[] } | null, kind: "created" | "approved" | "posted") =>
       actorFields(auth, flags, kind);
+    const resolveOptionalCurrencyFlag = async (): Promise<string | undefined> => {
+      const ref = flagString(flags, "currency");
+      if (!ref) return undefined;
+      const commodity = await store.getCommodity(ref, companyId);
+      if (!commodity) throw new CliError("E_CLI_ARGS", `currency "${ref}" does not exist in company`, 2);
+      return commodity.id;
+    };
+    const nextCursorFor = (count: number, cursor: string | undefined, limit: number | undefined): string | undefined => {
+      if (limit === undefined || count !== limit) return undefined;
+      const offset = sub.decodeListCursor(cursor);
+      return sub.encodeListCursor(offset + count);
+    };
+    const listLimitFlag = (): number | undefined => optionalPositiveInt(flags, "limit");
 
     if (name === "customer.add") {
       const auth = await authorize("customer:manage");
@@ -182,12 +195,39 @@ export async function runSubledgerCommand(name: string, flags: Flags, ctx: Conte
     }
     if (name === "customer.list") {
       await authorize("report:read");
+      const limit = listLimitFlag();
+      const cursor = flagString(flags, "cursor");
       const customers = await sub.listCustomers(driver, {
         companyId,
         bookId: book.id,
         includeArchived: flagBool(flags, "include-archived"),
+        ...(flagString(flags, "status") ? { status: flagString(flags, "status")! } : {}),
+        ...(flagString(flags, "q") ? { q: flagString(flags, "q")! } : {}),
+        ...(limit !== undefined ? { limit } : {}),
+        ...(cursor ? { cursor } : {}),
       });
-      return { count: customers.length, customers };
+      const nextCursor = nextCursorFor(customers.length, cursor, limit);
+      return { count: customers.length, ...(nextCursor ? { nextCursor } : {}), customers };
+    }
+    if (name === "customer.update") {
+      await authorize("customer:manage");
+      const id = requiredFlag(flags, "id", "--id");
+      const updates: Parameters<typeof sub.updateContact>[3] = { companyId, bookId: book.id, id };
+      if (flags.values.has("name")) updates.name = requiredFlag(flags, "name", "--name");
+      if (flags.values.has("email")) updates.email = flagString(flags, "email") ?? null;
+      if (flags.values.has("phone")) updates.phone = flagString(flags, "phone") ?? null;
+      if (flags.values.has("billing-address")) updates.billingAddress = flagString(flags, "billing-address") ?? null;
+      else if (flags.values.has("address")) updates.billingAddress = flagString(flags, "address") ?? null;
+      if (flags.values.has("currency")) updates.currencyId = await resolveOptionalCurrencyFlag() ?? null;
+      if (flags.values.has("terms-days")) {
+        const terms = Number(requiredFlag(flags, "terms-days", "--terms-days"));
+        updates.termsDays = terms;
+      }
+      if (flags.values.has("tax-id")) updates.taxId = flagString(flags, "tax-id") ?? null;
+      const expectedVersion = optionalPositiveInt(flags, "expected-version");
+      if (expectedVersion !== undefined) updates.expectedVersion = expectedVersion;
+      const customer = await sub.updateContact(driver, store, "customer", updates);
+      return { customer };
     }
     if (name === "customer.archive") {
       await authorize("customer:manage");
@@ -221,13 +261,43 @@ export async function runSubledgerCommand(name: string, flags: Flags, ctx: Conte
     }
     if (name === "vendor.list") {
       await authorize("report:read");
+      const limit = listLimitFlag();
+      const cursor = flagString(flags, "cursor");
       const vendors = await sub.listVendors(driver, {
         companyId,
         bookId: book.id,
         includeArchived: flagBool(flags, "include-archived"),
         only1099: flagBool(flags, "only-1099"),
+        ...(flagString(flags, "status") ? { status: flagString(flags, "status")! } : {}),
+        ...(flagString(flags, "q") ? { q: flagString(flags, "q")! } : {}),
+        ...(limit !== undefined ? { limit } : {}),
+        ...(cursor ? { cursor } : {}),
       });
-      return { count: vendors.length, vendors };
+      const nextCursor = nextCursorFor(vendors.length, cursor, limit);
+      return { count: vendors.length, ...(nextCursor ? { nextCursor } : {}), vendors };
+    }
+    if (name === "vendor.update") {
+      await authorize("vendor:manage");
+      const id = requiredFlag(flags, "id", "--id");
+      const updates: Parameters<typeof sub.updateContact>[3] = { companyId, bookId: book.id, id };
+      if (flags.values.has("name")) updates.name = requiredFlag(flags, "name", "--name");
+      if (flags.values.has("email")) updates.email = flagString(flags, "email") ?? null;
+      if (flags.values.has("phone")) updates.phone = flagString(flags, "phone") ?? null;
+      if (flags.values.has("address")) updates.address = flagString(flags, "address") ?? null;
+      if (flags.values.has("currency")) updates.currencyId = await resolveOptionalCurrencyFlag() ?? null;
+      if (flags.values.has("terms-days")) updates.termsDays = Number(requiredFlag(flags, "terms-days", "--terms-days"));
+      if (flags.values.has("tax-id")) updates.taxId = flagString(flags, "tax-id") ?? null;
+      if (flags.values.has("is-1099")) updates.is1099 = flagBool(flags, "is-1099");
+      if (flags.values.has("default-expense-account")) {
+        const raw = flagString(flags, "default-expense-account");
+        updates.defaultExpenseAccountId = raw
+          ? (await resolveAccountOrThrow(store, book.id, raw, companyId)).id
+          : null;
+      }
+      const expectedVersion = optionalPositiveInt(flags, "expected-version");
+      if (expectedVersion !== undefined) updates.expectedVersion = expectedVersion;
+      const vendor = await sub.updateContact(driver, store, "vendor", updates);
+      return { vendor };
     }
     if (name === "vendor.archive") {
       await authorize("vendor:manage");
@@ -277,15 +347,57 @@ export async function runSubledgerCommand(name: string, flags: Flags, ctx: Conte
       await authorize("report:read");
       const isBill = name === "bill.list";
       const docTypeRaw = flagString(flags, "doc-type") ?? (isBill ? "bill" : "invoice");
+      const limit = listLimitFlag();
+      const cursor = flagString(flags, "cursor");
+      const currencyId = await resolveOptionalCurrencyFlag();
       const inventory = await sub.listInvoices(driver, {
         companyId,
         bookId: book.id,
         docType: docTypeRaw as never,
         ...(flagString(flags, "status") ? { status: flagString(flags, "status")! } : {}),
         ...(flagString(flags, "contact-id") ? { contactId: flagString(flags, "contact-id")! } : {}),
-        ...(optionalPositiveInt(flags, "limit") !== undefined ? { limit: optionalPositiveInt(flags, "limit")! } : {}),
+        ...(flagString(flags, "from") ?? flagString(flags, "from-date")
+          ? { fromDate: (flagString(flags, "from") ?? flagString(flags, "from-date"))! }
+          : {}),
+        ...(flagString(flags, "to") ?? flagString(flags, "to-date")
+          ? { toDate: (flagString(flags, "to") ?? flagString(flags, "to-date"))! }
+          : {}),
+        ...(currencyId ? { currencyId } : {}),
+        ...(flagString(flags, "q") ? { q: flagString(flags, "q")! } : {}),
+        ...(limit !== undefined ? { limit } : {}),
+        ...(cursor ? { cursor } : {}),
       });
-      return { count: inventory.length, invoices: inventory };
+      const nextCursor = nextCursorFor(inventory.length, cursor, limit);
+      return { count: inventory.length, ...(nextCursor ? { nextCursor } : {}), invoices: inventory };
+    }
+    if (name === "invoice.update" || name === "bill.update") {
+      const isBill = name === "bill.update";
+      await authorize(isBill ? "bill:manage" : "invoice:manage");
+      const id = requiredFlag(flags, "id", "--id");
+      const existing = await sub.getInvoice(driver, { ...scope, id });
+      const validTypes = isBill ? ["bill", "bill_credit"] : ["invoice", "credit_note"];
+      if (!validTypes.includes(existing.docType)) {
+        throw new CliError("E_SUBLEDGER_NOT_FOUND", `document "${id}" not found on ${isBill ? "bill" : "invoice"} route`, 1);
+      }
+      const lines = flags.structured.has("lines") || flagString(flags, "lines") !== undefined
+        ? await parseLines(flags, book.id, companyId, store, null)
+        : undefined;
+      const contactRaw = flagString(flags, "contact-id") ?? flagString(flags, isBill ? "vendor-id" : "customer-id");
+      const expectedVersion = optionalPositiveInt(flags, "expected-version");
+      const currencyId = await resolveOptionalCurrencyFlag();
+      const invoice = await sub.updateInvoice(driver, store, {
+        ...scope,
+        id,
+        ...(flagString(flags, "number") ? { number: flagString(flags, "number")! } : {}),
+        ...(contactRaw ? { contactId: contactRaw } : {}),
+        ...(flagString(flags, "issue-date") ? { issueDate: flagString(flags, "issue-date")! } : {}),
+        ...(flagString(flags, "due-date") ? { dueDate: flagString(flags, "due-date")! } : {}),
+        ...(currencyId ? { currencyId } : {}),
+        ...(flags.values.has("memo") ? { memo: flagString(flags, "memo") ?? null } : {}),
+        ...(lines ? { lines: lines as never } : {}),
+        ...(expectedVersion !== undefined ? { expectedVersion } : {}),
+      });
+      return { invoice };
     }
     if (name === "invoice.get") {
       await authorize("report:read");
@@ -377,6 +489,28 @@ export async function runSubledgerCommand(name: string, flags: Flags, ctx: Conte
       return result as unknown as Record<string, unknown>;
     }
 
+    if (name === "payment.list") {
+      await authorize("report:read");
+      const limit = listLimitFlag();
+      const cursor = flagString(flags, "cursor");
+      const payments = await sub.listPayments(driver, {
+        companyId,
+        bookId: book.id,
+        ...(flagString(flags, "invoice-id") ? { invoiceId: flagString(flags, "invoice-id")! } : {}),
+        ...(flagString(flags, "batch-id") ? { batchId: flagString(flags, "batch-id")! } : {}),
+        ...(flagString(flags, "from") ?? flagString(flags, "from-date")
+          ? { fromDate: (flagString(flags, "from") ?? flagString(flags, "from-date"))! }
+          : {}),
+        ...(flagString(flags, "to") ?? flagString(flags, "to-date")
+          ? { toDate: (flagString(flags, "to") ?? flagString(flags, "to-date"))! }
+          : {}),
+        ...(flagString(flags, "q") ? { q: flagString(flags, "q")! } : {}),
+        ...(limit !== undefined ? { limit } : {}),
+        ...(cursor ? { cursor } : {}),
+      });
+      const nextCursor = nextCursorFor(payments.length, cursor, limit);
+      return { count: payments.length, ...(nextCursor ? { nextCursor } : {}), payments };
+    }
     if (name === "payment.apply") {
       const auth = await authorize("journal:post", { creatorId: "__pending_creator__" });
       await authorize("payment:manage");
@@ -397,6 +531,32 @@ export async function runSubledgerCommand(name: string, flags: Flags, ctx: Conte
         ...(auth ? { postedBy: auth.identity.id } : flagString(flags, "posted-by") ? { postedBy: flagString(flags, "posted-by")! } : {}),
       });
       return { payment: payment.payment, invoice: payment.invoice, transaction: payment.transaction, replayed: payment.replayed };
+    }
+    if (name === "payment-batch.list") {
+      await authorize("report:read");
+      const limit = listLimitFlag();
+      const cursor = flagString(flags, "cursor");
+      const batches = await sub.listPaymentBatches(driver, {
+        companyId,
+        bookId: book.id,
+        ...(flagString(flags, "status") ? { status: flagString(flags, "status")! } : {}),
+        ...(flagString(flags, "from") ?? flagString(flags, "from-date")
+          ? { fromDate: (flagString(flags, "from") ?? flagString(flags, "from-date"))! }
+          : {}),
+        ...(flagString(flags, "to") ?? flagString(flags, "to-date")
+          ? { toDate: (flagString(flags, "to") ?? flagString(flags, "to-date"))! }
+          : {}),
+        ...(flagString(flags, "q") ? { q: flagString(flags, "q")! } : {}),
+        ...(limit !== undefined ? { limit } : {}),
+        ...(cursor ? { cursor } : {}),
+      });
+      const nextCursor = nextCursorFor(batches.length, cursor, limit);
+      return { count: batches.length, ...(nextCursor ? { nextCursor } : {}), batches };
+    }
+    if (name === "payment-batch.get") {
+      await authorize("report:read");
+      const batch = await sub.getPaymentBatch(driver, { ...scope, id: requiredFlag(flags, "id", "--id") });
+      return { batch };
     }
     if (name === "payment-batch.create") {
       const auth = await authorize("payment:manage");
@@ -490,8 +650,25 @@ export async function runSubledgerCommand(name: string, flags: Flags, ctx: Conte
       await authorize("report:read");
       const accountRef = flagString(flags, "account") ?? flagString(flags, "account-id");
       const accountId = accountRef ? (await resolveAccountOrThrow(store, book.id, accountRef, companyId)).id : undefined;
-      const statements = await sub.listBankStatements(driver, { companyId, bookId: book.id, ...(accountId ? { accountId } : {}) });
-      return { count: statements.length, statements };
+      const limit = listLimitFlag();
+      const cursor = flagString(flags, "cursor");
+      const statements = await sub.listBankStatements(driver, {
+        companyId,
+        bookId: book.id,
+        ...(accountId ? { accountId } : {}),
+        ...(flagString(flags, "status") ? { status: flagString(flags, "status")! } : {}),
+        ...(flagString(flags, "from") ?? flagString(flags, "from-date")
+          ? { fromDate: (flagString(flags, "from") ?? flagString(flags, "from-date"))! }
+          : {}),
+        ...(flagString(flags, "to") ?? flagString(flags, "to-date")
+          ? { toDate: (flagString(flags, "to") ?? flagString(flags, "to-date"))! }
+          : {}),
+        ...(flagString(flags, "q") ? { q: flagString(flags, "q")! } : {}),
+        ...(limit !== undefined ? { limit } : {}),
+        ...(cursor ? { cursor } : {}),
+      });
+      const nextCursor = nextCursorFor(statements.length, cursor, limit);
+      return { count: statements.length, ...(nextCursor ? { nextCursor } : {}), statements };
     }
     if (name === "bank.statement.get") {
       await authorize("report:read");

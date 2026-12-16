@@ -125,6 +125,8 @@ export live in a separate lazy module loaded only by `gnucash import` /
 | `init` | Create the minimal 7-table Core GL SQLite book (or selected modules/engine). |
 | `db.migrate` | Apply selected schema modules idempotently to an existing database. |
 | `db.status` | Report engine, schema version, modules, expected tables and actual introspected tables. |
+| `company.list` | List active companies (including orphaned book companies and the `isDemo` flag) visible to the session. |
+| `company.create` | Create a company with validated id/slug, legal name, base currency and fiscal-year start month without overwriting existing companies. |
 | `coa.list` | List the 7 clean-room MIT sample COA templates in `catalog/coa/`. |
 | `coa.apply` | Idempotently apply a COA template to the active book (atomic hierarchy creation). |
 | `account.add` | Add an account with code, name, type, parent, normal balance, placeholder/hidden flags. |
@@ -133,6 +135,7 @@ export live in a separate lazy module loaded only by `gnucash import` /
 | `account.update` | Update account metadata with optimistic version fencing. |
 | `account.archive` | Archive an account so new splits reject it with `E_ACCOUNT_ARCHIVED`. |
 | `journal.draft` | Create a balanced draft entry (exact splits, idempotency key). |
+| `journal.update` | Update a draft journal entry (description/date/num/currency/idempotency/attachments/splits) with period, immutability and optimistic version rules. |
 | `journal.approve` | Move a draft to `pending_approval` and record `approvedBy`. |
 | `journal.post` | Post a draft by id, or create-and-post an inline balanced entry; enforces closed periods and immutability. |
 | `journal.reverse` | Create a linked reversal via `reversesTxId` without mutating the original. |
@@ -141,7 +144,7 @@ export live in a separate lazy module loaded only by `gnucash import` /
 | `journal.get` | Fetch one transaction with exact rational splits and lifecycle metadata. |
 | `register` | Account register with exact running balance, date range and reconcile-state filter. |
 | `trial-balance` | Exact debit/credit trial balance with `--as-of`, zero-sum total and `balanced` proof. |
-| `report` | Render a deterministic sure-document report (`trial-balance`, `gl-detail`, `income-statement`, `balance-sheet`, `cash-flow`, `journal-register`, `worm-certificate`, `ar-aging`, `ap-aging`, `vendor-tax`, `budget-variance`) with `--format html\|json\|csv` and optional `--out`; closed-grammar guards fail with `E_REPORT_GUARD` (`E_GUARD`). |
+| `report` | Render a deterministic sure-document report (`trial-balance`, `gl-detail`, `income-statement`, `balance-sheet`, `cash-flow`, `journal-register`, `worm-certificate`, `ar-aging`, `ap-aging`, `vendor-tax`, `budget-variance`) with `--format html\|json\|csv` and optional `--out`; `report invoice --invoice-id <id> --format html\|json` renders a branded invoice document with inline SVG logo/wordmark fallback; closed-grammar guards fail with `E_REPORT_GUARD` (`E_GUARD`). |
 | `period.list` | List accounting periods and their status. |
 | `period.open` | Create an open accounting period (or reopen a closed one with `--reopen`). |
 | `period.close` | Close a period as `hard_closed` (default) or `soft_closed` via `--mode`. |
@@ -155,16 +158,27 @@ export live in a separate lazy module loaded only by `gnucash import` /
 | `worm.backup` | Create epoch-pinned chunked encrypted DB backup (`full`/`incremental`) using the public key only. |
 | `worm.keygen-backup` | Generate an offline hybrid X25519 + ML-KEM-768 backup key pair into an explicit offline directory. |
 | `worm.restore` | Restore a signed manifest in one step with an explicit offline private key path and optionally `--replay` post-snapshot events. |
+| `branding.show` | Show company invoice/credit-note branding with display/legal name fallbacks and sanitized logo hash. |
+| `branding.set` | Update company branding text (names, address, contact, tax id, invoice footer/terms/payment instructions, prefix/pattern, accent color) with optimistic concurrency. |
+| `branding.logo` | Upload an inline SVG logo (file/stdin/base64, <=32 KiB, sanitized by sure-document) with alt/monochrome/max-height and optimistic concurrency. |
+| `branding.clear-logo` | Clear the logo so invoice documents render the wordmark fallback. |
+| `demo.status` | Report whether the synthetic Example Company demo/training company is installed, seeded, safe and WORM-disabled. |
+| `demo.create` | Create the synthetic Example Company dataset idempotently (only multi-company/subledgers/advanced-gl/ai; never auth or worm). |
+| `demo.reset` | Delete and recreate only demo rows with explicit `--yes` confirmation. |
+| `demo.remove` | Remove only demo rows (production companies untouched) with explicit `--yes` confirmation. |
 | `gnucash.import` | Lazily import GnuCash XML or SQLite accounts, commodities, transactions/splits and prices. |
 | `gnucash.export` | Lazily export accounts/transactions/splits/prices to GnuCash XML or SQLite. |
 | `customer.add` | Create an AR customer (subledgers module). |
 | `customer.list` | List AR customers. |
+| `customer.update` | Update an AR customer (name/contact/address/currency/terms/tax id) with optimistic version fencing. |
 | `customer.archive` | Archive an AR customer. |
 | `vendor.add` | Create an AP vendor with 1099/tax flags and optional default expense account. |
 | `vendor.list` | List AP vendors (optional `--only-1099`). |
+| `vendor.update` | Update an AP vendor (including 1099 flag and default expense account) with optimistic version fencing. |
 | `vendor.archive` | Archive an AP vendor. |
 | `invoice.create` | Create a draft AR invoice/credit note with exact rational lines, tax and dimensions. |
 | `invoice.list` | List AR invoices/credit notes. |
+| `invoice.update` | Update a draft AR invoice/credit note header/lines with server-side exact rational recomputation and optimistic version fencing. |
 | `invoice.get` | Fetch one AR invoice/credit note. |
 | `invoice.approve` | Approve an invoice with maker-checker separation of duties. |
 | `invoice.post` | Post an approved invoice to GL (AR control, revenue/tax) with Tier 2 WORM seal. |
@@ -172,10 +186,14 @@ export live in a separate lazy module loaded only by `gnucash import` /
 | `invoice.email` | Email an approved/posted invoice through an env-gated/injected `MailPort` (no SMTP duplication). |
 | `bill.create` | Create a draft AP bill/bill credit with exact rational lines, tax and dimensions. |
 | `bill.list` | List AP bills/bill credits. |
+| `bill.update` | Update a draft AP bill/bill credit header/lines with server-side exact rational recomputation and optimistic version fencing. |
 | `bill.approve` | Approve a bill with maker-checker separation of duties. |
 | `bill.post` | Post an approved bill to GL (AP control, expense/tax) with Tier 2 WORM seal. |
 | `bill.void` | Void an unposted bill; posted bills are immutable. |
+| `payment.list` | List payment applications with invoice/batch/date/search/cursor filters. |
 | `payment.apply` | Apply payment to a posted invoice/bill and post the GL settlement entry. |
+| `payment-batch.list` | List payment batches with status/date/search/cursor filters. |
+| `payment-batch.get` | Fetch one payment batch with its payment applications. |
 | `payment-batch.create` | Create a draft payment batch (`--items` JSON or `--invoice-ids`). |
 | `payment-batch.approve` | Approve a draft payment batch (maker-checker). |
 | `payment-batch.post` | Post an approved payment batch to the GL and apply payments. |
@@ -288,6 +306,17 @@ sure-accounting --agent '{"command":"gnucash.import","args":{"db":"./data/accoun
 # Read a larger envelope from stdin
 echo '{"command":"db.status","args":{"db":"./data/accounting.db"}}' | sure-accounting --agent -
 
+# Synthetic Example Company demo (WORM disabled; isolated DB recommended)
+sure-accounting demo status --db ./data/accounting.db
+sure-accounting demo create --db ./data/accounting.db --as-of 2026-12-16
+sure-accounting --agent '{"command":"demo.create","args":{"db":"./data/accounting.db","as-of":"2026-12-16"}}'
+sure-accounting demo reset --db ./data/accounting.db --yes
+sure-accounting demo remove --db ./data/accounting.db --yes
+sure-accounting report invoice --db ./data/accounting.db --invoice-id demo-inv-01 --format html --out ./data/invoice.html
+sure-accounting branding show --db ./data/accounting.db
+sure-accounting branding logo --db ./data/accounting.db --file ./logo.svg --alt "Example Company"
+sure-accounting branding clear-logo --db ./data/accounting.db
+
 # Extended subledgers (opt-in modules)
 sure-accounting db migrate --db ./data/accounting.db --subledgers --advanced-gl --ai --worm
 sure-accounting customer add --db ./data/accounting.db --name "Acme Corp"
@@ -340,5 +369,5 @@ command), `E_CLI_ARGS` (bad flag/unknown key/invalid split), `E_WASM_ABI_MISMATC
 `E_WORM_PENDING_BLOCKED`, `E_WORM_BACKUP_FAILED`, `E_REPORT_GUARD`
 (closed-grammar `E_GUARD` accounting equation failure), `E_REPORT_NUMERIC`,
 `E_SUBLEDGER_NOT_FOUND`, `E_SUBLEDGER_IMMUTABLE`, `E_FX_RATE_MISSING`,
-`E_BANK_IMPORT_INVALID`, `E_RECONCILIATION_MISMATCH`, `E_MAIL_DISABLED`,
-`E_AI_DISABLED`, `E_AI_POLICY_DENIED`.
+`E_BANK_IMPORT_INVALID`, `E_RECONCILIATION_MISMATCH`, `E_BRANDING_INVALID`,
+`E_SVG`, `E_MAIL_DISABLED`, `E_AI_DISABLED`, `E_AI_POLICY_DENIED`.
