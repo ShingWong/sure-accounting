@@ -118,6 +118,17 @@ const VALUE_FLAGS = new Set([
   "lock-mode",
   "closing-account",
   "closing-account-id",
+  "out",
+  "from-date",
+  "to-date",
+  "basis",
+  "comparative-as-of",
+  "comparative-from",
+  "comparative-to",
+  "fiscal-year-start",
+  "generated-at",
+  "accounts",
+  "title",
 ]);
 
 const BOOL_FLAGS = new Set([
@@ -148,6 +159,7 @@ const BOOL_FLAGS = new Set([
   "check-retention",
   "check-last-modified",
   "force",
+  "comparative",
 ]);
 
 const COMMAND_ALIASES: Record<string, string> = {
@@ -189,6 +201,9 @@ commands:
                                  balanced journal lifecycle
   register <account>             account register with running balance
   trial-balance                  exact trial balance (debits == credits)
+  report <type>                  print-ready sure-document report (trial-balance,
+                                 gl-detail, income-statement, balance-sheet,
+                                 cash-flow, journal-register, worm-certificate)
   period list|open|close|soft-close|hard-close|year-end-close
                                  accounting period lifecycle
   worm status|sync|verify|export-proof|backup|restore|keygen-backup
@@ -425,6 +440,7 @@ const ONE_POSITIONAL_COMMANDS = new Set([
   "worm.backup",
   "worm.keygen-backup",
   "worm.restore",
+  "report",
 ]);
 
 function assertPositionals(command: string, flags: Flags): void {
@@ -874,6 +890,7 @@ const GL_COMMANDS = new Set([
   "period.year-end-close",
   "gnucash.import",
   "gnucash.export",
+  "report",
 ]);
 
 const WORM_COMMANDS = new Set([
@@ -1094,6 +1111,10 @@ function humanOutput(command: string, data: Record<string, unknown>): string {
       ),
       `  totals debit ${rationalText(data.totalDebit)} credit ${rationalText(data.totalCredit)} difference ${rationalText(data.difference)}`,
     ].join("\n");
+  }
+  if (command === "report") {
+    if (typeof data.content === "string") return data.content.replace(/\n$/, "");
+    return `report ${String(data.reportType)} (${String(data.format)}) -> ${String(data.out)} · ${String(data.bytes)} bytes · sheets ${String(data.sheetCount ?? 1)} · sha256 ${String(data.sha256)} · guards ${Number(data.guardCount ?? 0)}`;
   }
   if (command === "period.list") {
     const periods = (data.periods as Array<Record<string, unknown>>) ?? [];

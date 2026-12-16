@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: MIT -->
 # @shing.wong/sure-accounting-cli
 
-**Status:** Phase 4B implemented (GL + COA + GnuCash CLI + `serve` Web UI host).
+**Status:** Phase 6A implemented (GL + COA + GnuCash + WORM + `report` CLI + `serve` Web UI host).
 
 Dual-mode command-line interface matching the Sure stack `--agent` contract
 (identical envelope semantics to `sure-agent-term`):
@@ -31,7 +31,9 @@ Dual-mode command-line interface matching the Sure stack `--agent` contract
 | `journal draft\|approve\|post\|reverse\|void\|list\|get` | Exact rational journal lifecycle with idempotency, immutability and linked reversals. |
 | `register` | Account register with running balance and date/reconcile filters. |
 | `trial-balance` | Exact trial balance with as-of filter and zero-sum proof. |
-| `period list\|open\|close\|soft-close\|hard-close` | Accounting period lifecycle and closed-period enforcement. |
+| `report <type>` | Lazy sure-document report renderer: `trial-balance`, `gl-detail`, `income-statement`, `balance-sheet`, `cash-flow`, `journal-register`, `worm-certificate`; `--format html\|json\|csv`, `--out <path>`, `--currency`, `--as-of`, `--from`, `--to`, `--basis`, `--comparative`, filters; fails closed with `E_REPORT_GUARD` (`E_GUARD`) on imbalance. |
+| `period list\|open\|close\|soft-close\|hard-close\|year-end-close` | Accounting period lifecycle and closed-period enforcement. |
+| `worm status\|sync\|verify\|export-proof\|backup\|restore\|keygen-backup` | Lazy S3 WORM chain, hybrid PQC proofs and epoch-pinned encrypted backups. |
 | `gnucash import\|export` | Lazily loaded clean-room GnuCash XML/SQLite bridge. |
 | `serve` | Start the server-hosted Web UI + JSON API + WebSocket push on a loopback-safe bind (`--host`, `--port`, `--ui-dir`, `--no-open`, `--auth`; long-running human command; `--agent serve` fails `E_CLI_UNSUPPORTED`). |
 | `help.schema` | Machine-readable command catalog + envelope contract. |
@@ -39,4 +41,6 @@ Dual-mode command-line interface matching the Sure stack `--agent` contract
 Bundled `SKILL.md` documents the agent workflow and is kept in sync with the
 command catalog by `node scripts/verify-skill.mjs`. Headless `--agent` cold
 start (`doctor`) is gated at `< 150 ms` 5-run median by
-`node scripts/bench-cli-cold.mjs`.
+`node scripts/bench-cli-cold.mjs`. `sure-accounting-reports` / `sure-document`
+are imported dynamically only inside the `report` handler, so default
+`doctor`/`init`/GL boot stays on the tiny lazy path.

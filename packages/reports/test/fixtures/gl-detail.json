@@ -1,0 +1,172 @@
+{
+  "$comment": "SPDX-License-Identifier: MIT",
+  "payload": {
+    "reportType": "gl-detail",
+    "title": "General Ledger Detail",
+    "generatedAt": "2026-01-31",
+    "scope": {
+      "companyId": "default",
+      "bookId": "demo-book",
+      "bookName": "Demo Books"
+    },
+    "currency": {
+      "id": "currency-usd",
+      "mnemonic": "USD",
+      "fraction": "100",
+      "decimals": 2
+    },
+    "fromDate": "2026-01-01",
+    "toDate": "2026-01-31",
+    "statuses": [
+      "posted"
+    ],
+    "accounts": [
+      {
+        "accountId": "acc-cash",
+        "code": "1010",
+        "name": "Cash",
+        "accountType": "BANK",
+        "normalBalance": "DEBIT",
+        "openingBalance": {
+          "num": "500",
+          "denom": "1"
+        },
+        "closingBalance": {
+          "num": "1301",
+          "denom": "2"
+        },
+        "debitTotal": {
+          "num": "501",
+          "denom": "2"
+        },
+        "creditTotal": {
+          "num": "100",
+          "denom": "1"
+        },
+        "entries": [
+          {
+            "splitId": "split-1",
+            "txId": "tx-1",
+            "postDate": "2026-01-05",
+            "num": "JE-1",
+            "description": "Service sale",
+            "memo": "deposit",
+            "reconcileState": "n",
+            "txStatus": "posted",
+            "debit": {
+              "num": "501",
+              "denom": "2"
+            },
+            "credit": {
+              "num": "0",
+              "denom": "1"
+            },
+            "amount": {
+              "num": "501",
+              "denom": "2"
+            },
+            "runningBalance": {
+              "num": "1501",
+              "denom": "2"
+            }
+          },
+          {
+            "splitId": "split-2",
+            "txId": "tx-2",
+            "postDate": "2026-01-20",
+            "num": "JE-2",
+            "description": "Rent",
+            "memo": "rent",
+            "reconcileState": "n",
+            "txStatus": "posted",
+            "debit": {
+              "num": "0",
+              "denom": "1"
+            },
+            "credit": {
+              "num": "100",
+              "denom": "1"
+            },
+            "amount": {
+              "num": "-100",
+              "denom": "1"
+            },
+            "runningBalance": {
+              "num": "1301",
+              "denom": "2"
+            }
+          }
+        ]
+      },
+      {
+        "accountId": "acc-rev",
+        "code": "4020",
+        "name": "Service Revenue",
+        "accountType": "INCOME",
+        "normalBalance": "CREDIT",
+        "openingBalance": {
+          "num": "0",
+          "denom": "1"
+        },
+        "closingBalance": {
+          "num": "-501",
+          "denom": "2"
+        },
+        "debitTotal": {
+          "num": "0",
+          "denom": "1"
+        },
+        "creditTotal": {
+          "num": "501",
+          "denom": "2"
+        },
+        "entries": [
+          {
+            "splitId": "split-3",
+            "txId": "tx-1",
+            "postDate": "2026-01-05",
+            "num": "JE-1",
+            "description": "Service sale",
+            "memo": "deposit",
+            "reconcileState": "n",
+            "txStatus": "posted",
+            "debit": {
+              "num": "0",
+              "denom": "1"
+            },
+            "credit": {
+              "num": "501",
+              "denom": "2"
+            },
+            "amount": {
+              "num": "-501",
+              "denom": "2"
+            },
+            "runningBalance": {
+              "num": "-501",
+              "denom": "2"
+            }
+          }
+        ]
+      }
+    ],
+    "totals": {
+      "openingBalance": {
+        "num": "500",
+        "denom": "1"
+      },
+      "closingBalance": {
+        "num": "400",
+        "denom": "1"
+      },
+      "debitTotal": {
+        "num": "501",
+        "denom": "2"
+      },
+      "creditTotal": {
+        "num": "701",
+        "denom": "2"
+      }
+    }
+  }
+}

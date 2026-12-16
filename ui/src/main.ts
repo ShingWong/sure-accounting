@@ -6,7 +6,7 @@
 import { applyTheme, h, replaceChildren } from "@shing.wong/sure-ui";
 import { api, setActiveScope } from "./api.ts";
 import { mfaSpec, registerSpec, loginSpec } from "./forms.ts";
-import { mountForm, muted, notify, showConflictBanner, errorMessage, canWormVerify } from "./helpers.ts";
+import { mountForm, muted, notify, showConflictBanner, errorMessage, canWormVerify, canReportRead } from "./helpers.ts";
 import { PushBus } from "./ws.ts";
 import { createStores, type AppStores } from "./stores.ts";
 import {
@@ -15,6 +15,7 @@ import {
   journalsScreen,
   periodsScreen,
   registerScreen,
+  reportsScreen,
   settingsScreen,
   trialBalanceScreen,
   wormScreen,
@@ -191,6 +192,8 @@ function buildScreen(name: string, ctx: ScreenContext): ScreenHandle {
       return registerScreen(ctx);
     case "trial-balance":
       return trialBalanceScreen(ctx);
+    case "reports":
+      return reportsScreen(ctx);
     case "periods":
       return periodsScreen(ctx);
     case "gnucash":
@@ -237,6 +240,9 @@ function navItems(): Array<Record<string, unknown>> {
     { id: "journals", label: "Journals", title: "Journal entries", active: currentScreen === "journals" },
     { id: "register", label: "Register", title: "Account register", active: currentScreen === "register" },
     { id: "trial-balance", label: "Trial Balance", title: "Trial balance", active: currentScreen === "trial-balance" },
+    ...(session && canReportRead(session)
+      ? [{ id: "reports", label: "Reports", title: "Financial reports & exports", active: currentScreen === "reports" }]
+      : []),
     { id: "periods", label: "Periods", title: "Accounting periods & locks", active: currentScreen === "periods" },
     { id: "gnucash", label: "GnuCash", title: "GnuCash import/export", active: currentScreen === "gnucash" },
     ...(session && canWormVerify(session)

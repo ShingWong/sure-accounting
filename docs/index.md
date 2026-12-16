@@ -19,7 +19,11 @@ Public contract and planning record for `sure-accounting`.
   in `sure-store`, `sure-state`, `sure-factor`, `sure-ui`, `sure-document`,
   `sure-android-helper`, and `positronic`.
 - [Error Codes](ERRORS.md) — stable `E_*` error registry, HTTP status mapping,
-  CLI exit codes, and recovery guidance.
+  CLI exit codes, and recovery guidance (including report `E_REPORT_GUARD` /
+  `E_GUARD`).
+- [Reports Package](../packages/reports/README.md) — `sure-document` layouts,
+  `sure-factor` document parts, closed-grammar guards, golden snapshots and
+  performance gates for the seven Phase 6A reports.
 - [Session State](../session-state.md) — live milestone log, decisions, and
   open questions.
 

@@ -5,7 +5,7 @@
 // gnucash.* handlers.
 
 import { dirname, resolve } from "node:path";
-import { existsSync, mkdirSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, renameSync, statSync, writeFileSync } from "node:fs";
 import {
   CliError,
   dbTarget,
@@ -634,6 +634,156 @@ export async function runGlCommand(
   const opened = await openHost(flags, ctx);
   try {
     const { host, store } = opened;
+
+    if (name === "report") {
+      if (flags.positional.length > 1) {
+        throw new CliError("E_CLI_ARGS", "report accepts at most one report-type positional argument", 2);
+      }
+      const typeRaw = flagString(flags, "type") ?? flags.positional[0];
+      if (!typeRaw) {
+        throw new CliError(
+          "E_CLI_ARGS",
+          "report requires a report type: trial-balance, gl-detail, income-statement, balance-sheet, cash-flow, journal-register or worm-certificate",
+          2,
+        );
+      }
+      if (flagString(flags, "type") && flags.positional[0] && flagString(flags, "type") !== flags.positional[0]) {
+        throw new CliError("E_CLI_ARGS", "report accepts either a positional type or --type, not both", 2);
+      }
+      const REPORT_TYPE_ALIASES: Record<string, string> = {
+        "trial-balance": "trial-balance",
+        trial_balance: "trial-balance",
+        trialbalance: "trial-balance",
+        "gl-detail": "gl-detail",
+        general_ledger: "gl-detail",
+        "general-ledger": "gl-detail",
+        "income-statement": "income-statement",
+        "profit-and-loss": "income-statement",
+        "profit-loss": "income-statement",
+        pnl: "income-statement",
+        "balance-sheet": "balance-sheet",
+        "statement-of-financial-position": "balance-sheet",
+        "cash-flow": "cash-flow",
+        "cash-flow-statement": "cash-flow",
+        "journal-register": "journal-register",
+        "journal-audit": "journal-register",
+        "worm-certificate": "worm-certificate",
+        "worm-proof-certificate": "worm-certificate",
+      };
+      const reportType = REPORT_TYPE_ALIASES[typeRaw.toLowerCase()];
+      if (!reportType) {
+        throw new CliError(
+          "E_CLI_ARGS",
+          `unknown report type "${typeRaw}" (expected: trial-balance, gl-detail, income-statement, balance-sheet, cash-flow, journal-register, worm-certificate)`,
+          2,
+        );
+      }
+      const format = (flagString(flags, "format") ?? "html").toLowerCase();
+      if (format !== "html" && format !== "json" && format !== "csv") {
+        throw new CliError("E_CLI_ARGS", "--format must be html, json or csv", 2);
+      }
+      const { book, companyId } = await resolveBook(store, flags);
+      await authorizeGl(
+        host,
+        opened.driver,
+        flags,
+        ctx,
+        reportType === "worm-certificate" ? "worm:verify" : "report:read",
+        companyId,
+      );
+      const reports = await import("@shing.wong/sure-accounting-reports");
+      const statusesRaw = flagString(flags, "statuses") ?? flagString(flags, "status");
+      const accountsRaw = flagString(flags, "accounts");
+      const accountRaw = flagString(flags, "account");
+      const accounts = [
+        ...(accountsRaw ? accountsRaw.split(",").map((item) => item.trim()).filter(Boolean) : []),
+        ...(accountRaw ? [accountRaw] : []),
+      ];
+      const currencyArg = flagString(flags, "currency") ?? flagString(flags, "commodity");
+      const basisRaw = flagString(flags, "basis");
+      if (basisRaw && !["unadjusted", "adjusted", "post-closing"].includes(basisRaw)) {
+        throw new CliError("E_CLI_ARGS", "--basis must be unadjusted, adjusted or post-closing", 2);
+      }
+      const options: Record<string, unknown> = {};
+      if (currencyArg) options.currency = currencyArg;
+      if (flagString(flags, "as-of")) options.asOf = flagString(flags, "as-of");
+      const fromFlag = flagString(flags, "from") ?? flagString(flags, "from-date");
+      const toFlag = flagString(flags, "to") ?? flagString(flags, "to-date");
+      if (fromFlag) options.fromDate = fromFlag;
+      if (toFlag) options.toDate = toFlag;
+      if (flagString(flags, "period")) options.period = flagString(flags, "period");
+      if (basisRaw) options.basis = basisRaw;
+      if (flags.values.has("comparative")) options.comparative = flagBool(flags, "comparative");
+      if (flagString(flags, "comparative-as-of")) options.comparativeAsOf = flagString(flags, "comparative-as-of");
+      if (flagString(flags, "comparative-from")) options.comparativeFromDate = flagString(flags, "comparative-from");
+      if (flagString(flags, "comparative-to")) options.comparativeToDate = flagString(flags, "comparative-to");
+      if (flagString(flags, "fiscal-year-start")) options.fiscalYearStart = flagString(flags, "fiscal-year-start");
+      if (flags.values.has("include-zero")) options.includeZero = flagBool(flags, "include-zero");
+      if (flags.values.has("include-pending")) options.includePending = flagBool(flags, "include-pending");
+      if (accounts.length === 1) options.account = accounts[0];
+      if (accounts.length > 1) options.accounts = accounts;
+      if (statusesRaw) options.statuses = statusesRaw.split(",").map((item) => item.trim()).filter(Boolean);
+      if (flagString(flags, "generated-at")) options.generatedAt = flagString(flags, "generated-at");
+      if (flagString(flags, "title")) options.title = flagString(flags, "title");
+      if (reportType === "worm-certificate") {
+        options.wormVerify = (target: { companyId: string; bookId: string }) =>
+          store.wormVerify(target, { mode: "db-vs-s3" });
+      }
+      const artifact = await reports.generateReport({
+        type: reportType,
+        driver: opened.driver,
+        scope: { companyId, bookId: book.id },
+        options,
+        format,
+      });
+      const outRaw = flagString(flags, "out");
+      if (outRaw) {
+        const outPath = resolve(outRaw);
+        const target = dbTarget(flags, ctx.env);
+        if (target.path && resolve(target.path) === outPath) {
+          throw new CliError("E_CLI_ARGS", "report --out path must not overwrite the active database", 2);
+        }
+        if (existsSync(outPath) && statSync(outPath).isDirectory()) {
+          throw new CliError("E_CLI_ARGS", "report --out path must be a file, not a directory", 2);
+        }
+        if (dirname(outPath)) mkdirSync(dirname(outPath), { recursive: true });
+        writeFileSync(outPath, artifact.content, "utf8");
+        return {
+          reportType: artifact.reportType,
+          format: artifact.format,
+          out: outPath,
+          bytes: Buffer.byteLength(artifact.content, "utf8"),
+          sha256: artifact.contentSha256,
+          htmlSha256: artifact.htmlSha256,
+          sheetCount: artifact.sheetCount,
+          guards: artifact.guards,
+          guardCount: artifact.guards.length,
+          guardStatus: artifact.guardStatus,
+          generatedAt: artifact.generatedAt,
+          scope: artifact.scope,
+          currency: artifact.currency,
+        };
+      }
+      return {
+        reportType: artifact.reportType,
+        format: artifact.format,
+        content: artifact.content,
+        bytes: Buffer.byteLength(artifact.content, "utf8"),
+        sha256: artifact.contentSha256,
+        htmlSha256: artifact.htmlSha256,
+        sheetCount: artifact.sheetCount,
+        guards: artifact.guards,
+        guardCount: artifact.guards.length,
+        guardStatus: artifact.guardStatus,
+        generatedAt: artifact.generatedAt,
+        scope: artifact.scope,
+        currency: artifact.currency,
+        columns: artifact.columns,
+        rows: artifact.rows,
+        totals: artifact.totals,
+        exactTotals: artifact.exactTotals,
+      };
+    }
 
     if (name.startsWith("worm.")) {
       if (name === "worm.restore") {

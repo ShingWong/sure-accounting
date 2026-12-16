@@ -1,0 +1,103 @@
+{
+  "$comment": "SPDX-License-Identifier: MIT",
+  "payload": {
+    "reportType": "journal-register",
+    "title": "Journal Entry Register & Audit Trail",
+    "generatedAt": "2026-01-31",
+    "scope": {
+      "companyId": "default",
+      "bookId": "demo-book",
+      "bookName": "Demo Books"
+    },
+    "currency": {
+      "id": "currency-usd",
+      "mnemonic": "USD",
+      "fraction": "100",
+      "decimals": 2
+    },
+    "fromDate": "2026-01-01",
+    "toDate": "2026-01-31",
+    "asOf": null,
+    "statuses": [
+      "draft",
+      "pending_approval",
+      "posting_pending_worm",
+      "posted",
+      "reversed",
+      "voided"
+    ],
+    "entries": [
+      {
+        "txId": "tx-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "postDate": "2026-01-05",
+        "enterDate": "2026-01-05T10:00:00.000Z",
+        "num": "JE-1",
+        "description": "Service sale",
+        "status": "posted",
+        "currencyId": "currency-usd",
+        "currencyMnemonic": "USD",
+        "debitTotal": {
+          "num": "501",
+          "denom": "2"
+        },
+        "creditTotal": {
+          "num": "501",
+          "denom": "2"
+        },
+        "createdBy": "user-1",
+        "approvedBy": "user-2",
+        "postedBy": "user-2",
+        "postedAt": "2026-01-05T10:05:00.000Z",
+        "reversesTxId": null,
+        "periodId": "period-2026-01",
+        "attachments": [
+          "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        ],
+        "version": 3,
+        "worm": {
+          "seqNo": 1,
+          "entryHash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "status": "archived"
+        }
+      },
+      {
+        "txId": "tx-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "postDate": "2026-01-20",
+        "enterDate": "2026-01-20T11:00:00.000Z",
+        "num": "JE-2",
+        "description": "Draft adjustment",
+        "status": "draft",
+        "currencyId": "currency-usd",
+        "currencyMnemonic": "USD",
+        "debitTotal": {
+          "num": "10",
+          "denom": "1"
+        },
+        "creditTotal": {
+          "num": "10",
+          "denom": "1"
+        },
+        "createdBy": "user-1",
+        "approvedBy": null,
+        "postedBy": null,
+        "postedAt": null,
+        "reversesTxId": null,
+        "periodId": null,
+        "attachments": [],
+        "version": 1,
+        "worm": null
+      }
+    ],
+    "totals": {
+      "count": 2,
+      "debitTotal": {
+        "num": "521",
+        "denom": "2"
+      },
+      "creditTotal": {
+        "num": "521",
+        "denom": "2"
+      }
+    }
+  }
+}

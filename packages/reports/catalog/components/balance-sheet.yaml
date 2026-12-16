@@ -1,0 +1,70 @@
+# SPDX-License-Identifier: MIT
+name: balance-sheet
+description: Balance sheet (statement of financial position) with comparative prior column and the accounting equation guard.
+tier: prototype
+parameters:
+  fields:
+    - name: columns
+      type: text
+      required: true
+    - name: rows
+      type: text
+      required: true
+behavior:
+  notificationModes: []
+  audio: { errorBell: false, successChime: false }
+  voiceHelp: false
+  autoFocus: false
+  confirmBeforeCancel: false
+family: data
+data:
+  entity: accounting
+  projection: [account, assetsGuard, liabilitiesGuard, equityGuard]
+  shape: rows
+print:
+  keepTogether: false
+  breakBefore: false
+  repeatHeader: true
+  mode: flow
+  paper: letter
+guards:
+  - totals.total_assets == totals.total_liabilities + totals.total_equity
+  - totals.total_assets == totals.total_liabilities_and_equity
+  - totals.prior_total_assets == totals.prior_total_liabilities + totals.prior_total_equity
+  - totals.prior_total_assets == totals.prior_total_liabilities_and_equity
+  - count(rows.account) == 0 or sum(rows.assetsGuard) == totals.total_assets
+  - count(rows.account) == 0 or sum(rows.liabilitiesGuard) == totals.total_liabilities
+  - count(rows.account) == 0 or sum(rows.equityGuard) == totals.total_equity
+fixture:
+  input:
+    synthetic: true
+    seed: 20261215
+    generatedAt: '2026-12-15'
+    shape: rows
+    rows:
+      - account: '1000 Cash'
+        assetsGuard: 100
+        liabilitiesGuard: 0
+        equityGuard: 0
+      - account: '2000 Payable'
+        assetsGuard: 0
+        liabilitiesGuard: 40
+        equityGuard: 0
+      - account: '3900 Equity'
+        assetsGuard: 0
+        liabilitiesGuard: 0
+        equityGuard: 60
+    totals: { total_assets: 100, total_liabilities: 40, total_equity: 60, total_liabilities_and_equity: 100, prior_total_assets: 0, prior_total_liabilities: 0, prior_total_equity: 0, prior_total_liabilities_and_equity: 0 }
+  expect:
+    html_contains: ['Balance Sheet', 'Total assets', '100.00']
+    guards_pass: true
+sure_ui: [document, table, form, buttons]
+cssClasses:
+  document: sure-document
+  table: sure-table
+  row: sure-table__row
+  cell: sure-table__cell
+  header: sure-table__header
+  print: sure-table--print
+example:
+  usage: Render assets, liabilities and equity with the accounting equation checked before printing.

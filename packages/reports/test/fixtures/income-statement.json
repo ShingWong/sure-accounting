@@ -1,0 +1,108 @@
+{
+  "$comment": "SPDX-License-Identifier: MIT",
+  "payload": {
+    "reportType": "income-statement",
+    "title": "Income Statement",
+    "generatedAt": "2026-12-31",
+    "scope": {
+      "companyId": "default",
+      "bookId": "demo-book",
+      "bookName": "Demo Books"
+    },
+    "currency": {
+      "id": "currency-usd",
+      "mnemonic": "USD",
+      "fraction": "100",
+      "decimals": 2
+    },
+    "period": {
+      "fromDate": "2026-01-01",
+      "toDate": "2026-12-31"
+    },
+    "ytd": {
+      "fromDate": "2026-01-01",
+      "toDate": "2026-12-31"
+    },
+    "comparative": true,
+    "comparativePeriod": {
+      "fromDate": "2025-01-01",
+      "toDate": "2025-12-31"
+    },
+    "accounts": [
+      {
+        "accountId": "acc-rev",
+        "code": "4020",
+        "name": "Service Revenue",
+        "accountType": "INCOME",
+        "periodAmount": {
+          "num": "1200",
+          "denom": "1"
+        },
+        "ytdAmount": {
+          "num": "1200",
+          "denom": "1"
+        },
+        "priorPeriodAmount": {
+          "num": "1000",
+          "denom": "1"
+        }
+      },
+      {
+        "accountId": "acc-rent",
+        "code": "5100",
+        "name": "Rent Expense",
+        "accountType": "EXPENSE",
+        "periodAmount": {
+          "num": "350",
+          "denom": "1"
+        },
+        "ytdAmount": {
+          "num": "350",
+          "denom": "1"
+        },
+        "priorPeriodAmount": {
+          "num": "300",
+          "denom": "1"
+        }
+      }
+    ],
+    "totals": {
+      "periodIncome": {
+        "num": "1200",
+        "denom": "1"
+      },
+      "periodExpense": {
+        "num": "350",
+        "denom": "1"
+      },
+      "periodNetIncome": {
+        "num": "850",
+        "denom": "1"
+      },
+      "ytdIncome": {
+        "num": "1200",
+        "denom": "1"
+      },
+      "ytdExpense": {
+        "num": "350",
+        "denom": "1"
+      },
+      "ytdNetIncome": {
+        "num": "850",
+        "denom": "1"
+      },
+      "priorIncome": {
+        "num": "1000",
+        "denom": "1"
+      },
+      "priorExpense": {
+        "num": "300",
+        "denom": "1"
+      },
+      "priorNetIncome": {
+        "num": "700",
+        "denom": "1"
+      }
+    }
+  }
+}

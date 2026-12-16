@@ -1,0 +1,62 @@
+# SPDX-License-Identifier: MIT
+name: income-statement
+description: Income statement (profit and loss) for a period, year to date and a prior comparative period.
+tier: prototype
+parameters:
+  fields:
+    - name: columns
+      type: text
+      required: true
+    - name: rows
+      type: text
+      required: true
+behavior:
+  notificationModes: []
+  audio: { errorBell: false, successChime: false }
+  voiceHelp: false
+  autoFocus: false
+  confirmBeforeCancel: false
+family: data
+data:
+  entity: accounting
+  projection: [account, periodAmountGuard, ytdAmountGuard]
+  shape: rows
+print:
+  keepTogether: false
+  breakBefore: false
+  repeatHeader: true
+  mode: flow
+  paper: letter
+guards:
+  - totals.period_net_income == totals.period_income - totals.period_expense
+  - totals.ytd_net_income == totals.ytd_income - totals.ytd_expense
+  - totals.prior_net_income == totals.prior_income - totals.prior_expense
+  - count(rows.account) == 0 or sum(rows.periodAmountGuard) == totals.period_income + totals.period_expense
+  - count(rows.account) == 0 or sum(rows.ytdAmountGuard) == totals.ytd_income + totals.ytd_expense
+fixture:
+  input:
+    synthetic: true
+    seed: 20261215
+    generatedAt: '2026-12-15'
+    shape: rows
+    rows:
+      - account: '4000 Revenue'
+        periodAmountGuard: 100
+        ytdAmountGuard: 100
+      - account: '5000 Expense'
+        periodAmountGuard: 30
+        ytdAmountGuard: 30
+    totals: { period_income: 100, period_expense: 30, period_net_income: 70, ytd_income: 100, ytd_expense: 30, ytd_net_income: 70, prior_income: 0, prior_expense: 0, prior_net_income: 0 }
+  expect:
+    html_contains: ['Income Statement', 'Net income', '70.00']
+    guards_pass: true
+sure_ui: [document, table, form, buttons]
+cssClasses:
+  document: sure-document
+  table: sure-table
+  row: sure-table__row
+  cell: sure-table__cell
+  header: sure-table__header
+  print: sure-table--print
+example:
+  usage: Render period and year-to-date income and expense accounts with a comparative column.

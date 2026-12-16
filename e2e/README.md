@@ -34,10 +34,10 @@ The matrix uses `sure-web-testing`'s `BrowserManager` (the same package used by
 | Accounts / COA | apply MIT COA template, hierarchical tree-table, add/edit account, live WS push between two sessions, dirty-edit preservation across store refreshes |
 | 409 resync | stale client update receives 409 `E_CONFLICT`, persistent conflict banner appears, fresh form resyncs to latest state and the next submit succeeds (no 409 loop) |
 | Journals | balanced split-line-editor composer (live balance gate, "Save draft" submit label), exact `1.005` USD rejection + 3-decimal KWD acceptance, draft/approve/post/void/reverse lifecycle with SoD across two users |
-| Reports | account register and exact trial balance (balanced debit == credit proof) |
+| Reports | account register and exact trial balance (balanced debit == credit proof); Reports screen built from the generated form/table/approval-banner + sure-ui `h()` with metadata discovery, server-scoped preview and HTML (@page)/CSV/JSON download flows |
 | Periods | open, hard close, reopen with real table row status assertion, active lock inspector |
 | GnuCash | clean-room export download and real re-import from a non-Latin filename via the UI (no temp path leak) |
 | WORM | status (strict mode), sync, full DB-vs-S3 verify, transaction proof export, encrypted epoch backup and restore via generated Sure catalog forms/tables |
 | MFA | real TOTP enroll/confirm, pending-MFA state surviving reload, TOTP verification, recovery-code disable |
 | Settings | theme switcher across all 7 sure-ui themes, user/role administration, MFA controls |
-| Mobile | 390x844 viewport primary GL screens, split-line editor `.sa-table-wrap` scroll container and no horizontal overflow |
+| Mobile | 390x844 viewport primary GL screens, Reports screen, split-line editor `.sa-table-wrap` scroll container and no horizontal overflow |

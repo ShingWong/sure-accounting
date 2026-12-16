@@ -1,0 +1,58 @@
+# SPDX-License-Identifier: MIT
+name: journal-register
+description: Journal entry register and audit trail with lifecycle metadata, reversals, attachments and WORM links.
+tier: prototype
+parameters:
+  fields:
+    - name: columns
+      type: text
+      required: true
+    - name: rows
+      type: text
+      required: true
+behavior:
+  notificationModes: []
+  audio: { errorBell: false, successChime: false }
+  voiceHelp: false
+  autoFocus: false
+  confirmBeforeCancel: false
+family: data
+data:
+  entity: accounting
+  projection: [journal, debitGuard, creditGuard]
+  shape: rows
+print:
+  keepTogether: false
+  breakBefore: false
+  repeatHeader: true
+  mode: flow
+  paper: letter
+  orientation: landscape
+guards:
+  - totals.total_debit == totals.total_credit
+  - count(rows.journal) == 0 or totals.total_debit == sum(rows.debitGuard)
+  - count(rows.journal) == 0 or totals.total_credit == sum(rows.creditGuard)
+fixture:
+  input:
+    synthetic: true
+    seed: 20261215
+    generatedAt: '2026-12-15'
+    shape: rows
+    rows:
+      - journal: JE-1
+        debitGuard: 100
+        creditGuard: 100
+    totals: { total_debit: 100, total_credit: 100 }
+  expect:
+    html_contains: ['Journal Entry Register', 'JE-1', 'Audit trail']
+    guards_pass: true
+sure_ui: [document, table, form, buttons]
+cssClasses:
+  document: sure-document
+  table: sure-table
+  row: sure-table__row
+  cell: sure-table__cell
+  header: sure-table__header
+  print: sure-table--print
+example:
+  usage: Render the journal register with lifecycle audit fields and balanced debit/credit totals.

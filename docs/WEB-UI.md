@@ -72,6 +72,7 @@ MFA verification revokes the pre-MFA session after 5 failed codes.
 | Trial Balance | generated `form`, generated `data-table` | exact rational debit/credit columns, balanced proof, currency/as-of/include-zero/pending |
 | Periods & Locks | generated `form`, `data-table`, `approval-banner` | open, soft/hard close, year-end close (closing entries), reopen; active lease-lock inspector |
 | WORM | generated `form`, `data-table`, `approval-banner`, `sure-ui h()` | Hidden from nav when `modules.worm=false` or the active company role lacks `worm:verify`; read-only roles see verify/proof but no Sync/Create backup/Restore controls; status/mode/head/pending, sync, DB-vs-S3/S3-only verify, transaction proof export, encrypted epoch backup, gated restore + replay with optional offline key input; server-first status store with WS `worm` reload push and company-switch refresh |
+| Reports | generated `form`, generated `data-table`, generated `approval-banner`, `sure-ui h()` | Server-scoped report query form (type, currency, dates, basis, comparative) populated from `GET /api/reports` (hides `worm-certificate` without the worm module or `worm:verify`), preview table from deterministic JSON, exact guard status/totals summary, and export actions to download print-ready HTML (`@page`), JSON or CSV or open the standalone print view; hidden for roles without `report:read` |
 | GnuCash | generated `form` + product-domain `ui/src/gnucash-panel.ts` | lazy clean-room XML/SQLite export download and import file upload (dry-run supported) |
 | Settings | sure-ui `mountThemeSwitcher` + generated `form`/`data-table`/`approval-banner` | all 7 themes, company switch, TOTP MFA enroll/confirm/disable, users/roles/status, module status |
 
@@ -103,6 +104,7 @@ The response envelope is `{ ok: true, data }` or
 | `GET/POST /api/accounts`, `GET/PATCH /api/accounts/:id`, `POST /api/accounts/:id/archive` | COA CRUD with `expectedVersion` fencing (409 `E_CONFLICT`) |
 | `GET/POST /api/transactions`, `GET/PATCH /api/transactions/:id`, `POST /api/transactions/:id/{approve,post,reverse,void}` | exact-rational journal lifecycle with RBAC/SoD |
 | `GET /api/register`, `GET /api/trial-balance` | exact register and trial-balance reports |
+| `GET /api/reports`, `GET /api/reports/:type` | Phase 6A report metadata/preview/export: `GET /api/reports` returns role/module-visible report types, currencies and default currency; `GET /api/reports/:type` accepts `format=json` (preview envelope) or `format=html\|csv\|json&download=1` (raw file with `Content-Disposition`, `X-Sure-Report-*` headers and CSP for HTML). All routes require the resolved `{companyId, bookId}` scope, `report:read` RBAC and dynamic `report:read`/`worm:verify` checks; `worm-certificate` additionally requires the `worm` schema module and fails closed on tampered chains with `E_REPORT_GUARD` (`E_GUARD`) |
 | `GET/POST /api/periods`, `POST /api/periods/:id/{close,reopen,year-end-close}`, `GET /api/locks` | period lifecycle (authorization before period lookup; year-end-close accepts `closingAccountId`), and company-scoped active lease locks (unfiltered only for `system_admin`) |
 | `GET /api/gnucash/export`, `POST /api/gnucash/import` | lazy clean-room GnuCash bridge (64 MiB cap, temp-file isolation; import requires `account:manage` + `journal:post`, passes actor roles into period/SoD gates, omits temp path) |
 | `POST /api/periods/:id/year-end-close` | year-end closing entries into retained earnings with period/WORM-gate rules |
@@ -158,8 +160,10 @@ Three real gates run in CI (Linux x64, 5-run median):
   **< 300 ms** (`npm run package:sea && npm run bench:sea`), with isolated
   `XDG_CACHE_HOME`/`LOCALAPPDATA` and a fresh SQLite DB per run;
 - isolated SEA smoke (`npm run smoke:sea`) outside the checkout: COA GET/apply,
-  accounts, UI assets, GnuCash export/import dry-run (no temp path leak), and
-  packaged `coa` CLI in human + `--agent` form.
+  accounts, UI assets, GnuCash export/import dry-run (no temp path leak),
+  packaged `coa` CLI in human + `--agent` form and packaged `report` export;
+- report projection (`npm run bench:reports`): 5-run median **< 10 ms** for
+  100-row Trial Balance and 100-row GL Detail (sure-document HTML).
 
 ## Upstream extension notes
 
@@ -187,3 +191,17 @@ lifecycle fixes, mobile split-editor scroll wrapping, real TOTP/GnuCash E2E
 coverage, isolated SEA benchmarks, CSRF/session rotation + atomic MFA
 anti-replay, 500 redaction/path/digit caps, fail-closed startup edges, and the
 UI polish/a11y bundle. See `session-state.md` §9 for the per-finding map.
+
+## Reports screen (Phase 6A)
+
+`ui/src/screens.ts` `reportsScreen()` composes only Sure catalog/generated
+pieces: the shared sure-ui `h()`/`replaceChildren()` factory, the generated
+`form` (metadata-driven report query), generated `data-table` (server JSON
+preview) and generated `approval-banner` (HTML/CSV/JSON download + print-view
+actions). No local DOM factory or HTML sink was added and no generated file was
+edited by hand; the build regenerates the same six sure-factor components.
+RBAC/module visibility comes from `GET /api/reports` (server filters
+`worm-certificate` unless the `worm` module and `worm:verify` are present) and
+`canReportRead()`/`canWormVerify()` helpers; the active `{companyId, bookId}`
+scope is sent on every request header. See `docs/WEB-UI.md` for the API
+contract and `session-state.md` §12 for gate evidence.

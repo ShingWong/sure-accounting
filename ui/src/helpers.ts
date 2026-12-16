@@ -42,6 +42,20 @@ export function activeRoles(session: any): string[] {
   return Array.isArray(roles) ? roles.map(String) : [];
 }
 
+export function canReportRead(session: any): boolean {
+  if (session?.modules && session.modules.reports === false) return false;
+  if (!session?.authActive) return true;
+  const roles = activeRoles(session);
+  if (roles.includes("system_admin")) return true;
+  return roles.some((role) =>
+    ["company_owner", "controller", "bookkeeper", "ap_ar_clerk", "auditor", "agent_scoped"].includes(role),
+  );
+}
+
+export function canReportWormCertificate(session: any): boolean {
+  return canWormVerify(session);
+}
+
 export function canWormVerify(session: any): boolean {
   if (!session?.modules?.worm) return false;
   if (!session.authActive) return true;

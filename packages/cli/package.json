@@ -34,6 +34,7 @@
   "dependencies": {
     "@shing.wong/sure-accounting-core": "*",
     "@shing.wong/sure-accounting-host-node": "*",
-    "@shing.wong/sure-accounting-model": "*"
+    "@shing.wong/sure-accounting-model": "*",
+    "@shing.wong/sure-accounting-reports": "*"
   }
 }

@@ -642,6 +642,73 @@ async function discoverCompanies(driver: StoreDriver, store: ReturnType<typeof c
   return listCompaniesFromDb(result);
 }
 
+function reportQueryBool(url: URL, ...names: string[]): boolean | undefined {
+  for (const name of names) {
+    const raw = url.searchParams.get(name);
+    if (raw === null || raw === "") continue;
+    const normalized = raw.toLowerCase();
+    if (["1", "true", "yes", "on"].includes(normalized)) return true;
+    if (["0", "false", "no", "off"].includes(normalized)) return false;
+    throw new AccountingError("E_CLI_ARGS", `${name} must be true or false`);
+  }
+  return undefined;
+}
+
+function reportQueryString(url: URL, ...names: string[]): string | undefined {
+  for (const name of names) {
+    const raw = url.searchParams.get(name);
+    if (raw !== null && raw !== "") return raw;
+  }
+  return undefined;
+}
+
+function parseReportOptionsFromUrl(url: URL): Record<string, unknown> {
+  const options: Record<string, unknown> = {};
+  const currency = reportQueryString(url, "currency", "commodity");
+  if (currency) options.currency = currency;
+  const asOf = reportQueryString(url, "asOf", "as-of");
+  if (asOf) options.asOf = asOf;
+  const fromDate = reportQueryString(url, "fromDate", "from");
+  if (fromDate) options.fromDate = fromDate;
+  const toDate = reportQueryString(url, "toDate", "to");
+  if (toDate) options.toDate = toDate;
+  const period = reportQueryString(url, "period");
+  if (period) options.period = period;
+  const basis = reportQueryString(url, "basis");
+  if (basis) options.basis = basis;
+  const comparative = reportQueryBool(url, "comparative");
+  if (comparative !== undefined) options.comparative = comparative;
+  const comparativeAsOf = reportQueryString(url, "comparativeAsOf", "comparative-as-of");
+  if (comparativeAsOf) options.comparativeAsOf = comparativeAsOf;
+  const comparativeFrom = reportQueryString(url, "comparativeFromDate", "comparative-from");
+  if (comparativeFrom) options.comparativeFromDate = comparativeFrom;
+  const comparativeTo = reportQueryString(url, "comparativeToDate", "comparative-to");
+  if (comparativeTo) options.comparativeToDate = comparativeTo;
+  const fiscalYearStart = reportQueryString(url, "fiscalYearStart", "fiscal-year-start");
+  if (fiscalYearStart) options.fiscalYearStart = fiscalYearStart;
+  const includeZero = reportQueryBool(url, "includeZero", "include-zero");
+  if (includeZero !== undefined) options.includeZero = includeZero;
+  const includePending = reportQueryBool(url, "includePending", "include-pending");
+  if (includePending !== undefined) options.includePending = includePending;
+  const account = reportQueryString(url, "account");
+  if (account) options.account = account;
+  const accountsRaw = reportQueryString(url, "accounts");
+  if (accountsRaw) {
+    const accounts = accountsRaw.split(",").map((item) => item.trim()).filter(Boolean);
+    if (accounts.length === 1) options.account = accounts[0];
+    else if (accounts.length > 1) options.accounts = accounts;
+  }
+  const statusesRaw = reportQueryString(url, "statuses", "status");
+  if (statusesRaw) {
+    options.statuses = statusesRaw.split(",").map((item) => item.trim()).filter(Boolean);
+  }
+  const generatedAt = reportQueryString(url, "generatedAt", "generated-at");
+  if (generatedAt) options.generatedAt = generatedAt;
+  const title = reportQueryString(url, "title");
+  if (title) options.title = title;
+  return options;
+}
+
 async function tableExists(driver: StoreDriver, table: string): Promise<boolean> {
   try {
     await driver.query(`SELECT 1 AS ok FROM ${table} LIMIT 0`);
@@ -1619,6 +1686,127 @@ async function handleRequest(state: ServerState, req: IncomingMessage, res: Serv
       return true;
     }
 
+    if (method === "GET" && path === "/api/reports") {
+      await requireAuthorized(state, ctx, "report:read", scope.companyId);
+      const reports = await import("@shing.wong/sure-accounting-reports");
+      let canWorm = true;
+      if (state.authActive && state.auth && ctx.session) {
+        canWorm = await state.auth.can(ctx.session.identity, "worm:verify", { companyId: scope.companyId });
+      }
+      const available = reports.REPORT_CATALOG.filter(
+        (entry) => !entry.requiresWorm || (Boolean(state.modules.worm) && canWorm),
+      );
+      const commodities = await state.store.listCommodities(scope.companyId);
+      const currencies = commodities
+        .filter((commodity) => commodity.namespace === "CURRENCY")
+        .map((commodity) => ({
+          id: commodity.id,
+          mnemonic: commodity.mnemonic,
+          fraction: commodity.fraction.toString(),
+        }));
+      const defaultCurrency =
+        state.companies.find((company) => company.id === scope.companyId)?.baseCurrency ??
+        currencies[0]?.mnemonic ??
+        "USD";
+      sendJson(res, 200, {
+        ok: true,
+        data: {
+          reports: available.map((entry) => ({
+            type: entry.type,
+            title: entry.title,
+            description: entry.description,
+            requiresWorm: entry.requiresWorm,
+            formats: entry.formats,
+          })),
+          currencies,
+          defaultCurrency,
+          companyId: scope.companyId,
+          bookId: scope.bookId,
+        },
+      });
+      return true;
+    }
+
+    const reportMatch = /^\/api\/reports\/([^/]+)$/.exec(path);
+    if (method === "GET" && reportMatch) {
+      let reportType: string;
+      try {
+        reportType = decodeURIComponent(reportMatch[1]!);
+      } catch {
+        throw new AccountingError("E_CLI_ARGS", "invalid report type encoding");
+      }
+      const reports = await import("@shing.wong/sure-accounting-reports");
+      const entry = reports.REPORT_CATALOG.find((item) => item.type === reportType);
+      if (!entry) {
+        throw new AccountingError(
+          "E_CLI_ARGS",
+          `unknown report type "${reportType}" (expected: ${reports.REPORT_CATALOG.map((item) => item.type).join(", ")})`,
+        );
+      }
+      if (entry.requiresWorm) {
+        if (!state.modules.worm) {
+          throw new AccountingError("E_CLI_ARGS", "worm-certificate requires the worm schema module");
+        }
+        await requireAuthorized(state, ctx, "worm:verify", scope.companyId);
+      } else {
+        await requireAuthorized(state, ctx, "report:read", scope.companyId);
+      }
+      const formatRaw = (url.searchParams.get("format") ?? "json").toLowerCase();
+      if (formatRaw !== "html" && formatRaw !== "json" && formatRaw !== "csv") {
+        throw new AccountingError("E_CLI_ARGS", "format must be html, json or csv");
+      }
+      const downloadRaw = (url.searchParams.get("download") ?? "").toLowerCase();
+      if (downloadRaw !== "" && !["0", "1", "true", "false"].includes(downloadRaw)) {
+        throw new AccountingError("E_CLI_ARGS", "download must be true or false");
+      }
+      const download = downloadRaw === "1" || downloadRaw === "true";
+      const options = parseReportOptionsFromUrl(url);
+      if (reportType === "worm-certificate") {
+        options.wormVerify = (target: { companyId: string; bookId: string }) =>
+          state.store.wormVerify(target, { mode: "db-vs-s3" });
+      }
+      const artifact = await reports.generateReport({
+        type: reportType,
+        driver: state.driver,
+        scope: { companyId: scope.companyId, bookId: scope.bookId },
+        options,
+        format: formatRaw,
+      });
+      if (download || formatRaw !== "json") {
+        const contentType =
+          formatRaw === "html"
+            ? "text/html; charset=utf-8"
+            : formatRaw === "csv"
+              ? "text/csv; charset=utf-8"
+              : "application/json; charset=utf-8";
+        const stamp = (artifact.generatedAt || "report").slice(0, 10).replace(/[^0-9A-Za-z-]/g, "-");
+        res.writeHead(200, {
+          "content-type": contentType,
+          "cache-control": "no-store",
+          "x-content-type-options": "nosniff",
+          "content-disposition": `${download ? "attachment" : "inline"}; filename="${reportType}-${stamp}.${formatRaw}"`,
+          "x-sure-report-type": reportType,
+          "x-sure-report-sha256": artifact.contentSha256,
+          "x-sure-report-sheets": String(artifact.sheetCount),
+          "x-sure-report-guards": String(artifact.guards.length),
+          ...(formatRaw === "html"
+            ? { "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'" }
+            : {}),
+        });
+        res.end(artifact.content);
+        return true;
+      }
+      sendJson(res, 200, {
+        ok: true,
+        data: {
+          ...(JSON.parse(artifact.json) as Record<string, unknown>),
+          htmlSha256: artifact.htmlSha256,
+          sheetCount: artifact.sheetCount,
+        },
+      });
+      return true;
+    }
+
     if (method === "GET" && path === "/api/periods") {
       await requireAuthorized(state, ctx, "period:read", scope.companyId);
       const periods = await state.store.listPeriods(scope.bookId, scope.companyId);
@@ -2353,6 +2541,7 @@ export async function startAccountingServer(options: AccountingServerOptions): P
       ai: hasAi,
       mail: Boolean(process.env.SURE_ACCOUNTING_MAIL_ENABLED === "1"),
       gnucash: true,
+      reports: true,
     };
     const state: ServerState = {
       driver,

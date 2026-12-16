@@ -2,7 +2,7 @@
 # `sure-accounting` — Session State
 
 **Updated:** 2026-12-15
-**Current Phase:** **Phase 5 — COMPLETE + REVIEW REMEDIATION CLOSED (2026-12-15)**. Consumes published `@shing.wong/sure-worm@^0.1.2` (multi-key `verifyKeys` keyring + recipient-keyId-scoped chunk dedup) and `@shing.wong/sure-wasm-helper@^0.2.1` (minified SEA entry + V8 code cache) strictly lazily (default 7-table Core GL and `worm_enabled=false` never load PQC code): Tier 1 + Tier 2 WORM events, hybrid `Ed25519 + ML-DSA-65` signatures + SHA-256 chain, per-company `strict` crash-safe two-phase postings and `outbox` ordered flush with atomic promotion/recovery and hard `E_WORM_PENDING_BLOCKED` gates in all modes, transactional multi-currency `period year-end-close`, transactional snapshots with per-book anchors, epoch-pinned chunked encrypted backups (`AES-256-GCM + X25519 + ML-KEM-768`, offline public-key-only live host, signed chain-anchored manifests) and one-step multi-book `worm restore --replay`, WORM CLI verbs + RBAC-gated Web UI screen, all 19 Phase 5 review findings `REV-ACC-5-001`..`019` closed with regression tests, 3-engine offline tests and passing opt-in live LAN S3 Object Lock suite. Phase 4A/4B invariants and all prior gates remain green (see §10–§11).
+**Current Phase:** **Phase 6A — COMPLETE (2026-12-15)**. `packages/reports` delivers deterministic, print-ready `sure-document` reports built from `sure-factor` document-part YAML definitions and closed-grammar `E_GUARD` guards: Trial Balance (unadjusted/adjusted/post-closing, comparative), multi-page General Ledger Detail (per-account running balances), Income Statement (period/YTD/comparative), Balance Sheet (as-of/comparative), Statement of Cash Flows (indirect method MVP), Journal Entry Register & Audit Trail and the WORM Provenance Verification Certificate (chain root, entry hashes, hybrid signature algorithms, S3 retention receipts, optional full verification callback). Exact BigInt-rational aggregation, explicit multi-currency filtering, tenant/company/book scoping, CLI `report <type> --format html|json|csv --out` (human + fail-closed `--agent`), Web UI Reports screen/API with catalog components and RBAC/module visibility, golden snapshots for every report, synthetic `E_GUARD` imbalance failures, real 3-engine GL fixtures, and sub-10 ms 100-row Trial Balance / GL Detail renders. Phase 4A/4B/5 invariants, live LAN S3 WORM suite, cold/SEA performance gates and all prior gates remain green (see §12).
 **License:** MIT (GitHub repository `ShingWong/sure-accounting` stays **private** until `v1.0.0`)
 **Project Brain:** `sure-accounting` (`profile: long_term`, `embed: local`, `uuid: 36cb171f-a59d-43a6-b17d-61a72d987fa4`, BGE & Qwen verified `ok`)
 **Control Topology:** `sure-master` controls the hub registry/docs; this dedicated `sure-accounting` session owns product build commits. Phase 4A product implementation lives in `packages/model`, `packages/core`, `packages/host-node` (+ lazy `./gnucash` subpath), `packages/cli`, and `catalog/coa/`.
@@ -23,7 +23,7 @@
 | **Phase 4B Review Remediation** | Close `REV-ACC-4B-001`..`025` (11 P0, 10 P1, 4 P2: tenant-scoped RBAC/roster, session revocation, encrypted TOTP, GnuCash import auth, DNS rebinding/trustProxy, atomic remote-safe bootstrap, SEA COA assets, React-style form resync, exact BigInt split editor, PG register + published sure-store, rate limiting/MFA policy/WS lifecycle/locks/secure cookies/O(1) auth lookups/UI fixes/isolated SEA bench, CSRF/session rotation/MFA anti-replay, error redaction, startup edges, UI polish) | **COMPLETE (2026-12-15)** — see §9 for per-finding fixes and exact gate evidence |
 | **Phase 5** | `@shing.wong/sure-worm` integration + live verification of Tier 1+2 WORM chain (`strict`/`outbox`, Hybrid `Ed25519 + ML-DSA-65`) and Epoch-Pinned Chunked DB Backups (`AES-256-GCM + X25519 + ML-KEM-768`) against configured LAN S3 WORM buckets | **COMPLETE (2026-12-15)** — lazy sure-worm 0.1.2 integration, Tier 1+2 events, strict/outbox gates, year-end close, encrypted epoch backups + restore/replay, CLI/UI, 3-engine offline tests, live LAN S3 suite PASS; see §10 |
 | **Phase 5 Review Remediation** | Close `REV-ACC-5-001`..`019` (7 P0, 8 P1, 4 P2) with regression tests, consume `sure-worm@^0.1.2` + `sure-wasm-helper@^0.2.1`, re-verify live S3, SEA/E2E/gates | **COMPLETE (2026-12-15)** — all 19 findings closed; 134/134 tests, 20/20 Playwright E2E, live LAN S3 PASS, SEA median **238.6 ms**, see §11 |
-| **Phase 6A** | General Ledger reports with `@shing.wong/sure-document` (Trial Balance, GL Detail, P&L, Balance Sheet, Cash Flows, WORM Provenance Certificate) | Planned |
+| **Phase 6A** | General Ledger reports with `@shing.wong/sure-document` (Trial Balance, GL Detail, P&L, Balance Sheet, Cash Flows, Journal Register, WORM Provenance Certificate) | **COMPLETE (2026-12-15)** — `packages/reports` + 7 sure-factor document parts + closed-grammar `E_GUARD` guards; CLI `report` + Web UI Reports screen/API; golden snapshots; 3-engine GL/scoping/multi-currency tests; 100-row medians Trial Balance **3.060 ms** / GL Detail **2.989 ms** (<10 ms); CLI cold **111.9 ms** (<150 ms); SEA **224.6 ms** (<300 ms); E2E **21/21**; see §12 |
 | **Phase 6B+** | Extended modules (AR/AP, Invoicing, Bank Reconciliation, Multi-Currency FX, Budgets, AI Document Ingestion via `sure-gentic`/Positronic, SEA + Android APK) | Planned |
 
 ---
@@ -184,7 +184,7 @@ None — all Phase 1 planning decisions are resolved and locked.
     upstream commits `6018415`/`bdfd3dd`/`01e8a2d` pending npm approval.
   - Docs: `docs/WEB-UI.md`, updated PLAN/ARCHITECTURE/ERRORS/FOUNDATION-GAPS/
     README/package docs; `.github/workflows/ci.yml` adds SEA gate + E2E job.
-- **Workspace skeleton (remaining):** `packages/reports` (Phase 6A).
+- **Phase 6A implementation:** `packages/reports` complete (see §12).
 
 ---
 
@@ -1148,3 +1148,140 @@ work started.
   `49699500375` green (verify + E2E jobs) and pinned `Security gate` run
   `49699501320` (`history: true`, private denylist loaded) both **green**
   (2026-12-15).
+
+
+---
+
+## 12. Phase 6A Implementation & Evidence (2026-12-15)
+
+### 12.1 Delivered Surface
+
+- **`packages/reports` (`@shing.wong/sure-accounting-reports`):** seven reports
+  rendered through `@shing.wong/sure-document@^0.2.2` with zero headless
+  browser and no hand-built report markup (only sure-document output plus the
+  host's `@shing.wong/sure-ui/compose` stylesheet injected into its style
+  block):
+  - **Trial Balance** (`trial-balance`): unadjusted / adjusted / post-closing
+    basis, exact debit/credit/balance columns, optional comparative prior
+    period; guards enforce `total_debit == total_credit`, `balance == 0`, and
+    row sums for current/prior.
+  - **General Ledger Detail** (`gl-detail`): multi-page flowing table with
+    per-account opening/closing balances and exact running balances (multi-sheet
+    pagination proven with 120+ entries); guard ties
+    `opening_balance + debit_total - credit_total == closing_balance`.
+  - **Income Statement** (`income-statement`): period, YTD and optional
+    comparative prior-period columns; guards enforce net income identities and
+    row sums.
+  - **Balance Sheet** (`balance-sheet`): as-of and optional comparative prior
+    column with current earnings in equity; guards enforce
+    `total_assets == total_liabilities + total_equity` and section row sums.
+  - **Statement of Cash Flows** (`cash-flow`): indirect-method operating,
+    investing and financing sections with net income and working-capital
+    adjustments reconciled to beginning/ending cash; guards enforce
+    `beginning_cash + net_change == ending_cash` and section reconciliation.
+  - **Journal Entry Register & Audit Trail** (`journal-register`): lifecycle
+    actors/timestamps, reversals, attachment SHA-256 digests, WORM links, and
+    exact balanced debit/credit totals; per-row balance guard when rows exist.
+  - **WORM Provenance Verification Certificate** (`worm-certificate`): chain
+    genesis/root/head anchor, per-entry SHA-256 entry/prev/payload hashes,
+    hybrid `ed25519` + `ml-dsa-65` signature algorithms, S3 bucket/key/version/
+    etag/lock-mode/retain-until receipts, structural chain validation, optional
+    full `wormVerify` callback and fail-closed `E_GUARD` on any error/tamper.
+- **Declarative document parts (`packages/reports/catalog/components/*.yaml`):**
+  seven `sure-factor` document-part definitions (`family`, `data.projection`,
+  `print`, `guards`, `fixture`, `sure_ui`) validated at build time by
+  `validateDocumentPart`, `unpublishedBlocks` against sure-ui's published
+  blocks, and `generateReportModule` into gitignored `src/generated/` (never
+  hand-edited). `src/views.ts` consumes the generated `GUARDS` as the guard
+  source of truth and builds flow-mode layouts (letter portrait/landscape,
+  header/footer/date/`Page N of M` furniture, repeated table headers).
+- **Exact rationals, formats & guards:** `src/rational.ts` uses arbitrary-
+  precision BigInt rationals; JSON includes exact `{num,denom}` wires under
+  `exact`/`exactTotals`/`payload`, HTML/JSON display uses accounting negatives
+  `(1,234.56)` and CSV uses plain deterministic decimals. Guard numbers are
+  scaled by a common integer factor (`E_REPORT_NUMERIC` if outside safe-integer
+  range), and failed guards wrap sure-document `E_GUARD` as `E_REPORT_GUARD`
+  with `guardCode: "E_GUARD"` and `details.guard: "E_GUARD"` before any output.
+- **Scoped queries (`src/query.ts`):** every statement filters both
+  `company_id` and `book_id`; book lookup verifies company ownership; mixed
+  transaction currencies fail closed with `E_CLI_ARGS` unless `currency` is
+  explicitly supplied (no naive cross-currency sums); deterministic defaults
+  never consult the wall clock.
+- **CLI:** `sure-accounting report <type> --format html|json|csv [--out path]`
+  in human + `--agent` modes with exact flags (`--currency`, `--as-of`,
+  `--from`, `--to`, `--period`, `--basis`, `--comparative*`,
+  `--fiscal-year-start`, `--include-zero`, `--include-pending`, `--account(s)`,
+  `--status(es)`, `--generated-at`, `--title`), fail-closed unknown
+  flags/types/formats, active-DB output protection, `report:read` RBAC
+  (`worm:verify` for WORM certificate), and dynamic loading of reports/
+  sure-document only inside the `report` handler. `COMMAND_SCHEMA` (38
+  commands) and `SKILL.md` updated.
+- **Web UI & API:** `ui/src/screens.ts` `reportsScreen()` composes the
+  generated sure-factor `form`, `data-table` and `approval-banner` plus sure-ui
+  `h()`, with no local DOM factory/HTML sink or hand-edited generated output.
+  `GET /api/reports` returns role/module-visible report metadata/currencies;
+  `GET /api/reports/:type` serves scoped JSON preview or raw HTML/CSV/JSON
+  downloads with `Content-Disposition`, `X-Sure-Report-*` headers and CSP for
+  HTML. `worm-certificate` requires the `worm` module + `worm:verify`; nav is
+  hidden for roles without `report:read`; company/book headers are validated
+  and pass explicit scope.
+- **Docs & gates:** updated `PLAN`, `ARCHITECTURE`, `ERRORS` (added
+  `E_REPORT_NUMERIC`, report notes), `SCHEMA-DESIGN` §10, `WEB-UI`, `AGENTS`,
+  `README`, `docs/index`, `packages/reports/README`, `packages/cli/README`,
+  `packages/cli/SKILL.md`, `e2e/README`; added `scripts/bench-reports.mjs` to
+  root `ci` and `.github/workflows/ci.yml`.
+
+### 12.2 Exact Gate Evidence (local, 2026-12-15)
+
+- `SURE_ACCOUNTING_REQUIRE_ALL_ENGINES=1 npm run ci` **PASS (exit 0):**
+  - build clean (`core.wasm` 3,956 B / 0 imports; 7 sure-factor document parts
+    validated/generated; UI 6 generated components + 7 themes);
+  - **145/145 tests pass, 0 fail, 0 skipped** (includes model 5, core 8,
+    reports 6, host-node incl. SQLite/Turso/PostgreSQL parity + WORM suites +
+    report server tests and live LAN S3 WORM test 1/1, CLI incl. report CLI
+    tests);
+  - `verify:docs` OK (193 files); `verify:skill` OK (38 commands);
+    `security:check` OK (179 tracked files after staging new files);
+  - `bench:cold` 5-run median **111.9 ms** (<150 ms; runs 115.3 / 80.7 / 116.3
+    / 111.9 / 90.1);
+  - `bench:reports` 5-run median **3.060 ms** for 100-row Trial Balance (<10 ms;
+    runs 3.809 / 3.153 / 3.060 / 3.027 / 2.272) and **2.989 ms** for 100-row GL
+    Detail (<10 ms; runs 3.117 / 3.170 / 2.989 / 2.952 / 2.956);
+  - packaged SEA **120.7 MB** (`ui-770b96c8b2614c5b`), `bench:sea` 5-run median
+    **224.6 ms** (<300 ms; runs 3982.5 / 224.6 / 204.3 / 224.0 / 226.8) with
+    isolated cache + fresh SQLite DB per run;
+  - `smoke:sea` PASS outside checkout (COA GET/apply, accounts/UI paths,
+    GnuCash export/import dry-run, packaged `coa` + `report` CLI human/`--agent`
+    with `@page` HTML/JSON).
+- `python3 e2e/run_tests.py` **PASS — 21/21** (includes new Reports screen
+  preview + HTML/CSV/JSON download flows, mobile Reports screen no-overflow,
+  all prior flows, zero console/page errors).
+- Golden snapshots: exact HTML/JSON/CSV bytes for all seven reports
+  (`packages/reports/test/goldens/`), deterministic double-render equality,
+  `@page` rule and sheet count checks; synthetic imbalance fixtures fail closed
+  with `E_REPORT_GUARD`/`E_GUARD` for all seven reports in all three formats;
+  real GL fixtures pass all guards across SQLite/Turso/PostgreSQL, enforce
+  multi-currency filtering, tenant/book scoping and basis semantics
+  (unadjusted/adjusted/post-closing); multi-sheet GL Detail 120 entries /
+  ≥3 sheets; WORM certificate passes on a real outbox chain and fails closed on
+  tampered archive rows.
+- `sure-master/scripts/check-stack-reuse.mjs`: **sure-accounting 0 findings**
+  (storage conformant; UI scan clean).
+- Live LAN S3 Object Lock suite (`worm-live.test.mjs`) **PASS (1/1)** using
+  gitignored `.env.local` (endpoint/credentials never printed or committed).
+
+### 12.3 Upstream / Caveats
+
+- No upstream changes were required in `sure-document` (0.2.2), `sure-factor`
+  (0.8.2), `sure-ui` (0.5.0), `sure-store` (0.6.1), `sure-worm` (0.1.2) or
+  `sure-wasm-helper` (0.2.1); reports consume their published APIs only.
+- Report HTML intentionally returns sure-document's `@page` document directly
+  with sure-ui's compiled document/table CSS injected into its style block
+  (browser print-to-PDF / host spooler consumes it directly; no hand-rolled
+  document shell).
+- Trial-balance basis adjustment classification uses metadata slots
+  `report.adjustment`/`reporting.adjustment`/`adjustment` plus reversal links
+  and `accounting_periods.closing_tx_id` (see `docs/SCHEMA-DESIGN.md` §10).
+- `worm-certificate` CLI/API passes the full `wormVerify` callback when entries
+  or a chain head exist; non-WORM books produce a `not-enabled` certificate
+  with zero entries and passing structural guards.

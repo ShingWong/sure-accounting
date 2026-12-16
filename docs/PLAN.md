@@ -326,6 +326,18 @@ S3 WORM buckets.
 
 ## Phase 6A — General Ledger Reports with `sure-document`
 
+> **Status (2026-12-15): implemented and verified.** `packages/reports` provides
+> seven deterministic print-ready reports (Trial Balance unadjusted/adjusted/
+> post-closing + comparative, multi-page GL Detail, Income Statement period/
+> YTD/comparative, Balance Sheet as-of/comparative, indirect Cash Flows,
+> Journal Entry Register & Audit Trail, WORM Provenance Verification
+> Certificate) from `sure-factor` document-part YAML definitions and
+> `sure-document` flow layouts, with closed-grammar `E_GUARD` guards failing
+> closed as `E_REPORT_GUARD`. CLI `report <type> --format html|json|csv --out`
+> and Web UI Reports screen/API exports are live, tenant/book scoped and RBAC-
+> checked; 100-row Trial Balance / GL Detail renders are gated under 10 ms by
+> `npm run bench:reports`. See `session-state.md` §12 for exact evidence.
+
 **Goal:** Build deterministic, print-ready financial statements and audit
 certificates using `@shing.wong/sure-document` (zero headless browser).
 

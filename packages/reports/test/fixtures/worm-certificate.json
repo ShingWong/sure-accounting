@@ -1,0 +1,97 @@
+{
+  "$comment": "SPDX-License-Identifier: MIT",
+  "payload": {
+    "reportType": "worm-certificate",
+    "title": "WORM Provenance Verification Certificate",
+    "generatedAt": "2026-12-31",
+    "scope": {
+      "companyId": "default",
+      "bookId": "demo-book",
+      "bookName": "Demo Books"
+    },
+    "status": "enabled",
+    "mode": "strict",
+    "bucket": "demo-worm-bucket",
+    "prefix": "accounting",
+    "lockMode": "COMPLIANCE",
+    "retentionDays": 2555,
+    "chain": {
+      "genesisHash": "0000000000000000000000000000000000000000000000000000000000000000",
+      "rootHash": "edda7b47233f9790fcc6d116d0a0c0eac38a5d6e44b7cf0c002c6d30bfa61e74",
+      "headSeqNo": 2,
+      "headHash": "edda7b47233f9790fcc6d116d0a0c0eac38a5d6e44b7cf0c002c6d30bfa61e74",
+      "entryCount": 2,
+      "verifiedEntries": 2,
+      "errors": []
+    },
+    "entries": [
+      {
+        "seqNo": 1,
+        "eventType": "tx.posted",
+        "objId": "tx-1",
+        "occurredAt": "2026-01-05T10:05:00.000Z",
+        "entryHash": "5e2d5d1e58e94d7607e0745cd3e612c4a358fc93f37fc5ab1fed8d04bbf7ce77",
+        "prevEntryHash": "0000000000000000000000000000000000000000000000000000000000000000",
+        "payloadSha256": "2e6709af8dbfe7cd5abb2f716924848e527b4486c30c4509b0e4aa8171987335",
+        "signatures": [
+          {
+            "alg": "ed25519",
+            "keyId": "book-k1-ed25519"
+          },
+          {
+            "alg": "ml-dsa-65",
+            "keyId": "book-k1-mldsa65"
+          }
+        ],
+        "s3Bucket": "demo-worm-bucket",
+        "s3Key": "accounting/seq/00000001.json",
+        "s3VersionId": "v1",
+        "s3Etag": "8323ea433ff6e0e4cfd05b92e8226c90",
+        "s3LastModified": "2026-01-05T10:05:01.000Z",
+        "retentionMode": "COMPLIANCE",
+        "retainUntil": "2033-01-05T10:05:00.000Z",
+        "status": "archived",
+        "archivedAt": "2026-01-05T10:05:01.000Z",
+        "verifiedAt": null
+      },
+      {
+        "seqNo": 2,
+        "eventType": "tx.posted",
+        "objId": "tx-2",
+        "occurredAt": "2026-01-20T11:05:00.000Z",
+        "entryHash": "edda7b47233f9790fcc6d116d0a0c0eac38a5d6e44b7cf0c002c6d30bfa61e74",
+        "prevEntryHash": "5e2d5d1e58e94d7607e0745cd3e612c4a358fc93f37fc5ab1fed8d04bbf7ce77",
+        "payloadSha256": "bddd3a6e5dab59fa05fa8fb0d789a3c2ad3c9982dcc4a368f3d5719f421ffda8",
+        "signatures": [
+          {
+            "alg": "ed25519",
+            "keyId": "book-k1-ed25519"
+          },
+          {
+            "alg": "ml-dsa-65",
+            "keyId": "book-k1-mldsa65"
+          }
+        ],
+        "s3Bucket": "demo-worm-bucket",
+        "s3Key": "accounting/seq/00000002.json",
+        "s3VersionId": "v2",
+        "s3Etag": "ed24127af698269e2dbf61e209edf22e",
+        "s3LastModified": "2026-01-20T11:05:01.000Z",
+        "retentionMode": "COMPLIANCE",
+        "retainUntil": "2033-01-20T11:05:00.000Z",
+        "status": "verified",
+        "archivedAt": "2026-01-20T11:05:01.000Z",
+        "verifiedAt": "2026-12-31T00:00:00.000Z"
+      }
+    ],
+    "verification": {
+      "ok": true,
+      "mode": "db-vs-s3",
+      "s3Count": 2,
+      "dbCount": 2,
+      "headSeqNo": 2,
+      "retentionChecked": 2,
+      "errors": []
+    }
+  }
+}

@@ -57,8 +57,9 @@ export live in a separate lazy module loaded only by `gnucash import` /
    verifies ABI 1, zero imports, and the `sure_*` effect handshake.
 8. **Lazy imports are a contract.** Default SQLite boot does not load
    `pg`, `@tursodatabase/database`, `sure-state`, `sure-worm`, `sure-mail`,
-   `sure-gentic`, `positronic`, or the GnuCash XML/SQLite bridge. Cold-start
-   budget for `doctor` is `< 150 ms` (5-run median).
+   `sure-gentic`, `positronic`, `sure-document`, `sure-accounting-reports`,
+   `sure-factor`, or the GnuCash XML/SQLite bridge. Cold-start budget for
+   `doctor` is `< 150 ms` (5-run median).
 9. **Ledger invariants fail closed.**
    - Posted entries are immutable: editing, posting over, overwriting, or
      voiding them returns `E_TX_IMMUTABLE`. Corrections use `journal reverse`.
@@ -137,6 +138,7 @@ export live in a separate lazy module loaded only by `gnucash import` /
 | `journal.get` | Fetch one transaction with exact rational splits and lifecycle metadata. |
 | `register` | Account register with exact running balance, date range and reconcile-state filter. |
 | `trial-balance` | Exact debit/credit trial balance with `--as-of`, zero-sum total and `balanced` proof. |
+| `report` | Render a deterministic sure-document report (`trial-balance`, `gl-detail`, `income-statement`, `balance-sheet`, `cash-flow`, `journal-register`, `worm-certificate`) with `--format html\|json\|csv` and optional `--out`; closed-grammar guards fail with `E_REPORT_GUARD` (`E_GUARD`). |
 | `period.list` | List accounting periods and their status. |
 | `period.open` | Create an open accounting period (or reopen a closed one with `--reopen`). |
 | `period.close` | Close a period as `hard_closed` (default) or `soft_closed` via `--mode`. |
@@ -191,6 +193,12 @@ sure-accounting --agent '{"command":"journal.get","args":{"db":"./data/accountin
 # Register and trial balance
 sure-accounting register 1010 --db ./data/accounting.db
 sure-accounting --agent '{"command":"trial-balance","args":{"db":"./data/accounting.db","as-of":"2026-12-31"}}'
+
+# Reports (lazy sure-document; deterministic HTML/JSON/CSV with closed-grammar guards)
+sure-accounting report trial-balance --db ./data/accounting.db --as-of 2026-12-31 --comparative --currency USD --format html --out ./data/trial-balance.html
+sure-accounting report gl-detail --db ./data/accounting.db --from 2026-01-01 --to 2026-12-31 --currency USD --format csv --out ./data/gl-detail.csv
+sure-accounting --agent '{"command":"report","args":{"db":"./data/accounting.db","type":"income-statement","from":"2026-01-01","to":"2026-12-31","currency":"USD","comparative":true,"format":"json","out":"./data/income-statement.json"}}'
+sure-accounting report worm-certificate --db ./data/accounting.db --format html --out ./data/worm-certificate.html
 
 # Periods and closed-period enforcement
 sure-accounting --agent '{"command":"period.open","args":{"db":"./data/accounting.db","name":"2026-01","start":"2026-01-01","end":"2026-01-31"}}'
@@ -257,4 +265,5 @@ command), `E_CLI_ARGS` (bad flag/unknown key/invalid split), `E_WASM_ABI_MISMATC
 `E_COA_INVALID`, `E_IMPORT_INVALID`, `E_CONFLICT`, `E_LOCK_HELD`,
 `E_AUTH_DENIED`, `E_MFA_INVALID`, `E_MFA_REQUIRED`, `E_MFA_CONFIG`,
 `E_RATE_LIMITED`, `E_WORM_WRITE_FAILED`, `E_WORM_VERIFY_FAILED`,
-`E_WORM_PENDING_BLOCKED`, `E_WORM_BACKUP_FAILED`.
+`E_WORM_PENDING_BLOCKED`, `E_WORM_BACKUP_FAILED`, `E_REPORT_GUARD`
+(closed-grammar `E_GUARD` accounting equation failure), `E_REPORT_NUMERIC`.

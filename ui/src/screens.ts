@@ -9,7 +9,7 @@ import renderTable from "./generated/data-table.ts";
 import renderTreeTable from "./generated/tree-table.ts";
 import renderSplitLineEditor from "./generated/split-line-editor.ts";
 import renderApprovalBanner from "./generated/approval-banner.ts";
-import { api } from "./api.ts";
+import { api, rawDownload } from "./api.ts";
 import {
   accountSpec,
   coaApplySpec,
@@ -18,6 +18,7 @@ import {
   mfaCodeSpec,
   periodOpenSpec,
   registerQuerySpec,
+  reportSpec,
   roleSpec,
   statusSpec,
   trialBalanceSpec,
@@ -34,6 +35,7 @@ import {
   formatRational,
   isConflictError,
   mountForm,
+  canReportRead,
   canWormVerify,
   canWormConfigure,
   canBackupRun,
@@ -711,6 +713,179 @@ export function trialBalanceScreen(ctx: ScreenContext): ScreenHandle {
   });
 
   replaceChildren(root, section("Trial balance", formHost, summaryHost, resultHost));
+  return { element: root };
+}
+
+export function reportsScreen(ctx: ScreenContext): ScreenHandle {
+  const root = h("div", { class: "sa-screen" });
+  const formHost = h("div");
+  const summaryHost = h("p", { class: "sa-muted", role: "status" });
+  const resultHost = h("div", { class: "sa-table-wrap" });
+  const exportHost = h("div");
+  let types: Array<{ type: string; title: string; description: string; requiresWorm: boolean }> = [];
+  let currencies: Array<{ id: string; mnemonic: string }> = [];
+  let defaultCurrency = ctx.session.baseCurrency ?? "USD";
+  let reportForm: ReturnType<typeof mountForm> | null = null;
+  let currentQuery = new URLSearchParams();
+  let currentResult: Record<string, any> | null = null;
+  let currentValues: Record<string, string> = {
+    reportType: "",
+    currency: defaultCurrency,
+    fromDate: "",
+    toDate: "",
+    asOf: "",
+    basis: "adjusted",
+    comparative: "false",
+  };
+
+  const buildParams = (values: Record<string, string>): URLSearchParams => {
+    const params = new URLSearchParams();
+    if (val(values, "currency")) params.set("currency", val(values, "currency"));
+    if (val(values, "fromDate")) params.set("fromDate", val(values, "fromDate"));
+    if (val(values, "toDate")) params.set("toDate", val(values, "toDate"));
+    if (val(values, "asOf")) params.set("asOf", val(values, "asOf"));
+    if (val(values, "basis")) params.set("basis", val(values, "basis"));
+    if (toBool(val(values, "comparative"))) params.set("comparative", "true");
+    return params;
+  };
+
+  const download = async (reportType: string, format: string): Promise<void> => {
+    const params = new URLSearchParams(currentQuery);
+    params.set("format", format);
+    params.set("download", "1");
+    const response = await rawDownload(`/api/reports/${encodeURIComponent(reportType)}?${params.toString()}`);
+    const blob = await response.blob();
+    const url = URL.createObjectURL(blob);
+    const stamp = new Date().toISOString().slice(0, 10);
+    const anchor = h("a", {
+      href: url,
+      download: `${reportType}-${stamp}.${format}`,
+    });
+    anchor.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    notify("success", `${format.toUpperCase()} report downloaded (${blob.size} bytes).`);
+  };
+
+  const renderResult = (): void => {
+    if (!currentResult) {
+      replaceChildren(resultHost);
+      replaceChildren(exportHost);
+      return;
+    }
+    const report = currentResult;
+    const reportType = String(report.reportType ?? "");
+    const columns = Array.isArray(report.columns) ? report.columns : [];
+    const rows = (Array.isArray(report.rows) ? report.rows : []).map((row: any, index: number) => ({
+      ...row,
+      __id: `report-row-${index}`,
+    }));
+    const totals = report.totals && typeof report.totals === "object" ? report.totals : {};
+    summaryHost.textContent =
+      `${String(report.title ?? reportType)} · generated ${String(report.generatedAt ?? "")} · ` +
+      `guards ${Array.isArray(report.guards) ? report.guards.length : 0} passed · ` +
+      Object.entries(totals)
+        .slice(0, 6)
+        .map(([key, value]) => `${key} ${String(value)}`)
+        .join(" · ");
+    const table = renderTable({
+      columns: columns.map((column: any) => ({ name: String(column.key), label: String(column.label) })),
+      rows,
+      idKey: "__id",
+      emptyText: "No report rows for the selected scope.",
+    });
+    const banner = renderApprovalBanner({
+      title: `Export ${String(report.title ?? reportType)}`,
+      message: "Download deterministic sure-document HTML (print-ready @page), exact JSON, or CSV for the current report.",
+      status: "approved",
+      requester: `${String(report.scope?.companyId ?? ctx.session.activeCompanyId ?? "")} / ${String(report.scope?.bookId ?? ctx.session.activeBookId ?? "")}`,
+      actions: [
+        { id: "download:html", label: "Download HTML", kind: "neutral" },
+        { id: "download:json", label: "Download JSON", kind: "neutral" },
+        { id: "download:csv", label: "Download CSV", kind: "neutral" },
+        { id: "print:html", label: "Open print view", kind: "approve" },
+      ],
+      onAction: async (actionId: string) => {
+        try {
+          const [action, format] = actionId.split(":");
+          if (action === "print") {
+            const params = new URLSearchParams(currentQuery);
+            params.set("format", "html");
+            window.open(`/api/reports/${encodeURIComponent(reportType)}?${params.toString()}`, "_blank", "noopener");
+            return;
+          }
+          if (action === "download" && format) await download(reportType, format);
+        } catch (error) {
+          notify("error", errorMessage(error));
+        }
+      },
+    });
+    replaceChildren(resultHost, table);
+    replaceChildren(exportHost, banner);
+  };
+
+  const renderReportForm = (): void => {
+    reportForm = mountForm(formHost, renderForm, reportSpec(types, currencies, defaultCurrency), {
+      initial: currentValues,
+      submitLabel: "Run report",
+      onChange: (name, value) => {
+        currentValues[name] = value;
+      },
+      onSubmit: async (values) => {
+        currentValues = { ...currentValues, ...values };
+        const reportType = val(values, "reportType") || types[0]?.type || "";
+        if (!reportType) {
+          notify("error", "No report types are available for this role or book.");
+          return;
+        }
+        currentQuery = buildParams(values);
+        const report = await api<Record<string, any>>(
+          `/api/reports/${encodeURIComponent(reportType)}?${currentQuery.toString()}&format=json`,
+        );
+        currentResult = report;
+        clearConflictBanner();
+        renderResult();
+      },
+    });
+  };
+
+  const load = async (): Promise<void> => {
+    try {
+      const data = await api<{
+        reports: Array<{ type: string; title: string; description: string; requiresWorm: boolean }>;
+        currencies: Array<{ id: string; mnemonic: string }>;
+        defaultCurrency: string;
+      }>("/api/reports");
+      types = data.reports;
+      currencies = data.currencies.length > 0 ? data.currencies : [{ id: "", mnemonic: data.defaultCurrency }];
+      defaultCurrency = data.defaultCurrency || ctx.session.baseCurrency || "USD";
+      if (!currentValues.reportType) currentValues.reportType = types[0]?.type ?? "";
+      if (!currentValues.currency) currentValues.currency = defaultCurrency;
+      renderReportForm();
+      if (types.length === 0) {
+        summaryHost.textContent = "No reports are visible for this role or book.";
+      }
+    } catch (error) {
+      replaceChildren(formHost, muted(errorMessage(error)));
+    }
+  };
+
+  replaceChildren(
+    root,
+    section(
+      "Reports & exports",
+      muted("Deterministic sure-document reports with closed-grammar E_GUARD checks, server-scoped to the active company and book."),
+      formHost,
+      summaryHost,
+    ),
+    section("Preview", resultHost),
+    section("Export", exportHost),
+  );
+  if (!canReportRead(ctx.session)) {
+    replaceChildren(formHost, muted("This role cannot read reports."));
+    return { element: root };
+  }
+  void load();
+  void reportForm;
   return { element: root };
 }
 

@@ -4,7 +4,7 @@
 // accounts/GnuCash API/UI paths, and the packaged `coa` CLI work standalone.
 
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -202,8 +202,69 @@ try {
     throw new Error("packaged --agent coa.list returned an invalid envelope");
   }
 
+  // Phase 6A: packaged `report` export (sure-document HTML + exact JSON).
+  const reportHtmlPath = join(work, "packaged-trial-balance.html");
+  const cliReport = spawnSync(
+    binary,
+    [
+      "report",
+      "trial-balance",
+      "--db",
+      db,
+      "--currency",
+      "USD",
+      "--format",
+      "html",
+      "--out",
+      reportHtmlPath,
+    ],
+    { cwd: work, env, encoding: "utf8", timeout: 30000 },
+  );
+  if (cliReport.status !== 0) {
+    throw new Error(`packaged report trial-balance failed: ${cliReport.stderr}${cliReport.stdout}`);
+  }
+  const reportHtml = readFileSync(reportHtmlPath, "utf8");
+  if (!reportHtml.includes("@page") || !reportHtml.includes("Trial Balance")) {
+    throw new Error("packaged report HTML is missing the point-accurate @page document");
+  }
+  const reportJsonPath = join(work, "packaged-income-statement.json");
+  const agentReport = spawnSync(
+    binary,
+    [
+      "--agent",
+      JSON.stringify({
+        command: "report",
+        args: {
+          db,
+          type: "income-statement",
+          currency: "USD",
+          from: "2026-01-01",
+          to: "2026-12-31",
+          format: "json",
+          out: reportJsonPath,
+        },
+      }),
+    ],
+    { cwd: work, env, encoding: "utf8", timeout: 30000 },
+  );
+  if (agentReport.status !== 0) {
+    throw new Error(`packaged --agent report failed: ${agentReport.stderr}${agentReport.stdout}`);
+  }
+  const agentReportBody = JSON.parse(agentReport.stdout.trim());
+  if (
+    agentReportBody.ok !== true ||
+    agentReportBody.command !== "report" ||
+    agentReportBody.data.guardStatus !== "passed"
+  ) {
+    throw new Error("packaged --agent report returned an invalid envelope");
+  }
+  const reportJson = JSON.parse(readFileSync(reportJsonPath, "utf8"));
+  if (reportJson.guardStatus !== "passed" || reportJson.reportType !== "income-statement") {
+    throw new Error("packaged report JSON output was invalid");
+  }
+
   console.log(
-    "smoke:sea PASS — isolated COA GET/apply, accounts, UI assets, GnuCash export/import dry-run, packaged coa CLI (human + --agent)",
+    "smoke:sea PASS — isolated COA GET/apply, accounts, UI assets, GnuCash export/import dry-run, packaged coa + report CLI (human + --agent, @page HTML/JSON)",
   );
 } catch (error) {
   console.error(`smoke:sea FAILED — ${error instanceof Error ? error.message : String(error)}`);

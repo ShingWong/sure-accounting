@@ -482,3 +482,63 @@ spec-driven UI/documents** pattern established by `sure-mail`,
   `@shing.wong/sure-factor@0.8.2` which adds the `submitLabel` override; the
   draft composer label reads "Save draft" from generated output (no
   hand-edited generated files).
+
+## 7. Phase 6A Implementation Notes (2026-12-15)
+
+- **Reports package (`packages/reports`):** consumes
+  `@shing.wong/sure-document@^0.2.2` and `@shing.wong/sure-factor@^0.8.2`
+  document-part definitions (`catalog/components/*.yaml`). Build-time
+  `scripts/generate-parts.mjs` validates every entry with
+  `validateDocumentPart`, `unpublishedBlocks` against sure-ui's published
+  blocks, and emits `generateReportModule` contracts into gitignored
+  `src/generated/` (never hand-edited). `src/views.ts` builds flow-mode
+  `sure-document` layouts (letter portrait/landscape, repeated headers/footers,
+  `Page N of M` and a flowing paginated table) using each generated document
+  part's `GUARDS` as the guard source of truth.
+- **Report coverage:** Trial Balance (unadjusted/adjusted/post-closing,
+  comparative, exact debit/credit/balance columns), General Ledger Detail
+  (multi-sheet pagination with per-account opening/closing and running
+  balances), Income Statement (period/YTD/comparative), Balance Sheet (as-of/
+  comparative with `Assets == Liabilities + Equity` and row-sum guards),
+  Statement of Cash Flows (indirect method MVP reconciling operating,
+  investing, financing, beginning and ending cash), Journal Entry Register &
+  Audit Trail (lifecycle actors, reversals, attachment digests and WORM links)
+  and the WORM Provenance Verification Certificate (genesis/root/head anchor,
+  per-entry SHA-256 hashes, hybrid signature algorithm presence, S3 Object Lock
+  retention receipts, structural chain checks and optional full
+  `wormVerify` callback).
+- **Exactness & guards:** all aggregation uses arbitrary-precision BigInt
+  rationals (`src/rational.ts`); JSON keeps exact `{num,denom}` strings under
+  `exact` / `exactTotals` / `payload`, HTML/JSON display uses accounting
+  parentheses and CSV uses plain decimals. Closed-grammar guard numbers are
+  scaled to a common integer factor and refuse rendering if the scale would
+  exceed safe integer precision (`E_REPORT_NUMERIC`). A failed guard wraps the
+  underlying `sure-document` `E_GUARD` as `E_REPORT_GUARD` with
+  `guardCode: "E_GUARD"` and `details.guard: "E_GUARD"`; no HTML/JSON/CSV is
+  emitted before guards pass. Multi-currency ledgers require an explicit
+  `--currency`/`currency` filter (`E_CLI_ARGS` with the detected currency list
+  otherwise; no naive cross-currency sums).
+- **Scoped queries:** `src/query.ts` filters every SQL statement by both
+  `company_id` and `book_id`, resolves the active book inside the requested
+  company (`E_COMPANY_NOT_FOUND` on cross-tenant book probes), and derives
+  deterministic defaults without consulting the clock. CLI `report` reuses the
+  GL auth/RBAC path (`report:read`; `worm:verify` for the WORM certificate) and
+  server routes enforce the same plus company/book scope, module visibility
+  (`worm-certificate` requires the `worm` schema module) and HTTP download
+  headers (`Content-Disposition`, CSP for standalone HTML).
+- **CLI & Web UI:** `sure-accounting report <type> --format html|json|csv
+  --out <path>` supports human and `--agent` modes, fail-closed unknown
+  flags/types, active-DB output-path protection and lazy loading (the `report`
+  handler is the only CLI path that imports `sure-accounting-reports` /
+  `sure-document`; default boot stays untouched). The Web UI `Reports` screen
+  is composed from the generated sure-factor `form`, `data-table` and
+  `approval-banner` plus sure-ui `h()`, hides WORM certificates without module/
+  role visibility, previews server-scoped JSON results and downloads HTML/CSV/
+  JSON or opens the standalone print view.
+- **Performance & verification:** `scripts/bench-reports.mjs` (`npm run
+  bench:reports`) enforces the 5-run median `< 10 ms` gate for 100-row Trial
+  Balance and GL Detail. Golden snapshots cover all seven reports (exact HTML/
+  JSON/CSV bytes), synthetic imbalance fixtures fail closed with `E_GUARD`,
+  and real SQLite/Turso/PostgreSQL GL fixtures prove guards, tenant/book
+  scoping, multi-currency filtering, multi-sheet GL detail and live WORM
+  certificate verification/tamper detection.

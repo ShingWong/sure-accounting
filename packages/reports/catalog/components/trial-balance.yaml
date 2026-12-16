@@ -1,0 +1,69 @@
+# SPDX-License-Identifier: MIT
+name: trial-balance
+description: Trial balance with debit and credit columns and comparative prior columns; guards prove debits equal credits and the ledger nets to zero.
+tier: prototype
+parameters:
+  fields:
+    - name: columns
+      type: text
+      required: true
+    - name: rows
+      type: text
+      required: true
+behavior:
+  notificationModes: []
+  audio: { errorBell: false, successChime: false }
+  voiceHelp: false
+  autoFocus: false
+  confirmBeforeCancel: false
+family: data
+data:
+  entity: accounting
+  projection: [account, debitGuard, creditGuard, priorDebitGuard, priorCreditGuard]
+  shape: rows
+print:
+  keepTogether: false
+  breakBefore: false
+  repeatHeader: true
+  mode: flow
+  paper: letter
+guards:
+  - totals.total_debit == totals.total_credit
+  - totals.balance == 0
+  - totals.prior_total_debit == totals.prior_total_credit
+  - totals.prior_balance == 0
+  - count(rows.account) == 0 or totals.total_debit == sum(rows.debitGuard)
+  - count(rows.account) == 0 or totals.total_credit == sum(rows.creditGuard)
+  - count(rows.account) == 0 or totals.prior_total_debit == sum(rows.priorDebitGuard)
+  - count(rows.account) == 0 or totals.prior_total_credit == sum(rows.priorCreditGuard)
+fixture:
+  input:
+    synthetic: true
+    seed: 20261215
+    generatedAt: '2026-12-15'
+    shape: rows
+    rows:
+      - account: '1000 Cash'
+        debitGuard: 100
+        creditGuard: 0
+        priorDebitGuard: 80
+        priorCreditGuard: 0
+      - account: '4000 Revenue'
+        debitGuard: 0
+        creditGuard: 100
+        priorDebitGuard: 0
+        priorCreditGuard: 80
+    totals: { total_debit: 100, total_credit: 100, balance: 0, prior_total_debit: 80, prior_total_credit: 80, prior_balance: 0 }
+  expect:
+    html_contains: ['Trial Balance', '100.00']
+    guards_pass: true
+sure_ui: [document, table, form, buttons]
+cssClasses:
+  document: sure-document
+  table: sure-table
+  row: sure-table__row
+  cell: sure-table__cell
+  header: sure-table__header
+  print: sure-table--print
+example:
+  usage: Render a trial balance with exact debit and credit columns and a balanced proof.

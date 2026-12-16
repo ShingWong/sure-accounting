@@ -49,7 +49,8 @@ In `--agent` mode, stdout emits `{ "ok": false, "code": "E_...", "error": "...",
 | `E_WORM_VERIFY_FAILED` | `host` | `500` | `1` | Provenance verification detected hash mismatch, broken chain, invalid hybrid signature, missing object, or missing Object Lock retention. |
 | `E_WORM_PENDING_BLOCKED` | `host` | `409` | `1` | Period close/year-end/proof or WORM policy downgrade/disable refused because unarchived/failed WORM items or `posting_pending_worm` rows exist (`strict` and `outbox` modes); run `worm sync` first. |
 | `E_WORM_BACKUP_FAILED` | `host` | `502` | `1` | Epoch-pinned chunked DB snapshot, encryption, upload, offline public-key custody, or restore verification failed. |
-| `E_REPORT_GUARD` | `reports` | `500` | `1` | `sure-document` closed-grammar accounting equation guard failed (`E_GUARD`); report refused. |
+| `E_REPORT_GUARD` | `reports` | `500` | `1` | `sure-document` closed-grammar accounting equation guard failed (`E_GUARD`); report refused. `details.guard` is `"E_GUARD"` and `details.rule` names the failed guard. |
+| `E_REPORT_NUMERIC` | `reports` | `500` | `1` | Exact report rational could not be converted to a common integer guard scale within JavaScript's safe-integer range (fail closed rather than round). |
 | `E_MAIL_DISABLED` | `host` | `503` | `1` | Mail operation requested while `MailPort` is disabled or unconfigured. |
 | `E_AI_DISABLED` | `host` | `503` | `1` | AI workflow requested while `sure-gentic` provider is disabled. |
 | `E_AI_POLICY_DENIED` | `host` | `403` | `3` | AI agent attempted a direct post or disallowed tool outside its policy allowlist. |
@@ -106,3 +107,21 @@ In `--agent` mode, stdout emits `{ "ok": false, "code": "E_...", "error": "...",
   `SURE_ACCOUNTING_ALLOW_HTTP_RESTORE=1` + `system_admin` with offline key
   material; timeout/rollback failures restore prior signing key files.
   `details.replay` reports replay progress when post-snapshot replay fails.
+
+## Reports Notes (Phase 6A)
+
+- `E_REPORT_GUARD` (HTTP 500, CLI exit 1) is raised by the report surface when
+  any `sure-document` closed-grammar guard fails (`E_GUARD`); `details.guard`
+  is `"E_GUARD"` and `details.rule` is the failed expression. Missing or
+  unbalanced rows, tampered WORM chain entries/head and failed WORM
+  verification callbacks all fail closed before HTML/JSON/CSV is produced.
+- Report query errors reuse the existing domain codes: unknown report
+  types/flags/formats/dates, mixed-currency reports without an explicit
+  `currency` filter, and `--out` targeting the active database return
+  `E_CLI_ARGS` (HTTP 400, CLI exit 2); cross-company book probes return
+  `E_COMPANY_NOT_FOUND` (404); missing accounts/periods in scope return
+  `E_ACCOUNT_NOT_FOUND` / `E_PERIOD_NOT_FOUND` (404); `worm-certificate`
+  without the `worm` schema module returns `E_CLI_ARGS` (HTTP 400) and without
+  `worm:verify` RBAC returns `E_AUTH_DENIED` (HTTP 403). `E_REPORT_NUMERIC`
+  (HTTP 500, CLI exit 1) fails closed if exact rationals exceed the common
+  guard scale range.

@@ -445,6 +445,52 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
 
     step("register and trial balance", reports)
 
+    def reports_export() -> str:
+        _click_nav(page, "Reports")
+        _wait_body(page, "Reports & exports")
+        _poll(lambda: page.locator('form[aria-label="Generate report"]').count(), bool, timeout=10, message="report query form")
+        base_currency = page.evaluate(
+            "async () => (await (await fetch('/api/session')).json()).data.baseCurrency"
+        )
+        page.select_option('form[aria-label="Generate report"] #field-reportType', "journal-register")
+        page.select_option('form[aria-label="Generate report"] #field-currency', base_currency)
+        page.fill('form[aria-label="Generate report"] #field-fromDate', "2026-01-01")
+        page.fill('form[aria-label="Generate report"] #field-toDate', "2026-12-31")
+        _submit(page, "Generate report")
+        _wait_body(page, "Journal Entry Register")
+        _wait_body(page, "E2E Service Sale")
+        # Export HTML (print-ready @page artifact) through the download flow.
+        with page.expect_download() as html_download_info:
+            page.locator('button', has_text="Download HTML").first.click()
+        html_download = html_download_info.value
+        html_path = Path(WORK) / "report-journal-register.html"
+        html_download.save_as(str(html_path))
+        html_text = html_path.read_text(encoding="utf-8")
+        if "@page" not in html_text or "sure-document__sheet" not in html_text:
+            raise AssertionError("downloaded HTML report is not point-accurate sure-document output")
+        if "Journal Entry Register" not in html_text:
+            raise AssertionError("downloaded HTML report missing expected title")
+        # Export CSV and JSON download flows.
+        with page.expect_download() as csv_download_info:
+            page.locator('button', has_text="Download CSV").first.click()
+        csv_download = csv_download_info.value
+        csv_path = Path(WORK) / "report-journal-register.csv"
+        csv_download.save_as(str(csv_path))
+        csv_text = csv_path.read_text(encoding="utf-8")
+        if not csv_text.startswith("Date,Journal / Ref,Status"):
+            raise AssertionError(f"unexpected CSV report header: {csv_text[:120]!r}")
+        with page.expect_download() as json_download_info:
+            page.locator('button', has_text="Download JSON").first.click()
+        json_download = json_download_info.value
+        json_path = Path(WORK) / "report-journal-register.json"
+        json_download.save_as(str(json_path))
+        parsed = json.loads(json_path.read_text(encoding="utf-8"))
+        if parsed.get("reportType") != "journal-register" or parsed.get("guardStatus") != "passed":
+            raise AssertionError("downloaded JSON report envelope was invalid")
+        return "Reports screen preview + HTML/CSV/JSON downloads from the sure-factor catalog UI"
+
+    step("reports screen and export downloads", reports_export)
+
     def periods() -> str:
         _click_nav(page, "Periods")
         _wait_body(page, "Open accounting period")
@@ -704,6 +750,10 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
         _wait_body(page_m, "WORM archival")
         if not _no_horizontal_overflow(page_m):
             raise AssertionError("WORM screen overflows horizontally on mobile")
+        _click_nav(page_m, "Reports")
+        _wait_body(page_m, "Reports & exports")
+        if not _no_horizontal_overflow(page_m):
+            raise AssertionError("reports screen overflows horizontally on mobile")
         _click_nav(page_m, "Settings")
         _wait_body(page_m, "Appearance")
         if not _no_horizontal_overflow(page_m):

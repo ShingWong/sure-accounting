@@ -129,6 +129,45 @@ export function trialBalanceSpec(): Record<string, unknown> {
   };
 }
 
+export function reportSpec(
+  types: Array<{ type: string; title: string }>,
+  currencies: Array<{ id: string; mnemonic: string }>,
+  defaultCurrency: string,
+): Record<string, unknown> {
+  return {
+    id: "report-query",
+    title: "Generate report",
+    fields: [
+      field("reportType", "Report", {
+        required: true,
+        control: "select",
+        options: types.map((item) => item.type),
+      }),
+      field("currency", "Currency", {
+        control: "select",
+        options: currencies.map((item) => item.mnemonic),
+      }),
+      field("fromDate", "From date", { inputType: "date", type: "date-iso" }),
+      field("toDate", "To date", { inputType: "date", type: "date-iso" }),
+      field("asOf", "As of", { inputType: "date", type: "date-iso" }),
+      field("basis", "Trial balance basis", {
+        control: "select",
+        options: ["adjusted", "unadjusted", "post-closing"],
+      }),
+      field("comparative", "Comparative prior period", {
+        control: "select",
+        options: ["false", "true"],
+      }),
+    ],
+    defaults: {
+      reportType: types[0]?.type ?? "",
+      currency: defaultCurrency,
+      basis: "adjusted",
+      comparative: "false",
+    },
+  };
+}
+
 export function userCreateSpec(): Record<string, unknown> {
   return {
     id: "user-create",

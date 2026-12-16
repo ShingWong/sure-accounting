@@ -1,0 +1,242 @@
+{
+  "$comment": "SPDX-License-Identifier: MIT",
+  "payload": {
+    "reportType": "cash-flow",
+    "title": "Statement of Cash Flows",
+    "generatedAt": "2026-12-31",
+    "scope": {
+      "companyId": "default",
+      "bookId": "demo-book",
+      "bookName": "Demo Books"
+    },
+    "currency": {
+      "id": "currency-usd",
+      "mnemonic": "USD",
+      "fraction": "100",
+      "decimals": 2
+    },
+    "method": "indirect",
+    "period": {
+      "fromDate": "2026-01-01",
+      "toDate": "2026-12-31"
+    },
+    "comparative": true,
+    "comparativePeriod": {
+      "fromDate": "2025-01-01",
+      "toDate": "2025-12-31"
+    },
+    "lines": [
+      {
+        "id": "net-income",
+        "section": "operating",
+        "label": "Net income",
+        "amount": {
+          "num": "850",
+          "denom": "1"
+        },
+        "priorAmount": {
+          "num": "700",
+          "denom": "1"
+        }
+      },
+      {
+        "id": "operating:acc-ar",
+        "section": "operating",
+        "label": "Change in 1100 Accounts Receivable",
+        "amount": {
+          "num": "-150",
+          "denom": "1"
+        },
+        "priorAmount": {
+          "num": "-100",
+          "denom": "1"
+        }
+      },
+      {
+        "id": "operating:acc-pay",
+        "section": "operating",
+        "label": "Change in 2010 Accounts Payable",
+        "amount": {
+          "num": "100",
+          "denom": "1"
+        },
+        "priorAmount": {
+          "num": "50",
+          "denom": "1"
+        }
+      },
+      {
+        "id": "net-cash-operating",
+        "section": "operating",
+        "label": "Net cash from operating activities",
+        "amount": {
+          "num": "800",
+          "denom": "1"
+        },
+        "priorAmount": {
+          "num": "650",
+          "denom": "1"
+        },
+        "subtotal": true
+      },
+      {
+        "id": "investing:acc-equip",
+        "section": "investing",
+        "label": "Change in 1500 Equipment",
+        "amount": {
+          "num": "-300",
+          "denom": "1"
+        },
+        "priorAmount": {
+          "num": "-200",
+          "denom": "1"
+        }
+      },
+      {
+        "id": "net-cash-investing",
+        "section": "investing",
+        "label": "Net cash from investing activities",
+        "amount": {
+          "num": "-300",
+          "denom": "1"
+        },
+        "priorAmount": {
+          "num": "-200",
+          "denom": "1"
+        },
+        "subtotal": true
+      },
+      {
+        "id": "financing:acc-cap",
+        "section": "financing",
+        "label": "Change in 3200 Owner Capital",
+        "amount": {
+          "num": "500",
+          "denom": "1"
+        },
+        "priorAmount": {
+          "num": "400",
+          "denom": "1"
+        }
+      },
+      {
+        "id": "net-cash-financing",
+        "section": "financing",
+        "label": "Net cash from financing activities",
+        "amount": {
+          "num": "500",
+          "denom": "1"
+        },
+        "priorAmount": {
+          "num": "400",
+          "denom": "1"
+        },
+        "subtotal": true
+      },
+      {
+        "id": "net-change-cash",
+        "section": "summary",
+        "label": "Net change in cash",
+        "amount": {
+          "num": "1000",
+          "denom": "1"
+        },
+        "priorAmount": {
+          "num": "850",
+          "denom": "1"
+        },
+        "subtotal": true
+      },
+      {
+        "id": "beginning-cash",
+        "section": "summary",
+        "label": "Beginning cash",
+        "amount": {
+          "num": "500",
+          "denom": "1"
+        },
+        "priorAmount": {
+          "num": "250",
+          "denom": "1"
+        },
+        "subtotal": true
+      },
+      {
+        "id": "ending-cash",
+        "section": "summary",
+        "label": "Ending cash",
+        "amount": {
+          "num": "1500",
+          "denom": "1"
+        },
+        "priorAmount": {
+          "num": "1100",
+          "denom": "1"
+        },
+        "subtotal": true
+      }
+    ],
+    "totals": {
+      "netIncome": {
+        "num": "850",
+        "denom": "1"
+      },
+      "operatingAdjustments": {
+        "num": "-50",
+        "denom": "1"
+      },
+      "operatingCash": {
+        "num": "800",
+        "denom": "1"
+      },
+      "investingCash": {
+        "num": "-300",
+        "denom": "1"
+      },
+      "financingCash": {
+        "num": "500",
+        "denom": "1"
+      },
+      "netChange": {
+        "num": "1000",
+        "denom": "1"
+      },
+      "beginningCash": {
+        "num": "500",
+        "denom": "1"
+      },
+      "endingCash": {
+        "num": "1500",
+        "denom": "1"
+      },
+      "priorNetIncome": {
+        "num": "700",
+        "denom": "1"
+      },
+      "priorOperatingCash": {
+        "num": "650",
+        "denom": "1"
+      },
+      "priorInvestingCash": {
+        "num": "-200",
+        "denom": "1"
+      },
+      "priorFinancingCash": {
+        "num": "400",
+        "denom": "1"
+      },
+      "priorNetChange": {
+        "num": "850",
+        "denom": "1"
+      },
+      "priorBeginningCash": {
+        "num": "250",
+        "denom": "1"
+      },
+      "priorEndingCash": {
+        "num": "1100",
+        "denom": "1"
+      }
+    }
+  }
+}

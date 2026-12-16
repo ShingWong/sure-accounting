@@ -1,0 +1,60 @@
+# SPDX-License-Identifier: MIT
+name: gl-detail
+description: General ledger detail with per-account running balances across flowing multi-page tables.
+tier: prototype
+parameters:
+  fields:
+    - name: columns
+      type: text
+      required: true
+    - name: rows
+      type: text
+      required: true
+behavior:
+  notificationModes: []
+  audio: { errorBell: false, successChime: false }
+  voiceHelp: false
+  autoFocus: false
+  confirmBeforeCancel: false
+family: data
+data:
+  entity: accounting
+  projection: [account, debitGuard, creditGuard]
+  shape: rows
+print:
+  keepTogether: false
+  breakBefore: false
+  repeatHeader: true
+  mode: flow
+  paper: letter
+guards:
+  - totals.opening_balance + totals.debit_total - totals.credit_total == totals.closing_balance
+  - count(rows.account) == 0 or totals.debit_total == sum(rows.debitGuard)
+  - count(rows.account) == 0 or totals.credit_total == sum(rows.creditGuard)
+fixture:
+  input:
+    synthetic: true
+    seed: 20261215
+    generatedAt: '2026-12-15'
+    shape: rows
+    rows:
+      - account: '1010 Cash'
+        debitGuard: 50
+        creditGuard: 0
+      - account: '4020 Revenue'
+        debitGuard: 0
+        creditGuard: 50
+    totals: { opening_balance: 0, debit_total: 50, credit_total: 50, closing_balance: 0 }
+  expect:
+    html_contains: ['General Ledger Detail', 'Running Balance']
+    guards_pass: true
+sure_ui: [document, table, form, buttons]
+cssClasses:
+  document: sure-document
+  table: sure-table
+  row: sure-table__row
+  cell: sure-table__cell
+  header: sure-table__header
+  print: sure-table--print
+example:
+  usage: Render account detail rows with exact running balances and repeated table headers across sheets.

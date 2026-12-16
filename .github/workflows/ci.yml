@@ -46,6 +46,7 @@ jobs:
       - run: npm run verify:skill
       - run: npm run security:check
       - run: npm run bench:cold
+      - run: npm run bench:reports
       - run: npm run package:sea
       - run: npm run bench:sea
       - run: npm run smoke:sea

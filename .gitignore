@@ -25,6 +25,7 @@ data/
 
 # Build-time generated client components (sure-factor)
 ui/src/generated/
+packages/reports/src/generated/
 
 # Python bytecode from E2E suites
 e2e/__pycache__/

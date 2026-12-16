@@ -1,0 +1,61 @@
+# SPDX-License-Identifier: MIT
+name: cash-flow
+description: Statement of cash flows using the indirect method with a cash reconciliation guard.
+tier: prototype
+parameters:
+  fields:
+    - name: columns
+      type: text
+      required: true
+    - name: rows
+      type: text
+      required: true
+behavior:
+  notificationModes: []
+  audio: { errorBell: false, successChime: false }
+  voiceHelp: false
+  autoFocus: false
+  confirmBeforeCancel: false
+family: data
+data:
+  entity: accounting
+  projection: [line, changeGuard]
+  shape: rows
+print:
+  keepTogether: false
+  breakBefore: false
+  repeatHeader: true
+  mode: flow
+  paper: letter
+guards:
+  - totals.beginning_cash + totals.net_change == totals.ending_cash
+  - totals.net_change == totals.operating_cash + totals.investing_cash + totals.financing_cash
+  - totals.operating_cash == totals.net_income + totals.operating_adjustments
+  - totals.prior_beginning_cash + totals.prior_net_change == totals.prior_ending_cash
+  - totals.prior_net_change == totals.prior_operating_cash + totals.prior_investing_cash + totals.prior_financing_cash
+  - count(rows.line) == 0 or sum(rows.changeGuard) == totals.net_change
+fixture:
+  input:
+    synthetic: true
+    seed: 20261215
+    generatedAt: '2026-12-15'
+    shape: rows
+    rows:
+      - line: Net income
+        changeGuard: 70
+      - line: Net cash from operating activities
+        changeGuard: 0
+    totals: { net_income: 70, operating_adjustments: 0, operating_cash: 70, investing_cash: 0, financing_cash: 0, net_change: 70, beginning_cash: 30, ending_cash: 100, prior_beginning_cash: 0, prior_net_change: 0, prior_ending_cash: 0, prior_operating_cash: 0, prior_investing_cash: 0, prior_financing_cash: 0 }
+  expect:
+    html_contains: ['Statement of Cash Flows', 'Operating activities', 'Ending cash']
+    guards_pass: true
+sure_ui: [document, table, form, buttons]
+cssClasses:
+  document: sure-document
+  table: sure-table
+  row: sure-table__row
+  cell: sure-table__cell
+  header: sure-table__header
+  print: sure-table--print
+example:
+  usage: Render indirect-method operating, investing and financing cash flows reconciled to cash balances.

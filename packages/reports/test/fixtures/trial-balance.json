@@ -1,0 +1,240 @@
+{
+  "$comment": "SPDX-License-Identifier: MIT",
+  "payload": {
+    "reportType": "trial-balance",
+    "title": "Trial Balance",
+    "generatedAt": "2026-12-31",
+    "scope": {
+      "companyId": "default",
+      "bookId": "demo-book",
+      "bookName": "Demo Books"
+    },
+    "currency": {
+      "id": "currency-usd",
+      "mnemonic": "USD",
+      "fraction": "100",
+      "decimals": 2
+    },
+    "basis": "adjusted",
+    "asOf": "2026-12-31",
+    "comparative": true,
+    "comparativeAsOf": "2025-12-31",
+    "statuses": [
+      "posted"
+    ],
+    "accounts": [
+      {
+        "accountId": "acc-cash",
+        "code": "1010",
+        "name": "Cash",
+        "accountType": "BANK",
+        "normalBalance": "DEBIT",
+        "balance": {
+          "num": "150000",
+          "denom": "100"
+        },
+        "debit": {
+          "num": "150000",
+          "denom": "100"
+        },
+        "credit": {
+          "num": "0",
+          "denom": "1"
+        },
+        "priorBalance": {
+          "num": "1000",
+          "denom": "1"
+        },
+        "priorDebit": {
+          "num": "1000",
+          "denom": "1"
+        },
+        "priorCredit": {
+          "num": "0",
+          "denom": "1"
+        }
+      },
+      {
+        "accountId": "acc-equip",
+        "code": "1500",
+        "name": "Equipment",
+        "accountType": "ASSET",
+        "normalBalance": "DEBIT",
+        "balance": {
+          "num": "50000",
+          "denom": "100"
+        },
+        "debit": {
+          "num": "50000",
+          "denom": "100"
+        },
+        "credit": {
+          "num": "0",
+          "denom": "1"
+        },
+        "priorBalance": {
+          "num": "500",
+          "denom": "1"
+        },
+        "priorDebit": {
+          "num": "500",
+          "denom": "1"
+        },
+        "priorCredit": {
+          "num": "0",
+          "denom": "1"
+        }
+      },
+      {
+        "accountId": "acc-pay",
+        "code": "2010",
+        "name": "Accounts Payable",
+        "accountType": "PAYABLE",
+        "normalBalance": "CREDIT",
+        "balance": {
+          "num": "-30000",
+          "denom": "100"
+        },
+        "debit": {
+          "num": "0",
+          "denom": "1"
+        },
+        "credit": {
+          "num": "30000",
+          "denom": "100"
+        },
+        "priorBalance": {
+          "num": "-300",
+          "denom": "1"
+        },
+        "priorDebit": {
+          "num": "0",
+          "denom": "1"
+        },
+        "priorCredit": {
+          "num": "300",
+          "denom": "1"
+        }
+      },
+      {
+        "accountId": "acc-ret",
+        "code": "3100",
+        "name": "Retained Earnings",
+        "accountType": "EQUITY",
+        "normalBalance": "CREDIT",
+        "balance": {
+          "num": "-120000",
+          "denom": "100"
+        },
+        "debit": {
+          "num": "0",
+          "denom": "1"
+        },
+        "credit": {
+          "num": "120000",
+          "denom": "100"
+        },
+        "priorBalance": {
+          "num": "-1200",
+          "denom": "1"
+        },
+        "priorDebit": {
+          "num": "0",
+          "denom": "1"
+        },
+        "priorCredit": {
+          "num": "1200",
+          "denom": "1"
+        }
+      },
+      {
+        "accountId": "acc-rev",
+        "code": "4020",
+        "name": "Service Revenue",
+        "accountType": "INCOME",
+        "normalBalance": "CREDIT",
+        "balance": {
+          "num": "-120000",
+          "denom": "100"
+        },
+        "debit": {
+          "num": "0",
+          "denom": "1"
+        },
+        "credit": {
+          "num": "120000",
+          "denom": "100"
+        },
+        "priorBalance": {
+          "num": "-600",
+          "denom": "1"
+        },
+        "priorDebit": {
+          "num": "0",
+          "denom": "1"
+        },
+        "priorCredit": {
+          "num": "600",
+          "denom": "1"
+        }
+      },
+      {
+        "accountId": "acc-rent",
+        "code": "5100",
+        "name": "Rent Expense",
+        "accountType": "EXPENSE",
+        "normalBalance": "DEBIT",
+        "balance": {
+          "num": "70000",
+          "denom": "100"
+        },
+        "debit": {
+          "num": "70000",
+          "denom": "100"
+        },
+        "credit": {
+          "num": "0",
+          "denom": "1"
+        },
+        "priorBalance": {
+          "num": "600",
+          "denom": "1"
+        },
+        "priorDebit": {
+          "num": "600",
+          "denom": "1"
+        },
+        "priorCredit": {
+          "num": "0",
+          "denom": "1"
+        }
+      }
+    ],
+    "totals": {
+      "balance": {
+        "num": "0",
+        "denom": "1"
+      },
+      "debit": {
+        "num": "270000",
+        "denom": "100"
+      },
+      "credit": {
+        "num": "270000",
+        "denom": "100"
+      },
+      "priorBalance": {
+        "num": "0",
+        "denom": "1"
+      },
+      "priorDebit": {
+        "num": "2100",
+        "denom": "1"
+      },
+      "priorCredit": {
+        "num": "2100",
+        "denom": "1"
+      }
+    }
+  }
+}

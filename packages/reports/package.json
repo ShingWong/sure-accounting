@@ -8,5 +8,31 @@
   "license": "MIT",
   "engines": {
     "node": ">=22"
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist",
+    "catalog"
+  ],
+  "scripts": {
+    "generate:parts": "node scripts/generate-parts.mjs",
+    "build": "node scripts/generate-parts.mjs && tsc -p tsconfig.json",
+    "test": "node --test test/*.test.mjs",
+    "bench": "node ../../scripts/bench-reports.mjs"
+  },
+  "dependencies": {
+    "@shing.wong/sure-document": "^0.2.2",
+    "@shing.wong/sure-ui": "^0.5.0"
+  },
+  "devDependencies": {
+    "@shing.wong/sure-factor": "^0.8.2"
   }
 }

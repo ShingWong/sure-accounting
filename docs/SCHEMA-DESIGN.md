@@ -354,3 +354,47 @@ DDL and `SchemaInfo`:
   keeps auto-created retained-earnings codes inside `3900..3999`, sets
   `accounting_periods.status='hard_closed'` and `closing_tx_id`, and records
   `period.year_end_closed` in the same transaction.
+
+
+## 10. Phase 6A Reports & Guard Conventions (2026-12-15)
+
+- **No new tables or DDL:** Phase 6A reports are read-only projections over the
+  existing core tables (`books`, `accounts`, `transactions`, `splits`,
+  `accounting_periods`, `metadata_slots`, `commodities`) plus the optional worm
+  tables (`worm_archives` and `books.worm_seq_no`/`worm_head_hash`). Every
+  report query filters explicitly by `company_id` and `book_id`; book lookup
+  also verifies company ownership so cross-tenant book ids fail with
+  `E_COMPANY_NOT_FOUND`.
+- **Trial-balance basis classification:** `unadjusted` excludes
+  year-end-closing transactions referenced by `accounting_periods.closing_tx_id`,
+  reversing entries (`transactions.reverses_tx_id IS NOT NULL`) and adjusting
+  entries tagged in `metadata_slots` (`obj_type='transaction'`,
+  `slot_key IN ('report.adjustment','reporting.adjustment','adjustment')` with
+  string value `true/1/yes/on` or non-zero `int_val`); `adjusted` includes
+  reversing/adjusting entries but still excludes closing entries;
+  `post-closing` includes closing entries. Every basis still sums each
+  split's exact rational `(value_num, value_denom)` and requires the ledger to
+  net to zero (`totals.balance == 0` guard fails closed with `E_GUARD`).
+- **Exactness & currency:** report arithmetic uses BigInt rationals with no
+  floats. Multi-currency transaction sets fail closed with `E_CLI_ARGS` unless
+  an explicit currency filter is provided; no report converts or sums across
+  currencies. Commodity `fraction` determines deterministic decimal places
+  (e.g. USD 2, KWD 3). Exact JSON exposes `{num, denom}` pairs; HTML/CSV are
+  formatted deterministically (`(1,234.56)` accounting negatives in
+  HTML/JSON display, plain signed decimals in CSV).
+- **Metadata/document contracts:** `sure-factor` document-part YAMLs live in
+  `packages/reports/catalog/components/` and are validated/generated at build
+  time; golden fixtures live under `packages/reports/test/fixtures|goldens/`.
+  Closed-grammar guard strings (for example `totals.total_assets ==
+  totals.total_liabilities + totals.total_equity`,
+  `totals.total_debit == totals.total_credit`,
+  `count(rows.account) == 0 or totals.total_debit == sum(rows.debitGuard)`)
+  are the single source of truth for fail-closed validation.
+- **WORM certificate scope:** the certificate reads canonical
+  `worm_archives.entry_json` plus row columns and verifies row-vs-canonical
+  equality, contiguous `seq_no`, SHA-256 `prev_entry_hash` links, 64-hex
+  hashes, both `ed25519` and `ml-dsa-65` signature algorithm entries, archived/
+  verified status, retention mode/date receipts, chain range and
+  `books.worm_seq_no`/`worm_head_hash`; an optional `wormVerify` callback adds
+  full cryptographic/S3 verification and failures fail closed through the
+  certificate guard.

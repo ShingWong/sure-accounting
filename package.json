@@ -14,16 +14,17 @@
     "ui"
   ],
   "scripts": {
-    "build": "npm run build -w @shing.wong/sure-accounting-model && npm run build -w @shing.wong/sure-accounting-core && npm run build -w @shing.wong/sure-accounting-host-node && npm run build -w @shing.wong/sure-accounting-cli && npm run build -w @shing.wong/sure-accounting-ui",
-    "test": "node --test packages/model/test/*.test.mjs packages/core/test/*.test.mjs packages/host-node/test/*.test.mjs packages/cli/test/*.test.mjs",
+    "build": "npm run build -w @shing.wong/sure-accounting-model && npm run build -w @shing.wong/sure-accounting-core && npm run build -w @shing.wong/sure-accounting-reports && npm run build -w @shing.wong/sure-accounting-host-node && npm run build -w @shing.wong/sure-accounting-cli && npm run build -w @shing.wong/sure-accounting-ui",
+    "test": "node --test packages/model/test/*.test.mjs packages/core/test/*.test.mjs packages/reports/test/*.test.mjs packages/host-node/test/*.test.mjs packages/cli/test/*.test.mjs",
     "test:parity": "SURE_ACCOUNTING_REQUIRE_ALL_ENGINES=1 node --test packages/host-node/test/parity.test.mjs",
     "verify:docs": "node scripts/verify-docs.mjs",
     "verify:skill": "node scripts/verify-skill.mjs",
     "security:check": "node scripts/security-check.mjs",
     "bench:cold": "node scripts/bench-cli-cold.mjs",
+    "bench:reports": "node scripts/bench-reports.mjs",
     "bench:sea": "node scripts/bench-sea-cold.mjs",
     "smoke:sea": "node scripts/smoke-sea.mjs",
-    "ci": "npm run build && npm test && npm run verify:docs && npm run verify:skill && npm run security:check && npm run bench:cold && npm run package:sea && npm run bench:sea && npm run smoke:sea",
+    "ci": "npm run build && npm test && npm run verify:docs && npm run verify:skill && npm run security:check && npm run bench:cold && npm run bench:reports && npm run package:sea && npm run bench:sea && npm run smoke:sea",
     "package:sea": "node scripts/package-sea.mjs",
     "package:sea:win": "node scripts/package-sea.mjs --target win32-x64"
   },

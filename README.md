@@ -6,23 +6,23 @@ An agentic-friendly, multi-platform double-entry accounting system built on the
 `sure-document`, `sure-wasm-helper`, `sure-android-helper`, `sure-mail`,
 optional `sure-gentic`, and optional Positronic memory).
 
-> **Status: Phase 5 complete & review remediation closed (S3 WORM archival,
-> hybrid PQC provenance & epoch DB backups).**
-> Phases 3–4B delivered the canonical schemas, checked `i64` rational
+> **Status: Phase 6A complete (General Ledger reports with `sure-document`).**
+> Phases 3–5 delivered the canonical schemas, checked `i64` rational
 > `core.wasm`, SQLite/Turso/PostgreSQL store layer with lazy opt-in
 > auth/MFA/RBAC/locks, GL verbs, 7 MIT COA templates, clean-room GnuCash
 > bridge, zero-hydration Web UI (`sure-factor@0.8.2` + `sure-ui` +
-> `sure-state`) and packed SEA server. Phase 5 integrates published
-> `@shing.wong/sure-worm@^0.1.2` (multi-key `verifyKeys` keyring +
-> recipient-scoped chunk dedup) and `@shing.wong/sure-wasm-helper@^0.2.1`
-> (minified SEA + code cache) lazily: Tier 1+2 WORM events, hybrid
-> Ed25519+ML-DSA-65 chains, per-company strict/outbox modes with atomic crash
-> recovery and `E_WORM_PENDING_BLOCKED` gates in all modes, transactional
-> multi-currency period year-end close, transactional epoch-pinned encrypted
-> DB backups with offline public-key-only custody and multi-book replay,
-> WORM CLI verbs and RBAC-gated Web UI, plus offline three-engine tests, a
-> passing opt-in live LAN S3 Object Lock suite and closed findings
-> `REV-ACC-5-001`..`019`. See [`docs/PLAN.md`](docs/PLAN.md),
+> `sure-state`), packed SEA server and `@shing.wong/sure-worm@^0.1.2` Tier 1+2
+> WORM archival, hybrid PQC provenance and epoch-pinned encrypted backups.
+> Phase 6A adds `packages/reports` with declarative `sure-factor` document-part
+> definitions and `sure-document` closed-grammar guards for Trial Balance
+> (unadjusted/adjusted/post-closing, comparative), multi-page GL Detail,
+> Income Statement (period/YTD/comparative), Balance Sheet, indirect-method
+> Cash Flows, Journal Entry Register & Audit Trail and the WORM Provenance
+> Verification Certificate, exported through `sure-accounting report` and the
+> Web UI Reports screen with deterministic HTML/JSON/CSV downloads. Guards fail
+> closed with `E_REPORT_GUARD` (`E_GUARD`), queries stay tenant/book scoped and
+> exact-rational, and 100-row Trial Balance / GL Detail projections stay under
+> the 10 ms median gate. See [`docs/PLAN.md`](docs/PLAN.md),
 > [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md), [`docs/WEB-UI.md`](docs/WEB-UI.md)
 > and [`session-state.md`](session-state.md).
 
@@ -35,6 +35,7 @@ npm test
 npm run verify:docs
 npm run security:check
 npm run bench:cold
+npm run bench:reports
 ```
 
 ```sh
@@ -65,9 +66,9 @@ npm run bench:sea
 | `packages/model` | 15 canonical JSON Schema v1 definitions mirrored under `schemas/`, `SchemaInfo`, exact `BigInt` rational value objects, modular table specs (7-table Core GL default + opt-in modules) and deterministic DDL rendered through the published `@shing.wong/sure-store@0.6.1` contract for SQLite, Turso and PostgreSQL. |
 | `packages/core` | Zero-I/O AssemblyScript `core.wasm` (3,956 bytes, **zero imports**) implementing Sure ABI v1 (`sure_version`, `sure_alloc`, `sure_init`, `sure_drain`, `sure_feed`, plus `sure_abi_version` / `sure_effects*` helper aliases), checked `i64` rational math, split/multi-currency validation, account sign rules and exact trial-balance sums. |
 | `packages/host-node` | Contract-driven `StoreDriver` adapters (SQLite default, Turso and PostgreSQL lazy-imported), `AccountingStore`, idempotent schema bootstrap, lazy opt-in auth/MFA/RBAC/SoD/lease locks via `@shing.wong/sure-state` 0.2.0, AES-256-GCM-encrypted TOTP secrets, and pluggable ports with offline fakes (`WormArchivePort`, `MailPort`, `BrainPort`, `AiProviderPort`). |
-| `packages/cli` | Dual human + `--agent '<json>'` / `--agent -` / `--agent-stdin` CLI, bundled `SKILL.md` with drift check, `doctor`, `init`, `db migrate`, `db status`, `serve`, `help.schema`. |
-| `ui` | Zero-hydration server-hosted UI generated from `sure-factor@0.8.2` (exact BigInt `split-line-editor`) + styled by `sure-ui@0.5.0` (7 themes); `sure-state@0.2.0` server-first stores with WS push + 409 resync banner; committed `sure-web-testing` E2E matrix (`e2e/`). |
-| `packages/reports` | Declarative `sure-document` layouts — Phase 6A. |
+| `packages/cli` | Dual human + `--agent '<json>'` / `--agent -` / `--agent-stdin` CLI, bundled `SKILL.md` with drift check, `doctor`, `init`, `db migrate`, `db status`, GL/journal/period/GnuCash/report verbs, `serve`, `help.schema`. |
+| `ui` | Zero-hydration server-hosted UI generated from `sure-factor@0.8.2` (exact BigInt `split-line-editor`) + styled by `sure-ui@0.5.0` (7 themes); `sure-state@0.2.0` server-first stores with WS push + 409 resync banner; Reports screen with catalog forms/tables and deterministic report downloads; committed `sure-web-testing` E2E matrix (`e2e/`). |
+| `packages/reports` | Phase 6A deterministic report engine: `sure-factor` document-part YAMLs, declarative `sure-document` flow layouts, closed-grammar `E_GUARD` accounting guards, exact-rational HTML/JSON/CSV output for seven reports, tenant/book-scoped queries and `< 10 ms` 100-row projection gate (`npm run bench:reports`). |
 
 ## Key Design Goals
 

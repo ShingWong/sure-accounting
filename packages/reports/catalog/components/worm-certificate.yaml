@@ -1,0 +1,57 @@
+# SPDX-License-Identifier: MIT
+name: worm-certificate
+description: WORM provenance verification certificate with chain root, entry hashes and S3 Object Lock retention receipts.
+tier: prototype
+parameters:
+  fields:
+    - name: columns
+      type: text
+      required: true
+    - name: rows
+      type: text
+      required: true
+behavior:
+  notificationModes: []
+  audio: { errorBell: false, successChime: false }
+  voiceHelp: false
+  autoFocus: false
+  confirmBeforeCancel: false
+family: data
+data:
+  entity: accounting
+  projection: [entry_hash, event_type]
+  shape: rows
+print:
+  keepTogether: false
+  breakBefore: false
+  repeatHeader: true
+  mode: flow
+  paper: letter
+  orientation: landscape
+guards:
+  - totals.errors == 0
+  - totals.entry_count == totals.verified_entries
+  - count(rows.entry_hash) == totals.entry_count
+fixture:
+  input:
+    synthetic: true
+    seed: 20261215
+    generatedAt: '2026-12-15'
+    shape: rows
+    rows:
+      - entry_hash: '0000000000000000000000000000000000000000000000000000000000000000'
+        event_type: tx.posted
+    totals: { errors: 0, entry_count: 1, verified_entries: 1 }
+  expect:
+    html_contains: ['WORM Provenance Verification Certificate', 'Chain root']
+    guards_pass: true
+sure_ui: [document, table, form, buttons]
+cssClasses:
+  document: sure-document
+  table: sure-table
+  row: sure-table__row
+  cell: sure-table__cell
+  header: sure-table__header
+  print: sure-table--print
+example:
+  usage: Render the WORM chain root, per-entry hashes and S3 retention receipts for a book.
