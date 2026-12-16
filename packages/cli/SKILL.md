@@ -141,7 +141,7 @@ export live in a separate lazy module loaded only by `gnucash import` /
 | `journal.get` | Fetch one transaction with exact rational splits and lifecycle metadata. |
 | `register` | Account register with exact running balance, date range and reconcile-state filter. |
 | `trial-balance` | Exact debit/credit trial balance with `--as-of`, zero-sum total and `balanced` proof. |
-| `report` | Render a deterministic sure-document report (`trial-balance`, `gl-detail`, `income-statement`, `balance-sheet`, `cash-flow`, `journal-register`, `worm-certificate`) with `--format html\|json\|csv` and optional `--out`; closed-grammar guards fail with `E_REPORT_GUARD` (`E_GUARD`). |
+| `report` | Render a deterministic sure-document report (`trial-balance`, `gl-detail`, `income-statement`, `balance-sheet`, `cash-flow`, `journal-register`, `worm-certificate`, `ar-aging`, `ap-aging`, `vendor-tax`, `budget-variance`) with `--format html\|json\|csv` and optional `--out`; closed-grammar guards fail with `E_REPORT_GUARD` (`E_GUARD`). |
 | `period.list` | List accounting periods and their status. |
 | `period.open` | Create an open accounting period (or reopen a closed one with `--reopen`). |
 | `period.close` | Close a period as `hard_closed` (default) or `soft_closed` via `--mode`. |
@@ -293,6 +293,9 @@ sure-accounting db migrate --db ./data/accounting.db --subledgers --advanced-gl 
 sure-accounting customer add --db ./data/accounting.db --name "Acme Corp"
 sure-accounting --agent '{"command":"invoice.create","args":{"db":"./data/accounting.db","doc-type":"invoice","number":"INV-1","customer-id":"<customer-id>","issue-date":"2026-01-10","currency":"USD","lines":[{"account":"4020","quantity":"1","unitPrice":"100.00"}]}}'
 sure-accounting report ar-aging --db ./data/accounting.db --as-of 2026-12-31 --currency USD --format html --out ./data/ar-aging.html
+sure-accounting report ap-aging --db ./data/accounting.db --as-of 2026-12-31 --currency USD --format csv --out ./data/ap-aging.csv
+sure-accounting report vendor-tax --db ./data/accounting.db --year 2026 --currency USD --format html --out ./data/vendor-tax.html
+sure-accounting report budget-variance --db ./data/accounting.db --budget-id "<budget-id>" --format html --out ./data/budget-variance.html
 
 # Opt-in modules on an existing database
 sure-accounting db migrate --db ./data/accounting.db --auth --worm

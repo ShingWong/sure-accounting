@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: MIT
 // Subledger report projections (AR/AP aging, vendor 1099/tax summary,
 // budget-vs-actual). Queries are strictly company/book scoped, money is
-// exact BigInt rational, and missing subledger tables fail closed with a
+// exact BigInt rational, credit notes net aging/tax totals, closing entries
+// are excluded from budget actuals, and missing tables fail closed with a
 // clear E_CLI_ARGS diagnostic.
 
 import type { StoreDriver } from "@shing.wong/sure-store";
 import { ReportError } from "./errors.js";
 import { add, neg, rat, ratFromWire, ratToWire, sub, ZERO, type Rat, type RationalWire } from "./rational.js";
+import { fiscalYearStartMonth, loadClosingTxIds } from "./query.js";
 import type {
   AgingReportPayload,
   AgingReportRow,
@@ -120,10 +122,16 @@ function reportRowCeiling(): number {
   return Number.isInteger(raw) && raw > 0 ? raw : MAX_REPORT_ROWS_DEFAULT;
 }
 
+function isMissingTableError(error: unknown): boolean {
+  const text = error instanceof Error ? error.message : String(error);
+  return /no such table|does not exist|undefined table|relation .* does not exist/i.test(text);
+}
+
 async function requireTable(driver: StoreDriver, table: string): Promise<void> {
   try {
     await driver.query(`SELECT 1 AS ok FROM "${table}" LIMIT 0`);
-  } catch {
+  } catch (error) {
+    if (!isMissingTableError(error)) throw error;
     throw new ReportError(
       "E_CLI_ARGS",
       `report requires the subledgers schema module (missing table "${table}"); run db migrate --modules subledgers`,
@@ -167,7 +175,7 @@ interface Commodity {
 async function loadCommodities(driver: StoreDriver, companyId: string): Promise<Commodity[]> {
   const sql = sqlHelper(driver);
   const rows = await sql.query<Record<string, unknown>>(
-    `SELECT id, mnemonic, fraction FROM commodities WHERE company_id = ${sql.mark(companyId)} ORDER BY mnemonic, id`,
+    `SELECT id, mnemonic, fraction FROM commodities WHERE company_id = ${sql.mark(companyId)} AND namespace = 'CURRENCY' ORDER BY mnemonic, id`,
   );
   return rows.map((row) => ({
     id: String(row.id),
@@ -292,6 +300,7 @@ export async function buildAgingReportPayload(
   await requireTable(driver, "invoices");
   await requireTable(driver, "invoice_payments");
   const docType = reportType === "ar-aging" ? "invoice" : "bill";
+  const creditType = reportType === "ar-aging" ? "credit_note" : "bill_credit";
   const contactTable = reportType === "ar-aging" ? "customers" : "vendors";
   await requireTable(driver, contactTable);
   const commodities = await loadCommodities(driver, book.companyId);
@@ -307,23 +316,69 @@ export async function buildAgingReportPayload(
   let asOf = options.asOf ? assertIsoDate(options.asOf, "asOf") : null;
   if (!asOf) {
     const latestSql = sqlHelper(driver);
-    const rows = await latestSql.query<{ max_date: string | null }>(
-      `SELECT MAX(issue_date) AS max_date FROM invoices WHERE company_id = ${latestSql.mark(book.companyId)} AND book_id = ${latestSql.mark(book.id)} AND doc_type = ${latestSql.mark(docType)}`,
-    );
+    let latest = `SELECT MAX(i.issue_date) AS max_date FROM invoices i JOIN transactions t ON t.id = i.gl_tx_id WHERE i.company_id = ${latestSql.mark(book.companyId)} AND i.book_id = ${latestSql.mark(book.id)} AND i.doc_type IN (${latestSql.mark(docType)}, ${latestSql.mark(creditType)}) AND i.status IN ('posted', 'paid') AND t.company_id = ${latestSql.mark(book.companyId)} AND t.book_id = ${latestSql.mark(book.id)} AND t.status = ${latestSql.mark("posted")}`;
+    if (requestedCurrencyId) latest += ` AND i.currency_id = ${latestSql.mark(requestedCurrencyId)}`;
+    const rows = await latestSql.query<{ max_date: string | null }>(latest);
     asOf = rows[0]?.max_date ? String(rows[0].max_date) : "1970-01-01";
   }
   const invoiceSql = sqlHelper(driver);
-  let query = `SELECT id, number, contact_id, issue_date, due_date, currency_id, total_num, total_denom FROM invoices WHERE company_id = ${invoiceSql.mark(book.companyId)} AND book_id = ${invoiceSql.mark(book.id)} AND doc_type = ${invoiceSql.mark(docType)} AND status IN ('posted', 'paid') AND issue_date <= ${invoiceSql.mark(asOf)}`;
-  if (requestedCurrencyId) query += ` AND currency_id = ${invoiceSql.mark(requestedCurrencyId)}`;
-  query += " ORDER BY due_date, number, id";
+  let query = `SELECT i.id, i.number, i.doc_type, i.contact_id, i.issue_date, i.due_date, i.currency_id, i.total_num, i.total_denom
+    FROM invoices i JOIN transactions t ON t.id = i.gl_tx_id
+    WHERE i.company_id = ${invoiceSql.mark(book.companyId)} AND i.book_id = ${invoiceSql.mark(book.id)}
+      AND i.doc_type IN (${invoiceSql.mark(docType)}, ${invoiceSql.mark(creditType)})
+      AND i.status IN ('posted', 'paid') AND i.issue_date <= ${invoiceSql.mark(asOf)}
+      AND t.company_id = ${invoiceSql.mark(book.companyId)} AND t.book_id = ${invoiceSql.mark(book.id)} AND t.status = ${invoiceSql.mark("posted")}`;
+  if (requestedCurrencyId) query += ` AND i.currency_id = ${invoiceSql.mark(requestedCurrencyId)}`;
+  query += " ORDER BY i.due_date, i.number, i.id";
   const invoiceRows = await invoiceSql.query<Record<string, unknown>>(query);
+  const maxRows = reportRowCeiling();
+  if (invoiceRows.length > maxRows) {
+    throw new ReportError("E_CLI_ARGS", `aging row count exceeds limit ${maxRows}`);
+  }
   const currencyIds = new Set(invoiceRows.map((row) => String(row.currency_id)));
-  const { currency, currencyId } = await resolveCurrencyForReport(
+  const { currency } = await resolveCurrencyForReport(
     driver,
     book,
     requestedCurrencyId ? requestedCurrencyId : options.currency,
     new Set(requestedCurrencyId ? [requestedCurrencyId] : currencyIds),
   );
+  // Bulk-load posted payments and contacts (no per-row N+1 queries).
+  const paymentsByInvoice = new Map<string, Rat>();
+  if (invoiceRows.length > 0) {
+    const paySql = sqlHelper(driver);
+    const ids = invoiceRows.map((row) => String(row.id));
+    const companyMark = paySql.mark(book.companyId);
+    const bookMark = paySql.mark(book.id);
+    const statusMark = paySql.mark("posted");
+    const asOfMark = paySql.mark(asOf);
+    const marks = ids.map((id) => paySql.mark(id)).join(", ");
+    const paymentRows = await paySql.query<{ invoice_id: string; amount_num: unknown; amount_denom: unknown }>(
+      `SELECT p.invoice_id, p.amount_num, p.amount_denom FROM invoice_payments p
+       JOIN transactions t ON t.id = p.gl_tx_id AND t.company_id = p.company_id AND t.book_id = p.book_id
+       WHERE p.company_id = ${companyMark} AND p.book_id = ${bookMark}
+         AND t.status = ${statusMark} AND p.payment_date <= ${asOfMark}
+         AND p.invoice_id IN (${marks})`,
+    );
+    for (const payment of paymentRows) {
+      const key = String(payment.invoice_id);
+      paymentsByInvoice.set(
+        key,
+        add(paymentsByInvoice.get(key) ?? ZERO, ledgerRat(payment.amount_num, payment.amount_denom)),
+      );
+    }
+  }
+  const contactNames = new Map<string, string>();
+  if (invoiceRows.length > 0) {
+    const contactSql = sqlHelper(driver);
+    const ids = [...new Set(invoiceRows.map((row) => String(row.contact_id)))];
+    const companyMark = contactSql.mark(book.companyId);
+    const bookMark = contactSql.mark(book.id);
+    const marks = ids.map((id) => contactSql.mark(id)).join(", ");
+    const contactRows = await contactSql.query<{ id: string; name: string }>(
+      `SELECT id, name FROM "${contactTable}" WHERE company_id = ${companyMark} AND book_id = ${bookMark} AND id IN (${marks})`,
+    );
+    for (const row of contactRows) contactNames.set(String(row.id), String(row.name));
+  }
   const rows: AgingReportRow[] = [];
   let current = ZERO;
   let days1to30 = ZERO;
@@ -333,26 +388,20 @@ export async function buildAgingReportPayload(
   let outstandingTotal = ZERO;
   for (const row of invoiceRows) {
     const invoiceId = String(row.id);
+    const rowDocType = String(row.doc_type);
+    const isCredit = rowDocType === creditType;
     const total = ledgerRat(row.total_num, row.total_denom);
-    const paySql = sqlHelper(driver);
-    const paymentRows = await paySql.query<{ amount_num: unknown; amount_denom: unknown }>(
-      `SELECT amount_num, amount_denom FROM invoice_payments WHERE invoice_id = ${paySql.mark(invoiceId)} AND company_id = ${paySql.mark(book.companyId)} AND gl_tx_id IS NOT NULL AND payment_date <= ${paySql.mark(asOf)}`,
-    );
-    let paid = ZERO;
-    for (const payment of paymentRows) paid = add(paid, ledgerRat(payment.amount_num, payment.amount_denom));
-    const outstanding = sub(total, paid);
-    if (outstanding.num <= 0n) continue;
+    const paid = paymentsByInvoice.get(invoiceId) ?? ZERO;
+    const open = sub(total, paid);
+    const outstanding = isCredit ? neg(open) : open;
+    if (outstanding.num === 0n) continue;
     const dueDate = String(row.due_date);
     const ageDays = Math.max(0, daysBetween(dueDate, asOf));
     const bucket = agingBucket(ageDays);
-    const contactSql = sqlHelper(driver);
-    const contactRows = await contactSql.query<{ name: string }>(
-      `SELECT name FROM "${contactTable}" WHERE id = ${contactSql.mark(String(row.contact_id))} AND company_id = ${contactSql.mark(book.companyId)}`,
-    );
     rows.push({
       invoiceId,
       number: String(row.number),
-      contactName: String(contactRows[0]?.name ?? ""),
+      contactName: contactNames.get(String(row.contact_id)) ?? "",
       issueDate: String(row.issue_date),
       dueDate,
       outstanding: wire(outstanding),
@@ -366,8 +415,9 @@ export async function buildAgingReportPayload(
     else if (bucket === "61_90") days61to90 = add(days61to90, outstanding);
     else days90plus = add(days90plus, outstanding);
   }
-  const maxRows = reportRowCeiling();
-  if (rows.length > maxRows) throw new ReportError("E_CLI_ARGS", `aging row count exceeds limit ${maxRows}`);
+  if (rows.length > maxRows) {
+    throw new ReportError("E_CLI_ARGS", `aging row count exceeds limit ${maxRows}`);
+  }
   return {
     reportType,
     title: titleOr(agingBaseTitle(reportType), options.title),
@@ -412,39 +462,76 @@ export async function buildVendorTaxPayload(
     if (!found) throw new ReportError("E_COMPANY_NOT_FOUND", `currency "${needle}" does not exist in company "${book.companyId}"`);
     requestedCurrencyId = found.id;
   }
+  const maxRows = reportRowCeiling();
   const vendorsSql = sqlHelper(driver);
   const vendorRows = await vendorsSql.query<Record<string, unknown>>(
     `SELECT id, name, tax_id FROM vendors WHERE company_id = ${vendorsSql.mark(book.companyId)} AND book_id = ${vendorsSql.mark(book.id)} AND is_1099 = ${vendorsSql.mark(true)} ORDER BY name, id`,
   );
   const billSql = sqlHelper(driver);
-  let billQuery = `SELECT id, contact_id, currency_id, total_num, total_denom FROM invoices WHERE company_id = ${billSql.mark(book.companyId)} AND book_id = ${billSql.mark(book.id)} AND doc_type = 'bill' AND status IN ('posted', 'paid') AND issue_date >= ${billSql.mark(startDate)} AND issue_date <= ${billSql.mark(endDate)}`;
-  if (requestedCurrencyId) billQuery += ` AND currency_id = ${billSql.mark(requestedCurrencyId)}`;
+  let billQuery = `SELECT i.id, i.contact_id, i.currency_id, i.doc_type, i.total_num, i.total_denom
+    FROM invoices i JOIN transactions t ON t.id = i.gl_tx_id
+    WHERE i.company_id = ${billSql.mark(book.companyId)} AND i.book_id = ${billSql.mark(book.id)}
+      AND i.doc_type IN ('bill', 'bill_credit') AND i.status IN ('posted', 'paid')
+      AND i.issue_date >= ${billSql.mark(startDate)} AND i.issue_date <= ${billSql.mark(endDate)}
+      AND t.company_id = ${billSql.mark(book.companyId)} AND t.book_id = ${billSql.mark(book.id)} AND t.status = ${billSql.mark("posted")}`;
+  if (requestedCurrencyId) billQuery += ` AND i.currency_id = ${billSql.mark(requestedCurrencyId)}`;
   const billRows = await billSql.query<Record<string, unknown>>(billQuery);
-  const currencyIds = new Set(billRows.map((row) => String(row.currency_id)));
+  const paySql = sqlHelper(driver);
+  let payQuery = `SELECT p.amount_num, p.amount_denom, p.payment_date, i.contact_id, i.currency_id
+    FROM invoice_payments p
+    JOIN invoices i ON i.id = p.invoice_id
+    JOIN transactions t ON t.id = p.gl_tx_id
+    JOIN vendors v ON v.id = i.contact_id
+    WHERE p.company_id = ${paySql.mark(book.companyId)} AND p.book_id = ${paySql.mark(book.id)}
+      AND i.company_id = ${paySql.mark(book.companyId)} AND i.book_id = ${paySql.mark(book.id)}
+      AND t.company_id = ${paySql.mark(book.companyId)} AND t.book_id = ${paySql.mark(book.id)} AND t.status = ${paySql.mark("posted")}
+      AND v.company_id = ${paySql.mark(book.companyId)} AND v.book_id = ${paySql.mark(book.id)} AND v.is_1099 = ${paySql.mark(true)}
+      AND i.doc_type = 'bill' AND p.gl_tx_id IS NOT NULL
+      AND p.payment_date >= ${paySql.mark(startDate)} AND p.payment_date <= ${paySql.mark(endDate)}`;
+  if (requestedCurrencyId) payQuery += ` AND i.currency_id = ${paySql.mark(requestedCurrencyId)}`;
+  const paymentRows = await paySql.query<Record<string, unknown>>(payQuery);
+  if (vendorRows.length > maxRows || billRows.length > maxRows || paymentRows.length > maxRows) {
+    throw new ReportError("E_CLI_ARGS", `vendor-tax row count exceeds limit ${maxRows}`);
+  }
+  const currencyIds = new Set<string>();
+  for (const row of billRows) currencyIds.add(String(row.currency_id));
+  for (const row of paymentRows) currencyIds.add(String(row.currency_id));
   const { currency } = await resolveCurrencyForReport(
     driver,
     book,
     requestedCurrencyId ? requestedCurrencyId : options.currency,
     new Set(requestedCurrencyId ? [requestedCurrencyId] : currencyIds),
   );
+  const billsByVendor = new Map<string, Record<string, unknown>[]>();
+  for (const bill of billRows) {
+    const key = String(bill.contact_id);
+    const list = billsByVendor.get(key) ?? [];
+    list.push(bill);
+    billsByVendor.set(key, list);
+  }
+  const paymentsByVendor = new Map<string, Record<string, unknown>[]>();
+  for (const payment of paymentRows) {
+    const key = String(payment.contact_id);
+    const list = paymentsByVendor.get(key) ?? [];
+    list.push(payment);
+    paymentsByVendor.set(key, list);
+  }
   const rows: VendorTaxSummaryRow[] = [];
   let totalBilled = ZERO;
   let totalPaid = ZERO;
   for (const vendor of vendorRows) {
     const vendorId = String(vendor.id);
-    const vendorBills = billRows.filter((bill) => String(bill.contact_id) === vendorId);
-    if (vendorBills.length === 0) continue;
+    const vendorBills = billsByVendor.get(vendorId) ?? [];
+    const vendorPayments = paymentsByVendor.get(vendorId) ?? [];
+    if (vendorBills.length === 0 && vendorPayments.length === 0) continue;
     let billed = ZERO;
     let paid = ZERO;
-    let paymentCount = 0;
     for (const bill of vendorBills) {
-      billed = add(billed, ledgerRat(bill.total_num, bill.total_denom));
-      const paySql = sqlHelper(driver);
-      const payments = await paySql.query<{ amount_num: unknown; amount_denom: unknown }>(
-        `SELECT amount_num, amount_denom FROM invoice_payments WHERE invoice_id = ${paySql.mark(String(bill.id))} AND company_id = ${paySql.mark(book.companyId)} AND gl_tx_id IS NOT NULL AND payment_date >= ${paySql.mark(startDate)} AND payment_date <= ${paySql.mark(endDate)}`,
-      );
-      paymentCount += payments.length;
-      for (const payment of payments) paid = add(paid, ledgerRat(payment.amount_num, payment.amount_denom));
+      const total = ledgerRat(bill.total_num, bill.total_denom);
+      billed = add(billed, String(bill.doc_type) === "bill_credit" ? neg(total) : total);
+    }
+    for (const payment of vendorPayments) {
+      paid = add(paid, ledgerRat(payment.amount_num, payment.amount_denom));
     }
     const taxId = vendor.tax_id == null ? null : String(vendor.tax_id);
     rows.push({
@@ -452,14 +539,13 @@ export async function buildVendorTaxPayload(
       name: String(vendor.name),
       taxIdLast4: taxId ? taxId.slice(-4) : null,
       billCount: vendorBills.length,
-      paymentCount,
+      paymentCount: vendorPayments.length,
       totalBilled: wire(billed),
       totalPaid: wire(paid),
     });
     totalBilled = add(totalBilled, billed);
     totalPaid = add(totalPaid, paid);
   }
-  const maxRows = reportRowCeiling();
   if (rows.length > maxRows) throw new ReportError("E_CLI_ARGS", `vendor-tax row count exceeds limit ${maxRows}`);
   return {
     reportType: "vendor-tax",
@@ -473,8 +559,19 @@ export async function buildVendorTaxPayload(
   };
 }
 
-function periodToRange(period: string): { fromDate: string; toDate: string } {
-  if (/^\d{4}$/.test(period)) return { fromDate: `${period}-01-01`, toDate: `${period}-12-31` };
+function periodToRange(period: string, fiscalStartMonth = 1): { fromDate: string; toDate: string } {
+  if (/^\d{4}$/.test(period)) {
+    const year = Number(period);
+    const startMonth = Number.isInteger(fiscalStartMonth) && fiscalStartMonth >= 1 && fiscalStartMonth <= 12 ? fiscalStartMonth : 1;
+    const endZero = startMonth - 1 + 11;
+    const endYear = year + Math.floor(endZero / 12);
+    const endMonth = (endZero % 12) + 1;
+    const lastDay = new Date(Date.UTC(endYear, endMonth, 0)).getUTCDate();
+    return {
+      fromDate: `${String(year).padStart(4, "0")}-${String(startMonth).padStart(2, "0")}-01`,
+      toDate: `${String(endYear).padStart(4, "0")}-${String(endMonth).padStart(2, "0")}-${String(lastDay).padStart(2, "0")}`,
+    };
+  }
   const year = Number(period.slice(0, 4));
   const month = Number(period.slice(5, 7));
   const lastDay = new Date(Date.UTC(year, month, 0)).getUTCDate();
@@ -502,6 +599,10 @@ export async function buildBudgetVariancePayload(
   const amountRows = await amountSql.query<Record<string, unknown>>(
     `SELECT * FROM budget_amounts WHERE budget_id = ${amountSql.mark(budgetId)} AND company_id = ${amountSql.mark(book.companyId)} ORDER BY period, account_id, id`,
   );
+  const maxRows = reportRowCeiling();
+  if (amountRows.length > maxRows) {
+    throw new ReportError("E_CLI_ARGS", `budget-variance row count exceeds limit ${maxRows}`);
+  }
   const accountSql = sqlHelper(driver);
   const accountRows = await accountSql.query<Record<string, unknown>>(
     `SELECT id, code, name, account_type, normal_balance, commodity_id FROM accounts WHERE company_id = ${accountSql.mark(book.companyId)} AND book_id = ${accountSql.mark(book.id)}`,
@@ -520,6 +621,8 @@ export async function buildBudgetVariancePayload(
   const fromDate = options.fromDate ? assertIsoDate(options.fromDate, "fromDate") : null;
   const toDate = options.toDate ? assertIsoDate(options.toDate, "toDate") : null;
   if (fromDate && toDate && fromDate > toDate) throw new ReportError("E_CLI_ARGS", "fromDate must not be after toDate");
+  const closingTxIds = await loadClosingTxIds(driver, book);
+  const startMonth = await fiscalYearStartMonth(driver, book.companyId);
   const currencyIds = new Set<string>();
   const rows: BudgetVarianceRow[] = [];
   for (const amountRow of amountRows) {
@@ -527,18 +630,29 @@ export async function buildBudgetVariancePayload(
     if (!account) continue;
     const currencyId = String(account.commodity_id);
     if (requestedCurrencyId && currencyId !== requestedCurrencyId) continue;
-    currencyIds.add(currencyId);
     const period = String(amountRow.period);
-    const range = periodToRange(period);
-    const rangeFrom = fromDate ?? range.fromDate;
-    const rangeTo = toDate ?? range.toDate;
+    const bounds = periodToRange(period, startMonth);
+    const rangeFrom = fromDate && fromDate > bounds.fromDate ? fromDate : bounds.fromDate;
+    const rangeTo = toDate && toDate < bounds.toDate ? toDate : bounds.toDate;
+    if (rangeFrom > rangeTo) continue;
+    currencyIds.add(currencyId);
     const actualSql = sqlHelper(driver);
-    let actualQuery = `SELECT s.value_num, s.value_denom FROM splits s JOIN transactions t ON t.id = s.tx_id WHERE t.company_id = ${actualSql.mark(book.companyId)} AND t.book_id = ${actualSql.mark(book.id)} AND t.status = ${actualSql.mark("posted")} AND s.account_id = ${actualSql.mark(String(amountRow.account_id))} AND t.post_date >= ${actualSql.mark(rangeFrom)} AND t.post_date <= ${actualSql.mark(rangeTo)}`;
+    let actualQuery = `SELECT s.value_num, s.value_denom FROM splits s JOIN transactions t ON t.id = s.tx_id
+      WHERE t.company_id = ${actualSql.mark(book.companyId)} AND t.book_id = ${actualSql.mark(book.id)} AND t.status = ${actualSql.mark("posted")}
+        AND s.company_id = ${actualSql.mark(book.companyId)} AND s.account_id = ${actualSql.mark(String(amountRow.account_id))}
+        AND t.post_date >= ${actualSql.mark(rangeFrom)} AND t.post_date <= ${actualSql.mark(rangeTo)}
+        AND t.currency_id = ${actualSql.mark(currencyId)}`;
     if (amountRow.cost_center_id) {
-      actualQuery += ` AND EXISTS (SELECT 1 FROM metadata_slots m WHERE m.obj_type = 'transaction' AND m.obj_id = t.id AND m.slot_key = 'dim.cost_center' AND (m.guid_val = ${actualSql.mark(String(amountRow.cost_center_id))} OR m.string_val = ${actualSql.mark(String(amountRow.cost_center_id))}))`;
+      const cc = String(amountRow.cost_center_id);
+      actualQuery += ` AND EXISTS (SELECT 1 FROM metadata_slots m WHERE m.company_id = ${actualSql.mark(book.companyId)} AND m.obj_type = 'transaction' AND m.obj_id = t.id AND m.slot_key = 'dim.cost_center' AND (m.guid_val = ${actualSql.mark(cc)} OR m.string_val = ${actualSql.mark(cc)}))`;
     }
     if (amountRow.job_id) {
-      actualQuery += ` AND EXISTS (SELECT 1 FROM metadata_slots m WHERE m.obj_type = 'transaction' AND m.obj_id = t.id AND m.slot_key = 'dim.job' AND (m.guid_val = ${actualSql.mark(String(amountRow.job_id))} OR m.string_val = ${actualSql.mark(String(amountRow.job_id))}))`;
+      const job = String(amountRow.job_id);
+      actualQuery += ` AND EXISTS (SELECT 1 FROM metadata_slots m WHERE m.company_id = ${actualSql.mark(book.companyId)} AND m.obj_type = 'transaction' AND m.obj_id = t.id AND m.slot_key = 'dim.job' AND (m.guid_val = ${actualSql.mark(job)} OR m.string_val = ${actualSql.mark(job)}))`;
+    }
+    if (closingTxIds.size > 0) {
+      const marks = [...closingTxIds].map((id) => actualSql.mark(id)).join(", ");
+      actualQuery += ` AND t.id NOT IN (${marks})`;
     }
     const splitRows = await actualSql.query<{ value_num: unknown; value_denom: unknown }>(actualQuery);
     let actual = ZERO;
@@ -548,19 +662,22 @@ export async function buildBudgetVariancePayload(
       actual = add(actual, signed);
     }
     const budgetAmount = ledgerRat(amountRow.amount_num, amountRow.amount_denom);
+    const accountType = String(account.account_type);
+    const variance = accountType === "INCOME" ? sub(actual, budgetAmount) : sub(budgetAmount, actual);
     rows.push({
       accountId: String(amountRow.account_id),
       code: strOrNull(account.code),
       name: String(account.name),
-      accountType: String(account.account_type),
+      accountType,
       period,
       costCenterId: amountRow.cost_center_id == null ? null : String(amountRow.cost_center_id),
       jobId: amountRow.job_id == null ? null : String(amountRow.job_id),
       budget: wire(budgetAmount),
       actual: wire(actual),
-      variance: wire(sub(budgetAmount, actual)),
+      variance: wire(variance),
     });
   }
+  if (rows.length > maxRows) throw new ReportError("E_CLI_ARGS", `budget-variance row count exceeds limit ${maxRows}`);
   const { currency } = await resolveCurrencyForReport(
     driver,
     book,
@@ -575,8 +692,6 @@ export async function buildBudgetVariancePayload(
     totalActual = add(totalActual, ratFromWire(row.actual));
     totalVariance = add(totalVariance, ratFromWire(row.variance));
   }
-  const maxRows = reportRowCeiling();
-  if (rows.length > maxRows) throw new ReportError("E_CLI_ARGS", `budget-variance row count exceeds limit ${maxRows}`);
   return {
     reportType: "budget-variance",
     title: titleOr("Budget vs Actual", options.title),

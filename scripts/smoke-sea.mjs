@@ -84,7 +84,7 @@ let child;
 try {
   const env = isolatedEnv(work);
   const db = join(work, "smoke.db");
-  child = spawn(binary, ["serve", "--db", db, "--port", "0", "--no-open"], {
+  child = spawn(binary, ["serve", "--db", db, "--port", "0", "--no-open", "--subledgers", "--advanced-gl", "--ai"], {
     cwd: work,
     env,
     stdio: ["ignore", "pipe", "pipe"],
@@ -152,6 +152,58 @@ try {
   const accountsBody = await accountsResponse.json();
   if (!accountsBody.data?.accounts?.some((account) => account.name === "Business Checking")) {
     throw new Error("GET /api/accounts missing applied COA account");
+  }
+
+  // Phase 6B SEA subledger smoke: customer -> invoice -> approve -> post -> aging report.
+  const customerResponse = await call("/api/customers", {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-csrf-token": csrf },
+    body: JSON.stringify({ name: "SEA Smoke Customer", email: "sea-smoke@example.test" }),
+  });
+  if (!customerResponse.ok) throw new Error(`POST /api/customers -> ${customerResponse.status} ${await customerResponse.text()}`);
+  const customerBody = await customerResponse.json();
+  const seaCustomerId = customerBody.data?.customer?.id;
+  if (!seaCustomerId) throw new Error("POST /api/customers returned no customer id");
+  const seaInvoiceResponse = await call("/api/invoices", {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-csrf-token": csrf },
+    body: JSON.stringify({
+      docType: "invoice",
+      number: "SEA-INV-1",
+      contactId: seaCustomerId,
+      issueDate: "2026-06-01",
+      dueDate: "2026-07-01",
+      currencyId: "USD",
+      lines: [{ account: "4020", description: "SEA service", amount: "25.00" }],
+    }),
+  });
+  if (!seaInvoiceResponse.ok) throw new Error(`POST /api/invoices -> ${seaInvoiceResponse.status} ${await seaInvoiceResponse.text()}`);
+  const seaInvoiceBody = await seaInvoiceResponse.json();
+  const seaInvoiceId = seaInvoiceBody.data?.invoice?.id;
+  if (!seaInvoiceId) throw new Error("POST /api/invoices returned no invoice id");
+  const seaApprove = await call(`/api/invoices/${seaInvoiceId}/approve`, {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-csrf-token": csrf },
+    body: "{}",
+  });
+  if (!seaApprove.ok) throw new Error(`POST /api/invoices/:id/approve -> ${seaApprove.status} ${await seaApprove.text()}`);
+  const seaPost = await call(`/api/invoices/${seaInvoiceId}/post`, {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-csrf-token": csrf },
+    body: "{}",
+  });
+  if (!seaPost.ok) throw new Error(`POST /api/invoices/:id/post -> ${seaPost.status} ${await seaPost.text()}`);
+  const seaPosted = await seaPost.json();
+  if (seaPosted.data?.invoice?.status !== "posted") throw new Error("SEA subledger invoice did not post");
+  const seaAgingResponse = await call("/api/reports/ar-aging?asOf=2026-12-31&currency=USD&format=json");
+  if (!seaAgingResponse.ok) throw new Error(`GET /api/reports/ar-aging -> ${seaAgingResponse.status} ${await seaAgingResponse.text()}`);
+  const seaAging = await seaAgingResponse.json();
+  if (
+    seaAging.data?.reportType !== "ar-aging" ||
+    seaAging.data?.guardStatus !== "passed" ||
+    !(seaAging.data?.rows?.length > 0)
+  ) {
+    throw new Error("SEA subledger ar-aging report was invalid");
   }
 
   const reportsMetaResponse = await call("/api/reports");
@@ -293,7 +345,7 @@ try {
   }
 
   console.log(
-    "smoke:sea PASS — isolated COA GET/apply, accounts, report HTTP API (JSON/HTML + CSP sandbox), UI assets, GnuCash export/import dry-run, packaged coa + report CLI (human + --agent, @page HTML/JSON)",
+    "smoke:sea PASS — isolated COA GET/apply, accounts, subledger customer/invoice/post/ar-aging, report HTTP API (JSON/HTML + CSP sandbox), UI assets, GnuCash export/import dry-run, packaged coa + report CLI (human + --agent, @page HTML/JSON)",
   );
 } catch (error) {
   console.error(`smoke:sea FAILED — ${error instanceof Error ? error.message : String(error)}`);

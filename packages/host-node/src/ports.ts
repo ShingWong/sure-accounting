@@ -75,11 +75,18 @@ export interface BrainEpisode {
   subject: string;
   summary: string;
   tags?: string[];
+  companyId?: string;
+  bookId?: string;
+}
+
+export interface BrainRecallScope {
+  companyId: string;
+  bookId?: string;
 }
 
 export interface BrainPort {
-  recall(query: string, options?: { limit?: number }): Promise<BrainEpisode[]>;
-  ask(entity: string): Promise<Record<string, unknown> | null>;
+  recall(query: string, options: BrainRecallScope & { limit?: number }): Promise<BrainEpisode[]>;
+  ask(entity: string, options: BrainRecallScope): Promise<Record<string, unknown> | null>;
 }
 
 export interface AiProposalRequest {
@@ -213,19 +220,34 @@ export function createFakeMailPort(seed: { inbound?: InboundMail[] } = {}): Mail
 export function createFakeBrainPort(seed: { episodes?: BrainEpisode[]; dossiers?: Record<string, Record<string, unknown>> } = {}): BrainPort {
   const episodes = seed.episodes ?? [];
   const dossiers = seed.dossiers ?? {};
+  function assertScope(options: BrainRecallScope): BrainRecallScope {
+    if (!options || typeof options.companyId !== "string" || options.companyId.trim() === "") {
+      throw new AccountingError("E_CLI_ARGS", "BrainPort requires a { companyId, bookId? } tenant scope");
+    }
+    return options;
+  }
   return {
-    async recall(query, options = {}) {
+    async recall(query, options) {
+      const scope = assertScope(options);
       const terms = query.toLowerCase().split(/\s+/).filter(Boolean);
       const limit = options.limit ?? 10;
       return episodes
+        .filter((episode) => episode.companyId === scope.companyId)
+        .filter((episode) => scope.bookId === undefined || episode.bookId === undefined || episode.bookId === scope.bookId)
         .filter((episode) => {
           const haystack = `${episode.subject} ${episode.summary} ${(episode.tags ?? []).join(" ")}`.toLowerCase();
           return terms.length === 0 || terms.some((term) => haystack.includes(term));
         })
         .slice(0, limit);
     },
-    async ask(entity) {
-      return dossiers[entity] ?? null;
+    async ask(entity, options) {
+      const scope = assertScope(options);
+      const dossier = dossiers[entity];
+      if (!dossier) return null;
+      if (typeof dossier.companyId === "string" && dossier.companyId !== scope.companyId) return null;
+      if (typeof dossier.companyId !== "string") return null;
+      if (scope.bookId !== undefined && typeof dossier.bookId === "string" && dossier.bookId !== scope.bookId) return null;
+      return dossier;
     },
   };
 }

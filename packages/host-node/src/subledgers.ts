@@ -111,6 +111,24 @@ export function wireRational(value: RationalAmount): { num: string; denom: strin
   return { num: normalized.num.toString(), denom: normalized.denom.toString() };
 }
 
+function parseBigIntPart(raw: unknown, label: string): bigint {
+  if (typeof raw === "bigint") return raw;
+  if (typeof raw === "number") {
+    if (!Number.isSafeInteger(raw)) {
+      throw new AccountingError("E_CLI_ARGS", `${label} must be an exact safe integer`);
+    }
+    return BigInt(raw);
+  }
+  if (typeof raw === "string") {
+    const text = raw.trim();
+    if (text.length === 0 || !/^[+-]?\d+$/.test(text)) {
+      throw new AccountingError("E_CLI_ARGS", `${label} must be an exact integer string (not empty or hex)`);
+    }
+    return BigInt(text);
+  }
+  throw new AccountingError("E_CLI_ARGS", `${label} must be an exact integer`);
+}
+
 export function parseRationalInput(value: unknown, label: string): RationalAmount {
   try {
     if (typeof value === "bigint") return normalizeRational({ num: value, denom: 1n });
@@ -139,30 +157,16 @@ export function parseRationalInput(value: unknown, label: string): RationalAmoun
     if (value && typeof value === "object" && !Array.isArray(value)) {
       const record = value as Record<string, unknown>;
       if ("num" in record && "denom" in record) {
-        const numRaw = record.num;
-        const denRaw = record.denom;
-        if (
-          (typeof numRaw === "string" || typeof numRaw === "bigint" || typeof numRaw === "number") &&
-          (typeof denRaw === "string" || typeof denRaw === "bigint" || typeof denRaw === "number")
-        ) {
-          const num = BigInt(numRaw);
-          const denom = BigInt(denRaw);
-          if (denom === 0n) throw new AccountingError("E_CLI_ARGS", `${label} denominator must be non-zero`);
-          return normalizeRational({ num, denom });
-        }
+        const num = parseBigIntPart(record.num, `${label}.num`);
+        const denom = parseBigIntPart(record.denom, `${label}.denom`);
+        if (denom === 0n) throw new AccountingError("E_CLI_ARGS", `${label} denominator must be non-zero`);
+        return normalizeRational({ num, denom });
       }
       if ("valueNum" in record && "valueDenom" in record) {
-        const numRaw = record.valueNum;
-        const denRaw = record.valueDenom;
-        if (
-          (typeof numRaw === "string" || typeof numRaw === "bigint" || typeof numRaw === "number") &&
-          (typeof denRaw === "string" || typeof denRaw === "bigint" || typeof denRaw === "number")
-        ) {
-          const num = BigInt(numRaw);
-          const denom = BigInt(denRaw);
-          if (denom === 0n) throw new AccountingError("E_CLI_ARGS", `${label} denominator must be non-zero`);
-          return normalizeRational({ num, denom });
-        }
+        const num = parseBigIntPart(record.valueNum, `${label}.valueNum`);
+        const denom = parseBigIntPart(record.valueDenom, `${label}.valueDenom`);
+        if (denom === 0n) throw new AccountingError("E_CLI_ARGS", `${label} denominator must be non-zero`);
+        return normalizeRational({ num, denom });
       }
     }
   } catch (error) {
@@ -318,7 +322,9 @@ function appendWormEventSafe(
     actorRole?: string | null;
     occurredAt?: string;
   },
+  wormSchema?: boolean,
 ): Promise<{ id: string; seqNo: number; entryHash: string; strict: boolean } | null> {
+  if (wormSchema === false) return Promise.resolve(null);
   return store.appendWormEventInTransaction(executor, {
     companyId: input.companyId,
     bookId: input.bookId,
@@ -556,6 +562,7 @@ export async function archiveContact(
   const scope = scopeOf(input);
   const table = kind === "customer" ? "customers" : "vendors";
   const record = kind === "customer" ? await getCustomer(driver, { ...scope, id: input.id }) : await getVendor(driver, { ...scope, id: input.id });
+  const hasWorm = await store.hasWormSchema();
   let strict = false;
   await driver.withTransaction(async (tx) => {
     const result = await tx.execute(
@@ -572,7 +579,7 @@ export async function archiveContact(
       objId: record.id,
       payload: { id: record.id, kind, status: "archived" },
       actor: null,
-    });
+    }, hasWorm);
     if (ev?.strict) strict = true;
   });
   await flushIfStrict(store, strict, scope.companyId, scope.bookId);
@@ -713,15 +720,20 @@ export async function tagTransactionDimension(
       ["dim.job", input.jobId ?? null],
     ] as const) {
       const existing = await tx.query(
-        `SELECT id FROM metadata_slots WHERE obj_type = ${ph(tx, 1)} AND obj_id = ${ph(tx, 2)} AND slot_key = ${ph(tx, 3)}`,
-        ["transaction", input.txId, slotKey],
+        `SELECT id FROM metadata_slots WHERE obj_type = ${ph(tx, 1)} AND obj_id = ${ph(tx, 2)} AND slot_key = ${ph(tx, 3)} AND company_id = ${ph(tx, 4)}`,
+        ["transaction", input.txId, slotKey, scope.companyId],
       );
       if (guid === null) {
-        if (existing[0]) await tx.execute(`DELETE FROM metadata_slots WHERE id = ${ph(tx, 1)}`, [String(existing[0].id)]);
+        if (existing[0]) {
+          await tx.execute(
+            `DELETE FROM metadata_slots WHERE id = ${ph(tx, 1)} AND company_id = ${ph(tx, 2)}`,
+            [String(existing[0].id), scope.companyId],
+          );
+        }
       } else if (existing[0]) {
         await tx.execute(
-          `UPDATE metadata_slots SET company_id = ${ph(tx, 1)}, slot_type = ${ph(tx, 2)}, guid_val = ${ph(tx, 3)}, string_val = ${ph(tx, 4)} WHERE id = ${ph(tx, 5)}`,
-          [scope.companyId, "guid", guid, guid, String(existing[0].id)],
+          `UPDATE metadata_slots SET company_id = ${ph(tx, 1)}, slot_type = ${ph(tx, 2)}, guid_val = ${ph(tx, 3)}, string_val = ${ph(tx, 4)} WHERE id = ${ph(tx, 5)} AND company_id = ${ph(tx, 6)}`,
+          [scope.companyId, "guid", guid, guid, String(existing[0].id), scope.companyId],
         );
       } else {
         await insertRow(tx, "metadata_slots", {
@@ -908,7 +920,7 @@ export async function createInvoice(
   if (!Array.isArray(input.lines) || input.lines.length === 0) {
     throw new AccountingError("E_CLI_ARGS", "invoice requires at least one line");
   }
-  if (input.lines.length > 500) throw new AccountingError("E_CLI_ARGS", "invoice exceeds 500 lines");
+  if (input.lines.length > 256) throw new AccountingError("E_CLI_ARGS", "invoice exceeds 256 lines");
   if (!input.currencyId) throw new AccountingError("E_CLI_ARGS", "currencyId is required");
   const currencyRows = await driver.query(
     `SELECT id FROM commodities WHERE company_id = ${ph(driver, 1)} AND (id = ${ph(driver, 2)} OR (namespace = ${ph(driver, 3)} AND upper(mnemonic) = upper(${ph(driver, 4)}))) LIMIT 1`,
@@ -975,8 +987,21 @@ export async function createInvoice(
     let amount: RationalAmount;
     if (line.amount !== undefined) {
       amount = parseRationalInput(line.amount, `lines[${index}].amount`);
-      if (line.quantity === undefined && line.unitPrice === undefined) {
+      if (line.quantity !== undefined && line.unitPrice !== undefined) {
+        const product = rationalMul(quantity, unitPrice, `lines[${index}].amount`);
+        if (compareRational(product, amount) !== 0) {
+          throw new AccountingError(
+            "E_CLI_ARGS",
+            `lines[${index}].amount must equal quantity * unitPrice`,
+            { quantity: wireRational(quantity), unitPrice: wireRational(unitPrice), amount: wireRational(amount) },
+          );
+        }
+      } else if (line.quantity === undefined && line.unitPrice === undefined) {
         unitPrice = amount;
+      } else if (line.unitPrice === undefined && quantity.num !== 0n) {
+        unitPrice = rationalDiv(amount, quantity, `lines[${index}].unitPrice`);
+      } else if (line.quantity === undefined && unitPrice.num !== 0n) {
+        quantity = rationalDiv(amount, unitPrice, `lines[${index}].quantity`);
       }
     } else {
       amount = rationalMul(quantity, unitPrice, `lines[${index}].amount`);
@@ -1016,6 +1041,7 @@ export async function createInvoice(
   const total = rationalAdd(subtotal, tax, "invoice total");
   const id = input.id ?? newId();
   const now = new Date().toISOString();
+  const hasWorm = await store.hasWormSchema();
   let strict = false;
   try {
     await driver.withTransaction(async (tx) => {
@@ -1091,7 +1117,7 @@ export async function createInvoice(
         },
         actor: input.createdBy ?? null,
         occurredAt: now,
-      });
+      }, hasWorm);
       if (event?.strict) strict = true;
     });
   } catch (error) {
@@ -1104,22 +1130,30 @@ export async function createInvoice(
   return { invoice: await getInvoice(driver, { ...scope, id }), replayed: false };
 }
 
+async function getInvoiceWith(
+  executor: Executor,
+  scope: ReportScope,
+  id: string,
+): Promise<InvoiceRecord> {
+  const rows = await executor.query(
+    `SELECT * FROM invoices WHERE id = ${ph(executor, 1)} AND company_id = ${ph(executor, 2)} AND book_id = ${ph(executor, 3)}`,
+    [id, scope.companyId, scope.bookId],
+  );
+  if (!rows[0]) throw new AccountingError("E_SUBLEDGER_NOT_FOUND", `invoice "${id}" not found`);
+  const entries = await executor.query(
+    `SELECT * FROM invoice_entries WHERE invoice_id = ${ph(executor, 1)} AND company_id = ${ph(executor, 2)} ORDER BY line_no, id`,
+    [id, scope.companyId],
+  );
+  return mapInvoice(rows[0], entries.map(mapInvoiceEntry));
+}
+
 export async function getInvoice(
   driver: StoreDriver,
   input: { companyId?: string; bookId: string; id: string },
 ): Promise<InvoiceRecord> {
   await requireSubledgerSchema(driver);
   const scope = scopeOf(input);
-  const rows = await driver.query(
-    `SELECT * FROM invoices WHERE id = ${ph(driver, 1)} AND company_id = ${ph(driver, 2)} AND book_id = ${ph(driver, 3)}`,
-    [input.id, scope.companyId, scope.bookId],
-  );
-  if (!rows[0]) throw new AccountingError("E_SUBLEDGER_NOT_FOUND", `invoice "${input.id}" not found`);
-  const entries = await driver.query(
-    `SELECT * FROM invoice_entries WHERE invoice_id = ${ph(driver, 1)} AND company_id = ${ph(driver, 2)} ORDER BY line_no, id`,
-    [input.id, scope.companyId],
-  );
-  return mapInvoice(rows[0], entries.map(mapInvoiceEntry));
+  return getInvoiceWith(driver, scope, input.id);
 }
 
 export async function listInvoices(
@@ -1172,16 +1206,17 @@ export async function approveInvoice(
     throw new AccountingError("E_AUTH_DENIED", "separation of duties: creator cannot approve the same invoice/bill");
   }
   const now = new Date().toISOString();
+  const hasWorm = await store.hasWormSchema();
   let strict = false;
   await driver.withTransaction(async (tx) => {
     const result = await tx.execute(
-      `UPDATE invoices SET status = ${ph(tx, 1)}, approved_by = ${ph(tx, 2)}, updated_at = ${ph(tx, 3)}, version = version + 1 WHERE id = ${ph(tx, 4)} AND company_id = ${ph(tx, 5)} AND book_id = ${ph(tx, 6)} AND status IN ('draft', 'pending_approval')${input.expectedVersion !== undefined ? ` AND version = ${ph(tx, 7)}` : ""}`,
-      (input.expectedVersion !== undefined
-        ? ["approved", approvedBy, now, invoice.id, scope.companyId, scope.bookId, input.expectedVersion]
-        : ["approved", approvedBy, now, invoice.id, scope.companyId, scope.bookId]) as never[],
+      `UPDATE invoices SET status = ${ph(tx, 1)}, approved_by = ${ph(tx, 2)}, updated_at = ${ph(tx, 3)}, version = version + 1 WHERE id = ${ph(tx, 4)} AND company_id = ${ph(tx, 5)} AND book_id = ${ph(tx, 6)} AND status IN ('draft', 'pending_approval') AND version = ${ph(tx, 7)}`,
+      ["approved", approvedBy, now, invoice.id, scope.companyId, scope.bookId, input.expectedVersion ?? invoice.version],
     );
     if (result.affectedRows === 0) {
-      const current = await getInvoice(driver, { ...scope, id: invoice.id });
+      // Query through tx (never the outer driver) to avoid a permanent
+      // serialized-queue deadlock on SQLite/Turso.
+      const current = await getInvoiceWith(tx, scope, invoice.id);
       assertInvoiceStatusForMutation(current, ["draft", "pending_approval"]);
       throw new AccountingError("E_CONFLICT", "invoice changed concurrently; re-fetch and retry");
     }
@@ -1199,7 +1234,7 @@ export async function approveInvoice(
       },
       actor: approvedBy,
       occurredAt: now,
-    });
+    }, hasWorm);
     if (ev?.strict) strict = true;
   });
   await flushIfStrict(store, strict, scope.companyId, scope.bookId);
@@ -1207,66 +1242,88 @@ export async function approveInvoice(
 }
 
 async function resolveBookAccount(
-  driver: StoreDriver,
+  executor: Executor,
   scope: ReportScope,
   predicate: (row: Record<string, unknown>) => boolean,
   description: string,
 ): Promise<Record<string, unknown>> {
-  const rows = await driver.query(
-    `SELECT * FROM accounts WHERE company_id = ${ph(driver, 1)} AND book_id = ${ph(driver, 2)} AND archived = ${ph(driver, 3)} ORDER BY COALESCE(code, ''), name, id`,
-    [scope.companyId, scope.bookId, boolParam(driver, false)],
+  const rows = await executor.query(
+    `SELECT * FROM accounts WHERE company_id = ${ph(executor, 1)} AND book_id = ${ph(executor, 2)} AND archived = ${ph(executor, 3)} ORDER BY COALESCE(code, ''), name, id`,
+    [scope.companyId, scope.bookId, boolParam(executor as never, false)],
   );
   const found = rows.find((row) => predicate(row));
   if (!found) throw new AccountingError("E_CLI_ARGS", `no ${description} account found in the active book`);
   return found;
 }
 
-async function resolveControlAccount(driver: StoreDriver, scope: ReportScope, docType: InvoiceDocType): Promise<Record<string, unknown>> {
+async function resolveControlAccount(
+  executor: Executor,
+  scope: ReportScope,
+  docType: InvoiceDocType,
+  currencyId?: string,
+): Promise<Record<string, unknown>> {
   const ar = docType === "invoice" || docType === "credit_note";
   const type = ar ? "RECEIVABLE" : "PAYABLE";
-  const rows = await driver.query(
-    `SELECT * FROM accounts WHERE company_id = ${ph(driver, 1)} AND book_id = ${ph(driver, 2)} AND archived = ${ph(driver, 3)} AND account_type = ${ph(driver, 4)} ORDER BY COALESCE(code, ''), name, id`,
-    [scope.companyId, scope.bookId, boolParam(driver, false), type],
-  );
+  const params: StoreValue[] = [
+    scope.companyId,
+    scope.bookId,
+    boolParam(executor as never, false),
+    type,
+    boolParam(executor as never, false),
+  ];
+  let sql = `SELECT * FROM accounts WHERE company_id = ${ph(executor, 1)} AND book_id = ${ph(executor, 2)} AND archived = ${ph(executor, 3)} AND account_type = ${ph(executor, 4)} AND placeholder = ${ph(executor, 5)}`;
+  if (currencyId) {
+    params.push(currencyId);
+    sql += ` AND commodity_id = ${ph(executor, params.length)}`;
+  }
+  sql += " ORDER BY COALESCE(code, ''), name, id";
+  const rows = await executor.query(sql, params as never[]);
   if (rows[0]) return rows[0];
   return resolveBookAccount(
-    driver,
+    executor,
     scope,
-    (row) => /accounts?\s+(receivable|payable)/i.test(String(row.name)) || new RegExp(ar ? "recv|a/?r" : "a/?p|payable", "i").test(String(row.code ?? "")),
+    (row) =>
+      !readBool(row.placeholder) &&
+      (currencyId === undefined || String(row.commodity_id) === currencyId) &&
+      (String(row.account_type) === type ||
+        ((/accounts?\s+(receivable|payable)/i.test(String(row.name)) &&
+          (ar ? /receivable|\brecv\b/i.test(String(row.name)) : /payable/i.test(String(row.name)))) ||
+          (ar ? /^a\/?r$|recv|receivable/i : /^a\/?p$|payable/i).test(String(row.code ?? "")))),
     ar ? "accounts receivable" : "accounts payable",
   );
 }
 
-async function resolveTaxAccount(driver: StoreDriver, scope: ReportScope): Promise<Record<string, unknown>> {
+async function resolveTaxAccount(executor: Executor, scope: ReportScope): Promise<Record<string, unknown>> {
   return resolveBookAccount(
-    driver,
+    executor,
     scope,
     (row) =>
-      /tax/i.test(String(row.name)) ||
-      ["2200", "2100", "2310", "2510"].includes(String(row.code ?? "")) ||
-      /tax/i.test(String(row.description ?? "")),
+      !readBool(row.placeholder) &&
+      (/tax/i.test(String(row.name)) ||
+        ["2200", "2100", "2310", "2510"].includes(String(row.code ?? "")) ||
+        /tax/i.test(String(row.description ?? ""))),
     "tax liability/receivable",
   );
 }
 
 async function resolveBankAccount(
-  driver: StoreDriver,
+  executor: Executor,
   store: AccountingStore,
   scope: ReportScope,
   currencyId: string,
   requestedId?: string,
 ): Promise<Record<string, unknown>> {
   if (requestedId) {
-    const rows = await driver.query(
-      `SELECT * FROM accounts WHERE id = ${ph(driver, 1)} AND company_id = ${ph(driver, 2)} AND book_id = ${ph(driver, 3)} AND archived = ${ph(driver, 4)}`,
-      [requestedId, scope.companyId, scope.bookId, boolParam(driver, false)],
+    const rows = await executor.query(
+      `SELECT * FROM accounts WHERE id = ${ph(executor, 1)} AND company_id = ${ph(executor, 2)} AND book_id = ${ph(executor, 3)} AND archived = ${ph(executor, 4)} AND placeholder = ${ph(executor, 5)}`,
+      [requestedId, scope.companyId, scope.bookId, boolParam(executor as never, false), boolParam(executor as never, false)],
     );
     if (!rows[0]) throw new AccountingError("E_ACCOUNT_NOT_FOUND", `bank account "${requestedId}" not found`);
     return rows[0];
   }
-  const rows = await driver.query(
-    `SELECT * FROM accounts WHERE company_id = ${ph(driver, 1)} AND book_id = ${ph(driver, 2)} AND archived = ${ph(driver, 3)} ORDER BY CASE WHEN commodity_id = ${ph(driver, 4)} THEN 0 ELSE 1 END, COALESCE(code, ''), name`,
-    [scope.companyId, scope.bookId, boolParam(driver, false), currencyId],
+  const rows = await executor.query(
+    `SELECT * FROM accounts WHERE company_id = ${ph(executor, 1)} AND book_id = ${ph(executor, 2)} AND archived = ${ph(executor, 3)} AND placeholder = ${ph(executor, 4)} ORDER BY CASE WHEN commodity_id = ${ph(executor, 5)} THEN 0 ELSE 1 END, COALESCE(code, ''), name`,
+    [scope.companyId, scope.bookId, boolParam(executor as never, false), boolParam(executor as never, false), currencyId],
   );
   const found = rows.find((row) => ["BANK", "CASH"].includes(String(row.account_type)) && String(row.commodity_id) === currencyId);
   if (found) return found;
@@ -1300,6 +1357,10 @@ function splitZeroQuantity(accountId: string, amount: RationalAmount, memo: stri
   return { ...splitFor(accountId, amount, memo), quantityNum: 0n, quantityDenom: 1n };
 }
 
+function splitQuantityOffset(accountId: string, quantityNum: bigint, quantityDenom: bigint, memo: string | null): ReturnType<typeof splitFor> {
+  return { ...splitFor(accountId, rationalZero(), memo), quantityNum, quantityDenom };
+}
+
 export async function postInvoice(
   driver: StoreDriver,
   store: AccountingStore,
@@ -1317,7 +1378,8 @@ export async function postInvoice(
 ): Promise<{ invoice: InvoiceRecord; transaction: TransactionRecord | null; replayed: boolean }> {
   const scope = scopeOf(input);
   await requireSubledgerSchema(driver);
-  const invoice = await getInvoice(driver, { ...scope, id: input.id });
+  await assertBookScope(driver, scope);
+  const invoice = await getInvoiceWith(driver, scope, input.id);
   if (invoice.status === "posted" || invoice.status === "paid") {
     if (!invoice.glTxId) throw new AccountingError("E_SUBLEDGER_IMMUTABLE", "posted invoice is missing its GL transaction link");
     return {
@@ -1342,7 +1404,7 @@ export async function postInvoice(
   const isAr = invoice.docType === "invoice" || invoice.docType === "credit_note";
   const lineDebit = invoice.docType === "credit_note" || invoice.docType === "bill";
   const controlDebit = invoice.docType === "invoice" || invoice.docType === "bill_credit";
-  const controlAccount = await resolveControlAccount(driver, scope, invoice.docType);
+  const controlAccount = await resolveControlAccount(driver, scope, invoice.docType, invoice.currencyId);
   const controlId = isAr ? input.arAccountId ?? String(controlAccount.id) : input.apAccountId ?? String(controlAccount.id);
   if (isAr && input.arAccountId) {
     const rows = await driver.query(
@@ -1382,58 +1444,114 @@ export async function postInvoice(
   const nonZero = splits.filter((split) => split.valueNum !== 0n);
   if (nonZero.length < 2) throw new AccountingError("E_UNBALANCED_TX", "invoice posting requires at least two non-zero splits");
   const description = `${invoice.docType} ${invoice.number}${invoice.memo ? ` — ${invoice.memo}` : ""}`;
-  const transaction = await store.createTransaction({
-    companyId: scope.companyId,
-    bookId: scope.bookId,
-    currencyId: invoice.currencyId,
-    postDate: invoice.issueDate,
-    description,
-    num: invoice.number,
-    status: "posted",
-    idempotencyKey: `invoice:${invoice.id}:post`,
-    createdBy: invoice.createdBy,
-    approvedBy: invoice.approvedBy,
-    postedBy,
-    ...(input.actorRole ? { actorRole: input.actorRole } : {}),
-    ...(input.actorRoles ? { actorRoles: input.actorRoles } : {}),
-    splits: nonZero,
-  });
-  const now = new Date().toISOString();
+  const txId = newId();
+  const hasWorm = await store.hasWormSchema();
   let strict = false;
-  await driver.withTransaction(async (tx) => {
-    const updated = await tx.execute(
-      `UPDATE invoices SET status = ${ph(tx, 1)}, gl_tx_id = ${ph(tx, 2)}, posted_by = ${ph(tx, 3)}, posted_at = ${ph(tx, 4)}, updated_at = ${ph(tx, 5)}, version = version + 1 WHERE id = ${ph(tx, 6)} AND company_id = ${ph(tx, 7)} AND book_id = ${ph(tx, 8)} AND status = ${ph(tx, 9)}`,
-      ["posted", transaction.id, postedBy, now, now, invoice.id, scope.companyId, scope.bookId, "approved"],
-    );
-    if (updated.affectedRows === 0) {
-      throw new AccountingError("E_CONFLICT", "invoice changed concurrently while posting");
-    }
-    const ev = await appendWormEventSafe(store, tx, {
-      companyId: scope.companyId,
-      bookId: scope.bookId,
-      eventType: "subledger.invoice.posted",
-      objId: invoice.id,
-      payload: {
-        documentType: invoice.docType,
-        documentId: invoice.id,
-        number: invoice.number,
-        contactType: invoice.contactType,
-        contactId: invoice.contactId,
-        currencyId: invoice.currencyId,
-        issueDate: invoice.issueDate,
-        dueDate: invoice.dueDate,
-        total: wireRational(invoice.total),
-        tax: wireRational(invoice.tax),
-        glTxId: transaction.id,
-        postedBy,
-      },
-      actor: postedBy,
-      occurredAt: now,
+  let transaction: TransactionRecord | null = null;
+  try {
+    await driver.withTransaction(async (tx) => {
+      const current = await getInvoiceWith(tx, scope, invoice.id);
+      if (current.status === "voided") {
+        throw new AccountingError("E_SUBLEDGER_IMMUTABLE", `${invoice.docType} "${invoice.number}" is voided and immutable`);
+      }
+      if (current.status !== "approved" || current.version !== invoice.version) {
+        throw new AccountingError("E_CONFLICT", "invoice changed concurrently while posting; re-fetch and retry");
+      }
+      const now = new Date().toISOString();
+      const updated = await tx.execute(
+        `UPDATE invoices SET status = ${ph(tx, 1)}, gl_tx_id = ${ph(tx, 2)}, posted_by = ${ph(tx, 3)}, posted_at = ${ph(tx, 4)}, updated_at = ${ph(tx, 5)}, version = version + 1 WHERE id = ${ph(tx, 6)} AND company_id = ${ph(tx, 7)} AND book_id = ${ph(tx, 8)} AND status = ${ph(tx, 9)} AND version = ${ph(tx, 10)}`,
+        ["posted", txId, postedBy, now, now, invoice.id, scope.companyId, scope.bookId, "approved", invoice.version],
+      );
+      if (updated.affectedRows === 0) {
+        throw new AccountingError("E_CONFLICT", "invoice changed concurrently while posting");
+      }
+      const created = await store.createTransactionInTransaction(
+        tx,
+        {
+          id: txId,
+          companyId: scope.companyId,
+          bookId: scope.bookId,
+          currencyId: invoice.currencyId,
+          postDate: invoice.issueDate,
+          description,
+          num: invoice.number,
+          status: "posted",
+          idempotencyKey: `invoice:${invoice.id}:post`,
+          createdBy: invoice.createdBy,
+          approvedBy: invoice.approvedBy,
+          postedBy,
+          ...(input.actorRole ? { actorRole: input.actorRole } : {}),
+          ...(input.actorRoles ? { actorRoles: input.actorRoles } : {}),
+          splits: nonZero,
+        },
+        { wormSchema: hasWorm },
+      );
+      transaction = created;
+      // Propagate invoice-line dimensions onto the posted GL transaction so
+      // budget-vs-actual and dimensional reports can attribute the journal.
+      const costCenters = new Set(
+        invoice.entries.map((entry) => entry.costCenterId).filter((value): value is string => Boolean(value)),
+      );
+      const jobs = new Set(
+        invoice.entries.map((entry) => entry.jobId).filter((value): value is string => Boolean(value)),
+      );
+      for (const [slotKey, values] of [
+        ["dim.cost_center", costCenters],
+        ["dim.job", jobs],
+      ] as const) {
+        for (const value of values) {
+          await insertRow(tx, "metadata_slots", {
+            id: newId(),
+            company_id: scope.companyId,
+            obj_type: "transaction",
+            obj_id: created.id,
+            slot_key: slotKey,
+            slot_type: "guid",
+            int_val: null,
+            num_val: null,
+            denom_val: null,
+            string_val: value,
+            json_val: null,
+            guid_val: value,
+          });
+        }
+      }
+      const ev = await appendWormEventSafe(store, tx, {
+        companyId: scope.companyId,
+        bookId: scope.bookId,
+        eventType: "subledger.invoice.posted",
+        objId: invoice.id,
+        payload: {
+          documentType: invoice.docType,
+          documentId: invoice.id,
+          number: invoice.number,
+          contactType: invoice.contactType,
+          contactId: invoice.contactId,
+          currencyId: invoice.currencyId,
+          issueDate: invoice.issueDate,
+          dueDate: invoice.dueDate,
+          total: wireRational(invoice.total),
+          tax: wireRational(invoice.tax),
+          glTxId: created.id,
+          postedBy,
+        },
+        actor: postedBy,
+        occurredAt: now,
+      }, hasWorm);
+      if (ev?.strict || created.status === "posting_pending_worm") strict = true;
     });
-    if (ev?.strict) strict = true;
-  });
-  await flushIfStrict(store, strict, scope.companyId, scope.bookId);
-  return { invoice: await getInvoice(driver, { ...scope, id: invoice.id }), transaction, replayed: false };
+  } catch (error) {
+    if (/unique constraint|duplicate key|UNIQUE constraint/i.test(errorMessage(error))) {
+      throw new AccountingError("E_CONFLICT", "invoice posting conflict or duplicate GL link");
+    }
+    throw error;
+  }
+  if (strict) await store.flushStrictWorm(scope.companyId, scope.bookId);
+  let finalTransaction = transaction!;
+  if (finalTransaction.status === "posting_pending_worm") {
+    finalTransaction = (await store.getTransaction(finalTransaction.id, { companyId: scope.companyId, bookId: scope.bookId })) ?? finalTransaction;
+  }
+  return { invoice: await getInvoiceWith(driver, scope, invoice.id), transaction: finalTransaction, replayed: false };
 }
 
 export async function voidInvoice(
@@ -1445,13 +1563,12 @@ export async function voidInvoice(
   const invoice = await getInvoice(driver, { ...scope, id: input.id });
   assertInvoiceStatusForMutation(invoice, ["draft", "pending_approval", "approved"]);
   const now = new Date().toISOString();
+  const hasWorm = await store.hasWormSchema();
   let strict = false;
   await driver.withTransaction(async (tx) => {
     const result = await tx.execute(
-      `UPDATE invoices SET status = ${ph(tx, 1)}, updated_at = ${ph(tx, 2)}, version = version + 1 WHERE id = ${ph(tx, 3)} AND company_id = ${ph(tx, 4)} AND book_id = ${ph(tx, 5)} AND status IN ('draft', 'pending_approval', 'approved')${input.expectedVersion !== undefined ? ` AND version = ${ph(tx, 6)}` : ""}`,
-      (input.expectedVersion !== undefined
-        ? ["voided", now, invoice.id, scope.companyId, scope.bookId, input.expectedVersion]
-        : ["voided", now, invoice.id, scope.companyId, scope.bookId]) as never[],
+      `UPDATE invoices SET status = ${ph(tx, 1)}, updated_at = ${ph(tx, 2)}, version = version + 1 WHERE id = ${ph(tx, 3)} AND company_id = ${ph(tx, 4)} AND book_id = ${ph(tx, 5)} AND status IN ('draft', 'pending_approval', 'approved') AND version = ${ph(tx, 6)}`,
+      ["voided", now, invoice.id, scope.companyId, scope.bookId, input.expectedVersion ?? invoice.version],
     );
     if (result.affectedRows === 0) throw new AccountingError("E_CONFLICT", "invoice changed concurrently or is no longer voidable");
     const ev = await appendWormEventSafe(store, tx, {
@@ -1462,26 +1579,62 @@ export async function voidInvoice(
       payload: { documentType: invoice.docType, documentId: invoice.id, number: invoice.number, voidedBy: input.actor ?? null },
       actor: input.actor ?? null,
       occurredAt: now,
-    });
+    }, hasWorm);
     if (ev?.strict) strict = true;
   });
   await flushIfStrict(store, strict, scope.companyId, scope.bookId);
   return getInvoice(driver, { ...scope, id: invoice.id });
 }
 
-async function sumPayments(driver: StoreDriver, invoiceId: string, companyId: string, asOf?: string): Promise<RationalAmount> {
+async function sumPaymentsWith(
+  executor: Executor,
+  invoiceId: string,
+  companyId: string,
+  options: { asOf?: string; bookId?: string; includeUnposted?: boolean } = {},
+): Promise<RationalAmount> {
   const params: StoreValue[] = [invoiceId, companyId];
-  let sql = `SELECT amount_num, amount_denom, payment_date FROM invoice_payments WHERE invoice_id = ${ph(driver, 1)} AND company_id = ${ph(driver, 2)} AND gl_tx_id IS NOT NULL`;
-  if (asOf) {
-    params.push(asOf);
-    sql += ` AND payment_date <= ${ph(driver, params.length)}`;
+  let sql: string;
+  if (options.includeUnposted) {
+    sql = `SELECT p.amount_num, p.amount_denom, p.payment_date FROM invoice_payments p
+      LEFT JOIN transactions t ON t.id = p.gl_tx_id AND t.company_id = p.company_id AND t.book_id = p.book_id
+      WHERE p.invoice_id = ${ph(executor, 1)} AND p.company_id = ${ph(executor, 2)}`;
+  } else {
+    sql = `SELECT p.amount_num, p.amount_denom, p.payment_date FROM invoice_payments p
+      JOIN transactions t ON t.id = p.gl_tx_id AND t.company_id = p.company_id AND t.book_id = p.book_id
+      WHERE p.invoice_id = ${ph(executor, 1)} AND p.company_id = ${ph(executor, 2)}`;
   }
-  const rows = await driver.query(sql, params as never[]);
+  if (options.bookId) {
+    params.push(options.bookId);
+    sql += ` AND p.book_id = ${ph(executor, params.length)}`;
+  }
+  if (options.includeUnposted) {
+    sql += " AND (p.gl_tx_id IS NULL OR t.status = 'posted')";
+  } else {
+    sql += " AND t.status = 'posted'";
+  }
+  if (options.asOf) {
+    params.push(options.asOf);
+    sql += ` AND p.payment_date <= ${ph(executor, params.length)}`;
+  }
+  const rows = await executor.query(sql, params as never[]);
   let total = rationalZero();
   for (const row of rows) {
     total = rationalAdd(total, rowRational(row.amount_num, row.amount_denom, "payment amount"), "payments total");
   }
   return total;
+}
+
+async function sumPayments(
+  driver: StoreDriver,
+  invoiceId: string,
+  companyId: string,
+  asOf?: string,
+  bookId?: string,
+): Promise<RationalAmount> {
+  return sumPaymentsWith(driver, invoiceId, companyId, {
+    ...(asOf ? { asOf } : {}),
+    ...(bookId ? { bookId } : {}),
+  });
 }
 
 export interface InvoicePaymentRecord {
@@ -1553,11 +1706,12 @@ export async function applyPayment(
 ): Promise<{ payment: InvoicePaymentRecord; invoice: InvoiceRecord; transaction: TransactionRecord | null; replayed: boolean }> {
   const scope = scopeOf(input);
   await requireSubledgerSchema(driver);
+  await assertBookScope(driver, scope);
   const idempotencyKey = optionalText(input.idempotencyKey, "idempotencyKey", 200);
   if (idempotencyKey) {
     const existing = await driver.query(
-      `SELECT * FROM invoice_payments WHERE book_id = ${ph(driver, 1)} AND idempotency_key = ${ph(driver, 2)}`,
-      [scope.bookId, idempotencyKey],
+      `SELECT * FROM invoice_payments WHERE book_id = ${ph(driver, 1)} AND company_id = ${ph(driver, 2)} AND idempotency_key = ${ph(driver, 3)}`,
+      [scope.bookId, scope.companyId, idempotencyKey],
     );
     if (existing[0]) {
       const payment = mapPayment(existing[0]);
@@ -1573,70 +1727,90 @@ export async function applyPayment(
       };
     }
   }
-  const invoice = await getInvoice(driver, { ...scope, id: input.invoiceId });
-  if (invoice.docType === "credit_note" || invoice.docType === "bill_credit") {
-    throw new AccountingError("E_CLI_ARGS", "credit notes/bill credits cannot receive payment applications");
-  }
-  if (invoice.status === "voided") throw new AccountingError("E_SUBLEDGER_IMMUTABLE", "voided invoice/bill cannot receive payment");
-  if (invoice.status !== "posted" && invoice.status !== "paid") {
-    throw new AccountingError("E_CLI_ARGS", `${invoice.docType} "${invoice.number}" must be posted before payment application`);
-  }
   const paymentDate = assertIsoDate(input.paymentDate, "paymentDate");
-  const paidSoFar = await sumPayments(driver, invoice.id, scope.companyId);
-  const outstanding = rationalSub(invoice.total, paidSoFar, "outstanding amount");
-  if (outstanding.num <= 0n) throw new AccountingError("E_CLI_ARGS", `${invoice.docType} "${invoice.number}" is already paid in full`);
-  const amount = input.amount !== undefined ? parseRationalInput(input.amount, "amount") : outstanding;
-  if (amount.num <= 0n) throw new AccountingError("E_CLI_ARGS", "payment amount must be positive");
-  if (compareRational(amount, outstanding) > 0) {
-    throw new AccountingError("E_CLI_ARGS", "payment amount exceeds the outstanding balance", {
-      outstanding: wireRational(outstanding),
-    });
-  }
-  const isAr = invoice.docType === "invoice";
-  const controlAccount = await resolveControlAccount(driver, scope, invoice.docType);
-  const bankAccount = await resolveBankAccount(driver, store, scope, invoice.currencyId, input.bankAccountId);
-  const bankId = String(bankAccount.id);
-  if (String(bankAccount.commodity_id) !== invoice.currencyId) {
-    throw new AccountingError(
-      "E_CLI_ARGS",
-      "bank account currency must match the invoice/bill currency for direct payment application",
-      { bankAccountId: bankId, expectedCurrencyId: invoice.currencyId },
-    );
-  }
   const paymentId = input.id ?? newId();
   const txKey = `invoice-payment:${paymentId}:post`;
-  const postedBy = optionalText(input.postedBy ?? input.createdBy, "postedBy", 128) ?? "payment-runner";
-  const splits = isAr
-    ? [
-        splitFor(bankId, amount, `${invoice.number} receipt ${paymentDate}`),
-        splitFor(String(controlAccount.id), negate(amount), `${invoice.number} AR settlement`),
-      ]
-    : [
-        splitFor(String(controlAccount.id), amount, `${invoice.number} AP settlement`),
-        splitFor(bankId, negate(amount), `${invoice.number} payment ${paymentDate}`),
-      ];
-  const transaction = await store.createTransaction({
-    companyId: scope.companyId,
-    bookId: scope.bookId,
-    currencyId: invoice.currencyId,
-    postDate: paymentDate,
-    description: `Payment ${invoice.number}${input.reference ? ` — ${input.reference}` : ""}`,
-    num: optionalText(input.reference, "reference", 120),
-    status: "posted",
-    idempotencyKey: txKey,
-    createdBy: input.createdBy ?? postedBy,
-    approvedBy: invoice.approvedBy,
-    postedBy,
-    ...(input.actorRole ? { actorRole: input.actorRole } : {}),
-    ...(input.actorRoles ? { actorRoles: input.actorRoles } : {}),
-    splits,
-  });
-  const now = new Date().toISOString();
-  const newPaid = rationalAdd(paidSoFar, amount, "payment total");
-  const fullyPaid = compareRational(newPaid, invoice.total) === 0;
+  const parsedAmount = input.amount !== undefined ? parseRationalInput(input.amount, "amount") : null;
+  const hasWorm = await store.hasWormSchema();
   let strict = false;
+  let transactionRef: TransactionRecord | null = null;
   try {
     await driver.withTransaction(async (tx) => {
+      const invoice = await getInvoiceWith(tx, scope, input.invoiceId);
+      if (invoice.docType === "credit_note" || invoice.docType === "bill_credit") {
+        throw new AccountingError("E_CLI_ARGS", "credit notes/bill credits cannot receive payment applications");
+      }
+      if (invoice.status === "voided") throw new AccountingError("E_SUBLEDGER_IMMUTABLE", "voided invoice/bill cannot receive payment");
+      if (invoice.status !== "posted" && invoice.status !== "paid") {
+        throw new AccountingError("E_CLI_ARGS", `${invoice.docType} "${invoice.number}" must be posted before payment application`);
+      }
+      // Optimistic row lock: every payment application advances the invoice
+      // version inside the same transaction that posts GL + inserts payment.
+      const lock = await tx.execute(
+        `UPDATE invoices SET updated_at = ${ph(tx, 1)}, version = version + 1 WHERE id = ${ph(tx, 2)} AND company_id = ${ph(tx, 3)} AND book_id = ${ph(tx, 4)} AND status IN ('posted', 'paid') AND version = ${ph(tx, 5)}`,
+        [new Date().toISOString(), invoice.id, scope.companyId, scope.bookId, invoice.version],
+      );
+      if (lock.affectedRows === 0) {
+        throw new AccountingError("E_CONFLICT", "invoice/bill changed concurrently while applying payment");
+      }
+      const paidSoFar = await sumPaymentsWith(tx, invoice.id, scope.companyId, {
+        bookId: scope.bookId,
+        includeUnposted: true,
+      });
+      const outstanding = rationalSub(invoice.total, paidSoFar, "outstanding amount");
+      if (outstanding.num <= 0n) throw new AccountingError("E_CLI_ARGS", `${invoice.docType} "${invoice.number}" is already paid in full`);
+      const amount = parsedAmount ?? outstanding;
+      if (amount.num <= 0n) throw new AccountingError("E_CLI_ARGS", "payment amount must be positive");
+      if (compareRational(amount, outstanding) > 0) {
+        throw new AccountingError("E_CLI_ARGS", "payment amount exceeds the outstanding balance", {
+          outstanding: wireRational(outstanding),
+        });
+      }
+      const isAr = invoice.docType === "invoice";
+      const controlAccount = await resolveControlAccount(tx, scope, invoice.docType, invoice.currencyId);
+      const bankAccount = await resolveBankAccount(tx, store, scope, invoice.currencyId, input.bankAccountId);
+      const bankId = String(bankAccount.id);
+      if (String(bankAccount.commodity_id) !== invoice.currencyId) {
+        throw new AccountingError(
+          "E_CLI_ARGS",
+          "bank account currency must match the invoice/bill currency for direct payment application",
+          { bankAccountId: bankId, expectedCurrencyId: invoice.currencyId },
+        );
+      }
+      const postedBy = optionalText(input.postedBy ?? input.createdBy, "postedBy", 128) ?? "payment-runner";
+      const splits = isAr
+        ? [
+            splitFor(bankId, amount, `${invoice.number} receipt ${paymentDate}`),
+            splitFor(String(controlAccount.id), negate(amount), `${invoice.number} AR settlement`),
+          ]
+        : [
+            splitFor(String(controlAccount.id), amount, `${invoice.number} AP settlement`),
+            splitFor(bankId, negate(amount), `${invoice.number} payment ${paymentDate}`),
+          ];
+      const transaction = await store.createTransactionInTransaction(
+        tx,
+        {
+          companyId: scope.companyId,
+          bookId: scope.bookId,
+          currencyId: invoice.currencyId,
+          postDate: paymentDate,
+          description: `Payment ${invoice.number}${input.reference ? ` — ${input.reference}` : ""}`,
+          num: optionalText(input.reference, "reference", 120),
+          status: "posted",
+          idempotencyKey: txKey,
+          createdBy: input.createdBy ?? postedBy,
+          approvedBy: invoice.approvedBy,
+          postedBy,
+          ...(input.actorRole ? { actorRole: input.actorRole } : {}),
+          ...(input.actorRoles ? { actorRoles: input.actorRoles } : {}),
+          splits,
+        },
+        { wormSchema: hasWorm },
+      );
+      transactionRef = transaction;
+      const now = new Date().toISOString();
+      const newPaid = rationalAdd(paidSoFar, amount, "payment total");
+      const fullyPaid = compareRational(newPaid, invoice.total) === 0;
       await insertRow(tx, "invoice_payments", {
         id: paymentId,
         company_id: scope.companyId,
@@ -1654,10 +1828,11 @@ export async function applyPayment(
         created_at: now,
       });
       if (fullyPaid) {
-        await tx.execute(
-          `UPDATE invoices SET status = ${ph(tx, 1)}, updated_at = ${ph(tx, 2)}, version = version + 1 WHERE id = ${ph(tx, 3)} AND company_id = ${ph(tx, 4)} AND book_id = ${ph(tx, 5)} AND status = ${ph(tx, 6)}`,
+        const statusUpdate = await tx.execute(
+          `UPDATE invoices SET status = ${ph(tx, 1)}, updated_at = ${ph(tx, 2)} WHERE id = ${ph(tx, 3)} AND company_id = ${ph(tx, 4)} AND book_id = ${ph(tx, 5)} AND status = ${ph(tx, 6)}`,
           ["paid", now, invoice.id, scope.companyId, scope.bookId, "posted"],
         );
+        if (statusUpdate.affectedRows === 0) throw new AccountingError("E_CONFLICT", "invoice status changed concurrently while applying payment");
       }
       const ev = await appendWormEventSafe(store, tx, {
         companyId: scope.companyId,
@@ -1676,8 +1851,8 @@ export async function applyPayment(
         },
         actor: input.createdBy ?? null,
         occurredAt: now,
-      });
-      if (ev?.strict) strict = true;
+      }, hasWorm);
+      if (ev?.strict || transaction.status === "posting_pending_worm") strict = true;
     });
   } catch (error) {
     if (/unique constraint|duplicate key|UNIQUE constraint/i.test(errorMessage(error))) {
@@ -1685,10 +1860,14 @@ export async function applyPayment(
     }
     throw error;
   }
-  await flushIfStrict(store, strict, scope.companyId, scope.bookId);
+  if (strict) await store.flushStrictWorm(scope.companyId, scope.bookId);
+  let transaction = transactionRef!;
+  if (transaction.status === "posting_pending_worm") {
+    transaction = (await store.getTransaction(transaction.id, { companyId: scope.companyId, bookId: scope.bookId })) ?? transaction;
+  }
   return {
     payment: await getInvoicePayment(driver, { companyId: scope.companyId, id: paymentId }),
-    invoice: await getInvoice(driver, { ...scope, id: invoice.id }),
+    invoice: await getInvoice(driver, { ...scope, id: input.invoiceId }),
     transaction,
     replayed: false,
   };
@@ -1731,17 +1910,31 @@ function mapBatch(row: Record<string, unknown>, payments: InvoicePaymentRecord[]
   };
 }
 
-async function loadBatch(driver: StoreDriver, scope: ReportScope, id: string): Promise<PaymentBatchRecord> {
-  const rows = await driver.query(
-    `SELECT * FROM payment_batches WHERE id = ${ph(driver, 1)} AND company_id = ${ph(driver, 2)} AND book_id = ${ph(driver, 3)}`,
+async function loadBatchWith(executor: Executor, scope: ReportScope, id: string): Promise<PaymentBatchRecord> {
+  const rows = await executor.query(
+    `SELECT * FROM payment_batches WHERE id = ${ph(executor, 1)} AND company_id = ${ph(executor, 2)} AND book_id = ${ph(executor, 3)}`,
     [id, scope.companyId, scope.bookId],
   );
   if (!rows[0]) throw new AccountingError("E_SUBLEDGER_NOT_FOUND", `payment batch "${id}" not found`);
-  const payments = await driver.query(
-    `SELECT * FROM invoice_payments WHERE batch_id = ${ph(driver, 1)} AND company_id = ${ph(driver, 2)} ORDER BY created_at, id`,
-    [id, scope.companyId],
+  const payments = await executor.query(
+    `SELECT * FROM invoice_payments WHERE batch_id = ${ph(executor, 1)} AND company_id = ${ph(executor, 2)} AND book_id = ${ph(executor, 3)} ORDER BY created_at, id`,
+    [id, scope.companyId, scope.bookId],
   );
   return mapBatch(rows[0], payments.map(mapPayment));
+}
+
+async function loadBatch(driver: StoreDriver, scope: ReportScope, id: string): Promise<PaymentBatchRecord> {
+  return loadBatchWith(driver, scope, id);
+}
+
+export async function getPaymentBatch(
+  driver: StoreDriver,
+  input: { companyId?: string; bookId: string; id: string },
+): Promise<PaymentBatchRecord> {
+  const scope = scopeOf(input);
+  await requireSubledgerSchema(driver, ["payment_batches"]);
+  await assertBookScope(driver, scope);
+  return loadBatch(driver, scope, input.id);
 }
 
 export async function createPaymentBatch(
@@ -1759,6 +1952,7 @@ export async function createPaymentBatch(
 ): Promise<PaymentBatchRecord> {
   const scope = scopeOf(input);
   await requireSubledgerSchema(driver, ["payment_batches"]);
+  await assertBookScope(driver, scope);
   if (!Array.isArray(input.items) || input.items.length === 0) {
     throw new AccountingError("E_CLI_ARGS", "payment batch requires at least one item");
   }
@@ -1766,78 +1960,108 @@ export async function createPaymentBatch(
   const batchDate = assertIsoDate(input.batchDate, "batchDate");
   const batchId = input.id ?? newId();
   const now = new Date().toISOString();
-  let total = rationalZero();
-  let currencyId: string | null = null;
-  const prepared: Array<{ invoice: InvoiceRecord; amount: RationalAmount; paymentId: string }> = [];
-  for (let index = 0; index < input.items.length; index += 1) {
-    const item = input.items[index]!;
-    const invoice = await getInvoice(driver, { ...scope, id: requiredText(item.invoiceId, `items[${index}].invoiceId`, 64) });
-    if (invoice.docType === "credit_note" || invoice.docType === "bill_credit") {
-      throw new AccountingError("E_CLI_ARGS", "credit notes/bill credits cannot be batched for payment");
-    }
-    if (invoice.status !== "posted" && invoice.status !== "paid") {
-      throw new AccountingError("E_CLI_ARGS", `invoice/bill "${invoice.number}" must be posted before batching`);
-    }
-    if (currencyId === null) currencyId = invoice.currencyId;
-    else if (currencyId !== invoice.currencyId) {
-      throw new AccountingError("E_CLI_ARGS", "payment batch items must share one currency");
-    }
-    const paid = await sumPayments(driver, invoice.id, scope.companyId);
-    const outstanding = rationalSub(invoice.total, paid, "outstanding");
-    const amount = item.amount !== undefined ? parseRationalInput(item.amount, `items[${index}].amount`) : outstanding;
-    if (amount.num <= 0n || compareRational(amount, outstanding) > 0) {
-      throw new AccountingError("E_CLI_ARGS", `items[${index}].amount must be positive and no more than outstanding`);
-    }
-    total = rationalAdd(total, amount, "batch total");
-    prepared.push({ invoice, amount, paymentId: newId() });
-  }
+  const hasWorm = await store.hasWormSchema();
   let strict = false;
-  await driver.withTransaction(async (tx) => {
-    await insertRow(tx, "payment_batches", {
-      id: batchId,
-      company_id: scope.companyId,
-      book_id: scope.bookId,
-      batch_date: batchDate,
-      status: "draft",
-      total_num: total.num,
-      total_denom: total.denom,
-      gl_tx_id: null,
-      approved_by: null,
-      created_by: optionalText(input.createdBy, "createdBy", 128),
-      memo: optionalText(input.memo, "memo", 2000),
-      version: 1,
-      created_at: now,
-      updated_at: now,
-    });
-    for (const item of prepared) {
-      await insertRow(tx, "invoice_payments", {
-        id: item.paymentId,
+  try {
+    await driver.withTransaction(async (tx) => {
+      let total = rationalZero();
+      let currencyId: string | null = null;
+      let flow: "AR" | "AP" | null = null;
+      const seenInvoices = new Set<string>();
+      const prepared: Array<{ invoice: InvoiceRecord; amount: RationalAmount; paymentId: string }> = [];
+      for (let index = 0; index < input.items.length; index += 1) {
+        const item = input.items[index]!;
+        const invoiceId = requiredText(item.invoiceId, `items[${index}].invoiceId`, 64);
+        if (seenInvoices.has(invoiceId)) {
+          throw new AccountingError("E_CLI_ARGS", `items[${index}] duplicates invoice/bill "${invoiceId}" in the same payment batch`);
+        }
+        seenInvoices.add(invoiceId);
+        const invoice = await getInvoiceWith(tx, scope, invoiceId);
+        if (invoice.docType === "credit_note" || invoice.docType === "bill_credit") {
+          throw new AccountingError("E_CLI_ARGS", "credit notes/bill credits cannot be batched for payment");
+        }
+        if (invoice.status !== "posted" && invoice.status !== "paid") {
+          throw new AccountingError("E_CLI_ARGS", `invoice/bill "${invoice.number}" must be posted before batching`);
+        }
+        const docFlow: "AR" | "AP" = invoice.docType === "invoice" ? "AR" : "AP";
+        if (flow === null) flow = docFlow;
+        else if (flow !== docFlow) {
+          throw new AccountingError("E_CLI_ARGS", "payment batch cannot mix AR invoices and AP bills");
+        }
+        if (currencyId === null) currencyId = invoice.currencyId;
+        else if (currencyId !== invoice.currencyId) {
+          throw new AccountingError("E_CLI_ARGS", "payment batch items must share one currency");
+        }
+        const lock = await tx.execute(
+          `UPDATE invoices SET updated_at = ${ph(tx, 1)}, version = version + 1 WHERE id = ${ph(tx, 2)} AND company_id = ${ph(tx, 3)} AND book_id = ${ph(tx, 4)} AND status IN ('posted', 'paid') AND version = ${ph(tx, 5)}`,
+          [now, invoice.id, scope.companyId, scope.bookId, invoice.version],
+        );
+        if (lock.affectedRows === 0) {
+          throw new AccountingError("E_CONFLICT", `invoice/bill "${invoice.number}" changed concurrently while batching`);
+        }
+        const paidRow = await sumPaymentsWith(tx, invoice.id, scope.companyId, {
+          bookId: scope.bookId,
+          includeUnposted: true,
+        });
+        const outstanding = rationalSub(invoice.total, paidRow, "outstanding");
+        const amount = item.amount !== undefined ? parseRationalInput(item.amount, `items[${index}].amount`) : outstanding;
+        if (amount.num <= 0n || compareRational(amount, outstanding) > 0) {
+          throw new AccountingError("E_CLI_ARGS", `items[${index}].amount must be positive and no more than outstanding`);
+        }
+        total = rationalAdd(total, amount, "batch total");
+        prepared.push({ invoice, amount, paymentId: newId() });
+      }
+      await insertRow(tx, "payment_batches", {
+        id: batchId,
         company_id: scope.companyId,
         book_id: scope.bookId,
-        invoice_id: item.invoice.id,
-        payment_date: batchDate,
-        amount_num: item.amount.num,
-        amount_denom: item.amount.denom,
-        method: "batch",
-        reference: null,
-        batch_id: batchId,
+        batch_date: batchDate,
+        status: "draft",
+        total_num: total.num,
+        total_denom: total.denom,
         gl_tx_id: null,
-        idempotency_key: null,
+        approved_by: null,
         created_by: optionalText(input.createdBy, "createdBy", 128),
+        memo: optionalText(input.memo, "memo", 2000),
+        version: 1,
         created_at: now,
+        updated_at: now,
       });
-    }
-    const ev = await appendWormEventSafe(store, tx, {
-      companyId: scope.companyId,
-      bookId: scope.bookId,
-      eventType: "subledger.payment_batch.created",
-      objId: batchId,
-      payload: { batchId, batchDate, total: wireRational(total), items: prepared.length },
-      actor: input.createdBy ?? null,
-      occurredAt: now,
+      for (const item of prepared) {
+        await insertRow(tx, "invoice_payments", {
+          id: item.paymentId,
+          company_id: scope.companyId,
+          book_id: scope.bookId,
+          invoice_id: item.invoice.id,
+          payment_date: batchDate,
+          amount_num: item.amount.num,
+          amount_denom: item.amount.denom,
+          method: "batch",
+          reference: null,
+          batch_id: batchId,
+          gl_tx_id: null,
+          idempotency_key: null,
+          created_by: optionalText(input.createdBy, "createdBy", 128),
+          created_at: now,
+        });
+      }
+      const ev = await appendWormEventSafe(store, tx, {
+        companyId: scope.companyId,
+        bookId: scope.bookId,
+        eventType: "subledger.payment_batch.created",
+        objId: batchId,
+        payload: { batchId, batchDate, total: wireRational(total), items: prepared.length },
+        actor: input.createdBy ?? null,
+        occurredAt: now,
+      }, hasWorm);
+      if (ev?.strict) strict = true;
     });
-    if (ev?.strict) strict = true;
-  });
+  } catch (error) {
+    if (/unique constraint|duplicate key|UNIQUE constraint/i.test(errorMessage(error))) {
+      throw new AccountingError("E_CONFLICT", "payment batch already exists or duplicate item");
+    }
+    throw error;
+  }
   await flushIfStrict(store, strict, scope.companyId, scope.bookId);
   return loadBatch(driver, scope, batchId);
 }
@@ -1855,13 +2079,12 @@ export async function approvePaymentBatch(
     throw new AccountingError("E_AUTH_DENIED", "separation of duties: batch creator cannot approve the same batch");
   }
   const now = new Date().toISOString();
+  const hasWorm = await store.hasWormSchema();
   let strict = false;
   await driver.withTransaction(async (tx) => {
     const result = await tx.execute(
-      `UPDATE payment_batches SET status = ${ph(tx, 1)}, approved_by = ${ph(tx, 2)}, updated_at = ${ph(tx, 3)}, version = version + 1 WHERE id = ${ph(tx, 4)} AND company_id = ${ph(tx, 5)} AND book_id = ${ph(tx, 6)} AND status = ${ph(tx, 7)}${input.expectedVersion !== undefined ? ` AND version = ${ph(tx, 8)}` : ""}`,
-      (input.expectedVersion !== undefined
-        ? ["approved", approvedBy, now, batch.id, scope.companyId, scope.bookId, "draft", input.expectedVersion]
-        : ["approved", approvedBy, now, batch.id, scope.companyId, scope.bookId, "draft"]) as never[],
+      `UPDATE payment_batches SET status = ${ph(tx, 1)}, approved_by = ${ph(tx, 2)}, updated_at = ${ph(tx, 3)}, version = version + 1 WHERE id = ${ph(tx, 4)} AND company_id = ${ph(tx, 5)} AND book_id = ${ph(tx, 6)} AND status = ${ph(tx, 7)} AND version = ${ph(tx, 8)}`,
+      ["approved", approvedBy, now, batch.id, scope.companyId, scope.bookId, "draft", input.expectedVersion ?? batch.version],
     );
     if (result.affectedRows === 0) throw new AccountingError("E_CONFLICT", "payment batch changed concurrently");
     const ev = await appendWormEventSafe(store, tx, {
@@ -1872,7 +2095,7 @@ export async function approvePaymentBatch(
       payload: { batchId: batch.id, approvedBy, total: wireRational(batch.total) },
       actor: approvedBy,
       occurredAt: now,
-    });
+    }, hasWorm);
     if (ev?.strict) strict = true;
   });
   await flushIfStrict(store, strict, scope.companyId, scope.bookId);
@@ -1893,109 +2116,185 @@ export async function postPaymentBatch(
   },
 ): Promise<{ batch: PaymentBatchRecord; transaction: TransactionRecord | null; replayed: boolean }> {
   const scope = scopeOf(input);
-  const batch = await loadBatch(driver, scope, input.id);
-  if (batch.status === "posted") {
+  await requireSubledgerSchema(driver, ["payment_batches"]);
+  await assertBookScope(driver, scope);
+  const preBatch = await loadBatch(driver, scope, input.id);
+  if (preBatch.status === "posted") {
     return {
-      batch,
-      transaction: batch.glTxId ? await store.getTransaction(batch.glTxId, { companyId: scope.companyId, bookId: scope.bookId }) : null,
+      batch: preBatch,
+      transaction: preBatch.glTxId ? await store.getTransaction(preBatch.glTxId, { companyId: scope.companyId, bookId: scope.bookId }) : null,
       replayed: true,
     };
   }
-  if (batch.status === "voided") throw new AccountingError("E_SUBLEDGER_IMMUTABLE", "voided payment batch is immutable");
-  if (batch.status !== "approved") throw new AccountingError("E_CLI_ARGS", `payment batch is ${batch.status}; approve before posting`);
-  if (batch.payments.length === 0) throw new AccountingError("E_CLI_ARGS", "payment batch has no items");
+  if (preBatch.status === "voided") throw new AccountingError("E_SUBLEDGER_IMMUTABLE", "voided payment batch is immutable");
+  if (preBatch.status !== "approved") throw new AccountingError("E_CLI_ARGS", `payment batch is ${preBatch.status}; approve before posting`);
+  if (preBatch.payments.length === 0) throw new AccountingError("E_CLI_ARGS", "payment batch has no items");
   if (input.actorRoles && input.actorRoles.length > 0 && !input.actorRoles.some((role) => ["controller", "company_owner", "system_admin"].includes(role))) {
     throw new AccountingError("E_AUTH_DENIED", "posting a payment batch requires controller, company_owner or system_admin role");
   }
-  const currencyId = (await getInvoice(driver, { ...scope, id: batch.payments[0]!.invoiceId })).currencyId;
-  const bankAccount = await resolveBankAccount(driver, store, scope, currencyId, input.bankAccountId);
-  if (String(bankAccount.commodity_id) !== currencyId) {
-    throw new AccountingError("E_CLI_ARGS", "bank account currency must match the payment batch currency");
+  const postedBy = optionalText(input.postedBy ?? preBatch.approvedBy ?? preBatch.createdBy, "postedBy", 128) ?? "payment-batch-runner";
+  if (preBatch.createdBy && preBatch.createdBy === postedBy) {
+    throw new AccountingError("E_AUTH_DENIED", "separation of duties: batch creator cannot post the same payment batch");
   }
-  const aggregates = new Map<string, RationalAmount>();
-  const addAgg = (accountId: string, amount: RationalAmount): void => {
-    const current = aggregates.get(accountId) ?? rationalZero();
-    aggregates.set(accountId, rationalAdd(current, amount, "batch split"));
-  };
-  const invoices: InvoiceRecord[] = [];
-  const invoiceStatusUpdates: Array<{ invoice: InvoiceRecord; fullyPaid: boolean }> = [];
-  for (const payment of batch.payments) {
-    const invoice = await getInvoice(driver, { ...scope, id: payment.invoiceId });
-    invoices.push(invoice);
-    const control = await resolveControlAccount(driver, scope, invoice.docType);
-    if (invoice.docType === "invoice") {
-      addAgg(String(control.id), negate(payment.amount));
-      addAgg(String(bankAccount.id), payment.amount);
-    } else {
-      addAgg(String(control.id), payment.amount);
-      addAgg(String(bankAccount.id), negate(payment.amount));
-    }
-    const paid = await sumPayments(driver, invoice.id, scope.companyId);
-    invoiceStatusUpdates.push({
-      invoice,
-      fullyPaid: compareRational(rationalAdd(paid, payment.amount, "batch paid"), invoice.total) === 0,
-    });
-  }
-  const splits = [...aggregates.entries()]
-    .filter(([, amount]) => amount.num !== 0n)
-    .map(([accountId, amount]) => splitFor(accountId, amount, `Payment batch ${batch.id}`));
-  if (splits.length < 2) throw new AccountingError("E_UNBALANCED_TX", "payment batch nets to no splits");
-  const postedBy = optionalText(input.postedBy ?? batch.approvedBy ?? batch.createdBy, "postedBy", 128) ?? "payment-batch-runner";
-  const transaction = await store.createTransaction({
-    companyId: scope.companyId,
-    bookId: scope.bookId,
-    currencyId,
-    postDate: batch.batchDate,
-    description: `Payment batch ${batch.id.slice(0, 8)}${batch.memo ? ` — ${batch.memo}` : ""}`,
-    num: `BATCH-${batch.batchDate}`,
-    status: "posted",
-    idempotencyKey: `payment-batch:${batch.id}:post`,
-    createdBy: batch.createdBy,
-    approvedBy: batch.approvedBy,
-    postedBy,
-    ...(input.actorRole ? { actorRole: input.actorRole } : {}),
-    ...(input.actorRoles ? { actorRoles: input.actorRoles } : {}),
-    splits,
-  });
-  const now = new Date().toISOString();
+  const txId = newId();
+  const hasWorm = await store.hasWormSchema();
   let strict = false;
-  await driver.withTransaction(async (tx) => {
-    await tx.execute(
-      `UPDATE payment_batches SET status = ${ph(tx, 1)}, gl_tx_id = ${ph(tx, 2)}, updated_at = ${ph(tx, 3)}, version = version + 1 WHERE id = ${ph(tx, 4)} AND company_id = ${ph(tx, 5)} AND book_id = ${ph(tx, 6)} AND status = ${ph(tx, 7)}`,
-      ["posted", transaction.id, now, batch.id, scope.companyId, scope.bookId, "approved"],
-    );
-    await tx.execute(
-      `UPDATE invoice_payments SET gl_tx_id = ${ph(tx, 1)} WHERE batch_id = ${ph(tx, 2)} AND company_id = ${ph(tx, 3)}`,
-      [transaction.id, batch.id, scope.companyId],
-    );
-    for (const item of invoiceStatusUpdates) {
-      if (item.fullyPaid) {
-        await tx.execute(
-          `UPDATE invoices SET status = ${ph(tx, 1)}, updated_at = ${ph(tx, 2)}, version = version + 1 WHERE id = ${ph(tx, 3)} AND company_id = ${ph(tx, 4)} AND book_id = ${ph(tx, 5)} AND status = ${ph(tx, 6)}`,
-          ["paid", now, item.invoice.id, scope.companyId, scope.bookId, "posted"],
-        );
+  let transactionRef: TransactionRecord | null = null;
+  try {
+    await driver.withTransaction(async (tx) => {
+      const batch = await loadBatchWith(tx, scope, input.id);
+      if (batch.status !== "approved") {
+        throw new AccountingError("E_CONFLICT", "payment batch changed concurrently or is no longer postable");
       }
-    }
-    const ev = await appendWormEventSafe(store, tx, {
-      companyId: scope.companyId,
-      bookId: scope.bookId,
-      eventType: "subledger.payment_batch.posted",
-      objId: batch.id,
-      payload: {
-        batchId: batch.id,
-        batchDate: batch.batchDate,
-        total: wireRational(batch.total),
-        glTxId: transaction.id,
-        items: batch.payments.length,
-        invoices: [...new Set(invoices.map((item) => item.id))],
-      },
-      actor: postedBy,
-      occurredAt: now,
+      if (batch.payments.length === 0) throw new AccountingError("E_CLI_ARGS", "payment batch has no items");
+      if (batch.createdBy && batch.createdBy === postedBy) {
+        throw new AccountingError("E_AUTH_DENIED", "separation of duties: batch creator cannot post the same payment batch");
+      }
+      const seenInvoiceIds = new Set<string>();
+      const invoices: InvoiceRecord[] = [];
+      const invoiceStatusUpdates: Array<{ invoice: InvoiceRecord; fullyPaid: boolean }> = [];
+      let currencyId: string | null = null;
+      let flow: "AR" | "AP" | null = null;
+      const now = new Date().toISOString();
+      for (const payment of batch.payments) {
+        if (seenInvoiceIds.has(payment.invoiceId)) {
+          throw new AccountingError("E_CLI_ARGS", `payment batch contains duplicate invoice/bill "${payment.invoiceId}"`);
+        }
+        seenInvoiceIds.add(payment.invoiceId);
+        const invoice = await getInvoiceWith(tx, scope, payment.invoiceId);
+        if (invoice.docType === "credit_note" || invoice.docType === "bill_credit") {
+          throw new AccountingError("E_CLI_ARGS", "credit notes/bill credits cannot be paid in a batch");
+        }
+        if (invoice.status !== "posted" && invoice.status !== "paid") {
+          throw new AccountingError("E_CLI_ARGS", `invoice/bill "${invoice.number}" must be posted before batch posting`);
+        }
+        const docFlow: "AR" | "AP" = invoice.docType === "invoice" ? "AR" : "AP";
+        if (flow === null) flow = docFlow;
+        else if (flow !== docFlow) throw new AccountingError("E_CLI_ARGS", "payment batch cannot mix AR invoices and AP bills");
+        if (currencyId === null) currencyId = invoice.currencyId;
+        else if (currencyId !== invoice.currencyId) throw new AccountingError("E_CLI_ARGS", "payment batch payments must share one currency");
+        const lock = await tx.execute(
+          `UPDATE invoices SET updated_at = ${ph(tx, 1)}, version = version + 1 WHERE id = ${ph(tx, 2)} AND company_id = ${ph(tx, 3)} AND book_id = ${ph(tx, 4)} AND status IN ('posted', 'paid') AND version = ${ph(tx, 5)}`,
+          [now, invoice.id, scope.companyId, scope.bookId, invoice.version],
+        );
+        if (lock.affectedRows === 0) throw new AccountingError("E_CONFLICT", "invoice/bill changed concurrently while posting batch");
+        const paid = await sumPaymentsWith(tx, invoice.id, scope.companyId, {
+          bookId: scope.bookId,
+          includeUnposted: false,
+        });
+        const outstanding = rationalSub(invoice.total, paid, "outstanding");
+        if (outstanding.num <= 0n || compareRational(payment.amount, outstanding) > 0) {
+          throw new AccountingError("E_CLI_ARGS", "payment batch amount exceeds the outstanding invoice/bill balance", {
+            invoiceId: invoice.id,
+            outstanding: wireRational(outstanding),
+          });
+        }
+        invoices.push(invoice);
+        invoiceStatusUpdates.push({
+          invoice,
+          fullyPaid: compareRational(rationalAdd(paid, payment.amount, "batch paid"), invoice.total) === 0,
+        });
+      }
+      if (!currencyId) throw new AccountingError("E_CLI_ARGS", "payment batch has no valid currency");
+      const bankAccount = await resolveBankAccount(tx, store, scope, currencyId, input.bankAccountId);
+      if (String(bankAccount.commodity_id) !== currencyId) {
+        throw new AccountingError("E_CLI_ARGS", "bank account currency must match the payment batch currency");
+      }
+      // Rebuild aggregates with the resolved bank account (all batch payments
+      // settle through the same bank control split).
+      const finalAggregates = new Map<string, RationalAmount>();
+      const addFinal = (accountId: string, amount: RationalAmount): void => {
+        const current = finalAggregates.get(accountId) ?? rationalZero();
+        finalAggregates.set(accountId, rationalAdd(current, amount, "batch split"));
+      };
+      for (const payment of batch.payments) {
+        const invoice = invoices.find((item) => item.id === payment.invoiceId)!;
+        const control = await resolveControlAccount(tx, scope, invoice.docType, invoice.currencyId);
+        if (invoice.docType === "invoice") {
+          addFinal(String(control.id), negate(payment.amount));
+          addFinal(String(bankAccount.id), payment.amount);
+        } else {
+          addFinal(String(control.id), payment.amount);
+          addFinal(String(bankAccount.id), negate(payment.amount));
+        }
+      }
+      const splits = [...finalAggregates.entries()]
+        .filter(([, amount]) => amount.num !== 0n)
+        .map(([accountId, amount]) => splitFor(accountId, amount, `Payment batch ${batch.id}`));
+      if (splits.length < 2) throw new AccountingError("E_UNBALANCED_TX", "payment batch nets to no splits");
+      const updated = await tx.execute(
+        `UPDATE payment_batches SET status = ${ph(tx, 1)}, gl_tx_id = ${ph(tx, 2)}, updated_at = ${ph(tx, 3)}, version = version + 1 WHERE id = ${ph(tx, 4)} AND company_id = ${ph(tx, 5)} AND book_id = ${ph(tx, 6)} AND status = ${ph(tx, 7)} AND version = ${ph(tx, 8)}`,
+        ["posted", txId, now, batch.id, scope.companyId, scope.bookId, "approved", batch.version],
+      );
+      if (updated.affectedRows === 0) {
+        throw new AccountingError("E_CONFLICT", "payment batch changed concurrently while posting");
+      }
+      const transaction = await store.createTransactionInTransaction(
+        tx,
+        {
+          id: txId,
+          companyId: scope.companyId,
+          bookId: scope.bookId,
+          currencyId,
+          postDate: batch.batchDate,
+          description: `Payment batch ${batch.id.slice(0, 8)}${batch.memo ? ` — ${batch.memo}` : ""}`,
+          num: `BATCH-${batch.batchDate}`,
+          status: "posted",
+          idempotencyKey: `payment-batch:${batch.id}:post`,
+          createdBy: batch.createdBy,
+          approvedBy: batch.approvedBy,
+          postedBy,
+          ...(input.actorRole ? { actorRole: input.actorRole } : {}),
+          ...(input.actorRoles ? { actorRoles: input.actorRoles } : {}),
+          splits,
+        },
+        { wormSchema: hasWorm },
+      );
+      transactionRef = transaction;
+      const payUpdate = await tx.execute(
+        `UPDATE invoice_payments SET gl_tx_id = ${ph(tx, 1)} WHERE batch_id = ${ph(tx, 2)} AND company_id = ${ph(tx, 3)} AND book_id = ${ph(tx, 4)}`,
+        [transaction.id, batch.id, scope.companyId, scope.bookId],
+      );
+      if (payUpdate.affectedRows === 0) throw new AccountingError("E_CONFLICT", "payment batch has no payments to post");
+      for (const item of invoiceStatusUpdates) {
+        if (item.fullyPaid) {
+          const upd = await tx.execute(
+            `UPDATE invoices SET status = ${ph(tx, 1)}, updated_at = ${ph(tx, 2)} WHERE id = ${ph(tx, 3)} AND company_id = ${ph(tx, 4)} AND book_id = ${ph(tx, 5)} AND status = ${ph(tx, 6)}`,
+            ["paid", now, item.invoice.id, scope.companyId, scope.bookId, "posted"],
+          );
+          if (upd.affectedRows === 0) throw new AccountingError("E_CONFLICT", "invoice status changed concurrently while posting batch");
+        }
+      }
+      const ev = await appendWormEventSafe(store, tx, {
+        companyId: scope.companyId,
+        bookId: scope.bookId,
+        eventType: "subledger.payment_batch.posted",
+        objId: batch.id,
+        payload: {
+          batchId: batch.id,
+          batchDate: batch.batchDate,
+          total: wireRational(batch.total),
+          glTxId: transaction.id,
+          items: batch.payments.length,
+          invoices: [...new Set(invoices.map((item) => item.id))],
+        },
+        actor: postedBy,
+        occurredAt: now,
+      }, hasWorm);
+      if (ev?.strict || transaction.status === "posting_pending_worm") strict = true;
     });
-    if (ev?.strict) strict = true;
-  });
-  await flushIfStrict(store, strict, scope.companyId, scope.bookId);
-  return { batch: await loadBatch(driver, scope, batch.id), transaction, replayed: false };
+  } catch (error) {
+    if (/unique constraint|duplicate key|UNIQUE constraint/i.test(errorMessage(error))) {
+      throw new AccountingError("E_CONFLICT", "payment batch posting conflict or duplicate GL link");
+    }
+    throw error;
+  }
+  if (strict) await store.flushStrictWorm(scope.companyId, scope.bookId);
+  let transaction = transactionRef!;
+  if (transaction.status === "posting_pending_worm") {
+    transaction = (await store.getTransaction(transaction.id, { companyId: scope.companyId, bookId: scope.bookId })) ?? transaction;
+  }
+  return { batch: await loadBatch(driver, scope, preBatch.id), transaction, replayed: false };
 }
 
 // --------------------------------------------------------------- aging + tax
@@ -2050,6 +2349,7 @@ export async function invoiceAgingReport(
   const asOf = dateOnly(input.asOf, "asOf", () => new Date().toISOString().slice(0, 10));
   const docType = input.docType ?? "invoice";
   if (docType !== "invoice" && docType !== "bill") throw new AccountingError("E_CLI_ARGS", "aging docType must be invoice or bill");
+  const docTypes = docType === "invoice" ? ["invoice", "credit_note"] : ["bill", "bill_credit"];
   const currencies = await driver.query(
     `SELECT id, mnemonic FROM commodities WHERE company_id = ${ph(driver, 1)}`,
     [scope.companyId],
@@ -2062,8 +2362,11 @@ export async function invoiceAgingReport(
     filterCurrencyId = String(match.id);
   }
   const invoiceRows = await driver.query(
-    `SELECT * FROM invoices WHERE company_id = ${ph(driver, 1)} AND book_id = ${ph(driver, 2)} AND doc_type = ${ph(driver, 3)} AND status IN ('posted', 'paid') AND issue_date <= ${ph(driver, 4)} ORDER BY due_date, number, id`,
-    [scope.companyId, scope.bookId, docType, asOf],
+    `SELECT i.* FROM invoices i JOIN transactions t ON t.id = i.gl_tx_id
+     WHERE i.company_id = ${ph(driver, 1)} AND i.book_id = ${ph(driver, 2)} AND i.doc_type IN (${ph(driver, 3)}, ${ph(driver, 4)}) AND i.status IN ('posted', 'paid') AND i.issue_date <= ${ph(driver, 5)}
+       AND t.company_id = ${ph(driver, 6)} AND t.book_id = ${ph(driver, 7)} AND t.status = ${ph(driver, 8)}
+     ORDER BY i.due_date, i.number, i.id`,
+    [scope.companyId, scope.bookId, docTypes[0]!, docTypes[1]!, asOf, scope.companyId, scope.bookId, "posted"],
   );
   const filtered = filterCurrencyId ? invoiceRows.filter((row) => String(row.currency_id) === filterCurrencyId) : invoiceRows;
   const currencyIds = new Set(filtered.map((row) => String(row.currency_id)));
@@ -2081,22 +2384,25 @@ export async function invoiceAgingReport(
   let totalOutstanding = rationalZero();
   for (const row of filtered) {
     const invoiceId = String(row.id);
+    const rowDocType = String(row.doc_type);
+    const isCredit = rowDocType === "credit_note" || rowDocType === "bill_credit";
     const total = rowRational(row.total_num, row.total_denom, "invoice total");
-    const paid = await sumPayments(driver, invoiceId, scope.companyId, asOf);
-    const outstanding = rationalSub(total, paid, "outstanding");
-    if (outstanding.num <= 0n) continue;
+    const paid = await sumPayments(driver, invoiceId, scope.companyId, asOf, scope.bookId);
+    const open = rationalSub(total, paid, "outstanding");
+    const outstanding = isCredit ? negate(open) : open;
+    if (outstanding.num === 0n) continue;
     const dueDate = String(row.due_date);
     const ageDays = Math.max(0, daysBetween(dueDate, asOf));
     const bucket = bucketFor(ageDays);
     const contactType = String(row.contact_type);
     const table = contactType === "customer" ? "customers" : "vendors";
     const contactRows = await driver.query(
-      `SELECT name FROM ${quoteId(table)} WHERE id = ${ph(driver, 1)} AND company_id = ${ph(driver, 2)}`,
-      [String(row.contact_id), scope.companyId],
+      `SELECT name FROM ${quoteId(table)} WHERE id = ${ph(driver, 1)} AND company_id = ${ph(driver, 2)} AND book_id = ${ph(driver, 3)}`,
+      [String(row.contact_id), scope.companyId, scope.bookId],
     );
     rows.push({
       invoiceId,
-      docType: String(row.doc_type),
+      docType: rowDocType,
       number: String(row.number),
       contactId: String(row.contact_id),
       contactName: String(contactRows[0]?.name ?? ""),
@@ -2170,11 +2476,38 @@ export async function vendorTaxSummary(
     filterCurrencyId = String(match.id);
   }
   const billRows = await driver.query(
-    `SELECT * FROM invoices WHERE company_id = ${ph(driver, 1)} AND book_id = ${ph(driver, 2)} AND doc_type = 'bill' AND status IN ('posted', 'paid') AND issue_date >= ${ph(driver, 3)} AND issue_date <= ${ph(driver, 4)}`,
-    [scope.companyId, scope.bookId, startDate, endDate],
+    `SELECT i.* FROM invoices i JOIN transactions t ON t.id = i.gl_tx_id
+     WHERE i.company_id = ${ph(driver, 1)} AND i.book_id = ${ph(driver, 2)} AND i.doc_type IN ('bill', 'bill_credit')
+       AND i.status IN ('posted', 'paid') AND i.issue_date >= ${ph(driver, 3)} AND i.issue_date <= ${ph(driver, 4)}
+       AND t.company_id = ${ph(driver, 5)} AND t.book_id = ${ph(driver, 6)} AND t.status = ${ph(driver, 7)}`,
+    [scope.companyId, scope.bookId, startDate, endDate, scope.companyId, scope.bookId, "posted"],
+  );
+  const paymentRows = await driver.query(
+    `SELECT p.amount_num, p.amount_denom, p.payment_date, i.contact_id, i.currency_id
+     FROM invoice_payments p
+     JOIN invoices i ON i.id = p.invoice_id
+     JOIN transactions t ON t.id = p.gl_tx_id
+     JOIN vendors v ON v.id = i.contact_id
+     WHERE p.company_id = ${ph(driver, 1)} AND p.book_id = ${ph(driver, 2)}
+       AND i.company_id = ${ph(driver, 3)} AND i.book_id = ${ph(driver, 4)}
+       AND t.company_id = ${ph(driver, 5)} AND t.book_id = ${ph(driver, 6)} AND t.status = ${ph(driver, 7)}
+       AND v.company_id = ${ph(driver, 8)} AND v.book_id = ${ph(driver, 9)} AND v.is_1099 = ${ph(driver, 10)}
+       AND i.doc_type = 'bill'
+       AND p.payment_date >= ${ph(driver, 11)} AND p.payment_date <= ${ph(driver, 12)}
+       AND p.gl_tx_id IS NOT NULL`,
+    [
+      scope.companyId, scope.bookId,
+      scope.companyId, scope.bookId,
+      scope.companyId, scope.bookId, "posted",
+      scope.companyId, scope.bookId, boolParam(driver, true),
+      startDate, endDate,
+    ],
   );
   const scopedBills = filterCurrencyId ? billRows.filter((row) => String(row.currency_id) === filterCurrencyId) : billRows;
-  const currencyIds = new Set(scopedBills.map((row) => String(row.currency_id)));
+  const scopedPayments = filterCurrencyId ? paymentRows.filter((row) => String(row.currency_id) === filterCurrencyId) : paymentRows;
+  const currencyIds = new Set<string>();
+  for (const row of scopedBills) currencyIds.add(String(row.currency_id));
+  for (const row of scopedPayments) currencyIds.add(String(row.currency_id));
   if (!filterCurrencyId && currencyIds.size > 1) {
     throw new AccountingError("E_CLI_ARGS", "vendor tax summary mixes multiple currencies; pass currency explicitly");
   }
@@ -2184,20 +2517,17 @@ export async function vendorTaxSummary(
   for (const vendor of vendorRows) {
     const vendorId = String(vendor.id);
     const vendorBills = scopedBills.filter((row) => String(row.contact_id) === vendorId);
-    if (vendorBills.length === 0) continue;
+    const vendorPayments = scopedPayments.filter((row) => String(row.contact_id) === vendorId);
+    if (vendorBills.length === 0 && vendorPayments.length === 0) continue;
     let billed = rationalZero();
     let paid = rationalZero();
-    let paymentCount = 0;
     for (const bill of vendorBills) {
-      billed = rationalAdd(billed, rowRational(bill.total_num, bill.total_denom, "bill total"), "vendor billed");
-      const payments = await driver.query(
-        `SELECT amount_num, amount_denom FROM invoice_payments WHERE invoice_id = ${ph(driver, 1)} AND company_id = ${ph(driver, 2)} AND gl_tx_id IS NOT NULL AND payment_date >= ${ph(driver, 3)} AND payment_date <= ${ph(driver, 4)}`,
-        [String(bill.id), scope.companyId, startDate, endDate],
-      );
-      paymentCount += payments.length;
-      for (const payment of payments) {
-        paid = rationalAdd(paid, rowRational(payment.amount_num, payment.amount_denom, "payment amount"), "vendor paid");
-      }
+      const total = rowRational(bill.total_num, bill.total_denom, "bill total");
+      const signed = String(bill.doc_type) === "bill_credit" ? negate(total) : total;
+      billed = rationalAdd(billed, signed, "vendor billed");
+    }
+    for (const payment of vendorPayments) {
+      paid = rationalAdd(paid, rowRational(payment.amount_num, payment.amount_denom, "payment amount"), "vendor paid");
     }
     const taxId = vendor.tax_id == null ? null : String(vendor.tax_id);
     rows.push({
@@ -2205,7 +2535,7 @@ export async function vendorTaxSummary(
       name: String(vendor.name),
       taxIdLast4: taxId ? taxId.slice(-4) : null,
       billCount: vendorBills.length,
-      paymentCount,
+      paymentCount: vendorPayments.length,
       totalBilled: billed,
       totalPaid: paid,
     });
@@ -2345,6 +2675,19 @@ export async function importBankStatement(
     [scope.companyId, scope.bookId, input.accountId, sha256],
   );
   if (duplicate[0]) throw new AccountingError("E_CONFLICT", "this bank statement file was already imported for the account");
+  const fitids = parsed.lines.map((line) => line.fitid).filter((value): value is string => Boolean(value));
+  if (fitids.length > 0) {
+    for (const fitid of fitids) {
+      const existingLine = await driver.query(
+        `SELECT l.id FROM bank_statement_lines l JOIN bank_statements s ON s.id = l.statement_id
+         WHERE l.company_id = ${ph(driver, 1)} AND s.company_id = ${ph(driver, 2)} AND s.book_id = ${ph(driver, 3)} AND s.account_id = ${ph(driver, 4)} AND l.fitid = ${ph(driver, 5)} LIMIT 1`,
+        [scope.companyId, scope.companyId, scope.bookId, input.accountId, fitid],
+      );
+      if (existingLine[0]) {
+        throw new AccountingError("E_CONFLICT", `bank statement FITID "${fitid}" was already imported for the account`);
+      }
+    }
+  }
   const id = input.id ?? newId();
   const now = new Date().toISOString();
   const lineSum = parsed.lines.reduce((total, line) => rationalAdd(total, line.amount, "statement sum"), rationalZero());
@@ -2352,6 +2695,7 @@ export async function importBankStatement(
   const ending =
     parsed.endingBalance ??
     (parsed.beginningBalance ? rationalAdd(beginning, lineSum, "statement ending") : lineSum);
+  const hasWorm = await store.hasWormSchema();
   let strict = false;
   try {
     await driver.withTransaction(async (tx) => {
@@ -2412,7 +2756,7 @@ export async function importBankStatement(
         },
         actor: input.importedBy ?? null,
         occurredAt: now,
-      });
+      }, hasWorm);
       if (ev?.strict) strict = true;
     });
   } catch (error) {
@@ -2562,6 +2906,7 @@ export async function matchBankStatement(
     [scope.companyId, scope.bookId, boolParam(driver, true)],
   );
   const now = new Date().toISOString();
+  const hasWorm = await store.hasWormSchema();
   let matchedCount = 0;
   let strict = false;
   for (const line of statement.lines) {
@@ -2590,25 +2935,30 @@ export async function matchBankStatement(
       `SELECT s.id AS split_id, s.tx_id, t.post_date, t.description, s.value_num, s.value_denom
        FROM splits s JOIN transactions t ON t.id = s.tx_id
        WHERE t.company_id = ${ph(driver, 1)} AND t.book_id = ${ph(driver, 2)} AND t.status = ${ph(driver, 3)}
-         AND s.account_id = ${ph(driver, 4)} AND s.value_denom = ${ph(driver, 5)}
+         AND s.account_id = ${ph(driver, 4)} AND s.reconcile_state = ${ph(driver, 5)}
          AND t.post_date >= ${ph(driver, 6)} AND t.post_date <= ${ph(driver, 7)}`,
       [
         scope.companyId,
         scope.bookId,
         "posted",
         statement.accountId,
-        line.amount.denom,
+        "n",
         shiftDate(line.postDate, -7),
         shiftDate(line.postDate, 7),
       ],
     );
-    const candidates = candidateRows.filter((row) => rawBigInt(row.value_num, "split value") === line.amount.num && rawBigInt(row.value_denom, "split denom") === line.amount.denom);
-    // Prefer candidates not already matched by another line.
+    const candidates = candidateRows.filter((row) =>
+      compareRational(
+        { num: rawBigInt(row.value_num, "split value"), denom: rawBigInt(row.value_denom, "split denom") },
+        line.amount,
+      ) === 0,
+    );
+    // Prefer candidates not already matched by any other bank line.
     let candidate: Record<string, unknown> | null = null;
     for (const row of candidates) {
       const used = await driver.query(
-        `SELECT id FROM bank_statement_lines WHERE matched_split_id = ${ph(driver, 1)} AND company_id = ${ph(driver, 2)} AND statement_id <> ${ph(driver, 3)}`,
-        [String(row.split_id), scope.companyId, statement.id],
+        `SELECT id FROM bank_statement_lines WHERE matched_split_id = ${ph(driver, 1)} AND company_id = ${ph(driver, 2)} LIMIT 1`,
+        [String(row.split_id), scope.companyId],
       );
       if (!used[0]) {
         candidate = row;
@@ -2625,10 +2975,13 @@ export async function matchBankStatement(
         update.reconcile_state = "matched";
         update.matched_tx_id = String(candidate.tx_id);
         update.matched_split_id = String(candidate.split_id);
-        await tx.execute(
-          `UPDATE splits SET reconcile_state = ${ph(tx, 1)}, reconcile_date = ${ph(tx, 2)} WHERE id = ${ph(tx, 3)} AND company_id = ${ph(tx, 4)}`,
-          ["y", line.postDate, String(candidate.split_id), scope.companyId],
+        const splitUpdate = await tx.execute(
+          `UPDATE splits SET reconcile_state = ${ph(tx, 1)}, reconcile_date = ${ph(tx, 2)} WHERE id = ${ph(tx, 3)} AND company_id = ${ph(tx, 4)} AND reconcile_state = ${ph(tx, 5)}`,
+          ["y", line.postDate, String(candidate.split_id), scope.companyId, "n"],
         );
+        if (splitUpdate.affectedRows === 0) {
+          throw new AccountingError("E_CONFLICT", "bank split was already matched or reconciled concurrently");
+        }
         matchedCount += 1;
       }
       const columns = Object.keys(update);
@@ -2636,10 +2989,15 @@ export async function matchBankStatement(
       const values = columns.map((column) => coerceValue(tx, update[column]));
       values.push(line.id);
       values.push(scope.companyId);
-      await tx.execute(
-        `UPDATE bank_statement_lines SET ${marks} WHERE id = ${ph(tx, values.length - 1)} AND company_id = ${ph(tx, values.length)}`,
+      values.push("unmatched");
+      const n = columns.length;
+      const lineUpdate = await tx.execute(
+        `UPDATE bank_statement_lines SET ${marks} WHERE id = ${ph(tx, n + 1)} AND company_id = ${ph(tx, n + 2)} AND reconcile_state = ${ph(tx, n + 3)}`,
         values as never[],
       );
+      if (lineUpdate.affectedRows === 0) {
+        throw new AccountingError("E_CONFLICT", "bank statement line was matched concurrently");
+      }
       const ev = await appendWormEventSafe(store, tx, {
         companyId: scope.companyId,
         bookId: scope.bookId,
@@ -2655,7 +3013,7 @@ export async function matchBankStatement(
           matchedAt: now,
         },
         actor: input.actor ?? null,
-      });
+      }, hasWorm);
       if (ev?.strict) strict = true;
     });
     void haystack;
@@ -2686,6 +3044,9 @@ export async function reconcileBankLine(
   if (!lineRows[0]) throw new AccountingError("E_SUBLEDGER_NOT_FOUND", `bank statement line "${input.lineId}" not found`);
   const lineRow = lineRows[0];
   if (String(lineRow.statement_status) === "locked") throw new AccountingError("E_SUBLEDGER_IMMUTABLE", "bank statement is locked");
+  if (String(lineRow.reconcile_state) !== "unmatched") {
+    throw new AccountingError("E_CONFLICT", "bank statement line is already matched or excluded");
+  }
   const tx = await store.getTransaction(input.txId, { companyId: scope.companyId, bookId: scope.bookId });
   if (!tx) throw new AccountingError("E_TX_NOT_FOUND", `transaction "${input.txId}" not found`);
   if (tx.status !== "posted") throw new AccountingError("E_CLI_ARGS", "only posted transactions can be reconciled");
@@ -2696,28 +3057,41 @@ export async function reconcileBankLine(
   const lineAmount = rowRational(lineRow.amount_num, lineRow.amount_denom, "line amount");
   const split = candidates.find((item) => compareRational({ num: item.valueNum, denom: item.valueDenom }, lineAmount) === 0);
   if (!split) throw new AccountingError("E_RECONCILIATION_MISMATCH", "split amount does not equal the bank statement line amount");
+  if (split.reconcileState !== "n") {
+    throw new AccountingError("E_CONFLICT", "bank split is already reconciled or matched");
+  }
   const now = new Date().toISOString();
+  const hasWorm = await store.hasWormSchema();
   let strict = false;
-  await driver.withTransaction(async (txExec) => {
-    await txExec.execute(
-      `UPDATE splits SET reconcile_state = ${ph(txExec, 1)}, reconcile_date = ${ph(txExec, 2)} WHERE id = ${ph(txExec, 3)} AND company_id = ${ph(txExec, 4)}`,
-      ["y", String(lineRow.post_date ?? now.slice(0, 10)), split.id, scope.companyId],
-    );
-    await txExec.execute(
-      `UPDATE bank_statement_lines SET reconcile_state = ${ph(txExec, 1)}, matched_tx_id = ${ph(txExec, 2)}, matched_split_id = ${ph(txExec, 3)} WHERE id = ${ph(txExec, 4)} AND company_id = ${ph(txExec, 5)}`,
-      ["matched", tx.id, split.id, input.lineId, scope.companyId],
-    );
-    const ev = await appendWormEventSafe(store, txExec, {
-      companyId: scope.companyId,
-      bookId: scope.bookId,
-      eventType: "subledger.bank_line.matched",
-      objId: input.lineId,
-      payload: { lineId: input.lineId, matchedTxId: tx.id, matchedSplitId: split.id, amount: wireRational(lineAmount) },
-      actor: input.actor ?? null,
-      occurredAt: now,
+  try {
+    await driver.withTransaction(async (txExec) => {
+      const splitUpdate = await txExec.execute(
+        `UPDATE splits SET reconcile_state = ${ph(txExec, 1)}, reconcile_date = ${ph(txExec, 2)} WHERE id = ${ph(txExec, 3)} AND company_id = ${ph(txExec, 4)} AND reconcile_state = ${ph(txExec, 5)}`,
+        ["y", String(lineRow.post_date ?? now.slice(0, 10)), split.id, scope.companyId, "n"],
+      );
+      if (splitUpdate.affectedRows === 0) throw new AccountingError("E_CONFLICT", "bank split was already reconciled or matched");
+      const lineUpdate = await txExec.execute(
+        `UPDATE bank_statement_lines SET reconcile_state = ${ph(txExec, 1)}, matched_tx_id = ${ph(txExec, 2)}, matched_split_id = ${ph(txExec, 3)} WHERE id = ${ph(txExec, 4)} AND company_id = ${ph(txExec, 5)} AND reconcile_state = ${ph(txExec, 6)}`,
+        ["matched", tx.id, split.id, input.lineId, scope.companyId, "unmatched"],
+      );
+      if (lineUpdate.affectedRows === 0) throw new AccountingError("E_CONFLICT", "bank statement line was already matched or excluded");
+      const ev = await appendWormEventSafe(store, txExec, {
+        companyId: scope.companyId,
+        bookId: scope.bookId,
+        eventType: "subledger.bank_line.matched",
+        objId: input.lineId,
+        payload: { lineId: input.lineId, matchedTxId: tx.id, matchedSplitId: split.id, amount: wireRational(lineAmount) },
+        actor: input.actor ?? null,
+        occurredAt: now,
+      }, hasWorm);
+      if (ev?.strict) strict = true;
     });
-    if (ev?.strict) strict = true;
-  });
+  } catch (error) {
+    if (/unique constraint|duplicate key|UNIQUE constraint/i.test(errorMessage(error))) {
+      throw new AccountingError("E_CONFLICT", "bank statement line or split is already matched");
+    }
+    throw error;
+  }
   await flushIfStrict(store, strict, scope.companyId, scope.bookId);
   const rows = await driver.query(
     `SELECT * FROM bank_statement_lines WHERE id = ${ph(driver, 1)} AND company_id = ${ph(driver, 2)}`,
@@ -2755,6 +3129,7 @@ export async function startReconciliationSession(
   }
   const id = input.id ?? newId();
   const now = new Date().toISOString();
+  const hasWorm = await store.hasWormSchema();
   let strict = false;
   try {
     await driver.withTransaction(async (tx) => {
@@ -2781,7 +3156,7 @@ export async function startReconciliationSession(
         payload: { sessionId: id, accountId: input.accountId, statementId: input.statementId ?? null },
         actor: input.startedBy ?? null,
         occurredAt: now,
-      });
+      }, hasWorm);
       if (ev?.strict) strict = true;
     });
   } catch (error) {
@@ -2833,42 +3208,56 @@ export async function completeReconciliationSession(
   const closedBy = requiredText(input.closedBy, "closedBy", 128);
   const accountId = String(session.accountId);
   const statementId = session.statementId == null ? null : String(session.statementId);
-  // Compute account ledger balance from posted splits (exact rational).
-  const splitRows = await driver.query(
-    `SELECT s.value_num, s.value_denom FROM splits s JOIN transactions t ON t.id = s.tx_id
-     WHERE t.company_id = ${ph(driver, 1)} AND t.book_id = ${ph(driver, 2)} AND t.status = ${ph(driver, 3)} AND s.account_id = ${ph(driver, 4)}`,
-    [scope.companyId, scope.bookId, "posted", accountId],
-  );
-  let ledgerBalance = rationalZero();
-  for (const row of splitRows) {
-    ledgerBalance = rationalAdd(ledgerBalance, rowRational(row.value_num, row.value_denom, "ledger split"), "ledger balance");
-  }
   let statementEnding = rationalZero();
+  let statementEnd: string | null = null;
   let unmatchedCount = 0;
   if (statementId) {
     const statement = await getBankStatement(driver, { ...scope, id: statementId });
     statementEnding = statement.endingBalance;
+    statementEnd = statement.statementEnd;
     unmatchedCount = statement.lines.filter((line) => line.reconcileState === "unmatched").length;
-  } else {
-    statementEnding = ledgerBalance;
   }
+  // Compute reconciled ledger balance strictly from cleared splits up to the
+  // statement end (zero-sum of reconciled splits only).
+  const params: StoreValue[] = [scope.companyId, scope.bookId, "posted", accountId, "y"];
+  let splitSql = `SELECT s.value_num, s.value_denom FROM splits s JOIN transactions t ON t.id = s.tx_id
+     WHERE t.company_id = ${ph(driver, 1)} AND t.book_id = ${ph(driver, 2)} AND t.status = ${ph(driver, 3)}
+       AND s.account_id = ${ph(driver, 4)} AND s.reconcile_state = ${ph(driver, 5)}`;
+  if (statementEnd) {
+    params.push(statementEnd);
+    splitSql += ` AND t.post_date <= ${ph(driver, params.length)}`;
+  }
+  const splitRows = await driver.query(splitSql, params as never[]);
+  let ledgerBalance = rationalZero();
+  for (const row of splitRows) {
+    ledgerBalance = rationalAdd(ledgerBalance, rowRational(row.value_num, row.value_denom, "ledger split"), "ledger balance");
+  }
+  if (!statementId) statementEnding = ledgerBalance;
   const difference = rationalSub(ledgerBalance, statementEnding, "reconciliation difference");
+  // Validate BEFORE any state mutation or immutable WORM completion record.
+  if (difference.num !== 0n || (statementId !== null && unmatchedCount > 0)) {
+    throw new AccountingError("E_RECONCILIATION_MISMATCH", "reconciliation cannot close: differences or unmatched lines remain", {
+      difference: wireRational(difference),
+      unmatched: unmatchedCount,
+      sessionId: String(session.id),
+    });
+  }
   const now = new Date().toISOString();
+  const hasWorm = await store.hasWormSchema();
   let strict = false;
   await driver.withTransaction(async (tx) => {
     const updated = await tx.execute(
       `UPDATE reconciliation_sessions SET status = ${ph(tx, 1)}, closed_by = ${ph(tx, 2)}, closed_at = ${ph(tx, 3)}, difference_num = ${ph(tx, 4)}, difference_denom = ${ph(tx, 5)}, version = version + 1 WHERE id = ${ph(tx, 6)} AND company_id = ${ph(tx, 7)} AND book_id = ${ph(tx, 8)} AND status = ${ph(tx, 9)}`,
-      ["locked", closedBy, now, difference.num, difference.denom, String(session.id), scope.companyId, scope.bookId, "open"],
+      ["completed", closedBy, now, difference.num, difference.denom, String(session.id), scope.companyId, scope.bookId, "open"],
     );
     if (updated.affectedRows === 0) throw new AccountingError("E_CONFLICT", "reconciliation session changed concurrently");
     if (statementId) {
-      await tx.execute(
+      const stUpdate = await tx.execute(
         `UPDATE bank_statements SET status = ${ph(tx, 1)}, version = version + 1 WHERE id = ${ph(tx, 2)} AND company_id = ${ph(tx, 3)} AND book_id = ${ph(tx, 4)}`,
-        ["locked", statementId, scope.companyId, scope.bookId],
+        ["reconciled", statementId, scope.companyId, scope.bookId],
       );
+      if (stUpdate.affectedRows === 0) throw new AccountingError("E_CONFLICT", "bank statement disappeared during completion");
     }
-    // Note: completion with a non-zero difference or unmatched lines still
-    // records the lock attempt for audit, then fails closed below.
     const ev = await appendWormEventSafe(store, tx, {
       companyId: scope.companyId,
       bookId: scope.bookId,
@@ -2886,17 +3275,10 @@ export async function completeReconciliationSession(
       },
       actor: closedBy,
       occurredAt: now,
-    });
+    }, hasWorm);
     if (ev?.strict) strict = true;
   });
   await flushIfStrict(store, strict, scope.companyId, scope.bookId);
-  if (difference.num !== 0n || (statementId !== null && unmatchedCount > 0)) {
-    throw new AccountingError("E_RECONCILIATION_MISMATCH", "reconciliation cannot close: differences or unmatched lines remain", {
-      difference: wireRational(difference),
-      unmatched: unmatchedCount,
-      sessionId: String(session.id),
-    });
-  }
   return getReconciliationSession(driver, { ...scope, id: String(session.id) });
 }
 
@@ -2999,17 +3381,27 @@ export async function getFxRate(
 }
 
 async function resolveFxGainLossAccounts(
-  driver: StoreDriver,
+  executor: Executor,
   store: AccountingStore,
   scope: ReportScope,
   baseCommodityId: string,
+  actorRoles?: readonly string[],
 ): Promise<{ gainId: string; lossId: string }> {
-  const rows = await driver.query(
-    `SELECT * FROM accounts WHERE company_id = ${ph(driver, 1)} AND book_id = ${ph(driver, 2)} AND archived = ${ph(driver, 3)} ORDER BY COALESCE(code, ''), id`,
-    [scope.companyId, scope.bookId, boolParam(driver, false)],
+  const rows = await executor.query(
+    `SELECT * FROM accounts WHERE company_id = ${ph(executor, 1)} AND book_id = ${ph(executor, 2)} AND archived = ${ph(executor, 3)} AND placeholder = ${ph(executor, 4)} ORDER BY COALESCE(code, ''), id`,
+    [scope.companyId, scope.bookId, boolParam(executor as never, false), boolParam(executor as never, false)],
   );
   let gain = rows.find((row) => String(row.code ?? "") === "4900" || (String(row.account_type) === "INCOME" && /fx|foreign exchange|exchange gain/i.test(String(row.name))));
   let loss = rows.find((row) => String(row.code ?? "") === "5900" || (String(row.account_type) === "EXPENSE" && /fx|foreign exchange|exchange loss/i.test(String(row.name))));
+  if (!gain || !loss) {
+    const canCreate = !actorRoles || actorRoles.length === 0 || actorRoles.some((role) => ["controller", "company_owner", "system_admin"].includes(role));
+    if (!canCreate) {
+      throw new AccountingError(
+        "E_AUTH_DENIED",
+        "FX gain/loss accounts must pre-exist or the actor needs account:manage to create 4900/5900",
+      );
+    }
+  }
   if (!gain) {
     gain = await store.createAccount({
       companyId: scope.companyId,
@@ -3060,18 +3452,18 @@ export async function postFxRevaluation(
   const baseCommodity = commodities.find((row) => String(row.mnemonic).toUpperCase() === baseCurrency);
   if (!baseCommodity) throw new AccountingError("E_CLI_ARGS", `base currency "${baseCurrency}" not found in company`);
   const baseId = String(baseCommodity.id);
-  const { gainId, lossId } = await resolveFxGainLossAccounts(driver, store, scope, baseId);
+  const { gainId, lossId } = await resolveFxGainLossAccounts(driver, store, scope, baseId, input.actorRoles);
   const entries: Array<Record<string, unknown>> = [];
   const transactions: Array<{ currency: string; transactionId: string; replayed: boolean }> = [];
+  const hasWorm = await store.hasWormSchema();
   for (const foreign of commodities) {
     const foreignId = String(foreign.id);
     if (foreignId === baseId) continue;
     const foreignMnemonic = String(foreign.mnemonic).toUpperCase();
     const accounts = await driver.query(
-      `SELECT * FROM accounts WHERE company_id = ${ph(driver, 1)} AND book_id = ${ph(driver, 2)} AND archived = ${ph(driver, 3)} AND commodity_id = ${ph(driver, 4)} AND account_type IN ('ASSET','BANK','CASH','RECEIVABLE','LIABILITY','PAYABLE','CREDIT') ORDER BY COALESCE(code, ''), id`,
-      [scope.companyId, scope.bookId, boolParam(driver, false), foreignId],
+      `SELECT * FROM accounts WHERE company_id = ${ph(driver, 1)} AND book_id = ${ph(driver, 2)} AND archived = ${ph(driver, 3)} AND placeholder = ${ph(driver, 4)} AND commodity_id = ${ph(driver, 5)} AND account_type IN ('ASSET','BANK','CASH','RECEIVABLE','LIABILITY','PAYABLE','CREDIT') ORDER BY COALESCE(code, ''), id`,
+      [scope.companyId, scope.bookId, boolParam(driver, false), boolParam(driver, false), foreignId],
     );
-    const deltas: Array<{ accountId: string; code: string | null; delta: RationalAmount; previous: RationalAmount; current: RationalAmount }> = [];
     const rateInfo = await getFxRate(driver, { companyId: scope.companyId, fromCurrency: foreignMnemonic, toCurrency: baseCurrency, date: asOf }).catch((error) => {
       if (error instanceof AccountingError && error.code === "E_FX_RATE_MISSING") return null;
       throw error;
@@ -3095,75 +3487,125 @@ export async function postFxRevaluation(
       }
       continue;
     }
+    // Compute the cumulative FX rate-delta revaluation per account:
+    // sum(foreign_split * (asOf_rate - historical_rate)). Principal itself is
+    // never booked as unrealized gain/loss.
+    const rateByDate = new Map<string, RationalAmount>();
+    const rateAtDate = async (date: string): Promise<RationalAmount> => {
+      const cached = rateByDate.get(date);
+      if (cached) return cached;
+      let rate: RationalAmount;
+      try {
+        rate = (await getFxRate(driver, { companyId: scope.companyId, fromCurrency: foreignMnemonic, toCurrency: baseCurrency, date })).rate;
+      } catch (error) {
+        if (error instanceof AccountingError && error.code === "E_FX_RATE_MISSING") {
+          rate = rateInfo.rate;
+        } else {
+          throw error;
+        }
+      }
+      rateByDate.set(date, rate);
+      return rate;
+    };
+    const rawByAccount: Array<{ accountId: string; code: string | null; raw: RationalAmount }> = [];
     for (const account of accounts) {
       const rows = await driver.query(
-        `SELECT s.value_num, s.value_denom FROM splits s JOIN transactions t ON t.id = s.tx_id WHERE t.company_id = ${ph(driver, 1)} AND t.book_id = ${ph(driver, 2)} AND t.status = ${ph(driver, 3)} AND t.currency_id = ${ph(driver, 4)} AND s.account_id = ${ph(driver, 5)} AND t.post_date <= ${ph(driver, 6)}`,
+        `SELECT s.value_num, s.value_denom, t.post_date FROM splits s JOIN transactions t ON t.id = s.tx_id
+         WHERE t.company_id = ${ph(driver, 1)} AND t.book_id = ${ph(driver, 2)} AND t.status = ${ph(driver, 3)}
+           AND t.currency_id = ${ph(driver, 4)} AND s.account_id = ${ph(driver, 5)} AND t.post_date <= ${ph(driver, 6)}
+         ORDER BY t.post_date, t.id`,
         [scope.companyId, scope.bookId, "posted", foreignId, String(account.id), asOf],
       );
-      let balance = rationalZero();
-      for (const row of rows) balance = rationalAdd(balance, rowRational(row.value_num, row.value_denom, "fx balance"), "fx account balance");
-      if (balance.num === 0n && rows.length === 0) continue;
-      const current = rationalMul(balance, rateInfo.rate, "fx revalued carrying");
-      const slotKey = `fx.reval.${baseCurrency}.${foreignMnemonic}`;
-      const existingSlot = await driver.query(
-        `SELECT * FROM metadata_slots WHERE obj_type = ${ph(driver, 1)} AND obj_id = ${ph(driver, 2)} AND slot_key = ${ph(driver, 3)}`,
-        ["account", String(account.id), slotKey],
-      );
-      const previous = existingSlot[0]
-        ? rowRational(existingSlot[0].num_val ?? 0, existingSlot[0].denom_val ?? 1, "prior fx reval")
-        : rationalZero();
-      const delta = rationalSub(current, previous, "fx reval delta");
-      if (delta.num !== 0n) {
-        deltas.push({ accountId: String(account.id), code: account.code == null ? null : String(account.code), delta, previous, current });
+      if (rows.length === 0) continue;
+      let raw = rationalZero();
+      for (const row of rows) {
+        const splitValue = rowRational(row.value_num, row.value_denom, "fx balance");
+        const historicalRate = await rateAtDate(String(row.post_date));
+        const rateDelta = rationalSub(rateInfo.rate, historicalRate, "fx rate delta");
+        raw = rationalAdd(raw, rationalMul(splitValue, rateDelta, "fx rate delta valuation"), "fx cumulative revaluation");
       }
+      rawByAccount.push({ accountId: String(account.id), code: account.code == null ? null : String(account.code), raw });
     }
-    if (deltas.length === 0) continue;
-    const splits: ReturnType<typeof splitFor>[] = [];
-    let net = rationalZero();
-    for (const item of deltas) {
-      splits.push(splitZeroQuantity(item.accountId, item.delta, `FX revaluation ${foreignMnemonic} -> ${baseCurrency} ${asOf}`));
-      net = rationalAdd(net, item.delta, "fx reval net");
-      entries.push({
-        currency: foreignMnemonic,
-        accountId: item.accountId,
-        code: item.code,
-        previous: wireRational(item.previous),
-        current: wireRational(item.current),
-        delta: wireRational(item.delta),
-        rate: wireRational(rateInfo.rate),
-      });
-    }
-    if (net.num !== 0n) {
-      splits.push(splitZeroQuantity(net.num > 0n ? gainId : lossId, negate(net), `Unrealized FX ${net.num > 0n ? "gain" : "loss"} ${foreignMnemonic}/${baseCurrency}`));
-    }
-    const transaction = await store.createTransaction({
-      companyId: scope.companyId,
-      bookId: scope.bookId,
-      currencyId: baseId,
-      postDate: asOf,
-      description: `FX revaluation ${foreignMnemonic} to ${baseCurrency} as of ${asOf}`,
-      num: `FX-${foreignMnemonic}-${asOf}`,
-      status: "posted",
-      idempotencyKey: `fx-revaluation:${asOf}:${baseCurrency}:${foreignMnemonic}`,
-      createdBy: input.createdBy ?? "fx-revaluation",
-      approvedBy: input.createdBy ?? "fx-revaluation",
-      postedBy: input.createdBy ?? "fx-revaluation",
-      ...(input.actorRole ? { actorRole: input.actorRole } : {}),
-      ...(input.actorRoles ? { actorRoles: input.actorRoles } : {}),
-      splits,
-    });
+    if (rawByAccount.length === 0) continue;
     let strict = false;
+    let postCurrency = false;
     await driver.withTransaction(async (tx) => {
+      const deltas: Array<{ accountId: string; code: string | null; delta: RationalAmount; previous: RationalAmount; current: RationalAmount }> = [];
+      for (const item of rawByAccount) {
+        const slotKey = `fx.reval.${baseCurrency}.${foreignMnemonic}`;
+        const existingSlot = await tx.query(
+          `SELECT * FROM metadata_slots WHERE obj_type = ${ph(tx, 1)} AND obj_id = ${ph(tx, 2)} AND slot_key = ${ph(tx, 3)} AND company_id = ${ph(tx, 4)}`,
+          ["account", item.accountId, slotKey, scope.companyId],
+        );
+        const previous = existingSlot[0]
+          ? rowRational(existingSlot[0].num_val ?? 0, existingSlot[0].denom_val ?? 1, "prior fx reval")
+          : rationalZero();
+        const delta = rationalSub(item.raw, previous, "fx reval delta");
+        if (delta.num !== 0n) {
+          deltas.push({ accountId: item.accountId, code: item.code, delta, previous, current: item.raw });
+        }
+      }
+      if (deltas.length === 0) return;
+      const splits: ReturnType<typeof splitFor>[] = [];
+      let net = rationalZero();
+      for (const item of deltas) {
+        splits.push(splitZeroQuantity(item.accountId, item.delta, `FX revaluation ${foreignMnemonic} -> ${baseCurrency} ${asOf}`));
+        net = rationalAdd(net, item.delta, "fx reval net");
+        entries.push({
+          currency: foreignMnemonic,
+          accountId: item.accountId,
+          code: item.code,
+          previous: wireRational(item.previous),
+          current: wireRational(item.current),
+          delta: wireRational(item.delta),
+          rate: wireRational(rateInfo.rate),
+        });
+      }
+      if (net.num !== 0n) {
+        const gainLossAccount = net.num > 0n ? gainId : lossId;
+        const offsetAmount = negate(net);
+        splits.push(splitFor(gainLossAccount, offsetAmount, `Unrealized FX ${net.num > 0n ? "gain" : "loss"} ${foreignMnemonic}/${baseCurrency}`));
+        splits.push(
+          splitQuantityOffset(
+            gainLossAccount,
+            -offsetAmount.num,
+            offsetAmount.denom,
+            `FX revaluation quantity balance ${foreignMnemonic}/${baseCurrency}`,
+          ),
+        );
+      }
+      const txId = newId();
+      const transaction = await store.createTransactionInTransaction(
+        tx,
+        {
+          id: txId,
+          companyId: scope.companyId,
+          bookId: scope.bookId,
+          currencyId: baseId,
+          postDate: asOf,
+          description: `FX revaluation ${foreignMnemonic} to ${baseCurrency} as of ${asOf}`,
+          num: `FX-${foreignMnemonic}-${asOf}`,
+          status: "posted",
+          idempotencyKey: `fx-revaluation:${asOf}:${baseCurrency}:${foreignMnemonic}`,
+          createdBy: input.createdBy ?? "fx-revaluation",
+          approvedBy: input.createdBy ?? "fx-revaluation",
+          postedBy: input.createdBy ?? "fx-revaluation",
+          ...(input.actorRole ? { actorRole: input.actorRole } : {}),
+          ...(input.actorRoles ? { actorRoles: input.actorRoles } : {}),
+          splits,
+        },
+        { wormSchema: hasWorm },
+      );
       for (const item of deltas) {
         const slotKey = `fx.reval.${baseCurrency}.${foreignMnemonic}`;
         const existing = await tx.query(
-          `SELECT id FROM metadata_slots WHERE obj_type = ${ph(tx, 1)} AND obj_id = ${ph(tx, 2)} AND slot_key = ${ph(tx, 3)}`,
-          ["account", item.accountId, slotKey],
+          `SELECT id FROM metadata_slots WHERE obj_type = ${ph(tx, 1)} AND obj_id = ${ph(tx, 2)} AND slot_key = ${ph(tx, 3)} AND company_id = ${ph(tx, 4)}`,
+          ["account", item.accountId, slotKey, scope.companyId],
         );
         if (existing[0]) {
           await tx.execute(
-            `UPDATE metadata_slots SET company_id = ${ph(tx, 1)}, slot_type = ${ph(tx, 2)}, num_val = ${ph(tx, 3)}, denom_val = ${ph(tx, 4)} WHERE id = ${ph(tx, 5)}`,
-            [scope.companyId, "numeric", item.current.num, item.current.denom, String(existing[0].id)],
+            `UPDATE metadata_slots SET slot_type = ${ph(tx, 1)}, num_val = ${ph(tx, 2)}, denom_val = ${ph(tx, 3)} WHERE id = ${ph(tx, 4)} AND company_id = ${ph(tx, 5)}`,
+            ["numeric", item.current.num, item.current.denom, String(existing[0].id), scope.companyId],
           );
         } else {
           await insertRow(tx, "metadata_slots", {
@@ -3197,11 +3639,20 @@ export async function postFxRevaluation(
         },
         actor: input.createdBy ?? null,
         occurredAt: new Date().toISOString(),
-      });
-      if (ev?.strict) strict = true;
+      }, hasWorm);
+      if (ev?.strict || transaction.status === "posting_pending_worm") strict = true;
+      postCurrency = true;
     });
-    await flushIfStrict(store, strict, scope.companyId, scope.bookId);
-    transactions.push({ currency: foreignMnemonic, transactionId: transaction.id, replayed: (transaction as unknown as { replayed?: boolean }).replayed === true });
+    if (!postCurrency) continue;
+    if (strict) await store.flushStrictWorm(scope.companyId, scope.bookId);
+    // Locate the transaction just posted (or its replay) for the response.
+    const txRows = await driver.query(
+      `SELECT id FROM transactions WHERE company_id = ${ph(driver, 1)} AND book_id = ${ph(driver, 2)} AND idempotency_key = ${ph(driver, 3)} LIMIT 1`,
+      [scope.companyId, scope.bookId, `fx-revaluation:${asOf}:${baseCurrency}:${foreignMnemonic}`],
+    );
+    if (txRows[0]) {
+      transactions.push({ currency: foreignMnemonic, transactionId: String(txRows[0].id), replayed: false });
+    }
   }
   return { asOf, baseCurrency, entries, transactions };
 }
@@ -3224,7 +3675,11 @@ export async function postRealizedFx(
 ): Promise<{ invoiceId: string; baseCurrency: string; gainLoss: RationalAmount; transaction: TransactionRecord; replayed: boolean }> {
   const scope = scopeOf(input);
   await requireSubledgerSchema(driver, ["prices"]);
-  const invoice = await getInvoice(driver, { ...scope, id: input.invoiceId });
+  await assertBookScope(driver, scope);
+  if (input.actorRoles && input.actorRoles.length > 0 && !input.actorRoles.some((role) => ["controller", "company_owner", "system_admin"].includes(role))) {
+    throw new AccountingError("E_AUTH_DENIED", "posting realized FX requires controller, company_owner or system_admin role");
+  }
+  const invoice = await getInvoiceWith(driver, scope, input.invoiceId);
   if (invoice.status !== "posted" && invoice.status !== "paid") {
     throw new AccountingError("E_CLI_ARGS", "realized FX gain/loss requires a posted or paid invoice/bill");
   }
@@ -3250,41 +3705,87 @@ export async function postRealizedFx(
   if (issueRate.num <= 0n || settlementRate.num <= 0n) throw new AccountingError("E_CLI_ARGS", "FX rates must be positive");
   const gainLoss = rationalMul(invoice.total, rationalSub(settlementRate, issueRate, "fx rate diff"), "realized fx gain/loss");
   if (gainLoss.num === 0n) throw new AccountingError("E_CLI_ARGS", "realized FX gain/loss is zero; no entry needed");
-  const control = await resolveControlAccount(driver, scope, invoice.docType);
-  const { gainId, lossId } = await resolveFxGainLossAccounts(driver, store, scope, String(baseCommodity.id));
-  const isAr = invoice.docType === "invoice" || invoice.docType === "credit_note";
-  // Positive gain on AR asset: debit AR control, credit gain; negative: credit AR, debit loss.
-  // For AP bill, positive gain (liability grew in base) debits loss and credits AP? We use
-  // symmetric carrying adjustment on the control account.
-  const controlSigned = isAr ? gainLoss : negate(gainLoss);
-  const splits: ReturnType<typeof splitFor>[] = [
-    splitZeroQuantity(String(control.id), controlSigned, `Realized FX on ${invoice.number}`),
-  ];
+  const control = await resolveControlAccount(driver, scope, invoice.docType, invoice.currencyId);
+  const { gainId, lossId } = await resolveFxGainLossAccounts(driver, store, scope, String(baseCommodity.id), input.actorRoles);
+  // controlDebit mirrors postInvoice: AR invoice and AP bill_credit carry a
+  // debit control carrying value; AR credit_note and AP bill carry credit.
+  const controlDebit = invoice.docType === "invoice" || invoice.docType === "bill_credit";
+  const controlSigned = controlDebit ? gainLoss : negate(gainLoss);
   const offset = negate(controlSigned);
   const offsetAccount = offset.num > 0n ? lossId : gainId;
-  splits.push(splitZeroQuantity(offsetAccount, offset, `Realized FX ${offset.num > 0n ? "loss" : "gain"} on ${invoice.number}`));
-  const transaction = await store.createTransaction({
-    companyId: scope.companyId,
-    bookId: scope.bookId,
-    currencyId: String(baseCommodity.id),
-    postDate: settlementDate,
-    description: `Realized FX ${gainLoss.num > 0n ? "gain" : "loss"} on ${invoice.docType} ${invoice.number}`,
-    num: `FX-REALIZED-${invoice.number}`,
-    status: "posted",
-    idempotencyKey: `fx-realized:${invoice.id}:${settlementDate}`,
-    createdBy: input.createdBy ?? "fx-realized",
-    approvedBy: input.createdBy ?? "fx-realized",
-    postedBy: input.createdBy ?? "fx-realized",
-    ...(input.actorRole ? { actorRole: input.actorRole } : {}),
-    ...(input.actorRoles ? { actorRoles: input.actorRoles } : {}),
-    splits,
+  const isGain = offsetAccount === gainId;
+  const splits: ReturnType<typeof splitFor>[] = [
+    splitZeroQuantity(String(control.id), controlSigned, `Realized FX on ${invoice.number}`),
+    splitFor(offsetAccount, offset, `Realized FX ${isGain ? "gain" : "loss"} on ${invoice.number}`),
+    splitQuantityOffset(offsetAccount, -offset.num, offset.denom, `Realized FX quantity balance on ${invoice.number}`),
+  ];
+  const txId = newId();
+  const hasWorm = await store.hasWormSchema();
+  let strict = false;
+  let transaction: TransactionRecord | null = null;
+  let replayed = false;
+  await driver.withTransaction(async (tx) => {
+    const existingRows = await tx.query(
+      `SELECT id FROM transactions WHERE company_id = ${ph(tx, 1)} AND book_id = ${ph(tx, 2)} AND idempotency_key = ${ph(tx, 3)} LIMIT 1`,
+      [scope.companyId, scope.bookId, `fx-realized:${invoice.id}:${settlementDate}`],
+    );
+    transaction = await store.createTransactionInTransaction(
+      tx,
+      {
+        ...(existingRows[0] ? { id: String(existingRows[0].id) } : { id: txId }),
+        companyId: scope.companyId,
+        bookId: scope.bookId,
+        currencyId: String(baseCommodity.id),
+        postDate: settlementDate,
+        description: `Realized FX ${isGain ? "gain" : "loss"} on ${invoice.docType} ${invoice.number}`,
+        num: `FX-REALIZED-${invoice.number}`,
+        status: "posted",
+        idempotencyKey: `fx-realized:${invoice.id}:${settlementDate}`,
+        createdBy: input.createdBy ?? "fx-realized",
+        approvedBy: input.createdBy ?? "fx-realized",
+        postedBy: input.createdBy ?? "fx-realized",
+        ...(input.actorRole ? { actorRole: input.actorRole } : {}),
+        ...(input.actorRoles ? { actorRoles: input.actorRoles } : {}),
+        splits,
+      },
+      { wormSchema: hasWorm },
+    );
+    if (existingRows[0]) {
+      replayed = true;
+      return;
+    }
+    const ev = await appendWormEventSafe(store, tx, {
+      companyId: scope.companyId,
+      bookId: scope.bookId,
+      eventType: "subledger.fx.realized",
+      objId: transaction.id,
+      payload: {
+        invoiceId: invoice.id,
+        docType: invoice.docType,
+        number: invoice.number,
+        baseCurrency,
+        issueRate: wireRational(issueRate),
+        settlementRate: wireRational(settlementRate),
+        gainLoss: wireRational(gainLoss),
+        gain: isGain,
+        glTxId: transaction.id,
+      },
+      actor: input.createdBy ?? null,
+      occurredAt: new Date().toISOString(),
+    }, hasWorm);
+    if (ev?.strict || transaction.status === "posting_pending_worm") strict = true;
   });
+  if (strict) await store.flushStrictWorm(scope.companyId, scope.bookId);
+  let finalTx = transaction!;
+  if (finalTx.status === "posting_pending_worm") {
+    finalTx = (await store.getTransaction(finalTx.id, { companyId: scope.companyId, bookId: scope.bookId })) ?? finalTx;
+  }
   return {
     invoiceId: invoice.id,
     baseCurrency,
     gainLoss,
-    transaction,
-    replayed: false,
+    transaction: finalTx,
+    replayed,
   };
 }
 
@@ -3305,13 +3806,25 @@ export async function fxConsolidationReport(
   const base = commodities.find((row) => String(row.mnemonic).toUpperCase() === baseCurrency);
   if (!base) throw new AccountingError("E_CLI_ARGS", `base currency "${baseCurrency}" not found in company`);
   const rows = await driver.query(
-    `SELECT s.account_id, t.currency_id, s.value_num, s.value_denom, a.code, a.name, a.account_type, a.normal_balance
+    `SELECT s.account_id, t.currency_id, t.idempotency_key, s.value_num, s.value_denom, a.code, a.name, a.account_type, a.normal_balance
      FROM splits s JOIN transactions t ON t.id = s.tx_id JOIN accounts a ON a.id = s.account_id
      WHERE t.company_id = ${ph(driver, 1)} AND t.book_id = ${ph(driver, 2)} AND t.status = ${ph(driver, 3)} AND t.post_date <= ${ph(driver, 4)}`,
     [scope.companyId, scope.bookId, "posted", asOf],
   );
+  const revaluationAdjustments: Array<Record<string, unknown>> = [];
   const byAccount = new Map<string, { accountId: string; code: string | null; name: string; accountType: string; components: Map<string, RationalAmount> }>();
   for (const row of rows) {
+    // FX revaluation adjustment journals are reported separately and never
+    // added to the principal translation of the foreign account (prevents 2x).
+    if (typeof row.idempotency_key === "string" && row.idempotency_key.startsWith("fx-revaluation:")) {
+      revaluationAdjustments.push({
+        accountId: String(row.account_id),
+        currencyId: String(row.currency_id),
+        value: wireRational(rowRational(row.value_num, row.value_denom, "fx revaluation adjustment")),
+        transactionKey: row.idempotency_key,
+      });
+      continue;
+    }
     const accountId = String(row.account_id);
     const entry = byAccount.get(accountId) ?? {
       accountId,
@@ -3371,6 +3884,7 @@ export async function fxConsolidationReport(
     baseCurrency,
     accounts: accountsOut,
     accountCount: accountsOut.length,
+    revaluationAdjustments,
   };
 }
 
@@ -3568,12 +4082,36 @@ export async function setBudgetAmount(
   return { id, accountId: input.accountId, period, amount, costCenterId: input.costCenterId ?? null, jobId: input.jobId ?? null };
 }
 
-function periodRange(period: string): { fromDate: string; toDate: string } {
-  if (/^\d{4}$/.test(period)) return { fromDate: `${period}-01-01`, toDate: `${period}-12-31` };
+function periodRange(period: string, fiscalStartMonth = 1): { fromDate: string; toDate: string } {
+  if (/^\d{4}$/.test(period)) {
+    const year = Number(period);
+    const startMonth = Number.isInteger(fiscalStartMonth) && fiscalStartMonth >= 1 && fiscalStartMonth <= 12 ? fiscalStartMonth : 1;
+    const endZero = startMonth - 1 + 11;
+    const endYear = year + Math.floor(endZero / 12);
+    const endMonth = (endZero % 12) + 1;
+    const lastDay = new Date(Date.UTC(endYear, endMonth, 0)).getUTCDate();
+    return {
+      fromDate: `${String(year).padStart(4, "0")}-${String(startMonth).padStart(2, "0")}-01`,
+      toDate: `${String(endYear).padStart(4, "0")}-${String(endMonth).padStart(2, "0")}-${String(lastDay).padStart(2, "0")}`,
+    };
+  }
   const year = Number(period.slice(0, 4));
   const month = Number(period.slice(5, 7));
   const lastDay = new Date(Date.UTC(year, month, 0)).getUTCDate();
   return { fromDate: `${period}-01`, toDate: `${period}-${String(lastDay).padStart(2, "0")}` };
+}
+
+async function loadFiscalYearStartMonth(driver: StoreDriver, companyId: string): Promise<number> {
+  try {
+    const rows = await driver.query(
+      `SELECT fiscal_year_start_month FROM companies WHERE id = ${ph(driver, 1)} LIMIT 1`,
+      [companyId],
+    );
+    const month = Number(rows[0]?.fiscal_year_start_month ?? 1);
+    return Number.isInteger(month) && month >= 1 && month <= 12 ? month : 1;
+  } catch {
+    return 1;
+  }
 }
 
 export interface BudgetVarianceRow {
@@ -3592,6 +4130,29 @@ export interface BudgetVarianceRow {
   variance: RationalAmount;
 }
 
+async function loadClosingTxIdsForBudget(driver: StoreDriver, scope: ReportScope): Promise<Set<string>> {
+  const ids = new Set<string>();
+  const params: StoreValue[] = [];
+  const marks: string[] = [];
+  const add = (value: string): string => {
+    params.push(value);
+    marks.push(ph(driver, params.length));
+    return marks[marks.length - 1]!;
+  };
+  const clauses: string[] = [];
+  if (await tableExists(driver, "accounting_periods")) {
+    const c = add(scope.companyId);
+    const b = add(scope.bookId);
+    clauses.push(`SELECT closing_tx_id AS id FROM accounting_periods WHERE company_id = ${c} AND book_id = ${b} AND closing_tx_id IS NOT NULL`);
+  }
+  const tc = add(scope.companyId);
+  const tb = add(scope.bookId);
+  clauses.push(`SELECT id FROM transactions WHERE company_id = ${tc} AND book_id = ${tb} AND idempotency_key LIKE 'year-end-close:%'`);
+  const rows = await driver.query(clauses.join(" UNION "), params as never[]);
+  for (const row of rows) if (row.id != null) ids.add(String(row.id));
+  return ids;
+}
+
 export async function budgetVarianceReport(
   driver: StoreDriver,
   input: { companyId?: string; bookId: string; budgetId: string; fromDate?: string; toDate?: string; currency?: string },
@@ -3602,6 +4163,8 @@ export async function budgetVarianceReport(
   const fromDate = input.fromDate ? assertIsoDate(input.fromDate, "fromDate") : null;
   const toDate = input.toDate ? assertIsoDate(input.toDate, "toDate") : null;
   if (fromDate && toDate && fromDate > toDate) throw new AccountingError("E_CLI_ARGS", "fromDate must not be after toDate");
+  const closingTxIds = await loadClosingTxIdsForBudget(driver, scope);
+  const fiscalStartMonth = await loadFiscalYearStartMonth(driver, scope.companyId);
   const commodities = await driver.query(`SELECT id, mnemonic FROM commodities WHERE company_id = ${ph(driver, 1)}`, [scope.companyId]);
   const currencyMap = new Map(commodities.map((row) => [String(row.id), String(row.mnemonic)]));
   let filterCurrencyId: string | null = null;
@@ -3622,43 +4185,58 @@ export async function budgetVarianceReport(
     if (!account) continue;
     const currencyId = String(account.commodity_id);
     if (filterCurrencyId && currencyId !== filterCurrencyId) continue;
+    const periodBounds = periodRange(entry.period, fiscalStartMonth);
+    const rangeFrom = fromDate && fromDate > periodBounds.fromDate ? fromDate : periodBounds.fromDate;
+    const rangeTo = toDate && toDate < periodBounds.toDate ? toDate : periodBounds.toDate;
+    if (rangeFrom > rangeTo) continue;
     currencyIds.add(currencyId);
-    const range = fromDate || toDate
-      ? { fromDate: fromDate ?? periodRange(entry.period).fromDate, toDate: toDate ?? periodRange(entry.period).toDate }
-      : periodRange(entry.period);
-    const params: StoreValue[] = [scope.companyId, scope.bookId, "posted", entry.accountId, range.fromDate, range.toDate];
+    const params: StoreValue[] = [];
+    const pCompany = ph(driver, params.push(scope.companyId) as number);
+    const pBook = ph(driver, params.push(scope.bookId) as number);
+    const pStatus = ph(driver, params.push("posted") as number);
+    const pSplitCompany = ph(driver, params.push(scope.companyId) as number);
+    const pAccount = ph(driver, params.push(entry.accountId) as number);
+    const pFrom = ph(driver, params.push(rangeFrom) as number);
+    const pTo = ph(driver, params.push(rangeTo) as number);
+    const pCurrency = ph(driver, params.push(currencyId) as number);
     let sql = `SELECT s.value_num, s.value_denom, t.id AS tx_id FROM splits s JOIN transactions t ON t.id = s.tx_id
-      WHERE t.company_id = ${ph(driver, 1)} AND t.book_id = ${ph(driver, 2)} AND t.status = ${ph(driver, 3)}
-        AND s.account_id = ${ph(driver, 4)} AND t.post_date >= ${ph(driver, 5)} AND t.post_date <= ${ph(driver, 6)}`;
+      WHERE t.company_id = ${pCompany} AND t.book_id = ${pBook} AND t.status = ${pStatus}
+        AND s.company_id = ${pSplitCompany} AND s.account_id = ${pAccount}
+        AND t.post_date >= ${pFrom} AND t.post_date <= ${pTo}
+        AND t.currency_id = ${pCurrency}`;
     if (entry.costCenterId) {
-      params.push(entry.costCenterId);
-      const cc1 = ph(driver, params.length);
-      params.push(entry.costCenterId);
-      const cc2 = ph(driver, params.length);
-      sql += ` AND EXISTS (SELECT 1 FROM metadata_slots m WHERE m.obj_type = 'transaction' AND m.obj_id = t.id AND m.slot_key = 'dim.cost_center' AND (m.guid_val = ${cc1} OR m.string_val = ${cc2}))`;
+      const pMetric = ph(driver, params.push(scope.companyId) as number);
+      const cc1 = ph(driver, params.push(entry.costCenterId) as number);
+      const cc2 = ph(driver, params.push(entry.costCenterId) as number);
+      sql += ` AND EXISTS (SELECT 1 FROM metadata_slots m WHERE m.company_id = ${pMetric} AND m.obj_type = 'transaction' AND m.obj_id = t.id AND m.slot_key = 'dim.cost_center' AND (m.guid_val = ${cc1} OR m.string_val = ${cc2}))`;
     }
     if (entry.jobId) {
-      params.push(entry.jobId);
-      const job1 = ph(driver, params.length);
-      params.push(entry.jobId);
-      const job2 = ph(driver, params.length);
-      sql += ` AND EXISTS (SELECT 1 FROM metadata_slots m WHERE m.obj_type = 'transaction' AND m.obj_id = t.id AND m.slot_key = 'dim.job' AND (m.guid_val = ${job1} OR m.string_val = ${job2}))`;
+      const pMetric = ph(driver, params.push(scope.companyId) as number);
+      const job1 = ph(driver, params.push(entry.jobId) as number);
+      const job2 = ph(driver, params.push(entry.jobId) as number);
+      sql += ` AND EXISTS (SELECT 1 FROM metadata_slots m WHERE m.company_id = ${pMetric} AND m.obj_type = 'transaction' AND m.obj_id = t.id AND m.slot_key = 'dim.job' AND (m.guid_val = ${job1} OR m.string_val = ${job2}))`;
+    }
+    if (closingTxIds.size > 0) {
+      const marks = [...closingTxIds].map((id) => ph(driver, params.push(id) as number));
+      sql += ` AND t.id NOT IN (${marks.join(", ")})`;
     }
     const splitRows = await driver.query(sql, params as never[]);
     let actual = rationalZero();
     for (const split of splitRows) {
       const value = rowRational(split.value_num, split.value_denom, "budget actual split");
-      // Present actuals in normal-balance positive orientation.
       const signed = String(account.normal_balance) === "CREDIT" ? negate(value) : value;
       actual = rationalAdd(actual, signed, "budget actual");
     }
-    const variance = rationalSub(entry.amount, actual, "budget variance");
+    const accountType = String(account.account_type);
+    const variance = accountType === "INCOME"
+      ? rationalSub(actual, entry.amount, "budget variance")
+      : rationalSub(entry.amount, actual, "budget variance");
     rows.push({
       budgetId: budget.id,
       accountId: entry.accountId,
       code: account.code == null ? null : String(account.code),
       name: String(account.name),
-      accountType: String(account.account_type),
+      accountType,
       period: entry.period,
       costCenterId: entry.costCenterId,
       jobId: entry.jobId,
@@ -3742,8 +4320,8 @@ function parseTemplate(raw: unknown): {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new AccountingError("E_CLI_ARGS", "template must be an object");
   const record = raw as Record<string, unknown>;
   const currencyId = requiredText(record.currencyId, "template.currencyId", 64);
-  if (!Array.isArray(record.splits) || record.splits.length < 2 || record.splits.length > 500) {
-    throw new AccountingError("E_CLI_ARGS", "template.splits must contain 2..500 lines");
+  if (!Array.isArray(record.splits) || record.splits.length < 2 || record.splits.length > 256) {
+    throw new AccountingError("E_CLI_ARGS", "template.splits must contain 2..256 lines");
   }
   let total = rationalZero();
   const splits = record.splits.map((item, index) => {
@@ -3861,6 +4439,9 @@ export async function getScheduledTransaction(
   driver: StoreDriver,
   input: { companyId?: string; bookId: string; id: string },
 ): Promise<ScheduledRecord> {
+  if (!(await tableExists(driver, "scheduled_transactions")) || !(await tableExists(driver, "recurrences"))) {
+    throw new AccountingError("E_CLI_ARGS", "scheduled transactions require the advanced-gl schema module; run db migrate --modules advanced-gl");
+  }
   const scope = scopeOf(input);
   const rows = await driver.query(
     `SELECT s.*, r.id AS recurrence_id, r.frequency, r.interval_count, r.day_of_month, r.start_date, r.end_date, r.next_run_date, r.version AS recurrence_version
@@ -3903,6 +4484,9 @@ export async function listScheduledTransactions(
   driver: StoreDriver,
   input: { companyId?: string; bookId: string; status?: string },
 ): Promise<ScheduledRecord[]> {
+  if (!(await tableExists(driver, "scheduled_transactions")) || !(await tableExists(driver, "recurrences"))) {
+    throw new AccountingError("E_CLI_ARGS", "scheduled transactions require the advanced-gl schema module; run db migrate --modules advanced-gl");
+  }
   const scope = scopeOf(input);
   const params: StoreValue[] = [scope.companyId, scope.bookId];
   let sql = `SELECT id FROM scheduled_transactions WHERE company_id = ${ph(driver, 1)} AND book_id = ${ph(driver, 2)}`;
@@ -3951,98 +4535,161 @@ export async function runScheduledTransactions(
   await assertBookScope(driver, scope);
   const asOf = dateOnly(input.asOf, "asOf", () => new Date().toISOString().slice(0, 10));
   const schedules = await driver.query(
-    `SELECT s.id, s.next_date, s.status, r.id AS recurrence_id, r.frequency, r.interval_count, r.day_of_month, r.start_date, r.end_date, r.next_run_date, r.version AS recurrence_version
+    `SELECT s.id, s.next_date, s.status, s.version AS schedule_version, r.id AS recurrence_id, r.frequency, r.interval_count, r.day_of_month, r.start_date, r.end_date, r.next_run_date, r.version AS recurrence_version
      FROM scheduled_transactions s JOIN recurrences r ON r.scheduled_tx_id = s.id
      WHERE s.company_id = ${ph(driver, 1)} AND s.book_id = ${ph(driver, 2)} AND s.status = ${ph(driver, 3)} AND r.next_run_date <= ${ph(driver, 4)}
      ORDER BY r.next_run_date, s.id`,
     [scope.companyId, scope.bookId, "active", asOf],
   );
   const runs: Array<{ scheduledId: string; runDate: string; txId: string; status: string; replayed: boolean }> = [];
-  for (const schedule of schedules) {
+  const hasWorm = await store.hasWormSchema();
+  const MAX_ITERATIONS = 366;
+  let iterations = 0;
+  outer: for (const schedule of schedules) {
     const scheduledId = String(schedule.id);
+    let recurrenceVersion = Number(schedule.recurrence_version ?? 1);
+    let scheduleVersion = Number(schedule.schedule_version ?? 1);
+    let dueDate = String(schedule.next_run_date ?? schedule.next_date);
+    const frequency = String(schedule.frequency) as Frequency;
+    const interval = Number(schedule.interval_count ?? 1);
+    const dayOfMonth = schedule.day_of_month == null ? null : Number(schedule.day_of_month);
+    const endDate = schedule.end_date == null ? null : String(schedule.end_date);
+    const recurrenceId = String(schedule.recurrence_id);
     const record = await getScheduledTransaction(driver, { ...scope, id: scheduledId });
     const template = parseTemplate(record.template);
-    const frequency = record.recurrence.frequency;
-    const interval = record.recurrence.intervalCount;
-    const endDate = record.recurrence.endDate;
-    let dueDate = record.recurrence.nextRunDate ?? record.nextDate;
     while (dueDate <= asOf) {
+      if (iterations >= MAX_ITERATIONS) break outer;
+      iterations += 1;
       if (endDate && dueDate > endDate) {
-        await driver.execute(
-          `UPDATE scheduled_transactions SET status = ${ph(driver, 1)}, updated_at = ${ph(driver, 2)}, version = version + 1 WHERE id = ${ph(driver, 3)} AND company_id = ${ph(driver, 4)} AND book_id = ${ph(driver, 5)}`,
-          ["ended", new Date().toISOString(), scheduledId, scope.companyId, scope.bookId],
+        const now = new Date().toISOString();
+        const ended = await driver.execute(
+          `UPDATE scheduled_transactions SET status = ${ph(driver, 1)}, updated_at = ${ph(driver, 2)}, version = version + 1 WHERE id = ${ph(driver, 3)} AND company_id = ${ph(driver, 4)} AND book_id = ${ph(driver, 5)} AND version = ${ph(driver, 6)}`,
+          ["ended", now, scheduledId, scope.companyId, scope.bookId, scheduleVersion],
         );
+        if (ended.affectedRows > 0) scheduleVersion += 1;
         break;
       }
       const idempotencyKey = `schedule:${scheduledId}:${dueDate}`;
-      const existingRun = await driver.query(
-        `SELECT * FROM scheduled_runs WHERE scheduled_tx_id = ${ph(driver, 1)} AND run_date = ${ph(driver, 2)} AND company_id = ${ph(driver, 3)}`,
-        [scheduledId, dueDate, scope.companyId],
-      );
-      let transaction: TransactionRecord;
-      let replayed = false;
-      if (existingRun[0]?.tx_id) {
-        const existingTx = await store.getTransaction(String(existingRun[0].tx_id), { companyId: scope.companyId, bookId: scope.bookId });
-        if (!existingTx) throw new AccountingError("E_TX_NOT_FOUND", "scheduled run references a missing transaction");
-        transaction = existingTx;
-        replayed = true;
-      } else {
-        transaction = await store.createTransaction({
-          companyId: scope.companyId,
-          bookId: scope.bookId,
-          currencyId: template.currencyId,
-          postDate: dueDate,
-          description: template.description ?? `Scheduled: ${record.name}`,
-          num: template.num,
-          status: "posted",
-          idempotencyKey,
-          createdBy: input.createdBy ?? `schedule:${scheduledId}`,
-          approvedBy: input.createdBy ?? `schedule:${scheduledId}`,
-          postedBy: input.postedBy ?? input.createdBy ?? `schedule:${scheduledId}`,
-          ...(input.actorRole ? { actorRole: input.actorRole } : {}),
-          ...(input.actorRoles ? { actorRoles: input.actorRoles } : {}),
-          splits: template.splits,
-        });
-        replayed = transaction.idempotencyKey === idempotencyKey && existingRun.length > 0;
-      }
-      const nextDate = addScheduleDate(dueDate, frequency, interval, record.recurrence.dayOfMonth);
+      const txId = newId();
+      const nextDate = addScheduleDate(dueDate, frequency, interval, dayOfMonth);
+      const nextStatus = endDate && nextDate > endDate ? "ended" : "active";
       let strict = false;
-      await driver.withTransaction(async (tx) => {
-        if (!existingRun[0]) {
-          await insertRow(tx, "scheduled_runs", {
-            id: newId(),
-            company_id: scope.companyId,
-            book_id: scope.bookId,
-            scheduled_tx_id: scheduledId,
-            run_date: dueDate,
-            tx_id: transaction.id,
-            status: "posted",
-            idempotency_key: idempotencyKey,
-            created_at: new Date().toISOString(),
-          });
-        }
-        const nextStatus = endDate && nextDate > endDate ? "ended" : "active";
-        await tx.execute(
-          `UPDATE recurrences SET next_run_date = ${ph(tx, 1)}, version = version + 1 WHERE id = ${ph(tx, 2)}`,
-          [nextDate, record.recurrence.id],
-        );
-        await tx.execute(
-          `UPDATE scheduled_transactions SET next_date = ${ph(tx, 1)}, status = ${ph(tx, 2)}, updated_at = ${ph(tx, 3)}, version = version + 1 WHERE id = ${ph(tx, 4)} AND company_id = ${ph(tx, 5)} AND book_id = ${ph(tx, 6)}`,
-          [nextDate, nextStatus, new Date().toISOString(), scheduledId, scope.companyId, scope.bookId],
-        );
-        const ev = await appendWormEventSafe(store, tx, {
-          companyId: scope.companyId,
-          bookId: scope.bookId,
-          eventType: "subledger.schedule.executed",
-          objId: scheduledId,
-          payload: { scheduledId, runDate: dueDate, txId: transaction.id, idempotencyKey },
-          occurredAt: new Date().toISOString(),
+      let advanced = false;
+      try {
+        await driver.withTransaction(async (tx) => {
+          const existingRun = await tx.query(
+            `SELECT * FROM scheduled_runs WHERE scheduled_tx_id = ${ph(tx, 1)} AND run_date = ${ph(tx, 2)} AND company_id = ${ph(tx, 3)} AND book_id = ${ph(tx, 4)}`,
+            [scheduledId, dueDate, scope.companyId, scope.bookId],
+          );
+          let transactionTx: TransactionRecord;
+          if (existingRun[0]?.tx_id) {
+            transactionTx = await store.createTransactionInTransaction(
+              tx,
+              {
+                id: String(existingRun[0].tx_id),
+                companyId: scope.companyId,
+                bookId: scope.bookId,
+                currencyId: template.currencyId,
+                postDate: dueDate,
+                description: template.description ?? `Scheduled: ${record.name}`,
+                num: template.num,
+                status: "posted",
+                idempotencyKey,
+                createdBy: input.createdBy ?? `schedule:${scheduledId}`,
+                approvedBy: input.createdBy ?? `schedule:${scheduledId}`,
+                postedBy: input.postedBy ?? input.createdBy ?? `schedule:${scheduledId}`,
+                ...(input.actorRole ? { actorRole: input.actorRole } : {}),
+                ...(input.actorRoles ? { actorRoles: input.actorRoles } : {}),
+                splits: template.splits,
+              },
+              { wormSchema: hasWorm },
+            );
+          } else {
+            transactionTx = await store.createTransactionInTransaction(
+              tx,
+              {
+                id: txId,
+                companyId: scope.companyId,
+                bookId: scope.bookId,
+                currencyId: template.currencyId,
+                postDate: dueDate,
+                description: template.description ?? `Scheduled: ${record.name}`,
+                num: template.num,
+                status: "posted",
+                idempotencyKey,
+                createdBy: input.createdBy ?? `schedule:${scheduledId}`,
+                approvedBy: input.createdBy ?? `schedule:${scheduledId}`,
+                postedBy: input.postedBy ?? input.createdBy ?? `schedule:${scheduledId}`,
+                ...(input.actorRole ? { actorRole: input.actorRole } : {}),
+                ...(input.actorRoles ? { actorRoles: input.actorRoles } : {}),
+                splits: template.splits,
+              },
+              { wormSchema: hasWorm },
+            );
+            await insertRow(tx, "scheduled_runs", {
+              id: newId(),
+              company_id: scope.companyId,
+              book_id: scope.bookId,
+              scheduled_tx_id: scheduledId,
+              run_date: dueDate,
+              tx_id: transactionTx.id,
+              status: "posted",
+              idempotency_key: idempotencyKey,
+              created_at: new Date().toISOString(),
+            });
+          }
+          const recUpdate = await tx.execute(
+            `UPDATE recurrences SET next_run_date = ${ph(tx, 1)}, version = version + 1 WHERE id = ${ph(tx, 2)} AND version = ${ph(tx, 3)}`,
+            [nextDate, recurrenceId, recurrenceVersion],
+          );
+          if (recUpdate.affectedRows === 0) throw new AccountingError("E_CONFLICT", "scheduled recurrence changed concurrently");
+          const schedUpdate = await tx.execute(
+            `UPDATE scheduled_transactions SET next_date = ${ph(tx, 1)}, status = ${ph(tx, 2)}, updated_at = ${ph(tx, 3)}, version = version + 1 WHERE id = ${ph(tx, 4)} AND company_id = ${ph(tx, 5)} AND book_id = ${ph(tx, 6)} AND version = ${ph(tx, 7)}`,
+            [nextDate, nextStatus, new Date().toISOString(), scheduledId, scope.companyId, scope.bookId, scheduleVersion],
+          );
+          if (schedUpdate.affectedRows === 0) throw new AccountingError("E_CONFLICT", "scheduled transaction changed concurrently");
+          const ev = await appendWormEventSafe(store, tx, {
+            companyId: scope.companyId,
+            bookId: scope.bookId,
+            eventType: "subledger.schedule.executed",
+            objId: scheduledId,
+            payload: { scheduledId, runDate: dueDate, txId: transactionTx.id, idempotencyKey },
+            occurredAt: new Date().toISOString(),
+          }, hasWorm);
+          if (ev?.strict || transactionTx.status === "posting_pending_worm") strict = true;
+          runs.push({ scheduledId, runDate: dueDate, txId: transactionTx.id, status: "posted", replayed: Boolean(existingRun[0]) });
+          advanced = true;
         });
-        if (ev?.strict) strict = true;
-      });
-      await flushIfStrict(store, strict, scope.companyId, scope.bookId);
-      runs.push({ scheduledId, runDate: dueDate, txId: transaction.id, status: "posted", replayed });
+      } catch (error) {
+        if (error instanceof AccountingError && error.code === "E_CONFLICT") {
+          const current = await driver.query(
+            `SELECT r.next_run_date, r.version AS recurrence_version, s.version AS schedule_version FROM recurrences r JOIN scheduled_transactions s ON s.id = r.scheduled_tx_id WHERE r.id = ${ph(driver, 1)} AND s.company_id = ${ph(driver, 2)} AND s.book_id = ${ph(driver, 3)}`,
+            [recurrenceId, scope.companyId, scope.bookId],
+          );
+          if (current[0]) {
+            const currentNext = current[0].next_run_date == null ? null : String(current[0].next_run_date);
+            if (!currentNext || currentNext > asOf || currentNext === dueDate) {
+              break;
+            }
+            dueDate = currentNext;
+            recurrenceVersion = Number(current[0].recurrence_version ?? recurrenceVersion + 1);
+            scheduleVersion = Number(current[0].schedule_version ?? scheduleVersion + 1);
+            continue;
+          }
+          break;
+        }
+        if (/unique constraint|duplicate key|UNIQUE constraint/i.test(errorMessage(error))) {
+          // Another concurrent runner inserted the run; skip this occurrence.
+          break;
+        }
+        throw error;
+      }
+      if (!advanced) break;
+      if (strict) await store.flushStrictWorm(scope.companyId, scope.bookId);
+      recurrenceVersion += 1;
+      scheduleVersion += 1;
       dueDate = nextDate;
+      if (nextStatus === "ended") break;
     }
   }
   return { asOf, runs };
@@ -4052,6 +4699,9 @@ export async function listScheduledRuns(
   driver: StoreDriver,
   input: { companyId?: string; bookId: string; scheduledId?: string },
 ): Promise<Array<Record<string, unknown>>> {
+  if (!(await tableExists(driver, "scheduled_runs"))) {
+    throw new AccountingError("E_CLI_ARGS", "scheduled runs require the subledgers schema module; run db migrate --modules subledgers");
+  }
   const scope = scopeOf(input);
   const params: StoreValue[] = [scope.companyId, scope.bookId];
   let sql = `SELECT * FROM scheduled_runs WHERE company_id = ${ph(driver, 1)} AND book_id = ${ph(driver, 2)}`;

@@ -29,7 +29,6 @@ print:
   paper: letter
   orientation: landscape
 guards:
-  - totals.variance == totals.budget - totals.actual
   - (count(rows.account) == 0 and totals.budget == 0) or (count(rows.account) > 0 and totals.budget == sum(rows.budgetGuard))
   - (count(rows.account) == 0 and totals.actual == 0) or (count(rows.account) > 0 and totals.actual == sum(rows.actualGuard))
   - (count(rows.account) == 0 and totals.variance == 0) or (count(rows.account) > 0 and totals.variance == sum(rows.varianceGuard))

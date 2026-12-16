@@ -626,6 +626,8 @@ spec-driven UI/documents** pattern established by `sure-mail`,
   build remains blocked upstream as noted above.
 - **Verification:** SQLite/Turso/PostgreSQL suites cover subledger lifecycle,
   SoD/RBAC denial, malformed bank imports, atomic/WORM seals, FX/budget/
-  schedule/AI flagship flows, HTTP API routes and all four new reports; the
-  committed Playwright matrix includes a Phase 6B UI flow across two users
-  (24/24 passing). See `session-state.md` §13 for exact gates.
+  schedule/AI flagship flows, HTTP API routes and all four new reports, plus
+  the Phase 6B review regression suites (`phase6b-remediation*.test.mjs`) for
+  all 26 findings; the committed Playwright matrix includes a Phase 6B UI flow
+  across two users with real-TOTP AI approval and a dedicated auditor RBAC
+  denial step (25/25 passing). See `session-state.md` §13–§14 for exact gates.

@@ -469,7 +469,13 @@ function assertBudgetVarianceIdentities(payload: BudgetVariancePayload): void {
     const rowBudget = money(row.budget);
     const rowActual = money(row.actual);
     const rowVariance = money(row.variance);
-    exactEqual("row.variance == row.budget - row.actual", `budget-variance row ${row.accountId}/${row.period} variance mismatch`, rowVariance, sub(rowBudget, rowActual));
+    const expectedVariance = row.accountType === "INCOME" ? sub(rowActual, rowBudget) : sub(rowBudget, rowActual);
+    exactEqual(
+      "row.variance == class-aware favorable variance",
+      `budget-variance row ${row.accountId}/${row.period} variance mismatch`,
+      rowVariance,
+      expectedVariance,
+    );
     budget = add(budget, rowBudget);
     actual = add(actual, rowActual);
     variance = add(variance, rowVariance);
@@ -477,7 +483,6 @@ function assertBudgetVarianceIdentities(payload: BudgetVariancePayload): void {
   exactEqual("totals.budget == sum(rows.budget)", "budget-variance budget total mismatch", money(payload.totals.budget), budget);
   exactEqual("totals.actual == sum(rows.actual)", "budget-variance actual total mismatch", money(payload.totals.actual), actual);
   exactEqual("totals.variance == sum(rows.variance)", "budget-variance variance total mismatch", money(payload.totals.variance), variance);
-  exactEqual("totals.variance == totals.budget - totals.actual", "budget-variance identity failed", money(payload.totals.variance), sub(money(payload.totals.budget), money(payload.totals.actual)));
 }
 
 export function assertReportIdentities(payload: ReportPayload): void {

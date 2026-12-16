@@ -223,20 +223,40 @@ contract and `session-state.md` §12 for gate evidence.
 `ui/src/subledgers-screen.ts` is composed exclusively from generated
 sure-factor `form`/`data-table` renderers and the shared sure-ui `h()` safe DOM
 factory (zero HTML strings/sinks). The nav tab appears only when
-`session.modules.subledgers` is true. Forms use `mountForm` with exact field
-validation labels and generated controls; tables are wrapped in `.sa-table-wrap`
-so mobile viewports do not overflow. Mutations call the same-origin `/api/*`
-client with CSRF tokens and active company/book scope, surface server errors as
-toasts, and subscribe to WebSocket `subledger`/`ai` reload events so another
-authenticated session's invoice/payment/AI changes refresh live.
+`session.modules.subledgers` is true, and `navigate()`/`refreshSession()` guard
+the route so disabled modules never fetch. Every section, fetch and mutation
+form is gated by active-company RBAC predicates and module flags
+(`modules.subledgers`, `modules["advanced-gl"]`, `modules.ai`): read-only
+roles (for example `auditor`) see read lists but zero mutation forms; advanced
+scheduled/budget actions require `advanced-gl`; AI panels require `ai` +
+`ai:read`/`ai:manage`/`ai:approve`. Forms use `mountForm` with exact field
+validation labels and generated controls; tables are wrapped in
+`.sa-table-wrap` so mobile viewports do not overflow. Mutations call the
+same-origin `/api/*` client with CSRF tokens and active company/book scope,
+surface server errors as toasts, resync through `isConflictError`/`ctx.resync`
+on 409 conflicts (fresh form state, no resync loop), and subscribe to WebSocket
+`subledger`/`ai` reload events so another authenticated session's
+invoice/payment/AI changes refresh live.
 
 The screen covers customers/vendors, invoice/bill/credit-note drafts and
-approve/post/void workflow, payment application, bank import/match/reconcile,
-FX rate actions, budget setup/variance, scheduled journal creation/run and
-optional AI ingestion/review/approval/Q&A/checklist. All authorization remains
+approve/post/void workflow, payment application, bank import/match/reconcile
+(including reconcile session start/complete actions), FX rate actions, budget
+setup/variance, scheduled journal creation/run and optional AI
+ingestion/review/approval/Q&A/checklist. All authorization remains
 server-side: auth-active sessions must satisfy RBAC (`invoice:manage`,
 `bill:manage`, `payment:manage`, `bank:import`, `reconciliation:manage`,
 `fx:manage`, `budget:manage`, `scheduled:manage`, `ai:manage`, `ai:approve`,
 etc.), MFA verification, separation of duties (cross-user invoice/bill/AI
-approval) and tenant/book scope; API clients see `401`/`403`/`404`/`409`
-fail-closed responses and the UI surfaces the corresponding error toast.
+approval, batch poster separation) and tenant/book scope; auth-active AI
+approval specifically requires an enrolled MFA user with a real
+`mfaAuthenticated` TOTP/recovery session, never a password-only session. API
+clients see `401`/`403`/`404`/`409` fail-closed responses and the UI surfaces
+the corresponding error toast; auth-active routes authorize before resolving
+targets so foreign IDs do not leak via 404/409 oracles. Route `docType` is
+checked (`/api/invoices` vs `/api/bills`), email is invoice-only, malformed
+JSON/path params return 400 `E_CLI_ARGS`, and WebSocket `subledger`/`ai`
+broadcasts are gated by read permissions. The Phase 6B E2E matrix includes a
+dedicated subledger RBAC denial step (auditor sees zero mutation forms and
+`POST /api/customers` returns 403 `E_AUTH_DENIED`), real-TOTP MFA controller
+approval of AI proposals, mobile Subledgers viewport coverage, and a packaged
+SEA `--subledgers` smoke over customer → invoice → approve → post → aging.

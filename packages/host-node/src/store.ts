@@ -1102,6 +1102,24 @@ export class AccountingStore {
   }
 
   async getDefaultCommodity(companyId = "default"): Promise<CommodityRecord> {
+    // Prefer the company's declared base currency when multi-company is enabled.
+    let baseCode: string | null = null;
+    try {
+      const companyRows = await this.driver.query(
+        `SELECT base_currency_code FROM companies WHERE id = ${this.ph(1)} LIMIT 1`,
+        [companyId],
+      );
+      if (companyRows[0]?.base_currency_code) baseCode = String(companyRows[0].base_currency_code).toUpperCase();
+    } catch {
+      // multi-company module absent
+    }
+    if (baseCode) {
+      const baseRows = await this.driver.query(
+        `SELECT * FROM commodities WHERE company_id = ${this.ph(1)} AND namespace = ${this.ph(2)} AND upper(mnemonic) = ${this.ph(3)} ORDER BY id LIMIT 1`,
+        [companyId, "CURRENCY", baseCode],
+      );
+      if (baseRows[0]) return this.commodityFromRow(baseRows[0]);
+    }
     const rows = await this.driver.query(
       `SELECT * FROM commodities WHERE company_id = ${this.ph(1)} AND namespace = ${this.ph(2)} ORDER BY id LIMIT 1`,
       [companyId, "CURRENCY"],
@@ -2227,6 +2245,82 @@ export class AccountingStore {
       return posted ?? { ...created, status: "posted" };
     }
     return created;
+  }
+
+  /**
+   * Create a transaction inside a caller-owned transaction so GL posting and
+   * subledger state/WORM changes commit or roll back atomically. Callers must
+   * pass `wormSchema` computed via hasWormSchema() BEFORE opening the
+   * transaction (probing inside PostgreSQL would abort the transaction).
+   */
+  async createTransactionInTransaction(
+    tx: StoreExecutor,
+    input: CreateTransactionInput,
+    options: { wormSchema?: boolean } = {},
+  ): Promise<TransactionRecord> {
+    if (!Array.isArray(input.splits) || input.splits.length < 2) {
+      throw new AccountingError(
+        "E_UNBALANCED_TX",
+        "transaction requires at least two splits",
+      );
+    }
+    assertIsoDate(input.postDate, "postDate");
+    const idempotencyKey = input.idempotencyKey ?? null;
+    const explicitId = input.id ?? null;
+    const status = input.status ?? "draft";
+    if (!ALLOWED_CREATE_STATUSES.has(status)) {
+      throw new AccountingError("E_CLI_ARGS", `cannot create transaction in status "${status}"`);
+    }
+    const now = input.now ?? (() => new Date());
+    const timestamp = now().toISOString();
+    const id = explicitId ?? newId();
+    const companyId = input.companyId ?? "default";
+    const enterDate = input.enterDate ?? timestamp;
+    const roles = rolesOf(input);
+    const core = await this.core();
+    const prepared = this.prepareSplits(input.splits);
+    const attachments = normalizeAttachments(input.attachments);
+    let wormContext: { worm: typeof import("./worm.js"); config: ResolvedWormConfig } | null = null;
+    if (options.wormSchema) {
+      const worm = await import("./worm.js");
+      const config = await worm.resolveWormConfigWithExecutor(
+        tx,
+        this.wormRuntime(),
+        companyId,
+        input.bookId,
+      );
+      if (config.enabled) wormContext = { worm, config };
+    }
+    try {
+      return await this.createTransactionInExecutor(
+        tx,
+        core,
+        input,
+        prepared,
+        attachments,
+        {
+          id,
+          companyId,
+          status,
+          idempotencyKey,
+          explicitId,
+          enterDate,
+          timestamp,
+          roles,
+        },
+        wormContext,
+      );
+    } catch (error) {
+      if (isUniqueViolation(error)) {
+        throw new AccountingError(
+          "E_CONFLICT",
+          "transaction id, idempotency key, or active reversal already exists",
+          { id, idempotencyKey },
+          { cause: error },
+        );
+      }
+      throw error;
+    }
   }
 
   async getTransaction(txId: string, scope: StoreScope = {}): Promise<TransactionRecord | null> {

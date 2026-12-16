@@ -67,6 +67,8 @@ interface WebSession {
   identity: RoleIdentity;
   expiresAt: number;
   mfaVerified?: boolean;
+  mfaAuthenticated?: boolean;
+  mfaMethod?: string;
 }
 
 interface RequestContext {
@@ -215,6 +217,22 @@ function parseCookies(req: IncomingMessage): Record<string, string> {
     }
   }
   return result;
+}
+
+function decodePathParam(raw: string, label = "path parameter"): string {
+  if (typeof raw !== "string" || raw.length === 0 || raw.length > 500) {
+    throw new AccountingError("E_CLI_ARGS", `invalid ${label}`);
+  }
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(raw);
+  } catch {
+    throw new AccountingError("E_CLI_ARGS", `invalid ${label} encoding`);
+  }
+  if (decoded.length === 0 || decoded.length > 300 || /[\u0000-\u001f\u007f]/.test(decoded)) {
+    throw new AccountingError("E_CLI_ARGS", `invalid ${label}`);
+  }
+  return decoded;
 }
 
 function appendCookie(res: ServerResponse, name: string, value: string, options: {
@@ -582,6 +600,8 @@ function contextUser(authActive: boolean, session: WebSession | null): {
   displayName: string;
   roles: string[];
   mfaVerified: boolean;
+  mfaAuthenticated: boolean;
+  mfaMethod: string | null;
 } | null {
   if (!authActive) {
     return {
@@ -590,6 +610,8 @@ function contextUser(authActive: boolean, session: WebSession | null): {
       displayName: "Local User",
       roles: ["company_owner", "controller", "bookkeeper"],
       mfaVerified: true,
+      mfaAuthenticated: false,
+      mfaMethod: null,
     };
   }
   if (!session) return null;
@@ -600,6 +622,8 @@ function contextUser(authActive: boolean, session: WebSession | null): {
     displayName: typeof metadata.displayName === "string" ? metadata.displayName : "",
     roles: session.identity.roles ?? [],
     mfaVerified: session.mfaVerified !== false,
+    mfaAuthenticated: session.mfaAuthenticated === true,
+    mfaMethod: session.mfaMethod ?? null,
   };
 }
 
@@ -746,6 +770,8 @@ async function authenticate(req: IncomingMessage, state: ServerState): Promise<W
     identity: session.identity,
     expiresAt: session.expiresAt,
     ...(session.mfaVerified !== undefined ? { mfaVerified: session.mfaVerified } : {}),
+    ...(session.mfaAuthenticated !== undefined ? { mfaAuthenticated: session.mfaAuthenticated === true } : {}),
+    ...(session.mfaMethod ? { mfaMethod: session.mfaMethod } : {}),
   };
 }
 
@@ -942,6 +968,18 @@ async function broadcast(state: ServerState, payload: {
       }
       if (payload.entityType === "worm") {
         const allowed = await state.auth.can(session.identity, "worm:verify", {
+          companyId: client.companyId,
+        });
+        if (!allowed) continue;
+      }
+      if (payload.entityType === "ai") {
+        const allowed = await state.auth.can(session.identity, "ai:read", {
+          companyId: client.companyId,
+        });
+        if (!allowed) continue;
+      }
+      if (payload.entityType === "subledger") {
+        const allowed = await state.auth.can(session.identity, "report:read", {
           companyId: client.companyId,
         });
         if (!allowed) continue;
@@ -1235,6 +1273,8 @@ async function handleRequest(state: ServerState, req: IncomingMessage, res: Serv
         identity: registered.identity,
         expiresAt: registered.expiresAt,
         mfaVerified: registered.mfaVerified ?? true,
+        mfaAuthenticated: registered.mfaAuthenticated === true,
+        ...(registered.mfaMethod ? { mfaMethod: registered.mfaMethod } : {}),
       };
       sendJson(res, 200, { ok: true, data: await sessionPayload(state, ctx) });
       return true;
@@ -1283,6 +1323,8 @@ async function handleRequest(state: ServerState, req: IncomingMessage, res: Serv
         identity: loggedIn.identity,
         expiresAt: loggedIn.expiresAt,
         mfaVerified: loggedIn.mfaVerified ?? true,
+        mfaAuthenticated: loggedIn.mfaAuthenticated === true,
+        ...(loggedIn.mfaMethod ? { mfaMethod: loggedIn.mfaMethod } : {}),
       };
       sendJson(res, 200, { ok: true, data: await sessionPayload(state, ctx) });
       return true;
@@ -1314,6 +1356,8 @@ async function handleRequest(state: ServerState, req: IncomingMessage, res: Serv
           identity: refreshed.identity,
           expiresAt: refreshed.expiresAt,
           ...(refreshed.mfaVerified !== undefined ? { mfaVerified: refreshed.mfaVerified } : {}),
+          ...(refreshed.mfaAuthenticated !== undefined ? { mfaAuthenticated: refreshed.mfaAuthenticated === true } : {}),
+          ...(refreshed.mfaMethod ? { mfaMethod: refreshed.mfaMethod } : {}),
         };
       }
       sendJson(res, 200, { ok: true, data: await sessionPayload(state, ctx) });
@@ -1422,7 +1466,7 @@ async function handleRequest(state: ServerState, req: IncomingMessage, res: Serv
 
     const accountMatch = /^\/api\/accounts\/([^/]+)(?:\/(archive))?$/.exec(path);
     if (accountMatch) {
-      const accountId = decodeURIComponent(accountMatch[1]!);
+      const accountId = decodePathParam(accountMatch[1]!);
       if (method === "GET" && !accountMatch[2]) {
         await requireAuthorized(state, ctx, "account:read", scope.companyId);
         const existing = await state.store.getAccount(accountId, { companyId: scope.companyId, bookId: scope.bookId });
@@ -1528,7 +1572,7 @@ async function handleRequest(state: ServerState, req: IncomingMessage, res: Serv
 
     const txActionMatch = /^\/api\/transactions\/([^/]+)(?:\/(approve|post|reverse|void))?$/.exec(path);
     if (txActionMatch) {
-      const txId = decodeURIComponent(txActionMatch[1]!);
+      const txId = decodePathParam(txActionMatch[1]!);
       const action = txActionMatch[2];
       if (method === "GET" && !action) {
         await requireAuthorized(state, ctx, "journal:read", scope.companyId);
@@ -1781,7 +1825,7 @@ async function handleRequest(state: ServerState, req: IncomingMessage, res: Serv
     if (method === "GET" && reportMatch) {
       let reportType: string;
       try {
-        reportType = decodeURIComponent(reportMatch[1]!);
+        reportType = decodePathParam(reportMatch[1]!);
       } catch {
         throw new AccountingError("E_CLI_ARGS", "invalid report type encoding");
       }
@@ -1896,7 +1940,7 @@ async function handleRequest(state: ServerState, req: IncomingMessage, res: Serv
     }
     const periodMatch = /^\/api\/periods\/([^/]+)\/(close|reopen|year-end-close)$/.exec(path);
     if (periodMatch && method === "POST") {
-      const periodId = decodeURIComponent(periodMatch[1]!);
+      const periodId = decodePathParam(periodMatch[1]!);
       const action = periodMatch[2];
       const body = await readJsonBody(req);
       // Authorize before looking up the period so unprivileged callers cannot
@@ -2086,7 +2130,7 @@ async function handleRequest(state: ServerState, req: IncomingMessage, res: Serv
     const userMatch = /^\/api\/roster\/([^/]+)\/(role|status)$/.exec(path);
     if (userMatch && method === "PATCH") {
       if (!state.auth || !state.authActive) throw new AccountingError("E_AUTH_DENIED", "auth is not enabled");
-      const userId = decodeURIComponent(userMatch[1]!);
+      const userId = decodePathParam(userMatch[1]!);
       const body = await readJsonBody(req);
       const isSystemAdminActor = scope.roles.includes("system_admin");
       const membershipAction = userMatch[2] === "role" ? "role:grant" : "user:manage";
@@ -2180,6 +2224,8 @@ async function handleRequest(state: ServerState, req: IncomingMessage, res: Serv
           identity: refreshed.identity,
           expiresAt: refreshed.expiresAt,
           ...(refreshed.mfaVerified !== undefined ? { mfaVerified: refreshed.mfaVerified } : {}),
+          ...(refreshed.mfaAuthenticated !== undefined ? { mfaAuthenticated: refreshed.mfaAuthenticated === true } : {}),
+          ...(refreshed.mfaMethod ? { mfaMethod: refreshed.mfaMethod } : {}),
         };
       }
       sendJson(res, 200, { ok: true, data: await sessionPayload(state, ctx) });
@@ -2238,7 +2284,7 @@ async function handleRequest(state: ServerState, req: IncomingMessage, res: Serv
       const txGuid =
         path === "/api/worm/proof"
           ? url.searchParams.get("tx") ?? url.searchParams.get("txGuid") ?? ""
-          : decodeURIComponent(path.slice("/api/worm/proof/".length));
+          : decodePathParam(path.slice("/api/worm/proof/".length));
       if (!txGuid) throw new AccountingError("E_CLI_ARGS", "transaction id is required");
       const proof = await state.store.wormExportProof(
         { companyId: scope.companyId, bookId: scope.bookId },
@@ -2530,10 +2576,10 @@ async function handleRequest(state: ServerState, req: IncomingMessage, res: Serv
       const customerAction = /^\/api\/customers\/([^/]+)\/archive$/.exec(path);
       if (method === "POST" && customerAction) {
         await requireAuthorized(state, ctx, "customer:manage", scope.companyId);
-        const body = await bodyParam().catch(() => ({} as Record<string, unknown>));
+        const body = await bodyParam();
         const customer = await sub.archiveContact(state.driver, state.store, "customer", {
           ...scopeOpts,
-          id: decodeURIComponent(customerAction[1]!),
+          id: decodePathParam(customerAction[1]!),
           ...(optionalInteger(body.expectedVersion) !== undefined ? { expectedVersion: optionalInteger(body.expectedVersion)! } : {}),
         });
         await notify();
@@ -2575,10 +2621,10 @@ async function handleRequest(state: ServerState, req: IncomingMessage, res: Serv
       const vendorAction = /^\/api\/vendors\/([^/]+)\/archive$/.exec(path);
       if (method === "POST" && vendorAction) {
         await requireAuthorized(state, ctx, "vendor:manage", scope.companyId);
-        const body = await bodyParam().catch(() => ({} as Record<string, unknown>));
+        const body = await bodyParam();
         const vendor = await sub.archiveContact(state.driver, state.store, "vendor", {
           ...scopeOpts,
-          id: decodeURIComponent(vendorAction[1]!),
+          id: decodePathParam(vendorAction[1]!),
           ...(optionalInteger(body.expectedVersion) !== undefined ? { expectedVersion: optionalInteger(body.expectedVersion)! } : {}),
         });
         await notify();
@@ -2590,10 +2636,20 @@ async function handleRequest(state: ServerState, req: IncomingMessage, res: Serv
       const documentKind = /^\/api\/bills(\/|$)/.test(path) ? "bill" : /^\/api\/invoices(\/|$)/.test(path) ? "invoice" : null;
       if (documentKind) {
         const baseDocType = documentKind === "bill" ? "bill" : "invoice";
+        const requiresDocKind = (invoice: { docType: string }, label = "document"): void => {
+          const valid = documentKind === "bill" ? ["bill", "bill_credit"] : ["invoice", "credit_note"];
+          if (!valid.includes(invoice.docType)) {
+            throw new AccountingError("E_SUBLEDGER_NOT_FOUND", `${label} not found`);
+          }
+        };
         if (path === `/api/${documentKind}s`) {
           if (method === "GET") {
             await requireAuthorized(state, ctx, "report:read", scope.companyId);
             const docType = url.searchParams.get("docType") ?? baseDocType;
+            const allowedDocTypes = documentKind === "bill" ? ["bill", "bill_credit"] : ["invoice", "credit_note"];
+            if (!allowedDocTypes.includes(docType)) {
+              throw new AccountingError("E_CLI_ARGS", `${documentKind} docType must be one of ${allowedDocTypes.join(", ")}`);
+            }
             const limitRaw = url.searchParams.get("limit");
             const limit = limitRaw ? Number(limitRaw) : undefined;
             const invoices = await sub.listInvoices(state.driver, {
@@ -2611,11 +2667,14 @@ async function handleRequest(state: ServerState, req: IncomingMessage, res: Serv
             const body = await bodyParam();
             const linesInput = Array.isArray(body.lines) ? body.lines : [];
             if (linesInput.length === 0) throw new AccountingError("E_CLI_ARGS", "lines must be a non-empty array");
-            const lines = [];
+            if (linesInput.length > 256) throw new AccountingError("E_CLI_ARGS", "document exceeds 256 lines");
+            const lines: Array<Record<string, unknown>> = [];
             for (let index = 0; index < linesInput.length; index += 1) {
               const line = linesInput[index];
               if (!line || typeof line !== "object" || Array.isArray(line)) throw new AccountingError("E_CLI_ARGS", `lines[${index}] must be an object`);
-              const record = line as Record<string, unknown>;
+            }
+            for (let index = 0; index < linesInput.length; index += 1) {
+              const record = linesInput[index] as Record<string, unknown>;
               const accountRef = record.accountId ?? record.account;
               const accountId = await resolveAccountRef(accountRef, `lines[${index}].account`);
               lines.push({ ...record, accountId });
@@ -2653,23 +2712,26 @@ async function handleRequest(state: ServerState, req: IncomingMessage, res: Serv
         const getDocMatch = new RegExp(`^/api/${documentKind}s/([^/]+)$`).exec(path);
         if (method === "GET" && getDocMatch) {
           await requireAuthorized(state, ctx, "report:read", scope.companyId);
-          const invoice = await sub.getInvoice(state.driver, { ...scopeOpts, id: decodeURIComponent(getDocMatch[1]!) });
-          if (documentKind === "bill" && !["bill", "bill_credit"].includes(invoice.docType)) {
-            throw new AccountingError("E_SUBLEDGER_NOT_FOUND", "bill not found");
-          }
-          if (documentKind === "invoice" && !["invoice", "credit_note"].includes(invoice.docType)) {
-            throw new AccountingError("E_SUBLEDGER_NOT_FOUND", "invoice not found");
-          }
+          const invoice = await sub.getInvoice(state.driver, { ...scopeOpts, id: decodePathParam(getDocMatch[1]!) });
+          requiresDocKind(invoice, documentKind);
           sendJson(res, 200, { ok: true, data: { invoice } });
           return true;
         }
         const actionMatch = new RegExp(`^/api/${documentKind}s/([^/]+)/(approve|post|void|email)$`).exec(path);
         if (method === "POST" && actionMatch) {
-          const id = decodeURIComponent(actionMatch[1]!);
+          const id = decodePathParam(actionMatch[1]!);
           const action = actionMatch[2]!;
-          const body = await bodyParam().catch(() => ({} as Record<string, unknown>));
+          if (action === "email" && documentKind !== "invoice") {
+            throw new AccountingError("E_CLI_ARGS", "only AR invoices can be emailed");
+          }
+          const body = await bodyParam();
           if (action === "approve") {
-            await requireAuthorized(state, ctx, documentKind === "bill" ? "bill:manage" : "invoice:manage", scope.companyId);
+            await requireAuthorized(state, ctx, "journal:approve", scope.companyId, { creatorId: "__pending_creator__" });
+            const existingInvoice = await sub.getInvoice(state.driver, { ...scopeOpts, id });
+            requiresDocKind(existingInvoice, documentKind);
+            await requireAuthorized(state, ctx, "journal:approve", scope.companyId, {
+              ...(existingInvoice.createdBy ? { creatorId: existingInvoice.createdBy } : {}),
+            });
             const invoice = await sub.approveInvoice(state.driver, state.store, {
               ...scopeOpts,
               id,
@@ -2681,8 +2743,9 @@ async function handleRequest(state: ServerState, req: IncomingMessage, res: Serv
             return true;
           }
           if (action === "post") {
-            await requireAuthorized(state, ctx, documentKind === "bill" ? "bill:manage" : "invoice:manage", scope.companyId);
+            await requireAuthorized(state, ctx, "journal:post", scope.companyId, { creatorId: "__pending_creator__" });
             const existingInvoice = await sub.getInvoice(state.driver, { ...scopeOpts, id });
+            requiresDocKind(existingInvoice, documentKind);
             await requireAuthorized(
               state,
               ctx,
@@ -2715,6 +2778,8 @@ async function handleRequest(state: ServerState, req: IncomingMessage, res: Serv
           }
           if (action === "void") {
             await requireAuthorized(state, ctx, documentKind === "bill" ? "bill:manage" : "invoice:manage", scope.companyId);
+            const existingInvoice = await sub.getInvoice(state.driver, { ...scopeOpts, id });
+            requiresDocKind(existingInvoice, documentKind);
             const invoice = await sub.voidInvoice(state.driver, state.store, {
               ...scopeOpts,
               id,
@@ -2728,6 +2793,8 @@ async function handleRequest(state: ServerState, req: IncomingMessage, res: Serv
           if (action === "email") {
             if (!ai) throw new AccountingError("E_MAIL_DISABLED", "mail module is unavailable");
             await requireAuthorized(state, ctx, "invoice:manage", scope.companyId);
+            const existingInvoice = await sub.getInvoice(state.driver, { ...scopeOpts, id });
+            requiresDocKind(existingInvoice, documentKind);
             const result = await ai.emailInvoice(state.driver, state.store, {
               ...scopeOpts,
               invoiceId: id,
@@ -2735,6 +2802,7 @@ async function handleRequest(state: ServerState, req: IncomingMessage, res: Serv
               to: asString(body.to, "to")!,
               ...(optionalString(body.subject) ? { subject: optionalString(body.subject)! } : {}),
               ...(optionalString(body.body) ? { body: optionalString(body.body)! } : {}),
+              ...(state.authActive ? { actorRoles: scope.roles } : {}),
             });
             sendJson(res, 200, { ok: true, data: result });
             return true;
@@ -2744,6 +2812,7 @@ async function handleRequest(state: ServerState, req: IncomingMessage, res: Serv
 
       // ------------------------------------------------------ payments & batches
       if (path === "/api/payments" && method === "POST") {
+        await requireAuthorized(state, ctx, "journal:post", scope.companyId, { creatorId: "__pending_creator__" });
         await requireAuthorized(state, ctx, "payment:manage", scope.companyId);
         const body = await bodyParam();
         const bankAccountId = optionalString(body.bankAccountId ?? body.bankAccount)
@@ -2786,11 +2855,16 @@ async function handleRequest(state: ServerState, req: IncomingMessage, res: Serv
       }
       const batchAction = /^\/api\/payment-batches\/([^/]+)\/(approve|post)$/.exec(path);
       if (method === "POST" && batchAction) {
-        await requireAuthorized(state, ctx, "payment:manage", scope.companyId);
-        const id = decodeURIComponent(batchAction[1]!);
+        const id = decodePathParam(batchAction[1]!);
         const action = batchAction[2]!;
-        const body = await bodyParam().catch(() => ({} as Record<string, unknown>));
         if (action === "approve") {
+          await requireAuthorized(state, ctx, "journal:approve", scope.companyId, { creatorId: "__pending_creator__" });
+          await requireAuthorized(state, ctx, "payment:manage", scope.companyId);
+          const body = await bodyParam();
+          const existingBatch = await sub.getPaymentBatch(state.driver, { ...scopeOpts, id });
+          await requireAuthorized(state, ctx, "journal:approve", scope.companyId, {
+            ...(existingBatch.createdBy ? { creatorId: existingBatch.createdBy } : {}),
+          });
           const batch = await sub.approvePaymentBatch(state.driver, state.store, {
             ...scopeOpts,
             id,
@@ -2801,6 +2875,13 @@ async function handleRequest(state: ServerState, req: IncomingMessage, res: Serv
           sendJson(res, 200, { ok: true, data: { batch } });
           return true;
         }
+        await requireAuthorized(state, ctx, "journal:post", scope.companyId, { creatorId: "__pending_creator__" });
+        await requireAuthorized(state, ctx, "payment:manage", scope.companyId);
+        const body = await bodyParam();
+        const existingBatch = await sub.getPaymentBatch(state.driver, { ...scopeOpts, id });
+        await requireAuthorized(state, ctx, "journal:post", scope.companyId, {
+          ...(existingBatch.createdBy ? { creatorId: existingBatch.createdBy } : {}),
+        });
         const bankAccountId = optionalString(body.bankAccountId ?? body.bankAccount)
           ? await resolveAccountRef(body.bankAccountId ?? body.bankAccount, "bankAccount")
           : undefined;
@@ -2855,7 +2936,7 @@ async function handleRequest(state: ServerState, req: IncomingMessage, res: Serv
       const statementMatch = /^\/api\/bank\/statements\/([^/]+)$/.exec(path);
       if (method === "GET" && statementMatch) {
         await requireAuthorized(state, ctx, "report:read", scope.companyId);
-        const statement = await sub.getBankStatement(state.driver, { ...scopeOpts, id: decodeURIComponent(statementMatch[1]!) });
+        const statement = await sub.getBankStatement(state.driver, { ...scopeOpts, id: decodePathParam(statementMatch[1]!) });
         sendJson(res, 200, { ok: true, data: { statement } });
         return true;
       }
@@ -2864,7 +2945,7 @@ async function handleRequest(state: ServerState, req: IncomingMessage, res: Serv
         await requireAuthorized(state, ctx, "reconciliation:manage", scope.companyId);
         const result = await sub.matchBankStatement(state.driver, state.store, {
           ...scopeOpts,
-          statementId: decodeURIComponent(statementMatchAction[1]!),
+          statementId: decodePathParam(statementMatchAction[1]!),
           actor: actorId,
         });
         await notify();
@@ -2903,7 +2984,7 @@ async function handleRequest(state: ServerState, req: IncomingMessage, res: Serv
         const body = await bodyParam();
         const line = await sub.reconcileBankLine(state.driver, state.store, {
           ...scopeOpts,
-          lineId: decodeURIComponent(lineReconcileMatch[1]!),
+          lineId: decodePathParam(lineReconcileMatch[1]!),
           txId: asString(body.txId, "txId")!,
           ...(optionalString(body.splitId) ? { splitId: optionalString(body.splitId)! } : {}),
           actor: actorId,
@@ -2932,7 +3013,7 @@ async function handleRequest(state: ServerState, req: IncomingMessage, res: Serv
         await requireAuthorized(state, ctx, "reconciliation:manage", scope.companyId);
         const session = await sub.completeReconciliationSession(state.driver, state.store, {
           ...scopeOpts,
-          sessionId: decodeURIComponent(sessionCompleteMatch[1]!),
+          sessionId: decodePathParam(sessionCompleteMatch[1]!),
           closedBy: approverId,
         });
         await notify();
@@ -2970,6 +3051,7 @@ async function handleRequest(state: ServerState, req: IncomingMessage, res: Serv
         }
       }
       if (path === "/api/fx/revalue" && method === "POST") {
+        await requireAuthorized(state, ctx, "journal:post", scope.companyId, { creatorId: "__pending_creator__" });
         await requireAuthorized(state, ctx, "fx:manage", scope.companyId);
         const body = await bodyParam();
         const result = await sub.postFxRevaluation(state.driver, state.store, {
@@ -2985,6 +3067,7 @@ async function handleRequest(state: ServerState, req: IncomingMessage, res: Serv
         return true;
       }
       if (path === "/api/fx/realized" && method === "POST") {
+        await requireAuthorized(state, ctx, "journal:post", scope.companyId, { creatorId: "__pending_creator__" });
         await requireAuthorized(state, ctx, "fx:manage", scope.companyId);
         const body = await bodyParam();
         const result = await sub.postRealizedFx(state.driver, state.store, {
@@ -3089,9 +3172,18 @@ async function handleRequest(state: ServerState, req: IncomingMessage, res: Serv
         if (method === "GET") {
           await requireAuthorized(state, ctx, "report:read", scope.companyId);
           const yearRaw = url.searchParams.get("fiscalYear");
+          if (yearRaw !== null && yearRaw !== "") {
+            if (!/^\d{4}$/.test(yearRaw.trim())) {
+              throw new AccountingError("E_CLI_ARGS", "fiscalYear must be a four-digit year");
+            }
+            const parsedYear = Number(yearRaw.trim());
+            if (!Number.isInteger(parsedYear) || parsedYear < 1900 || parsedYear > 9999) {
+              throw new AccountingError("E_CLI_ARGS", "fiscalYear must be between 1900 and 9999");
+            }
+          }
           const budgets = await sub.listBudgets(state.driver, {
             ...scopeOpts,
-            ...(yearRaw ? { fiscalYear: Number(yearRaw) } : {}),
+            ...(yearRaw ? { fiscalYear: Number(yearRaw.trim()) } : {}),
           });
           sendJson(res, 200, { ok: true, data: { budgets, count: budgets.length } });
           return true;
@@ -3120,7 +3212,7 @@ async function handleRequest(state: ServerState, req: IncomingMessage, res: Serv
         const amount = await sub.setBudgetAmount(state.driver, {
           companyId: scope.companyId,
           bookId: scope.bookId,
-          budgetId: decodeURIComponent(budgetAmountMatch[1]!),
+          budgetId: decodePathParam(budgetAmountMatch[1]!),
           accountId,
           period: asString(body.period, "period")!,
           amount: body.amount as never,
@@ -3136,7 +3228,7 @@ async function handleRequest(state: ServerState, req: IncomingMessage, res: Serv
         await requireAuthorized(state, ctx, "report:read", scope.companyId);
         const report = await sub.budgetVarianceReport(state.driver, {
           ...scopeOpts,
-          budgetId: decodeURIComponent(budgetVarianceMatch[1]!),
+          budgetId: decodePathParam(budgetVarianceMatch[1]!),
           ...(url.searchParams.get("fromDate") ? { fromDate: url.searchParams.get("fromDate")! } : {}),
           ...(url.searchParams.get("toDate") ? { toDate: url.searchParams.get("toDate")! } : {}),
           ...(url.searchParams.get("currency") ? { currency: url.searchParams.get("currency")! } : {}),
@@ -3182,6 +3274,9 @@ async function handleRequest(state: ServerState, req: IncomingMessage, res: Serv
           }
           const template = { ...(body.template as Record<string, unknown>) };
           if (Array.isArray(template.splits)) {
+            if (template.splits.length < 2 || template.splits.length > 256) {
+              throw new AccountingError("E_CLI_ARGS", "template.splits must contain 2..256 lines");
+            }
             template.splits = await Promise.all(
               template.splits.map(async (item) => {
                 if (!item || typeof item !== "object" || Array.isArray(item)) return item;
@@ -3210,8 +3305,9 @@ async function handleRequest(state: ServerState, req: IncomingMessage, res: Serv
         }
       }
       if (path === "/api/scheduled/run" && method === "POST") {
+        await requireAuthorized(state, ctx, "journal:post", scope.companyId, { creatorId: "__pending_creator__" });
         await requireAuthorized(state, ctx, "scheduled:manage", scope.companyId);
-        const body = await bodyParam().catch(() => ({} as Record<string, unknown>));
+        const body = await bodyParam();
         const result = await sub.runScheduledTransactions(state.driver, state.store, {
           ...scopeOpts,
           ...(optionalString(body.asOf) ? { asOf: optionalString(body.asOf)! } : {}),
@@ -3229,7 +3325,7 @@ async function handleRequest(state: ServerState, req: IncomingMessage, res: Serv
         await requireAuthorized(state, ctx, "scheduled:manage", scope.companyId);
         const scheduled = await sub.setScheduledStatus(state.driver, {
           ...scopeOpts,
-          id: decodeURIComponent(scheduledMatch[1]!),
+          id: decodePathParam(scheduledMatch[1]!),
           status: scheduledMatch[2] === "pause" ? "paused" : "active",
         });
         await notify();
@@ -3299,7 +3395,7 @@ async function handleRequest(state: ServerState, req: IncomingMessage, res: Serv
         }
         if (path === "/api/ai/anomalies" && method === "POST") {
           await requireAuthorized(state, ctx, "ai:manage", scope.companyId);
-          const body = await bodyParam().catch(() => ({} as Record<string, unknown>));
+          const body = await bodyParam();
           const proposals = await ai.detectAnomalies(state.driver, state.store, {
             companyId: scope.companyId,
             bookId: scope.bookId,
@@ -3313,20 +3409,37 @@ async function handleRequest(state: ServerState, req: IncomingMessage, res: Serv
         const aiAction = /^\/api\/ai\/proposals\/([^/]+)\/(approve|reject)$/.exec(path);
         if (method === "POST" && aiAction) {
           await requireAuthorized(state, ctx, "ai:approve", scope.companyId);
-          const body = await bodyParam().catch(() => ({} as Record<string, unknown>));
-          const proposalId = decodeURIComponent(aiAction[1]!);
+          const body = await bodyParam();
+          const proposalId = decodePathParam(aiAction[1]!);
           if (aiAction[2] === "approve") {
             const post = body.post === true || body.post === "true";
             if (post && state.authActive && !scope.roles.includes("controller") && !scope.roles.includes("company_owner") && !scope.roles.includes("system_admin")) {
               throw new AccountingError("E_AUTH_DENIED", "posting an AI proposal requires controller, company_owner or system_admin");
             }
-            const mfaVerified = !state.authActive || ctx.session?.mfaVerified !== false;
+            let mfaVerified = true;
+            if (state.authActive) {
+              const userId = ctx.session?.identity.id;
+              const realMfa = Boolean(
+                userId &&
+                state.auth?.isMfaEnabled(userId) &&
+                ctx.session?.mfaAuthenticated === true &&
+                ctx.session?.mfaVerified !== false,
+              );
+              if (!realMfa) {
+                throw new AccountingError("E_MFA_REQUIRED", "AI proposal approval requires a real MFA-verified session (TOTP or recovery)");
+              }
+              mfaVerified = true;
+            } else {
+              mfaVerified = true;
+            }
             const result = await ai.approveAiProposal(state.driver, state.store, {
               companyId: scope.companyId,
               bookId: scope.bookId,
               proposalId,
               approvedBy: approverId,
               mfaVerified,
+              authActive: state.authActive,
+              ...(ctx.session?.mfaMethod ? { mfaMethod: ctx.session.mfaMethod } : {}),
               post,
               actorRoles: effectiveRoles,
               ...(effectiveRoles[0] ? { actorRole: effectiveRoles[0] } : {}),
@@ -3337,7 +3450,12 @@ async function handleRequest(state: ServerState, req: IncomingMessage, res: Serv
             sendJson(res, 200, { ok: true, data: result });
             return true;
           }
-          const proposal = await ai.rejectAiProposal(state.driver, { companyId: scope.companyId, id: proposalId, reviewedBy: approverId });
+          const proposal = await ai.rejectAiProposal(state.driver, {
+            companyId: scope.companyId,
+            bookId: scope.bookId,
+            id: proposalId,
+            reviewedBy: approverId,
+          });
           await notify("ai");
           sendJson(res, 200, { ok: true, data: { proposal } });
           return true;

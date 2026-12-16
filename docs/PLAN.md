@@ -370,7 +370,8 @@ certificates using `@shing.wong/sure-document` (zero headless browser).
 
 ## Phase 6B+ — Extended Accounting Modules, AI Automation & Multi-Platform Releases
 
-> **Status (2026-12-16): offline flagship implemented and verified.**
+> **Status (2026-12-16): offline flagship implemented and verified; Phase 6B
+> review remediation `REV-ACC-6B-001`..`026` COMPLETE.**
 > Delivered: opt-in `subledgers` schema module (15 tables; profile-all now
 > **38 tables / 7 modules**, minimal 7-table Core GL default untouched) and
 > lazy host modules `./subledgers`, `./bank-import`, `./ai-workflows`; AR/AP
@@ -384,8 +385,19 @@ certificates using `@shing.wong/sure-document` (zero headless browser).
 > (`ar-aging`, `ap-aging`, `vendor-tax`, `budget-variance`; **11 reports
 > total**), 98 CLI commands, Subledgers Web UI screen + HTTP/WS routes with
 > auth/RBAC/MFA/tenant scoping, and green Node/SQLite/Turso/PostgreSQL tests
-> plus Playwright E2E (24/24), SEA and performance gates (see
-> `session-state.md` §13).
+> plus Playwright E2E (25/25), SEA and performance gates (see
+> `session-state.md` §13–§14).
+>
+> **Phase 6B review remediation closed all 26 findings** (`REV-ACC-6B-001`..`026`):
+> real MFA attestation for auth-active AI approval; atomic single-transaction
+> GL/posting/payment/schedule/WORM operations with optimistic locks and SoD;
+> CAS proposal claiming/immutable payloads/`resulting_invoice_id`; safe
+> reconciliation `completed` lifecycle; rate-delta FX revaluation and
+> consolidation separation; book-scoped `ai_proposals` and tenant-scoped
+> `BrainPort`; email header/recipient/file hardening; parser and validation
+> bounds; schema upgrade migrations/indexes; report aging/1099/budget-variance
+> corrections; CLI 3-word/strict-flag/secret hardening; UI RBAC/module
+> gating/409 resync; and expanded server/CLI/host/E2E/SEA regressions.
 >
 > **Still deferred / gated:** live Qwen-VL/Positronic/`sure-gentic` provider
 > backends remain env-gated optional adapters (offline deterministic fakes are

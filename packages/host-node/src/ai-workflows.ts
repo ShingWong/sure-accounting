@@ -6,9 +6,14 @@
 // RBAC/SoD approval.
 
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import type { StoreDriver } from "@shing.wong/sure-store";
+import {
+  addRational as rationalAdd,
+  compareRational,
+  subRational as rationalSub,
+} from "@shing.wong/sure-accounting-model";
 import type { MailPort as SureMailModelPort, OutboundMessage } from "@shing.wong/sure-mail-model";
 import { AccountingError } from "./errors.js";
 import { boolParam, newId } from "./schema.js";
@@ -46,6 +51,7 @@ import {
 export interface AiProposalRecord {
   id: string;
   companyId: string;
+  bookId: string | null;
   skillName: string;
   sourceAttachmentId: string | null;
   sourceMailId: string | null;
@@ -55,8 +61,49 @@ export interface AiProposalRecord {
   reviewedBy: string | null;
   reviewedAt: string | null;
   resultingTxId: string | null;
+  resultingInvoiceId: string | null;
   createdBy: string | null;
   createdAt: string;
+}
+
+const MAX_MAIL_ATTACHMENTS = 32;
+const MAX_MAIL_ATTACHMENT_BYTES = 16 * 1024 * 1024;
+const CONTROL_CHARS_RE = /[\r\n\u0000-\u001f\u007f]/;
+
+function assertSafeMailHeader(value: string, label: string, max = 500): string {
+  if (typeof value !== "string") throw new AccountingError("E_CLI_ARGS", `${label} must be a string`);
+  if (value.length > max) throw new AccountingError("E_CLI_ARGS", `${label} exceeds ${max} characters`);
+  if (CONTROL_CHARS_RE.test(value)) {
+    throw new AccountingError("E_CLI_ARGS", `${label} contains control characters (header injection rejected)`);
+  }
+  return value.trim();
+}
+
+function optionalSafeHeader(value: string | undefined | null, label: string, max = 500): string | undefined {
+  if (value === undefined || value === null || value === "") return undefined;
+  return assertSafeMailHeader(value, label, max);
+}
+
+function assertRegularFileWithin(path: string, maxBytes: number, label: string): number {
+  const info = lstatSync(path);
+  if (info.isSymbolicLink() || !info.isFile()) {
+    throw new AccountingError("E_CLI_ARGS", `${label} must be a regular non-symlink file`);
+  }
+  if (info.size > maxBytes) {
+    throw new AccountingError("E_CLI_ARGS", `${label} exceeds ${maxBytes} bytes`);
+  }
+  return info.size;
+}
+
+function decodeAttachmentBase64(raw: string, label: string): Buffer {
+  if (typeof raw !== "string" || raw.length > Math.ceil((MAX_MAIL_ATTACHMENT_BYTES * 4) / 3) + 8) {
+    throw new AccountingError("E_CLI_ARGS", `${label} exceeds the 16 MiB attachment bound`);
+  }
+  const bytes = Buffer.from(raw, "base64");
+  if (bytes.byteLength > MAX_MAIL_ATTACHMENT_BYTES) {
+    throw new AccountingError("E_CLI_ARGS", `${label} exceeds the 16 MiB attachment bound`);
+  }
+  return bytes;
 }
 
 function errorMessage(error: unknown): string {
@@ -98,6 +145,7 @@ function mapAiProposal(row: Record<string, unknown>): AiProposalRecord {
   return {
     id: String(row.id),
     companyId: String(row.company_id),
+    bookId: row.book_id == null ? null : String(row.book_id),
     skillName: String(row.skill_name),
     sourceAttachmentId: row.source_attachment_id == null ? null : String(row.source_attachment_id),
     sourceMailId: row.source_mail_id == null ? null : String(row.source_mail_id),
@@ -107,6 +155,7 @@ function mapAiProposal(row: Record<string, unknown>): AiProposalRecord {
     reviewedBy: row.reviewed_by == null ? null : String(row.reviewed_by),
     reviewedAt: row.reviewed_at == null ? null : String(row.reviewed_at),
     resultingTxId: row.resulting_tx_id == null ? null : String(row.resulting_tx_id),
+    resultingInvoiceId: row.resulting_invoice_id == null ? null : String(row.resulting_invoice_id),
     createdBy: row.created_by == null ? null : String(row.created_by),
     createdAt: String(row.created_at),
   };
@@ -120,12 +169,13 @@ async function requireAiTables(driver: StoreDriver): Promise<void> {
 
 async function getProposal(
   driver: StoreDriver,
-  input: { companyId?: string; id: string },
+  input: { companyId?: string; bookId: string; id: string },
 ): Promise<AiProposalRecord> {
   const companyId = input.companyId ?? "default";
+  if (!input.bookId) throw new AccountingError("E_CLI_ARGS", "AI proposal queries require a bookId scope");
   const rows = await driver.query(
-    `SELECT * FROM ai_proposals WHERE id = ${ph(driver, 1)} AND company_id = ${ph(driver, 2)}`,
-    [input.id, companyId],
+    `SELECT * FROM ai_proposals WHERE id = ${ph(driver, 1)} AND company_id = ${ph(driver, 2)} AND book_id = ${ph(driver, 3)}`,
+    [input.id, companyId, input.bookId],
   );
   if (!rows[0]) throw new AccountingError("E_SUBLEDGER_NOT_FOUND", `AI proposal "${input.id}" not found`);
   return mapAiProposal(rows[0]);
@@ -137,8 +187,9 @@ export async function listAiProposals(
 ): Promise<AiProposalRecord[]> {
   await requireAiTables(driver);
   const companyId = input.companyId ?? "default";
-  const params: Array<string | number> = [companyId];
-  let sql = `SELECT * FROM ai_proposals WHERE company_id = ${ph(driver, 1)}`;
+  if (!input.bookId) throw new AccountingError("E_CLI_ARGS", "listAiProposals requires a bookId scope");
+  const params: Array<string | number> = [companyId, input.bookId];
+  let sql = `SELECT * FROM ai_proposals WHERE company_id = ${ph(driver, 1)} AND book_id = ${ph(driver, 2)}`;
   if (input.status) {
     params.push(input.status);
     sql += ` AND status = ${ph(driver, params.length)}`;
@@ -153,13 +204,7 @@ export async function listAiProposals(
   params.push(limit);
   sql += ` LIMIT ${ph(driver, params.length)}`;
   const rows = await driver.query(sql, params as never[]);
-  const filtered = input.bookId
-    ? rows.filter((row) => {
-        const payload = parseJsonObject(row.proposed_payload_json);
-        return !payload.bookId || payload.bookId === input.bookId;
-      })
-    : rows;
-  return filtered.map(mapAiProposal);
+  return rows.map(mapAiProposal);
 }
 
 async function insertProposal(
@@ -167,6 +212,7 @@ async function insertProposal(
   input: {
     id?: string;
     companyId: string;
+    bookId: string;
     skillName: string;
     sourceAttachmentId?: string | null;
     sourceMailId?: string | null;
@@ -181,6 +227,7 @@ async function insertProposal(
   await insertRow(driver, "ai_proposals", {
     id,
     company_id: input.companyId,
+    book_id: input.bookId,
     skill_name: input.skillName,
     source_attachment_id: input.sourceAttachmentId ?? null,
     source_mail_id: input.sourceMailId ?? null,
@@ -191,10 +238,11 @@ async function insertProposal(
     reviewed_by: null,
     reviewed_at: null,
     resulting_tx_id: null,
+    resulting_invoice_id: null,
     created_by: input.createdBy ?? null,
     created_at: now,
   });
-  return getProposal(driver, { companyId: input.companyId, id });
+  return getProposal(driver, { companyId: input.companyId, bookId: input.bookId, id });
 }
 
 function deterministicExtract(text: string): {
@@ -325,8 +373,8 @@ async function resolveDefaultAccount(
   accountType: "EXPENSE" | "INCOME",
 ): Promise<Record<string, unknown>> {
   const rows = await driver.query(
-    `SELECT * FROM accounts WHERE company_id = ${ph(driver, 1)} AND book_id = ${ph(driver, 2)} AND archived = ${ph(driver, 3)} AND account_type = ${ph(driver, 4)} ORDER BY COALESCE(code, ''), name, id`,
-    [scope.companyId, scope.bookId, boolParam(driver, false), accountType],
+    `SELECT * FROM accounts WHERE company_id = ${ph(driver, 1)} AND book_id = ${ph(driver, 2)} AND archived = ${ph(driver, 3)} AND placeholder = ${ph(driver, 4)} AND account_type = ${ph(driver, 5)} ORDER BY COALESCE(code, ''), name, id`,
+    [scope.companyId, scope.bookId, boolParam(driver, false), boolParam(driver, false), accountType],
   );
   if (!rows[0]) {
     throw new AccountingError("E_CLI_ARGS", `no ${accountType} account exists in the active book to classify the document`);
@@ -342,13 +390,14 @@ async function resolveAccountReference(
 ): Promise<Record<string, unknown>> {
   if (reference) {
     const rows = await driver.query(
-      `SELECT * FROM accounts WHERE company_id = ${ph(driver, 1)} AND book_id = ${ph(driver, 2)} AND archived = ${ph(driver, 3)} AND (id = ${ph(driver, 4)} OR code = ${ph(driver, 5)} OR lower(name) = lower(${ph(driver, 6)}))`,
-      [scope.companyId, scope.bookId, boolParam(driver, false), reference, reference, reference],
+      `SELECT * FROM accounts WHERE company_id = ${ph(driver, 1)} AND book_id = ${ph(driver, 2)} AND archived = ${ph(driver, 3)} AND placeholder = ${ph(driver, 4)} AND account_type = ${ph(driver, 5)} AND (id = ${ph(driver, 6)} OR code = ${ph(driver, 7)} OR lower(name) = lower(${ph(driver, 8)}))`,
+      [scope.companyId, scope.bookId, boolParam(driver, false), boolParam(driver, false), fallbackType, reference, reference, reference],
     );
     if (rows[0]) return rows[0];
+    const escaped = reference.replace(/[\\%_]/g, "\\$&");
     const likeRows = await driver.query(
-      `SELECT * FROM accounts WHERE company_id = ${ph(driver, 1)} AND book_id = ${ph(driver, 2)} AND archived = ${ph(driver, 3)} AND lower(name) LIKE lower(${ph(driver, 4)}) ORDER BY COALESCE(code, ''), id LIMIT 1`,
-      [scope.companyId, scope.bookId, boolParam(driver, false), `%${reference}%`],
+      `SELECT * FROM accounts WHERE company_id = ${ph(driver, 1)} AND book_id = ${ph(driver, 2)} AND archived = ${ph(driver, 3)} AND placeholder = ${ph(driver, 4)} AND account_type = ${ph(driver, 5)} AND lower(name) LIKE lower(${ph(driver, 6)}) ESCAPE '\\' ORDER BY COALESCE(code, ''), id LIMIT 1`,
+      [scope.companyId, scope.bookId, boolParam(driver, false), boolParam(driver, false), fallbackType, `%${escaped}%`],
     );
     if (likeRows[0]) return likeRows[0];
   }
@@ -380,7 +429,12 @@ export async function ingestDocument(
   const scope = { companyId, bookId: input.bookId };
   await requireAiTables(driver);
   await assertBookScope(driver, scope);
-  const filename = requiredText(input.filename, "filename", 200).replace(/[\\/]/g, "_");
+  const filenameRaw = requiredText(input.filename, "filename", 200);
+  if (CONTROL_CHARS_RE.test(filenameRaw)) throw new AccountingError("E_CLI_ARGS", "filename contains control characters");
+  const filename = filenameRaw.replace(/[\\/]/g, "_");
+  if (input.mimeType !== undefined && (typeof input.mimeType !== "string" || input.mimeType.length > 200 || CONTROL_CHARS_RE.test(input.mimeType))) {
+    throw new AccountingError("E_CLI_ARGS", "mimeType contains invalid characters");
+  }
   const bytes = typeof input.bytes === "string" ? Buffer.from(input.bytes, "utf8") : Buffer.from(input.bytes);
   if (bytes.byteLength === 0) throw new AccountingError("E_CLI_ARGS", "document is empty");
   if (bytes.byteLength > 16 * 1024 * 1024) throw new AccountingError("E_CLI_ARGS", "document exceeds 16 MiB ingestion bound");
@@ -404,7 +458,7 @@ export async function ingestDocument(
     attachment = (sealed.attachment as Record<string, unknown> | undefined) ?? null;
   }
   const brainEpisodes = input.brainPort
-    ? await input.brainPort.recall(extracted.contactName ?? filename, { limit: 5 })
+    ? await input.brainPort.recall(extracted.contactName ?? filename, { companyId, bookId: input.bookId, limit: 5 })
     : [];
   let providerResult: AiProposal | null = null;
   if (input.provider) {
@@ -444,6 +498,7 @@ export async function ingestDocument(
   const proposal = await insertProposal(driver, {
     id: proposalId,
     companyId,
+    bookId: input.bookId,
     skillName: "document-ingestion",
     sourceAttachmentId: attachment ? String(attachment.id) : null,
     sourceMailId: input.sourceMailId ?? null,
@@ -476,12 +531,12 @@ export async function autoCategorizeProposal(
   await assertBookScope(driver, scope);
   const description = requiredText(input.description, "description", 500);
   const accounts = await driver.query(
-    `SELECT * FROM accounts WHERE company_id = ${ph(driver, 1)} AND book_id = ${ph(driver, 2)} AND archived = ${ph(driver, 3)} AND account_type IN ('EXPENSE','INCOME','ASSET','LIABILITY') ORDER BY COALESCE(code, ''), name, id`,
-    [companyId, input.bookId, boolParam(driver, false)],
+    `SELECT * FROM accounts WHERE company_id = ${ph(driver, 1)} AND book_id = ${ph(driver, 2)} AND archived = ${ph(driver, 3)} AND placeholder = ${ph(driver, 4)} AND account_type IN ('EXPENSE','INCOME','ASSET','LIABILITY') ORDER BY COALESCE(code, ''), name, id`,
+    [companyId, input.bookId, boolParam(driver, false), boolParam(driver, false)],
   );
   if (accounts.length === 0) throw new AccountingError("E_CLI_ARGS", "no accounts available for categorization");
   const terms = description.toLowerCase().split(/[^a-z0-9]+/).filter((term) => term.length >= 3);
-  const episodes = input.brainPort ? await input.brainPort.recall(`${input.contactName ?? ""} ${description}`, { limit: 5 }) : [];
+  const episodes = input.brainPort ? await input.brainPort.recall(`${input.contactName ?? ""} ${description}`, { companyId, bookId: input.bookId, limit: 5 }) : [];
   let selected: Record<string, unknown> | null = null;
   let reason = "default fallback";
   let confidenceNum = 50n;
@@ -545,6 +600,7 @@ export async function autoCategorizeProposal(
   return insertProposal(driver, {
     ...(input.id ? { id: input.id } : {}),
     companyId,
+    bookId: input.bookId,
     skillName: "auto-categorization",
     confidenceNum,
     confidenceDenom: 100n,
@@ -567,8 +623,8 @@ export async function detectAnomalies(
     [companyId, input.bookId],
   );
   const existingRows = await driver.query(
-    `SELECT * FROM ai_proposals WHERE company_id = ${ph(driver, 1)} AND skill_name = ${ph(driver, 2)}`,
-    [companyId, "anomaly-detection"],
+    `SELECT * FROM ai_proposals WHERE company_id = ${ph(driver, 1)} AND book_id = ${ph(driver, 2)} AND skill_name = ${ph(driver, 3)}`,
+    [companyId, input.bookId, "anomaly-detection"],
   );
   const existingFingerprints = new Set(
     existingRows
@@ -593,6 +649,7 @@ export async function detectAnomalies(
       if (existingFingerprints.has(fingerprint)) continue;
       const proposal = await insertProposal(driver, {
         companyId,
+        bookId: input.bookId,
         skillName: "anomaly-detection",
         confidenceNum: 85n,
         confidenceDenom: 100n,
@@ -623,10 +680,29 @@ export interface ApproveAiProposalInput {
   proposalId: string;
   approvedBy: string;
   mfaVerified: boolean;
+  mfaMethod?: string | null;
+  authActive?: boolean;
   post?: boolean;
   actorRoles?: readonly string[];
   actorRole?: string | null;
   brainPort?: BrainPort;
+}
+
+async function proposalReplayResult(
+  driver: StoreDriver,
+  store: AccountingStore,
+  scope: { companyId: string; bookId: string },
+  proposal: AiProposalRecord,
+): Promise<{ proposal: AiProposalRecord; invoice: Record<string, unknown> | null; transaction: Record<string, unknown> | null }> {
+  const payload = parseJsonObject(proposal.proposedPayload);
+  const invoiceId = proposal.resultingInvoiceId ?? (typeof payload.resultingInvoiceId === "string" ? payload.resultingInvoiceId : null);
+  return {
+    proposal,
+    invoice: invoiceId ? ((await getInvoice(driver, { ...scope, id: invoiceId })) as unknown as Record<string, unknown>) : null,
+    transaction: proposal.resultingTxId
+      ? ((await store.getTransaction(proposal.resultingTxId, scope)) as unknown as Record<string, unknown> | null)
+      : null,
+  };
 }
 
 export async function approveAiProposal(
@@ -639,21 +715,19 @@ export async function approveAiProposal(
   await requireAiTables(driver);
   await assertBookScope(driver, scope);
   const approvedBy = requiredText(input.approvedBy, "approvedBy", 128);
-  const proposal = await getProposal(driver, { companyId, id: input.proposalId });
-  if (proposal.status === "applied" || proposal.status === "approved") {
-    const payload = parseJsonObject(proposal.proposedPayload);
-    return {
-      proposal,
-      invoice: typeof payload.resultingInvoiceId === "string"
-        ? (await getInvoice(driver, { ...scope, id: payload.resultingInvoiceId })) as unknown as Record<string, unknown>
-        : null,
-      transaction: proposal.resultingTxId
-        ? ((await store.getTransaction(proposal.resultingTxId, scope)) as unknown as Record<string, unknown> | null)
-        : null,
-    };
+  const proposal = await getProposal(driver, { companyId, bookId: input.bookId, id: input.proposalId });
+  const post = Boolean(input.post);
+  if (proposal.status === "applied") {
+    return proposalReplayResult(driver, store, scope, proposal);
   }
-  if (proposal.status !== "pending") {
-    throw new AccountingError("E_CLI_ARGS", `AI proposal is ${proposal.status}; only pending proposals can be approved`);
+  if (proposal.status === "approved" && !post) {
+    return proposalReplayResult(driver, store, scope, proposal);
+  }
+  if (proposal.status === "rejected") {
+    throw new AccountingError("E_CLI_ARGS", "AI proposal is rejected and cannot be approved");
+  }
+  if (proposal.status !== "pending" && proposal.status !== "approved") {
+    throw new AccountingError("E_CLI_ARGS", `AI proposal is ${proposal.status}; only pending/approved proposals can be approved`);
   }
   if (input.mfaVerified !== true) {
     throw new AccountingError("E_MFA_REQUIRED", "MFA verification is required to approve an AI proposal");
@@ -661,7 +735,9 @@ export async function approveAiProposal(
   if (proposal.createdBy && proposal.createdBy === approvedBy) {
     throw new AccountingError("E_AUTH_DENIED", "separation of duties: proposal creator cannot approve the same proposal");
   }
-  const post = Boolean(input.post);
+  if (input.authActive && proposal.createdBy === null) {
+    throw new AccountingError("E_AUTH_DENIED", "auth-active approval requires a recorded proposal creator for separation of duties");
+  }
   if (post) {
     const roles = input.actorRoles ?? (input.actorRole ? [input.actorRole] : []);
     if (roles.length > 0 && !roles.some((role) => ["controller", "company_owner", "system_admin"].includes(role))) {
@@ -671,159 +747,248 @@ export async function approveAiProposal(
       throw new AccountingError("E_AUTH_DENIED", "posting an AI proposal requires an explicit controller/company_owner/system_admin role");
     }
   }
-  const payload = proposal.proposedPayload;
+  // Hash the immutable pre-approval payload before any side effect.
+  const originalPayload = proposal.proposedPayload;
+  const proposalHash = sha256Text(stableStringify(originalPayload));
+  const claimToken = `claim:${newId()}`;
+  const claimTime = new Date().toISOString();
+  let claimResult;
+  if (proposal.status === "pending") {
+    claimResult = await driver.execute(
+      `UPDATE ai_proposals SET reviewed_by = ${ph(driver, 1)}, reviewed_at = ${ph(driver, 2)} WHERE id = ${ph(driver, 3)} AND company_id = ${ph(driver, 4)} AND book_id = ${ph(driver, 5)} AND status = ${ph(driver, 6)} AND reviewed_by IS NULL`,
+      [claimToken, claimTime, proposal.id, companyId, input.bookId, "pending"],
+    );
+  } else if (proposal.reviewedBy === null) {
+    claimResult = await driver.execute(
+      `UPDATE ai_proposals SET reviewed_by = ${ph(driver, 1)}, reviewed_at = ${ph(driver, 2)} WHERE id = ${ph(driver, 3)} AND company_id = ${ph(driver, 4)} AND book_id = ${ph(driver, 5)} AND status = ${ph(driver, 6)} AND reviewed_by IS NULL`,
+      [claimToken, claimTime, proposal.id, companyId, input.bookId, "approved"],
+    );
+  } else {
+    claimResult = await driver.execute(
+      `UPDATE ai_proposals SET reviewed_by = ${ph(driver, 1)}, reviewed_at = ${ph(driver, 2)} WHERE id = ${ph(driver, 3)} AND company_id = ${ph(driver, 4)} AND book_id = ${ph(driver, 5)} AND status = ${ph(driver, 6)} AND reviewed_by = ${ph(driver, 7)}`,
+      [claimToken, claimTime, proposal.id, companyId, input.bookId, "approved", proposal.reviewedBy],
+    );
+  }
+  if (claimResult.affectedRows === 0) {
+    throw new AccountingError("E_CONFLICT", "AI proposal was claimed, reviewed or changed concurrently");
+  }
   let invoiceRecord: Record<string, unknown> | null = null;
   let transactionRecord: Record<string, unknown> | null = null;
   let resultingTxId: string | null = null;
+  let resultingInvoiceId: string | null = proposal.resultingInvoiceId
+    ?? (typeof originalPayload.resultingInvoiceId === "string" ? originalPayload.resultingInvoiceId : null);
   let nextStatus: "approved" | "applied" = "approved";
-  if (proposal.skillName === "document-ingestion") {
-    const docType = payload.docType === "invoice" ? "invoice" : "bill";
-    const contactName = requiredText(payload.contactName, "proposal contactName", 200);
-    const totalRaw = payload.total;
-    if (totalRaw === null || totalRaw === undefined) {
-      throw new AccountingError("E_CLI_ARGS", "document proposal has no extracted total; cannot create a draft");
-    }
-    const total = parseRationalInput(totalRaw as string, "proposal total");
-    if (total.num <= 0n) throw new AccountingError("E_CLI_ARGS", "document proposal total must be positive");
-    const tax = payload.tax ? parseRationalInput(payload.tax as string, "proposal tax") : { num: 0n, denom: 1n };
-    if (tax.num < 0n) throw new AccountingError("E_CLI_ARGS", "document proposal tax must not be negative");
-    const issueDate = typeof payload.date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(payload.date)
-      ? payload.date
-      : new Date().toISOString().slice(0, 10);
-    const dueDate = typeof payload.dueDate === "string" && /^\d{4}-\d{2}-\d{2}$/.test(payload.dueDate)
-      ? payload.dueDate
-      : issueDate;
-    let currencyId: string;
-    if (typeof payload.currencyId === "string" && payload.currencyId) {
-      currencyId = payload.currencyId;
-    } else if (typeof payload.currency === "string" && payload.currency) {
-      const rows = await driver.query(
-        `SELECT id FROM commodities WHERE company_id = ${ph(driver, 1)} AND namespace = ${ph(driver, 2)} AND mnemonic = ${ph(driver, 3)} LIMIT 1`,
-        [companyId, "CURRENCY", payload.currency.toUpperCase()],
-      );
-      if (!rows[0]) throw new AccountingError("E_CLI_ARGS", `proposal currency "${payload.currency}" not found`);
-      currencyId = String(rows[0].id);
+  try {
+    if (proposal.skillName === "document-ingestion") {
+      if (proposal.status === "approved") {
+        // Explicit approved -> applied posting transition for a proposal that
+        // was previously approved without posting.
+        if (!resultingInvoiceId) {
+          throw new AccountingError("E_CLI_ARGS", "approved AI proposal has no resulting invoice to post");
+        }
+        let invoice = await getInvoice(driver, { ...scope, id: resultingInvoiceId });
+        if (invoice.status === "draft" || invoice.status === "pending_approval") {
+          invoice = await approveInvoice(driver, store, { ...scope, id: invoice.id, approvedBy });
+        }
+        if (invoice.status === "approved") {
+          const posted = await postInvoice(driver, store, {
+            ...scope,
+            id: invoice.id,
+            postedBy: approvedBy,
+            ...(input.actorRoles ? { actorRoles: input.actorRoles } : {}),
+            ...(input.actorRole ? { actorRole: input.actorRole } : {}),
+          });
+          invoice = posted.invoice;
+          transactionRecord = (posted.transaction as unknown as Record<string, unknown> | null) ?? null;
+          resultingTxId = posted.transaction?.id ?? invoice.glTxId;
+        } else if (invoice.status === "posted" || invoice.status === "paid") {
+          resultingTxId = invoice.glTxId;
+          transactionRecord = invoice.glTxId
+            ? ((await store.getTransaction(invoice.glTxId, scope)) as unknown as Record<string, unknown> | null)
+            : null;
+        } else {
+          throw new AccountingError("E_CLI_ARGS", `invoice "${invoice.number}" is ${invoice.status} and cannot be posted`);
+        }
+        invoiceRecord = invoice as unknown as Record<string, unknown>;
+        resultingInvoiceId = invoice.id;
+        nextStatus = "applied";
+      } else {
+        const docType = originalPayload.docType === "invoice" ? "invoice" : "bill";
+        const contactName = requiredText(originalPayload.contactName, "proposal contactName", 200);
+        const totalRaw = originalPayload.total;
+        if (totalRaw === null || totalRaw === undefined) {
+          throw new AccountingError("E_CLI_ARGS", "document proposal has no extracted total; cannot create a draft");
+        }
+        const total = parseRationalInput(totalRaw as string, "proposal total");
+        if (total.num <= 0n) throw new AccountingError("E_CLI_ARGS", "document proposal total must be positive");
+        const tax = originalPayload.tax ? parseRationalInput(originalPayload.tax as string, "proposal tax") : { num: 0n, denom: 1n };
+        if (tax.num < 0n) throw new AccountingError("E_CLI_ARGS", "document proposal tax must not be negative");
+        let subtotal: { num: bigint; denom: bigint };
+        if (originalPayload.subtotal !== undefined && originalPayload.subtotal !== null && originalPayload.subtotal !== "") {
+          subtotal = parseRationalInput(originalPayload.subtotal as string, "proposal subtotal");
+          if (compareRational(rationalAdd(subtotal, tax), total) !== 0) {
+            throw new AccountingError("E_CLI_ARGS", "proposal subtotal + tax must equal total");
+          }
+          if (subtotal.num <= 0n) throw new AccountingError("E_CLI_ARGS", "proposal subtotal must be positive");
+        } else {
+          if (total.num <= tax.num) {
+            throw new AccountingError("E_CLI_ARGS", "proposal total must exceed tax so subtotal = total - tax is positive");
+          }
+          subtotal = rationalSub(total, tax);
+        }
+        const issueDate = typeof originalPayload.date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(originalPayload.date)
+          ? originalPayload.date
+          : new Date().toISOString().slice(0, 10);
+        const dueDate = typeof originalPayload.dueDate === "string" && /^\d{4}-\d{2}-\d{2}$/.test(originalPayload.dueDate)
+          ? originalPayload.dueDate
+          : issueDate;
+        let currencyId: string;
+        if (typeof originalPayload.currencyId === "string" && originalPayload.currencyId) {
+          currencyId = originalPayload.currencyId;
+        } else if (typeof originalPayload.currency === "string" && originalPayload.currency) {
+          const rows = await driver.query(
+            `SELECT id FROM commodities WHERE company_id = ${ph(driver, 1)} AND namespace = ${ph(driver, 2)} AND mnemonic = ${ph(driver, 3)} LIMIT 1`,
+            [companyId, "CURRENCY", originalPayload.currency.toUpperCase()],
+          );
+          if (!rows[0]) throw new AccountingError("E_CLI_ARGS", `proposal currency "${originalPayload.currency}" not found`);
+          currencyId = String(rows[0].id);
+        } else {
+          const base = await store.getDefaultCommodity(companyId);
+          currencyId = base.id;
+        }
+        let contactId: string;
+        if (docType === "bill") {
+          const vendors = (await listVendors(driver, { companyId, bookId: input.bookId })).filter((vendor) => vendor.name.toLowerCase() === contactName.toLowerCase());
+          contactId = vendors[0]
+            ? vendors[0].id
+            : (await createVendor(driver, store, { companyId, bookId: input.bookId, name: contactName, is1099: false })).id;
+        } else {
+          const existing = await driver.query(
+            `SELECT id FROM customers WHERE company_id = ${ph(driver, 1)} AND book_id = ${ph(driver, 2)} AND lower(name) = lower(${ph(driver, 3)}) LIMIT 1`,
+            [companyId, input.bookId, contactName],
+          );
+          contactId = existing[0]
+            ? String(existing[0].id)
+            : (await createCustomer(driver, store, { companyId, bookId: input.bookId, name: contactName })).id;
+        }
+        const account = await resolveAccountReference(
+          driver,
+          scope,
+          typeof originalPayload.accountRef === "string" ? originalPayload.accountRef : null,
+          docType === "bill" ? "EXPENSE" : "INCOME",
+        );
+        const invoiceNumber = `AI-${proposal.id.slice(0, 8)}`;
+        const created = await createInvoice(driver, store, {
+          companyId,
+          bookId: input.bookId,
+          docType,
+          number: invoiceNumber,
+          contactId,
+          issueDate,
+          dueDate,
+          currencyId,
+          memo: typeof originalPayload.sourceFilename === "string" ? `Ingested ${originalPayload.sourceFilename}` : "AI ingested document",
+          lines: [
+            {
+              description: typeof originalPayload.description === "string" && originalPayload.description ? originalPayload.description : `AI ingested ${docType}`,
+              accountId: String(account.id),
+              quantity: "1",
+              unitPrice: wireRational(subtotal) as unknown as string,
+              taxAmount: wireRational(tax) as unknown as string,
+            },
+          ],
+          createdBy: proposal.createdBy ?? "ai-ingestion",
+          idempotencyKey: `ai-proposal:${proposal.id}:invoice`,
+        });
+        let invoice = created.invoice;
+        if (invoice.status === "draft" || invoice.status === "pending_approval") {
+          invoice = await approveInvoice(driver, store, { companyId, bookId: input.bookId, id: invoice.id, approvedBy });
+        }
+        if (post) {
+          const posted = await postInvoice(driver, store, {
+            companyId,
+            bookId: input.bookId,
+            id: invoice.id,
+            postedBy: approvedBy,
+            ...(input.actorRoles ? { actorRoles: input.actorRoles } : {}),
+            ...(input.actorRole ? { actorRole: input.actorRole } : {}),
+          });
+          invoice = posted.invoice;
+          transactionRecord = (posted.transaction as unknown as Record<string, unknown> | null) ?? null;
+          resultingTxId = posted.transaction?.id ?? invoice.glTxId;
+          nextStatus = "applied";
+        }
+        invoiceRecord = invoice as unknown as Record<string, unknown>;
+        resultingInvoiceId = invoice.id;
+      }
     } else {
-      const base = await store.getDefaultCommodity(companyId);
-      currencyId = base.id;
+      nextStatus = "approved";
     }
-    let contactId: string;
-    if (docType === "bill") {
-      const vendors = (await listVendors(driver, { companyId, bookId: input.bookId })).filter((vendor) => vendor.name.toLowerCase() === contactName.toLowerCase());
-      contactId = vendors[0]
-        ? vendors[0].id
-        : (await createVendor(driver, store, { companyId, bookId: input.bookId, name: contactName, is1099: false })).id;
-    } else {
-      const existing = await driver.query(
-        `SELECT id FROM customers WHERE company_id = ${ph(driver, 1)} AND book_id = ${ph(driver, 2)} AND lower(name) = lower(${ph(driver, 3)}) LIMIT 1`,
-        [companyId, input.bookId, contactName],
+    const finalNow = new Date().toISOString();
+    const hasWorm = await store.hasWormSchema();
+    let strict = false;
+    await driver.withTransaction(async (tx) => {
+      const updated = await tx.execute(
+        `UPDATE ai_proposals SET status = ${ph(tx, 1)}, reviewed_by = ${ph(tx, 2)}, reviewed_at = ${ph(tx, 3)}, resulting_tx_id = ${ph(tx, 4)}, resulting_invoice_id = ${ph(tx, 5)} WHERE id = ${ph(tx, 6)} AND company_id = ${ph(tx, 7)} AND book_id = ${ph(tx, 8)} AND reviewed_by = ${ph(tx, 9)}`,
+        [nextStatus, approvedBy, finalNow, resultingTxId, resultingInvoiceId, proposal.id, companyId, input.bookId, claimToken],
       );
-      contactId = existing[0]
-        ? String(existing[0].id)
-        : (await createCustomer(driver, store, { companyId, bookId: input.bookId, name: contactName })).id;
-    }
-    const account = await resolveAccountReference(
-      driver,
-      scope,
-      typeof payload.accountRef === "string" ? payload.accountRef : null,
-      docType === "bill" ? "EXPENSE" : "INCOME",
-    );
-    const invoiceNumber = `AI-${proposal.id.slice(0, 8)}`;
-    const created = await createInvoice(driver, store, {
-      companyId,
-      bookId: input.bookId,
-      docType,
-      number: invoiceNumber,
-      contactId,
-      issueDate,
-      dueDate,
-      currencyId,
-      memo: typeof payload.sourceFilename === "string" ? `Ingested ${payload.sourceFilename}` : "AI ingested document",
-      lines: [
-        {
-          description: typeof payload.description === "string" && payload.description ? payload.description : `AI ingested ${docType}`,
-          accountId: String(account.id),
-          quantity: "1",
-          unitPrice: wireRational(total) as unknown as string,
-          taxAmount: wireRational(tax) as unknown as string,
-        },
-      ],
-      createdBy: proposal.createdBy ?? "ai-ingestion",
-      idempotencyKey: `ai-proposal:${proposal.id}:invoice`,
-    });
-    let invoice = created.invoice;
-    if (invoice.status === "draft" || invoice.status === "pending_approval") {
-      invoice = await approveInvoice(driver, store, { companyId, bookId: input.bookId, id: invoice.id, approvedBy });
-    }
-    if (post) {
-      const posted = await postInvoice(driver, store, {
+      if (updated.affectedRows === 0) {
+        throw new AccountingError("E_CONFLICT", "AI proposal claim was lost before sealing");
+      }
+      const ev = await appendWormEventSafe(store, tx, {
         companyId,
         bookId: input.bookId,
-        id: invoice.id,
-        postedBy: approvedBy,
-        ...(input.actorRoles ? { actorRoles: input.actorRoles } : {}),
-        ...(input.actorRole ? { actorRole: input.actorRole } : {}),
-      });
-      invoice = posted.invoice;
-      transactionRecord = (posted.transaction as unknown as Record<string, unknown> | null) ?? null;
-      resultingTxId = posted.transaction?.id ?? invoice.glTxId;
-      nextStatus = "applied";
-    }
-    invoiceRecord = invoice as unknown as Record<string, unknown>;
-    const updatedPayload = {
-      ...payload,
-      resultingInvoiceId: invoice.id,
-      resultingInvoiceStatus: invoice.status,
-      resultingTxId: resultingTxId ?? invoice.glTxId ?? null,
-    };
-    proposal.proposedPayload.resultingInvoiceId = invoice.id;
-    await driver.execute(
-      `UPDATE ai_proposals SET proposed_payload_json = ${ph(driver, 1)} WHERE id = ${ph(driver, 2)} AND company_id = ${ph(driver, 3)}`,
-      [JSON.stringify(updatedPayload), proposal.id, companyId],
-    );
-  } else if (proposal.skillName === "auto-categorization") {
-    nextStatus = "approved";
-  } else if (proposal.skillName === "anomaly-detection") {
-    nextStatus = "approved";
-  } else {
-    nextStatus = "approved";
-  }
-  const now = new Date().toISOString();
-  const proposalHash = sha256Text(stableStringify(proposal.proposedPayload));
-  let strict = false;
-  await driver.withTransaction(async (tx) => {
-    const updated = await tx.execute(
-      `UPDATE ai_proposals SET status = ${ph(tx, 1)}, reviewed_by = ${ph(tx, 2)}, reviewed_at = ${ph(tx, 3)}, resulting_tx_id = ${ph(tx, 4)} WHERE id = ${ph(tx, 5)} AND company_id = ${ph(tx, 6)} AND status = ${ph(tx, 7)}`,
-      [nextStatus, approvedBy, now, resultingTxId, proposal.id, companyId, "pending"],
-    );
-    if (updated.affectedRows === 0) throw new AccountingError("E_CONFLICT", "AI proposal changed concurrently");
-    const ev = await appendWormEventSafe(store, tx, {
-      companyId,
-      bookId: input.bookId,
-      eventType: "ai.decision_sealed",
-      objId: proposal.id,
-      payload: {
-        proposalId: proposal.id,
-        skill: proposal.skillName,
-        model: "deterministic-offline",
-        skillVersion: "1",
-        sourceAttachmentSha256: typeof payload.sourceSha256 === "string" ? payload.sourceSha256 : null,
-        sourceAttachmentId: proposal.sourceAttachmentId,
-        proposalHash,
-        humanEdits: proposal.skillName === "document-ingestion" ? { approvedBy, post } : null,
-        approver: approvedBy,
-        mfaVerified: true,
-        action: nextStatus,
-        resultingTxId,
-      },
-      actor: approvedBy,
-      occurredAt: now,
+        eventType: "ai.decision_sealed",
+        objId: proposal.id,
+        payload: {
+          proposalId: proposal.id,
+          skill: proposal.skillName,
+          model: "deterministic-offline",
+          skillVersion: "1",
+          sourceAttachmentSha256: typeof originalPayload.sourceSha256 === "string" ? originalPayload.sourceSha256 : null,
+          sourceAttachmentId: proposal.sourceAttachmentId,
+          proposalHash,
+          humanEdits: proposal.skillName === "document-ingestion" ? { approvedBy, post } : null,
+          approver: approvedBy,
+          mfaVerified: input.mfaVerified === true,
+          ...(input.mfaMethod ? { mfaMethod: input.mfaMethod } : {}),
+          action: nextStatus,
+          resultingTxId,
+          resultingInvoiceId,
+        },
+        actor: approvedBy,
+        occurredAt: finalNow,
+      }, hasWorm);
+      if (ev?.strict) strict = true;
     });
-    if (ev?.strict) strict = true;
-  });
-  await flushIfStrict(store, strict, companyId, input.bookId);
+    if (strict) await flushIfStrict(store, strict, companyId, input.bookId);
+  } catch (error) {
+    // Release the claim so a failed side effect does not leave the proposal
+    // permanently claimed; any created invoice replays idempotently on retry.
+    try {
+      if (proposal.status === "pending") {
+        await driver.execute(
+          `UPDATE ai_proposals SET reviewed_by = NULL, reviewed_at = NULL WHERE id = ${ph(driver, 1)} AND company_id = ${ph(driver, 2)} AND book_id = ${ph(driver, 3)} AND status = ${ph(driver, 4)} AND reviewed_by = ${ph(driver, 5)}`,
+          [proposal.id, companyId, input.bookId, "pending", claimToken],
+        );
+      } else if (proposal.reviewedBy === null) {
+        await driver.execute(
+          `UPDATE ai_proposals SET reviewed_by = NULL, reviewed_at = ${ph(driver, 1)} WHERE id = ${ph(driver, 2)} AND company_id = ${ph(driver, 3)} AND book_id = ${ph(driver, 4)} AND status = ${ph(driver, 5)} AND reviewed_by = ${ph(driver, 6)}`,
+          [proposal.reviewedAt, proposal.id, companyId, input.bookId, "approved", claimToken],
+        );
+      } else {
+        await driver.execute(
+          `UPDATE ai_proposals SET reviewed_by = ${ph(driver, 1)}, reviewed_at = ${ph(driver, 2)} WHERE id = ${ph(driver, 3)} AND company_id = ${ph(driver, 4)} AND book_id = ${ph(driver, 5)} AND status = ${ph(driver, 6)} AND reviewed_by = ${ph(driver, 7)}`,
+          [proposal.reviewedBy, proposal.reviewedAt, proposal.id, companyId, input.bookId, "approved", claimToken],
+        );
+      }
+    } catch {
+      // preserve original failure
+    }
+    throw error;
+  }
   return {
-    proposal: await getProposal(driver, { companyId, id: proposal.id }),
+    proposal: await getProposal(driver, { companyId, bookId: input.bookId, id: proposal.id }),
     invoice: invoiceRecord,
     transaction: transactionRecord,
   };
@@ -831,30 +996,40 @@ export async function approveAiProposal(
 
 export async function rejectAiProposal(
   driver: StoreDriver,
-  input: { companyId?: string; id: string; reviewedBy: string },
+  input: { companyId?: string; bookId: string; id: string; reviewedBy: string },
 ): Promise<AiProposalRecord> {
   const companyId = input.companyId ?? "default";
   await requireAiTables(driver);
+  await assertBookScope(driver, { companyId, bookId: input.bookId });
   const reviewedBy = requiredText(input.reviewedBy, "reviewedBy", 128);
-  const proposal = await getProposal(driver, { companyId, id: input.id });
+  const proposal = await getProposal(driver, { companyId, bookId: input.bookId, id: input.id });
   if (proposal.status !== "pending") throw new AccountingError("E_CLI_ARGS", `AI proposal is ${proposal.status}; only pending proposals can be rejected`);
   const now = new Date().toISOString();
-  await driver.execute(
-    `UPDATE ai_proposals SET status = ${ph(driver, 1)}, reviewed_by = ${ph(driver, 2)}, reviewed_at = ${ph(driver, 3)} WHERE id = ${ph(driver, 4)} AND company_id = ${ph(driver, 5)} AND status = ${ph(driver, 6)}`,
-    ["rejected", reviewedBy, now, proposal.id, companyId, "pending"],
+  const result = await driver.execute(
+    `UPDATE ai_proposals SET status = ${ph(driver, 1)}, reviewed_by = ${ph(driver, 2)}, reviewed_at = ${ph(driver, 3)} WHERE id = ${ph(driver, 4)} AND company_id = ${ph(driver, 5)} AND book_id = ${ph(driver, 6)} AND status = ${ph(driver, 7)} AND reviewed_by IS NULL`,
+    ["rejected", reviewedBy, now, proposal.id, companyId, input.bookId, "pending"],
   );
-  return getProposal(driver, { companyId, id: proposal.id });
+  if (result.affectedRows === 0) {
+    throw new AccountingError("E_CONFLICT", "AI proposal changed concurrently or is being reviewed");
+  }
+  return getProposal(driver, { companyId, bookId: input.bookId, id: proposal.id });
 }
 
 // --------------------------------------------------------------- mail adapter
 function parseMailbox(raw: string): { name?: string; address: string } {
   const text = String(raw ?? "").trim();
+  if (text.length === 0 || text.length > 500 || CONTROL_CHARS_RE.test(text)) {
+    throw new AccountingError("E_CLI_ARGS", `invalid email mailbox "${raw}"`);
+  }
   const match = /^(?:"?([^"<]*)"?)\s*<([^<>\s]+)>$/.exec(text);
   const address = (match ? match[2]! : text).trim();
-  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(address)) {
+  if (address.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(address)) {
     throw new AccountingError("E_CLI_ARGS", `invalid email address "${raw}"`);
   }
   const name = match?.[1]?.trim();
+  if (name && (name.length > 200 || CONTROL_CHARS_RE.test(name))) {
+    throw new AccountingError("E_CLI_ARGS", "invalid mailbox display name");
+  }
   return name ? { name, address } : { address };
 }
 
@@ -874,17 +1049,29 @@ export async function createSureMailModelAdapter(
   const limit = options.limit ?? 50;
   return {
     async send(message: OutboundMail): Promise<{ messageId: string }> {
+      const from = parseMailbox(message.from);
+      const to = message.to.split(",").map((item) => parseMailbox(item));
+      if (to.length === 0) throw new AccountingError("E_CLI_ARGS", "email recipient is required");
+      const subject = assertSafeMailHeader(message.subject, "subject", 500);
+      if (typeof message.text !== "string") throw new AccountingError("E_CLI_ARGS", "email body must be text");
+      const attachments = message.attachments ?? [];
+      if (attachments.length > MAX_MAIL_ATTACHMENTS) {
+        throw new AccountingError("E_CLI_ARGS", `email exceeds ${MAX_MAIL_ATTACHMENTS} attachments`);
+      }
       const outbound: OutboundMessage = {
         ...(options.accountId ? { accountId: options.accountId } : {}),
-        from: parseMailbox(message.from),
-        to: message.to.split(",").map((item) => parseMailbox(item)),
-        subject: message.subject,
+        from,
+        to,
+        subject,
         text: message.text,
-        attachments: (message.attachments ?? []).map((attachment) => ({
-          filename: attachment.filename,
-          contentType: attachment.mimeType,
-          bytes: new Uint8Array(Buffer.from(attachment.contentBase64, "base64")),
-        })),
+        attachments: attachments.map((attachment) => {
+          const filename = assertSafeMailHeader(attachment.filename, "attachment.filename", 255);
+          if (!filename) throw new AccountingError("E_CLI_ARGS", "attachment.filename is required");
+          const contentType = assertSafeMailHeader(attachment.mimeType, "attachment.mimeType", 200);
+          if (!contentType) throw new AccountingError("E_CLI_ARGS", "attachment.mimeType is required");
+          const bytes = decodeAttachmentBase64(attachment.contentBase64, `attachment "${filename}"`);
+          return { filename, contentType, bytes: new Uint8Array(bytes) };
+        }),
       };
       const result = await port.sendOutbound(outbound);
       return { messageId: result.messageId };
@@ -898,19 +1085,37 @@ export async function createSureMailModelAdapter(
       });
       const result: InboundMail[] = [];
       for (const summary of summaries) {
+        if (result.length >= 100) break;
         const message = await port.getInbound(summary.id, summary.accountId);
         if (!message || message.attachments.length === 0) continue;
+        if (message.attachments.length > MAX_MAIL_ATTACHMENTS) {
+          throw new AccountingError("E_CLI_ARGS", `inbound message exceeds ${MAX_MAIL_ATTACHMENTS} attachments`);
+        }
         const attachments = await port.readInboundAttachments(message.id, message.accountId);
+        if (attachments.length > MAX_MAIL_ATTACHMENTS) {
+          throw new AccountingError("E_CLI_ARGS", `inbound message exceeds ${MAX_MAIL_ATTACHMENTS} attachments`);
+        }
         result.push({
           id: message.id,
-          from: message.from ? (message.from.name ? `${message.from.name} <${message.from.address}>` : message.from.address) : "",
-          subject: message.subject,
+          from: message.from
+            ? (() => {
+                const rendered = message.from.name ? `${message.from.name} <${message.from.address}>` : message.from.address;
+                parseMailbox(rendered);
+                return rendered;
+              })()
+            : "",
+          subject: assertSafeMailHeader(message.subject ?? "", "inbound subject", 500),
           receivedAt: new Date(message.date ?? message.internalDate ?? 0).toISOString(),
           attachments: attachments.map((attachment) => {
+            if (!attachment.bytes || attachment.bytes.byteLength > MAX_MAIL_ATTACHMENT_BYTES) {
+              throw new AccountingError("E_CLI_ARGS", `inbound attachment "${attachment.filename}" exceeds the 16 MiB attachment bound`);
+            }
             const bytes = Buffer.from(attachment.bytes);
+            const filename = assertSafeMailHeader(attachment.filename, "attachment.filename", 255);
+            const mimeType = assertSafeMailHeader(attachment.contentType, "attachment.mimeType", 200);
             return {
-              filename: attachment.filename,
-              mimeType: attachment.contentType,
+              filename,
+              mimeType,
               contentBase64: bytes.toString("base64"),
               sha256: sha256Bytes(bytes),
             };
@@ -931,8 +1136,30 @@ export function createOutboxMailPort(directory: string): MailPort & { outboxDir:
     outboxDir,
     sentFiles,
     async send(message: OutboundMail): Promise<{ messageId: string }> {
+      const from = parseMailbox(message.from);
+      const recipients = message.to.split(",").map((item) => parseMailbox(item));
+      if (recipients.length === 0) throw new AccountingError("E_CLI_ARGS", "email recipient is required");
+      const subject = assertSafeMailHeader(message.subject, "subject", 500);
+      if (typeof message.text !== "string") throw new AccountingError("E_CLI_ARGS", "email body must be text");
+      const attachments = (message.attachments ?? []).map((attachment) => {
+        const filename = assertSafeMailHeader(attachment.filename, "attachment.filename", 255);
+        const mimeType = assertSafeMailHeader(attachment.mimeType, "attachment.mimeType", 200);
+        decodeAttachmentBase64(attachment.contentBase64, `attachment "${filename}"`);
+        return { ...attachment, filename, mimeType };
+      });
+      if (attachments.length > MAX_MAIL_ATTACHMENTS) {
+        throw new AccountingError("E_CLI_ARGS", `email exceeds ${MAX_MAIL_ATTACHMENTS} attachments`);
+      }
       const messageId = newId();
-      const record = { messageId, queuedAt: new Date().toISOString(), ...message };
+      const record = {
+        messageId,
+        queuedAt: new Date().toISOString(),
+        ...message,
+        from: from.name ? `${from.name} <${from.address}>` : from.address,
+        to: recipients.map((item) => (item.name ? `${item.name} <${item.address}>` : item.address)).join(", "),
+        subject,
+        attachments,
+      };
       const target = join(outboxDir, `${messageId}.json`);
       const tmp = `${target}.tmp-${process.pid}-${Date.now()}`;
       writeFileSync(tmp, `${JSON.stringify(record, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
@@ -943,13 +1170,31 @@ export function createOutboxMailPort(directory: string): MailPort & { outboxDir:
     async ingest(): Promise<InboundMail[]> {
       const inboxDir = join(outboxDir, "inbound");
       if (!existsSync(inboxDir)) return [];
+      const directoryInfo = lstatSync(inboxDir);
+      if (directoryInfo.isSymbolicLink() || !directoryInfo.isDirectory()) {
+        throw new AccountingError("E_CLI_ARGS", "mail inbound directory must be a regular non-symlink directory");
+      }
       const files = readdirSync(inboxDir).filter((name) => name.endsWith(".json")).sort();
+      if (files.length > 100) throw new AccountingError("E_CLI_ARGS", "mail inbound directory exceeds 100 messages");
       const result: InboundMail[] = [];
-      for (const file of files.slice(0, 100)) {
+      for (const file of files) {
+        const fullPath = join(inboxDir, file);
+        assertRegularFileWithin(fullPath, 16 * 1024 * 1024, `mail inbound file "${file}"`);
         try {
-          const parsed = JSON.parse(readFileSync(join(inboxDir, file), "utf8")) as InboundMail;
-          if (parsed && typeof parsed === "object" && Array.isArray(parsed.attachments)) result.push(parsed);
-        } catch {
+          const parsed = JSON.parse(readFileSync(fullPath, "utf8")) as InboundMail;
+          if (parsed && typeof parsed === "object" && Array.isArray(parsed.attachments)) {
+            if (parsed.attachments.length > MAX_MAIL_ATTACHMENTS) {
+              throw new AccountingError("E_CLI_ARGS", `mail "${file}" exceeds ${MAX_MAIL_ATTACHMENTS} attachments`);
+            }
+            for (const attachment of parsed.attachments) {
+              assertSafeMailHeader(attachment.filename, "attachment.filename", 255);
+              assertSafeMailHeader(attachment.mimeType, "attachment.mimeType", 200);
+              decodeAttachmentBase64(attachment.contentBase64, `attachment "${attachment.filename}"`);
+            }
+            result.push(parsed);
+          }
+        } catch (error) {
+          if (error instanceof AccountingError) throw error;
           // ignore malformed offline fixture files
         }
       }
@@ -980,25 +1225,32 @@ export async function ingestMailInbox(
 ): Promise<{ messages: number; proposals: AiProposalRecord[] }> {
   const companyId = input.companyId ?? "default";
   const inbound = await input.mailPort.ingest();
+  if (inbound.length > 100) throw new AccountingError("E_CLI_ARGS", "inbound mail exceeds 100 messages");
   const proposals: AiProposalRecord[] = [];
   let messageCount = 0;
   for (const mail of inbound) {
     if (!Array.isArray(mail.attachments) || mail.attachments.length === 0) continue;
+    if (mail.attachments.length > MAX_MAIL_ATTACHMENTS) {
+      throw new AccountingError("E_CLI_ARGS", `inbound message "${mail.id}" exceeds ${MAX_MAIL_ATTACHMENTS} attachments`);
+    }
     messageCount += 1;
     for (const attachment of mail.attachments) {
       if (!/^[0-9a-f]{64}$/.test(attachment.sha256)) {
         throw new AccountingError("E_CLI_ARGS", `inbound attachment "${attachment.filename}" has an invalid sha256`);
       }
-      const bytes = Buffer.from(attachment.contentBase64, "base64");
+      const filename = assertSafeMailHeader(attachment.filename, "attachment.filename", 255);
+      if (!filename) throw new AccountingError("E_CLI_ARGS", "inbound attachment filename is required");
+      const mimeType = assertSafeMailHeader(attachment.mimeType, "attachment.mimeType", 200) || "application/octet-stream";
+      const bytes = decodeAttachmentBase64(attachment.contentBase64, `inbound attachment "${filename}"`);
       const computed = sha256Bytes(bytes);
       if (computed !== attachment.sha256) {
-        throw new AccountingError("E_CLI_ARGS", `inbound attachment "${attachment.filename}" sha256 mismatch`);
+        throw new AccountingError("E_CLI_ARGS", `inbound attachment "${filename}" sha256 mismatch`);
       }
       const { proposal } = await ingestDocument(driver, store, {
         companyId,
         bookId: input.bookId,
-        filename: attachment.filename,
-        mimeType: attachment.mimeType,
+        filename,
+        mimeType,
         bytes,
         sourceMailId: mail.id,
         createdBy: input.createdBy ?? null,
@@ -1024,6 +1276,7 @@ export async function emailInvoice(
     subject?: string;
     body?: string;
     mailPort?: MailPort | null;
+    actorRoles?: readonly string[];
   },
 ): Promise<{ messageId: string; to: string; subject: string; attachmentSha256: string; invoiceStatus: string }> {
   const companyId = input.companyId ?? "default";
@@ -1042,21 +1295,47 @@ export async function emailInvoice(
       "invoice emailing requires an injected MailPort or SURE_ACCOUNTING_MAIL_ENABLED=1 with SURE_ACCOUNTING_MAIL_OUTBOX_DIR configured",
     );
   }
-  const from = requiredText(input.from, "from", 254);
-  const to = requiredText(input.to, "to", 1000);
+  const from = assertSafeMailHeader(input.from, "from", 254);
+  const to = assertSafeMailHeader(input.to, "to", 1000);
+  parseMailbox(from);
+  const recipients = to.split(",").map((item) => parseMailbox(item));
+  if (recipients.length === 0 || recipients.length > 20) {
+    throw new AccountingError("E_CLI_ARGS", "email requires 1..20 recipients");
+  }
   const contact = invoice.contactId;
   const customerRows = await driver.query(
-    `SELECT name, email FROM customers WHERE id = ${ph(driver, 1)} AND company_id = ${ph(driver, 2)}`,
-    [contact, companyId],
+    `SELECT name, email FROM customers WHERE id = ${ph(driver, 1)} AND company_id = ${ph(driver, 2)} AND book_id = ${ph(driver, 3)}`,
+    [contact, companyId, input.bookId],
   );
   const customerName = String(customerRows[0]?.name ?? "Customer");
-  const subject = optionalText(input.subject, "subject", 200) ?? `Invoice ${invoice.number} from ${customerName}`;
+  const customerEmail = customerRows[0]?.email == null ? null : String(customerRows[0].email).trim().toLowerCase();
+  const controllerPlus =
+    !input.actorRoles ||
+    input.actorRoles.length === 0 ||
+    input.actorRoles.some((role) => ["controller", "company_owner", "system_admin"].includes(role));
+  if (!controllerPlus) {
+    for (const recipient of recipients) {
+      if (!customerEmail || recipient.address.toLowerCase() !== customerEmail) {
+        throw new AccountingError(
+          "E_AUTH_DENIED",
+          "only controller/company_owner or system_admin may email recipients other than the customer's registered email",
+        );
+      }
+    }
+  }
+  const subject = assertSafeMailHeader(
+    optionalSafeHeader(input.subject, "subject", 500) ?? `Invoice ${invoice.number}`,
+    "subject",
+    500,
+  );
   const lines = invoice.entries
     .map((line) => `- ${line.description}: ${line.amount.num}/${line.amount.denom}`)
     .join("\n");
   const text =
     input.body ??
     `Dear ${customerName},\n\nPlease find invoice ${invoice.number} dated ${invoice.issueDate}, due ${invoice.dueDate}.\n\n${lines}\n\nTotal: ${invoice.total.num}/${invoice.total.denom} (tax ${invoice.tax.num}/${invoice.tax.denom})\n\nThank you.`;
+  if (typeof text !== "string") throw new AccountingError("E_CLI_ARGS", "email body must be text");
+  const attachmentFilename = `invoice-${invoice.number.replace(/[^A-Za-z0-9._-]/g, "_")}.txt`;
   const attachmentText = `Invoice ${invoice.number}\nCustomer: ${customerName}\nIssue date: ${invoice.issueDate}\nDue date: ${invoice.dueDate}\n\n${lines}\n\nSubtotal: ${invoice.subtotal.num}/${invoice.subtotal.denom}\nTax: ${invoice.tax.num}/${invoice.tax.denom}\nTotal: ${invoice.total.num}/${invoice.total.denom}\n`;
   const attachmentBytes = Buffer.from(attachmentText, "utf8");
   const attachmentSha256 = sha256Bytes(attachmentBytes);
@@ -1067,13 +1346,39 @@ export async function emailInvoice(
     text,
     attachments: [
       {
-        filename: `invoice-${invoice.number.replace(/[^A-Za-z0-9._-]/g, "_")}.txt`,
+        filename: attachmentFilename,
         mimeType: "text/plain; charset=utf-8",
         contentBase64: attachmentBytes.toString("base64"),
       },
     ],
   });
-  void store;
+  const hasWorm = await store.hasWormSchema();
+  if (hasWorm) {
+    let strict = false;
+    await driver.withTransaction(async (tx) => {
+      const ev = await appendWormEventSafe(store, tx, {
+        companyId,
+        bookId: input.bookId,
+        eventType: "subledger.invoice.emailed",
+        objId: invoice.id,
+        payload: {
+          invoiceId: invoice.id,
+          invoiceNumber: invoice.number,
+          messageId: result.messageId,
+          from,
+          to,
+          subject,
+          attachmentFilename,
+          attachmentSha256,
+          actorRoles: input.actorRoles ? [...input.actorRoles] : [],
+        },
+        actor: null,
+        occurredAt: new Date().toISOString(),
+      }, hasWorm);
+      if (ev?.strict) strict = true;
+    });
+    if (strict) await flushIfStrict(store, strict, companyId, input.bookId);
+  }
   return { messageId: result.messageId, to, subject, attachmentSha256, invoiceStatus: invoice.status };
 }
 
@@ -1128,7 +1433,12 @@ export async function qaFinancial(
   let matchedAccounts: Record<string, unknown>[] = [];
   let interpretation = "";
   if (/\btrial\s*balance\b/.test(lower) && accounts.length > 0) {
-    matchedAccounts = accounts.filter((account) => /asset|liability|equity|income|expense/i.test(String(account.account_type)) && String(account.account_type) !== "ROOT");
+    matchedAccounts = accounts.filter(
+      (account) =>
+        ["ASSET", "LIABILITY", "EQUITY", "INCOME", "EXPENSE", "BANK", "CASH", "RECEIVABLE", "PAYABLE", "CREDIT", "TRADING"].includes(
+          String(account.account_type),
+        ),
+    );
     interpretation = "trial balance account balances";
   } else {
     const terms = lower.split(/[^a-z0-9]+/).filter((term) => term.length >= 3 && !["what", "the", "balance", "account", "total", "show", "current", "with", "from"].includes(term));
@@ -1170,7 +1480,7 @@ export async function qaFinancial(
     }
   }
   const brainEpisodes = input.brainPort
-    ? (await input.brainPort.recall(question, { limit: 5 })).map((episode) => ({ id: episode.id, subject: episode.subject }))
+    ? (await input.brainPort.recall(question, { companyId, bookId: input.bookId, limit: 5 })).map((episode) => ({ id: episode.id, subject: episode.subject }))
     : [];
   let providerProposal: Record<string, unknown> | null = null;
   if (input.provider) {
@@ -1205,10 +1515,11 @@ export async function monthEndChecklist(
   const scope = { companyId, bookId: input.bookId };
   await assertBookScope(driver, scope);
   const asOf = input.asOf && /^\d{4}-\d{2}-\d{2}$/.test(input.asOf) ? input.asOf : new Date().toISOString().slice(0, 10);
+  const asOfTimestamp = `${asOf}T23:59:59.999Z`;
   const items: Array<{ id: string; label: string; status: "ok" | "warning" | "action"; detail: string; count: number }> = [];
   const txRows = await driver.query(
-    `SELECT status, COUNT(*) AS count FROM transactions WHERE company_id = ${ph(driver, 1)} AND book_id = ${ph(driver, 2)} GROUP BY status`,
-    [companyId, input.bookId],
+    `SELECT status, COUNT(*) AS count FROM transactions WHERE company_id = ${ph(driver, 1)} AND book_id = ${ph(driver, 2)} AND post_date <= ${ph(driver, 3)} GROUP BY status`,
+    [companyId, input.bookId, asOf],
   );
   const txCounts = new Map(txRows.map((row) => [String(row.status), Number(row.count)]));
   const unposted = (txCounts.get("draft") ?? 0) + (txCounts.get("pending_approval") ?? 0) + (txCounts.get("posting_pending_worm") ?? 0);
@@ -1221,8 +1532,8 @@ export async function monthEndChecklist(
   });
   const splitTotals = await driver.query(
     `SELECT t.currency_id, s.value_num, s.value_denom FROM splits s JOIN transactions t ON t.id = s.tx_id
-     WHERE t.company_id = ${ph(driver, 1)} AND t.book_id = ${ph(driver, 2)} AND t.status = ${ph(driver, 3)}`,
-    [companyId, input.bookId, "posted"],
+     WHERE t.company_id = ${ph(driver, 1)} AND t.book_id = ${ph(driver, 2)} AND t.status = ${ph(driver, 3)} AND t.post_date <= ${ph(driver, 4)}`,
+    [companyId, input.bookId, "posted", asOf],
   );
   const netByCurrency = new Map<string, { num: bigint; denom: bigint }>();
   for (const row of splitTotals) {
@@ -1242,8 +1553,8 @@ export async function monthEndChecklist(
   });
   const bankUnmatched = await tableExists(driver, "bank_statement_lines")
     ? await driver.query(
-        `SELECT COUNT(*) AS count FROM bank_statement_lines l JOIN bank_statements s ON s.id = l.statement_id WHERE l.company_id = ${ph(driver, 1)} AND s.book_id = ${ph(driver, 2)} AND l.reconcile_state = ${ph(driver, 3)}`,
-        [companyId, input.bookId, "unmatched"],
+        `SELECT COUNT(*) AS count FROM bank_statement_lines l JOIN bank_statements s ON s.id = l.statement_id WHERE l.company_id = ${ph(driver, 1)} AND s.book_id = ${ph(driver, 2)} AND l.reconcile_state = ${ph(driver, 3)} AND l.post_date <= ${ph(driver, 4)}`,
+        [companyId, input.bookId, "unmatched", asOf],
       )
     : [];
   const unmatchedCount = Number(bankUnmatched[0]?.count ?? 0);
@@ -1256,8 +1567,8 @@ export async function monthEndChecklist(
   });
   const overdue = await tableExists(driver, "invoices")
     ? await driver.query(
-        `SELECT COUNT(*) AS count FROM invoices WHERE company_id = ${ph(driver, 1)} AND book_id = ${ph(driver, 2)} AND status = ${ph(driver, 3)} AND due_date < ${ph(driver, 4)}`,
-        [companyId, input.bookId, "posted", asOf],
+        `SELECT COUNT(*) AS count FROM invoices WHERE company_id = ${ph(driver, 1)} AND book_id = ${ph(driver, 2)} AND status = ${ph(driver, 3)} AND due_date < ${ph(driver, 4)} AND issue_date <= ${ph(driver, 5)}`,
+        [companyId, input.bookId, "posted", asOf, asOf],
       )
     : [];
   const overdueCount = Number(overdue[0]?.count ?? 0);
@@ -1270,8 +1581,8 @@ export async function monthEndChecklist(
   });
   const pendingProposals = await tableExists(driver, "ai_proposals")
     ? await driver.query(
-        `SELECT COUNT(*) AS count FROM ai_proposals WHERE company_id = ${ph(driver, 1)} AND status = ${ph(driver, 2)}`,
-        [companyId, "pending"],
+        `SELECT COUNT(*) AS count FROM ai_proposals WHERE company_id = ${ph(driver, 1)} AND book_id = ${ph(driver, 2)} AND status = ${ph(driver, 3)} AND created_at <= ${ph(driver, 4)}`,
+        [companyId, input.bookId, "pending", asOfTimestamp],
       )
     : [];
   const proposalCount = Number(pendingProposals[0]?.count ?? 0);
@@ -1284,8 +1595,8 @@ export async function monthEndChecklist(
   });
   const wormPending = await tableExists(driver, "worm_archives")
     ? await driver.query(
-        `SELECT COUNT(*) AS count FROM worm_archives WHERE company_id = ${ph(driver, 1)} AND book_id = ${ph(driver, 2)} AND status IN ('pending','failed')`,
-        [companyId, input.bookId],
+        `SELECT COUNT(*) AS count FROM worm_archives WHERE company_id = ${ph(driver, 1)} AND book_id = ${ph(driver, 2)} AND status IN ('pending','failed') AND (occurred_at IS NULL OR occurred_at <= ${ph(driver, 3)})`,
+        [companyId, input.bookId, asOfTimestamp],
       )
     : [];
   const wormPendingCount = Number(wormPending[0]?.count ?? 0);
@@ -1309,7 +1620,7 @@ export async function monthEndChecklist(
     count: openPeriods,
   });
   const brainEpisodes = input.brainPort
-    ? (await input.brainPort.recall(`month end close checklist ${companyId}`, { limit: 5 })).map((episode) => ({ id: episode.id, subject: episode.subject }))
+    ? (await input.brainPort.recall(`month end close checklist ${companyId}`, { companyId, bookId: input.bookId, limit: 5 })).map((episode) => ({ id: episode.id, subject: episode.subject }))
     : [];
   void store;
   return {

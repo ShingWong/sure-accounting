@@ -6,7 +6,7 @@
 import { applyTheme, h, replaceChildren } from "@shing.wong/sure-ui";
 import { api, setActiveScope } from "./api.ts";
 import { mfaSpec, registerSpec, loginSpec } from "./forms.ts";
-import { mountForm, muted, notify, showConflictBanner, errorMessage, canWormVerify, canReportRead } from "./helpers.ts";
+import { mountForm, muted, notify, showConflictBanner, errorMessage, canWormVerify, canReportRead, canSubledgers } from "./helpers.ts";
 import { PushBus } from "./ws.ts";
 import { createStores, type AppStores } from "./stores.ts";
 import {
@@ -214,6 +214,7 @@ function buildScreen(name: string, ctx: ScreenContext): ScreenHandle {
 function navigate(name: string): void {
   if (!session || !stores || !mainHost) return;
   if (name === "worm" && !canWormVerify(session)) name = "accounts";
+  if (name === "subledgers" && !canSubledgers(session)) name = "accounts";
   disposeScreen();
   currentScreen = name;
   const ctx = createContext();
@@ -247,7 +248,7 @@ function navItems(): Array<Record<string, unknown>> {
     ...(session && canReportRead(session)
       ? [{ id: "reports", label: "Reports", title: "Financial reports & exports", active: currentScreen === "reports" }]
       : []),
-    ...(session?.modules?.subledgers
+    ...(session && canSubledgers(session)
       ? [{ id: "subledgers", label: "Subledgers", title: "AR, AP, bank, FX, budgets & AI", active: currentScreen === "subledgers" }]
       : []),
     { id: "periods", label: "Periods", title: "Accounting periods & locks", active: currentScreen === "periods" },
@@ -322,6 +323,9 @@ async function refreshSession(): Promise<void> {
   const changedCompany = session?.activeCompanyId !== data.activeCompanyId || session?.activeBookId !== data.activeBookId;
   session = data;
   if (currentScreen === "reports" && !canReportRead(session)) {
+    currentScreen = "accounts";
+  }
+  if (currentScreen === "subledgers" && !canSubledgers(session)) {
     currentScreen = "accounts";
   }
   setActiveScope(data.activeCompanyId, data.activeBookId);

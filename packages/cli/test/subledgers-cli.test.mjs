@@ -160,10 +160,12 @@ test("subledger CLI: end-to-end AR/AP/bank/FX/budget/schedule/AI + reports", (t)
     agent({ command: "bank.session.start", args: { db, account: "1010", "statement-id": imported.statement.id, "started-by": "clerk" } }, opts),
     "session start",
   ).session;
-  // Bank balance after 110 in - 200 out = 90? QIF only says 110 ending, so completion fails closed with E_RECONCILIATION_MISMATCH.
-  const mismatch = agent({ command: "bank.session.complete", args: { db, "session-id": session.id, "closed-by": "controller" } }, opts);
-  assert.equal(mismatch.result.code, 1);
-  assert.equal(mismatch.body.code, "E_RECONCILIATION_MISMATCH");
+  // Reconciled balance counts only cleared splits up to statement end (110 matched).
+  const completed = ok(
+    agent({ command: "bank.session.complete", args: { db, "session-id": session.id, "closed-by": "controller" } }, opts),
+    "session complete",
+  );
+  assert.equal(completed.session.status, "completed");
   // FX
   ok(
     agent({ command: "fx.rate.set", args: { db, "from-currency": "EUR", "to-currency": "USD", rate: "1.10", date: "2026-01-31" } }, opts),

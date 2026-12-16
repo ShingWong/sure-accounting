@@ -175,11 +175,21 @@ opt-in feature modules** (applied only when enabled):
   `actor_role`, `event_type`, `obj_type`, `obj_id`, `summary_json`,
   `prev_audit_hash`, `audit_hash`, `created_at`.
 - **`ai_proposals`** (optional AI workflow queue): `id`, `company_id`,
-  `skill_name`, `source_attachment_id`, `source_mail_id`, `confidence`,
-  `proposed_payload_json`, `status` (`pending | approved | rejected |
-  applied`), `created_by`, `reviewed_by`, `reviewed_at`, `resulting_tx_id`,
+  `book_id` (nullable for legacy rows, indexed with `company_id`/`status`
+  and enforced on every read/mutation), `skill_name`, `source_attachment_id`,
+  `source_mail_id`, `confidence_num`/`confidence_denom`, immutable
+  `proposed_payload_json` (never rewritten after creation),
+  `status` (`pending | approved | rejected | applied`), `created_by`,
+  `reviewed_by`, `reviewed_at`, `resulting_tx_id`, `resulting_invoice_id`,
   `created_at`. `created_by` records the human/agent that queued the proposal
-  so MFA/RBAC/SoD approval rejects creator self-approval (`E_AUTH_DENIED`).
+  so MFA/RBAC/SoD approval rejects creator self-approval (`E_AUTH_DENIED`)
+  and auth-active approval fails closed when `created_by` is null.
+  Proposal claiming uses a compare-and-swap on the `reviewed_by` token; the
+  `approved -> applied` transition records `resulting_tx_id`/
+  `resulting_invoice_id` without mutating the original payload or adding a
+  new CHECK-breaking status value. `applySchema` idempotently adds missing
+  `created_by`/`resulting_invoice_id`/`book_id` columns to pre-Phase-6B
+  databases before creating indexes.
 
 ---
 
@@ -212,29 +222,52 @@ mutable, and fail-closed SQL/domain validation:
   approval and atomic batch posting to invoice payments + GL.
 - **Bank reconciliation:** `bank_statements` (`account_id`, `source_format`,
   `filename`, `sha256`, statement start/end dates, beginning/ending balances,
-  import metadata, status); `bank_statement_lines` (`line_no`, `post_date`,
-  description/reference/FITID, exact amount, reconcile state
-  `unmatched | matched | excluded`, matched GL tx/split, rule id, memo);
-  `bank_rules` (description/memo/reference/FITID pattern, account, memo,
-  priority/active); `reconciliation_sessions` (`account_id`, optional
-  `statement_id`, status `open | locked`, started/closed actors/timestamps,
-  exact difference) with one active session per account (`E_LOCK_HELD`).
+  import metadata, status); unique
+  `(company_id, book_id, account_id, sha256)` prevents duplicate file imports
+  and FITID dedup is account-scoped. `bank_statement_lines` (`line_no`,
+  `post_date`, description/reference/FITID, exact amount, reconcile state
+  `unmatched | matched | excluded`, matched GL tx/split, rule id, memo) with
+  unique `(company_id, matched_split_id) WHERE matched_split_id IS NOT NULL`
+  plus partial unique `(statement_id, fitid)` so one GL split cannot be
+  double-matched and duplicate FITIDs are rejected. `bank_rules`
+  (description/memo/reference/FITID pattern, account, memo, priority/active);
+  `reconciliation_sessions` (`account_id`, optional `statement_id`, status
+  `open | locked | completed`, started/closed actors/timestamps, exact
+  difference) with one active (`open`/`locked`) session per account and
+  completed sessions releasing the account for the next period.
 - **Budgets and schedules:** `budgets` (`name`, `fiscal_year`, status,
   `created_by`); `budget_amounts` (`budget_id`, `account_id`, `period`
-  `YYYY`/`YYYY-MM` within fiscal year, exact amount, optional cost-center/job
-  dimensions); `scheduled_runs` (`scheduled_tx_id`, `run_date`, `tx_id`,
-  `status`, unique `(company_id, book_id, scheduled_tx_id, run_date)`
-  idempotency key) linking `advanced-gl` `scheduled_transactions`/`recurrences`
-  to posted journals without a cross-module foreign key so subledgers can be
-  installed without `advanced-gl` on PostgreSQL.
+  `YYYY`/`YYYY-MM` within fiscal year, exact amount, optional
+  cost-center/job dimensions) with partial unique indexes covering each
+  dimension combination; `scheduled_runs` (`scheduled_tx_id`, `run_date`,
+  `tx_id`, `status`, unique `(scheduled_tx_id, run_date)` idempotency key)
+  linking `advanced-gl` `scheduled_transactions`/`recurrences` to posted
+  journals without a cross-module foreign key so subledgers can be installed
+  without `advanced-gl` on PostgreSQL. `recurrences.scheduled_tx_id` keeps
+  its FK to `scheduled_transactions.id` (same module).
+- **Migration/DDL integrity:** `applySchema` creates tables first, applies
+  idempotent `ALTER TABLE` column upgrades for legacy `ai_proposals`, then
+  creates indexes inside one transaction; ADD COLUMN migrations add the
+  minimal column on SQLite/Turso/PostgreSQL while fresh schemas receive the
+  full referenced definition.
 
 WORM Tier 2 events (`subledger.*`, `ai.decision_sealed`) are appended in the
 same transaction as the legal-document/payment/bank/schedule/decision change
 (and strict-mode flush is awaited) so provenance chains cover subledger
-lineage. `advanced-gl` `prices` supplies FX rate history; foreign-currency
+lineage; callers compute `store.hasWormSchema()` before opening the
+transaction and pass the guard flag to `appendWormEventSafe` so books without
+the optional `worm` tables still post cleanly when WORM env is configured.
+`advanced-gl` `prices` supplies FX rate history; foreign-currency
 invoices/bills require matching-commodity control/revenue/expense accounts or
 explicit trading accounts because signed splits enforce per-account commodity
-quantity invariants.
+quantity invariants. FX revaluation posts the rate delta only
+(`sum(foreign_split * (asOf_rate - historical_rate)) - prior_revaluation`),
+stores cumulative revaluation in `metadata_slots` atomically with the GL
+entry, and consolidation reports principal translation separately from
+`revaluationAdjustments`; unrealized/realized gain/loss splits carry the
+normal non-zero base-currency quantity plus a zero-value same-account
+quantity offset (not a zero-quantity split) so `core.wasm` per-commodity
+quantity zero-sum checks hold.
 
 ---
 

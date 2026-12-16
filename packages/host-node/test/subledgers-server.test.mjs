@@ -199,7 +199,7 @@ test("subledger HTTP API: contacts, invoices/bills, payments, bank, FX, budgets,
   assert.equal(sessionResp.status, 200, JSON.stringify(sessionResp.body));
   const completeResp = await c.request(`/api/bank/sessions/${sessionResp.body.data.session.id}/complete`, { method: "POST", body: {} });
   assert.equal(completeResp.status, 200, JSON.stringify(completeResp.body));
-  assert.equal(completeResp.body.data.session.status, "locked");
+  assert.equal(completeResp.body.data.session.status, "completed");
 
   // FX API
   const rateResp = await c.request("/api/fx/rates", {

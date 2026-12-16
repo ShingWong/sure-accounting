@@ -299,7 +299,7 @@ async function runSubledgerScenario(engine, t) {
     );
     // Bank balance is 110 - 220 = -110; statement ending is -110 => balanced.
     const completed = await sub.completeReconciliationSession(driver, store, { ...scope, sessionId: String(session.id), closedBy: "controller-1" });
-    assert.equal(completed.status, "locked");
+    assert.equal(completed.status, "completed");
 
     // FX rate feed + unrealized revaluation + consolidation.
     const eur = await store.ensureCommodity({ companyId: scope.companyId, mnemonic: "EUR" });
@@ -335,6 +335,13 @@ async function runSubledgerScenario(engine, t) {
       companyId: scope.companyId,
       fromCurrency: "EUR",
       toCurrency: "USD",
+      rate: "1.00",
+      date: "2026-01-05",
+    });
+    await sub.setFxRate(driver, {
+      companyId: scope.companyId,
+      fromCurrency: "EUR",
+      toCurrency: "USD",
       rate: "1.10",
       date: "2026-01-31",
     });
@@ -354,9 +361,13 @@ async function runSubledgerScenario(engine, t) {
       actorRoles: ["controller"],
     });
     assert.equal(reval.entries.length, 1);
-    assert.deepEqual(wire(reval.entries[0].delta), { num: "110", denom: "1" });
+    // Strictly the rate delta: 100 EUR * (1.10 - 1.00) = 10 USD, not the 110 principal.
+    assert.deepEqual(wire(reval.entries[0].delta), { num: "10", denom: "1" });
     const consolidation = await sub.fxConsolidationReport(driver, { ...scope, asOf: "2026-01-31", baseCurrency: "USD" });
     assert.ok(Number(consolidation.accountCount) >= 2);
+    const euroAccount = consolidation.accounts.find((row) => row.code === "1020");
+    assert.deepEqual(wire(euroAccount.translatedBalance), { num: "110", denom: "1" });
+    assert.ok(Array.isArray(consolidation.revaluationAdjustments) && consolidation.revaluationAdjustments.length >= 1);
 
     // Realized FX gain on a foreign-currency invoice in a separate company.
     const fxInit = await initCoreBook(driver, {

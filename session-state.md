@@ -2,7 +2,7 @@
 # `sure-accounting` — Session State
 
 **Updated:** 2026-12-16
-**Current Phase:** **Phase 6B offline flagship — COMPLETE (2026-12-16); live AI/mail provider backends, Android APK and v1.0.0 public release remain gated.** All 16 Phase 6A review findings `REV-ACC-6A-001..016` are closed with regression coverage: standalone HTML doctype/utf-8/title/style/@page shell + compact print cell padding and regenerated goldens, fail-closed WORM certificate verification/receipts/sanitization, multi-year trial-balance close preservation and current-period adjustment scope, strict archived `tx.posted` status, multi-currency year-end-close closing-ID union, GAAP cash-flow classification with metadata overrides and prior-currency detection, exact BigInt identity assertions + bounded guard scaling + tightened empty-row YAML guards, CSV formula neutralization + plain-decimal `moneyCsv`, Company B print-view query scope, CSP/framing headers, CLI `--out` symlink/sidecar/atomic safety, strict `generatedAt`/title/accounts/row+transaction ceilings and single-format materialization, residual Phase 5 edge cases, report query/view/rational edges, CLI/HTTP/UI scoping/RBAC/hygiene polish, and auth-active CLI/E2E/SEA regression coverage. Phase 4A/4B/5 invariants, live LAN S3 WORM suite, cold/SEA performance gates and all prior gates remain green (see §12.4).
+**Current Phase:** **Phase 6B offline flagship — COMPLETE (2026-12-16); all 26 Phase 6B review findings `REV-ACC-6B-001`..`026` remediated with regression coverage; live AI/mail provider backends, Android APK and v1.0.0 public release remain gated.** All 16 Phase 6A review findings `REV-ACC-6A-001..016` are closed with regression coverage: standalone HTML doctype/utf-8/title/style/@page shell + compact print cell padding and regenerated goldens, fail-closed WORM certificate verification/receipts/sanitization, multi-year trial-balance close preservation and current-period adjustment scope, strict archived `tx.posted` status, multi-currency year-end-close closing-ID union, GAAP cash-flow classification with metadata overrides and prior-currency detection, exact BigInt identity assertions + bounded guard scaling + tightened empty-row YAML guards, CSV formula neutralization + plain-decimal `moneyCsv`, Company B print-view query scope, CSP/framing headers, CLI `--out` symlink/sidecar/atomic safety, strict `generatedAt`/title/accounts/row+transaction ceilings and single-format materialization, residual Phase 5 edge cases, report query/view/rational edges, CLI/HTTP/UI scoping/RBAC/hygiene polish, and auth-active CLI/E2E/SEA regression coverage. Phase 4A/4B/5 invariants, live LAN S3 WORM suite, cold/SEA performance gates and all prior gates remain green (see §12.4 and §14).
 **License:** MIT (GitHub repository `ShingWong/sure-accounting` stays **private** until `v1.0.0`)
 **Project Brain:** `sure-accounting` (`profile: long_term`, `embed: local`, `uuid: 36cb171f-a59d-43a6-b17d-61a72d987fa4`, BGE & Qwen verified `ok`)
 **Control Topology:** `sure-master` controls the hub registry/docs; this dedicated `sure-accounting` session owns product build commits. Phase 4A product implementation lives in `packages/model`, `packages/core`, `packages/host-node` (+ lazy `./gnucash` subpath), `packages/cli`, and `catalog/coa/`.
@@ -24,7 +24,8 @@
 | **Phase 5** | `@shing.wong/sure-worm` integration + live verification of Tier 1+2 WORM chain (`strict`/`outbox`, Hybrid `Ed25519 + ML-DSA-65`) and Epoch-Pinned Chunked DB Backups (`AES-256-GCM + X25519 + ML-KEM-768`) against configured LAN S3 WORM buckets | **COMPLETE (2026-12-15)** — lazy sure-worm 0.1.2 integration, Tier 1+2 events, strict/outbox gates, year-end close, encrypted epoch backups + restore/replay, CLI/UI, 3-engine offline tests, live LAN S3 suite PASS; see §10 |
 | **Phase 5 Review Remediation** | Close `REV-ACC-5-001`..`019` (7 P0, 8 P1, 4 P2) with regression tests, consume `sure-worm@^0.1.2` + `sure-wasm-helper@^0.2.1`, re-verify live S3, SEA/E2E/gates | **COMPLETE (2026-12-15)** — all 19 findings closed; 134/134 tests, 20/20 Playwright E2E, live LAN S3 PASS, SEA median **238.6 ms**, see §11 |
 | **Phase 6A** | General Ledger reports with `@shing.wong/sure-document` (Trial Balance, GL Detail, P&L, Balance Sheet, Cash Flows, Journal Register, WORM Provenance Certificate) | **COMPLETE (2026-12-15)** — `packages/reports` + 7 sure-factor document parts + closed-grammar `E_GUARD` guards; CLI `report` + Web UI Reports screen/API; golden snapshots; 3-engine GL/scoping/multi-currency tests; 100-row medians Trial Balance **3.060 ms** / GL Detail **2.989 ms** (<10 ms); CLI cold **111.9 ms** (<150 ms); SEA **224.6 ms** (<300 ms); E2E **21/21**; see §12 |
-| **Phase 6B (offline flagship)** | Extended modules (AR/AP invoicing & payments, bank import/reconciliation, multi-currency FX, budgets/dimensions/scheduled journals, optional AI/mail workflows), 4 new reports, Subledgers UI/API/CLI, SEA/Windows/Android scaffolding | **COMPLETE (2026-12-16)** — 15-table opt-in `subledgers` (profile-all 38 tables / 7 modules), lazy host modules/CLI (98 commands)/UI screen + Playwright E2E 24/24, exact-rational SQLite/Turso/PostgreSQL tests, 11 `sure-document` reports, green CI/Security gates; **deferred:** live Qwen-VL/Positronic/`sure-gentic` backends (env-gated), Windows SEA binary execution (must run on Windows), Android APK (upstream `sure-android-helper` blocked), v1.0.0 audit/public flip/tag/npm publish; see §13 |
+| **Phase 6B (offline flagship)** | Extended modules (AR/AP invoicing & payments, bank import/reconciliation, multi-currency FX, budgets/dimensions/scheduled journals, optional AI/mail workflows), 4 new reports, Subledgers UI/API/CLI, SEA/Windows/Android scaffolding | **COMPLETE (2026-12-16)** — 15-table opt-in `subledgers` (profile-all 38 tables / 7 modules), lazy host modules/CLI (98 commands)/UI screen + Playwright E2E 25/25, exact-rational SQLite/Turso/PostgreSQL tests, 11 `sure-document` reports, green CI/Security gates; **deferred:** live Qwen-VL/Positronic/`sure-gentic` backends (env-gated), Windows SEA binary execution (must run on Windows), Android APK (upstream `sure-android-helper` blocked), v1.0.0 audit/public flip/tag/npm publish; see §13 |
+| **Phase 6B Review Remediation** | Close all 26 findings `REV-ACC-6B-001`..`026` (P0 MFA/atomicity/reconciliation/FX/RBAC; P1 book scope/headers/parser/report correctness/CLI/UI; P2 HTTP/schema/mail/report/CLI/E2E hardening) with regression tests, re-verify CI/E2E/SEA/live S3 gates | **COMPLETE (2026-12-16)** — all 26 closed; 202/202 unit/integration tests (new host/server/CLI remediation suites), 25/25 Playwright E2E incl. auditor RBAC denial + real-MFA AI approval + mobile, smoke:sea subledger flow, live LAN S3 PASS; see §14 |
 
 ---
 
@@ -1439,8 +1440,10 @@ work started.
     (`E_LOCK_HELD`) and fail-closed differences/session complete mismatch
     (`E_RECONCILIATION_MISMATCH`).
   - FX: exact direct/inverse rates in `prices`; unrealized revaluation via
-    zero-quantity FX adjustment splits; realized gain/loss; consolidation
-    projection; missing rate fails `E_FX_RATE_MISSING`.
+    FX adjustment splits (zero-quantity wording here was superseded by §14;
+    gain/loss splits now carry nonzero quantity + zero-value offset); realized
+    gain/loss; consolidation projection; missing rate fails
+    `E_FX_RATE_MISSING`.
   - Budgets/dimensions/schedules: cost centers, jobs, transaction metadata
     tags, budgets/amounts with period/fiscal-year validation, variance,
     recurring journals with unique idempotent `scheduled_runs` through
@@ -1495,10 +1498,12 @@ work started.
 
 ### 13.2 Decisions / Caveats
 
-- FX revaluation/realized adjustment splits use zero quantity because core
-  enforced split quantity zero-sum; foreign-currency invoice/bill posting
-  requires matching-commodity control/revenue/expense accounts or explicit
-  trading accounts.
+- FX revaluation/realized adjustment splits originally used zero quantity
+  because core enforced split quantity zero-sum; §14 remediation replaced this
+  with a nonzero base-currency quantity plus a zero-value same-account quantity
+  offset and strict rate-delta revaluation. Foreign-currency invoice/bill
+  posting requires matching-commodity control/revenue/expense accounts or
+  explicit trading accounts.
 - Simple default profile remains exactly 7 tables; extended modules require
   explicit opt-in (`--modules subledgers,advanced-gl,ai,worm` or `db migrate`).
 - `sure-mail-model` is pinned `^0.2.1` (root dependency + host-node optional
@@ -1546,3 +1551,155 @@ work started.
 - **Dedicated brain:** Positronic `sure-accounting` consolidation summary
   recorded (episode `4179de3e-6d47-4322-9400-5f115bc1b301`, no private IPs or
   secrets); `.positronic/` remains gitignored.
+
+---
+
+## 14. Phase 6B Review Remediation (`REV-ACC-6B-001`..`026`) — COMPLETE (2026-12-16)
+
+### 14.1 Per-Finding Closure
+
+- **REV-ACC-6B-001 (MFA bypass / false WORM attestation):** `auth.ts` stores
+  and exposes `mfaAuthenticated` (true only for real `totp`/`recovery` MFA)
+  and `mfaMethod` in sessions/`getSession()`; HTTP/WS session user and CLI
+  `authorizeGl` expose the fields; auth-active HTTP and CLI `ai.approve`
+  require an enrolled MFA user + real attestation (`E_MFA_REQUIRED`); WORM
+  `mfaVerified` is sealed true only after real MFA; CLI self-asserted auth
+  flags (`mfa-verified`, `started-by`, `closed-by`, `reviewed-by`) rejected.
+- **REV-ACC-6B-002 (SQLite/Turso deadlock on approval races):** approval
+  version-conflict path queries via `tx` inside the transaction (no outer
+  driver reentry), with all-engine regression covering stale
+  `expectedVersion` and concurrent approval.
+- **REV-ACC-6B-003 (non-atomic GL/payment races):** `AccountingStore`
+  exposes `createTransactionInTransaction`; invoice/bill post, payment apply,
+  batch post, realized FX, FX revaluation and scheduled runs perform row/version
+  locking + GL + state + WORM in one transaction; batch creation/post rejects
+  duplicate/excess cumulative amounts, mixed AR/AP documents and affected-row
+  races; posting/void concurrency resolved.
+- **REV-ACC-6B-004 (non-atomic AI approval / broken hash):** immutable
+  payload hashed before side effects; CAS claim on `reviewed_by` token before
+  any GL/contact creation; new `resulting_invoice_id` (and `book_id`) columns;
+  no mutation of `proposed_payload_json`; explicit `approved -> applied`
+  posting transition without schema status enum break.
+- **REV-ACC-6B-005 (reconciliation lifecycle):** validate zero difference +
+  zero unmatched lines and compute cleared-split ledger balance
+  (`reconcile_state='y'`, up to statement end) **before** state/WORM mutation;
+  completed sessions transition to `completed` releasing account uniqueness;
+  failed attempts no longer brick accounts or seal false completion events.
+- **REV-ACC-6B-006 (FX revaluation principal/2x consolidation):** revalue
+  strict rate delta minus prior cumulative revaluation stored atomically in
+  `metadata_slots`; consolidation reports principal translation and
+  `revaluationAdjustments` separately (no double count); base-currency
+  gain/loss split uses normal nonzero quantity plus zero-value offset.
+- **REV-ACC-6B-007 (unauthorized COA creation / CLI categorize SoD):** FX
+  revalue/realized HTTP + CLI require `journal:post`; resolve gain/loss
+  accounts without unauthorized creation (pre-existing or `account:manage`);
+  CLI `ai.categorize` captures authenticated `createdBy` and `--contact-id`,
+  auth-active approval rejects null creator.
+- **REV-ACC-6B-008 (low-privilege approval / deferred `journal:post` /
+  batch SoD):** invoice/bill/payment-batch approvals require `journal:approve`
+  with cross-user creator SoD; GL-posting routes/CLI gate `journal:post`
+  upfront; `postPaymentBatch` enforces `createdBy !== postedBy`.
+- **REV-ACC-6B-009 (cross-book AI proposals):** `ai_proposals.book_id` added
+  (model + idempotent migration + index) and enforced on list/get/approve/
+  reject/checklist counts; JS filtering after SQL LIMIT fixed.
+- **REV-ACC-6B-010 (tenant leakage):** `BrainPort.recall`/`ask` require
+  `{companyId, bookId?}` with tenant filtering in fake and callers;
+  `applyPayment` calls `assertBookScope` first; payment and `metadata_slots`
+  queries filter `company_id` (book as applicable).
+- **REV-ACC-6B-011 (email injection/relay):** CR/LF/control checks across
+  headers, display names, mailboxes, filenames and MIME types;
+  `from`/`to` parsed via `parseMailbox`; non-controller recipients restricted
+  to registered customer email.
+- **REV-ACC-6B-012 (tax double-count / account misroute):** AI bill drafts
+  derive `subtotal = total - tax` with validation; account resolution filters
+  `account_type` + `placeholder = false` and escapes LIKE wildcards.
+- **REV-ACC-6B-013 (OFX quadratic DoS / double match / rational compare):**
+  hoisted `toLowerCase`; line match requires `reconcile_state='n'`; partial
+  unique `(company_id, matched_split_id)` plus explicit already-matched checks;
+  amount equality uses rational comparison.
+- **REV-ACC-6B-014 (FX credit-note signs / scheduled races):** realized FX
+  signs/labels derive from `invoice|bill_credit` and emit
+  `subledger.fx.realized`; scheduled run reservations + optimistic cursor +
+  idempotent unique-conflict replay in one transaction; 366-iteration cap;
+  `tableExists` guards on all scheduled helpers.
+- **REV-ACC-6B-015 (WORM guard / auth order / system_admin role):**
+  `hasWormSchema()` computed before transactions and passed to
+  `appendWormEventSafe`; HTTP/CLI routes authorize before fetching targets;
+  CLI `authorizeGl` injects `system_admin` for global admins.
+- **REV-ACC-6B-016 (aging credits/GL status):** aging includes posted
+  `credit_note`/`bill_credit` rows as negative open items and joins
+  `transactions` on invoice GL and payment GL requiring `status='posted'`.
+- **REV-ACC-6B-017 (1099 cash basis):** vendor 1099/tax summary queries
+  posted payments by `payment_date` calendar year, independent of bill
+  issue date, nets `bill_credit`, joins posted GL, filters book/company and
+  1099-vendor currencies only.
+- **REV-ACC-6B-018 (budget variance):** closing entries excluded; class-aware
+  favorable variance (`INCOME`: actual − budget; others: budget − actual) with
+  matching YAML guards/golden; date range intersection/no row inflation;
+  company/book/currency predicates and fiscal-year start month honored.
+- **REV-ACC-6B-019 (CLI 3-word commands/flags):** `resolveCommand` supports
+  first.second.third; `number`/`invoice-id` added to value flags;
+  invoice/bill create accept `idempotency-key`; bank import accepts `base64`.
+- **REV-ACC-6B-020 (UI gating):** every subledger section/fetch/form gated by
+  RBAC predicates and `subledgers`/`advanced-gl`/`ai` module flags;
+  `navigate()`/`refreshSession()` guard disabled modules.
+- **REV-ACC-6B-021 (HTTP hardening):** removed `.catch(() => ({}))` from 7
+  routes (malformed JSON preserved as 400 `E_CLI_ARGS`); safe path decode
+  returns 400; fiscalYear validated; line/split caps before SQL lookups;
+  docType route compatibility + invoice-only email; WS broadcasts permission
+  gated.
+- **REV-ACC-6B-022 (bank/multi-currency):** UTF-8/i64 parser errors mapped to
+  `E_BANK_IMPORT_INVALID`; OFX `BALAMT`/`BAL`; account-scoped file/FITID
+  uniqueness; control-account resolution matches AR/AP type + currency;
+  mixed AR/AP batch rejection.
+- **REV-ACC-6B-023 (schema/DDL/validation):** `recurrences` FK restored;
+  idempotent `ai_proposals` migration; `budget_amounts` partial unique indexes;
+  line/split cap aligned at 256; `quantity * unitPrice === amount` checked;
+  `parseRationalInput` rejects empty/hex.
+- **REV-ACC-6B-024 (mail/CLI bounds/Q&A/dimensions):** regular-file/no-symlink
+  16 MiB and 32-attachment limits on outbox/adapter/ingest/CLI reads; Q&A
+  trial balance includes BANK/CASH/RECEIVABLE/PAYABLE/CREDIT/TRADING;
+  auto-categorize filters placeholders; invoice dimensions propagate to
+  `metadata_slots`; checklist filters `<= asOf`; invoice email default subject
+  validated and emits WORM `subledger.invoice.emailed`.
+- **REV-ACC-6B-025 (report edges):** default aging date filtered to posted/paid
+  and selected currency; `CURRENCY` namespace required; narrow missing-table
+  catch; row cap checked without N+1; mixed-currency aging test asserts
+  `E_CLI_ARGS`.
+- **REV-ACC-6B-026 (CLI secrets/strict flags/SKILL/UI resync/E2E):** compound
+  secret suffix blocklist; per-command strict flag allowlists; four new report
+  types documented in `SKILL.md`/catalog; UI `isConflictError`/`ctx.resync`
+  wired, dead `completeSessionId` fixed, `scheduleTemplate` serialized with
+  `JSON.stringify`; Playwright adds auditor RBAC denial + real-TOTP AI approval
+  + mobile; `smoke-sea.mjs`/`sea-entry.mjs` exercise packaged `--subledgers`.
+
+### 14.2 Remediation Regression & Gate Evidence (2026-12-16)
+
+- **New focused suites:** `packages/host-node/test/phase6b-remediation.test.mjs`
+  (18 tests, all-engine where required), `packages/host-node/test/phase6b-remediation-server.test.mjs`
+  (2 HTTP/auth tests), `packages/cli/test/phase6b-remediation-cli.test.mjs`
+  (3 CLI tests); existing report/CLI/server/subledger tests updated for strict
+  semantics.
+- **Full CI:** `SURE_ACCOUNTING_REQUIRE_ALL_ENGINES=1 npm run ci` **PASS** —
+  build clean, **202/202 tests PASS**, `verify:docs` OK (226 files),
+  `verify:skill` OK (98 commands), `security:check` OK (205 tracked files
+  during CI / 208 after adding the three new test files; all SPDX-clean), `bench:cold` median **108.1 ms**
+  (<150 ms; runs 124.4/90.4/119.0/80.7/108.1), `bench:reports` Trial Balance
+  **3.750 ms** / GL Detail **2.550 ms** (<10 ms), packaged SEA **121.1 MB**
+  (`ui-3cae5a3081a16893`), `bench:sea` median **227.3 ms** (<300 ms; runs
+  328.9/233.5/227.3/193.4/218.2), `smoke:sea` PASS including isolated
+  subledger customer → invoice → approve → post → AR aging flow.
+- **Playwright E2E:** `SURE_WEB_TESTING_SRC=../sure-web-testing/src python3
+  e2e/run_tests.py` **25/25 PASS** (adds Subledger RBAC denial with auditor
+  zero mutation forms + 403 `E_AUTH_DENIED`, real-TOTP MFA controller AI
+  approval, mobile subledger viewport; zero console/page errors).
+- **Live LAN S3 suite:** `SURE_ACCOUNTING_WORM_LIVE=1 node --test
+  packages/host-node/test/worm-live.test.mjs` **1/1 PASS** using gitignored
+  `.env.local`; credentials/endpoints not printed or committed.
+- **Stack reuse:** `scripts/check-stack-reuse.mjs` reports `sure-accounting`
+  **ok, 0 findings** (storage + UI scans); master-wide unrelated pre-existing
+  findings remain untouched outside this repo.
+- **Brain/docs:** docs updated (`ERRORS`, `SCHEMA-DESIGN`, `WEB-UI`, `PLAN`,
+  `ARCHITECTURE`, `SKILL.md`), session state recorded; Positronic brain
+  consolidation updated without private IPs/secrets. No v1.0.0 tag, public
+  visibility flip, audit, or npm publish performed.

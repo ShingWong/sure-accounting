@@ -171,11 +171,12 @@ async function runScenario(engine, t) {
       lines: [{ description: "EUR service", accountId: eurRevenue.id, amount: "50.00" }],
       createdBy: "creator",
     });
-    // resolveControlAccount picks the first RECEIVABLE account (USD AR), so
-    // posting a EUR invoice requires a EUR control account first in code order;
-    // for this query-level test insert the legal document directly without GL
-    // posting by using a second EUR-only company.
-    void eurInvoice;
+    await sub.approveInvoice(driver, store, { ...scope, id: eurInvoice.invoice.id, approvedBy: "approver" });
+    await sub.postInvoice(driver, store, { ...scope, id: eurInvoice.invoice.id, postedBy: "approver" });
+    await assert.rejects(
+      () => buildAgingReportPayload(driver, scope, { asOf: "2026-03-01" }, "ar-aging"),
+      (error) => error.code === "E_CLI_ARGS" && /multiple currencies/i.test(error.message),
+    );
     void eurAr;
     const eurCo = await initCoreBook(driver, {
       companyId: "rep-eur",

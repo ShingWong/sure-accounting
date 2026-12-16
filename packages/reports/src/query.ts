@@ -212,7 +212,7 @@ function validateGeneratedAt(value: string | undefined, fallback: string): strin
   return trimmed;
 }
 
-interface BookInfo {
+export interface BookInfo {
   id: string;
   companyId: string;
   name: string;
@@ -436,7 +436,7 @@ async function loadPeriods(driver: StoreDriver, book: BookInfo): Promise<PeriodR
   }));
 }
 
-async function loadClosingTxIds(driver: StoreDriver, book: BookInfo): Promise<Set<string>> {
+export async function loadClosingTxIds(driver: StoreDriver, book: BookInfo): Promise<Set<string>> {
   const periods = await loadPeriods(driver, book);
   const ids = new Set<string>();
   for (const period of periods) {
@@ -485,7 +485,7 @@ async function maxPostDate(
   return value === null || value === undefined || value === "" ? null : String(value);
 }
 
-async function fiscalYearStartMonth(driver: StoreDriver, companyId: string): Promise<number> {
+export async function fiscalYearStartMonth(driver: StoreDriver, companyId: string): Promise<number> {
   try {
     const sql = sqlHelper(driver);
     const rows = await sql.query<{ fiscal_year_start_month: number }>(

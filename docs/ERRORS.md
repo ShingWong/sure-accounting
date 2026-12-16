@@ -126,26 +126,75 @@ In `--agent` mode, stdout emits `{ "ok": false, "code": "E_...", "error": "...",
 - Legal documents are immutable once posted: draft voiding is allowed, posted
   documents reject void/update with `E_SUBLEDGER_IMMUTABLE` (HTTP 409);
   posted/paid documents also reject duplicate edit/posting and enforce
-  idempotency keys (`E_CONFLICT` on payload mismatch). Payment reconciliation
-  and payment batches enforce creator/approver separation of duties
-  (`E_AUTH_DENIED`), explicit privileged roles for posting where applicable,
-  and atomic GL+WORM transactions.
+  idempotency keys (`E_CONFLICT` on payload mismatch). GL posting, document
+  state transitions, payment balance checks and WORM appends execute in one
+  database transaction with row/version checks (`createTransactionInTransaction`);
+  duplicate/excess batch amounts, mixed AR/AP batches and affected-row races
+  fail closed. Invoice/bill/payment-batch approval additionally requires
+  upfront `journal:approve` with cross-user creator SoD; GL-posting routes and
+  CLI verbs require upfront `journal:post`; payment batches enforce
+  `createdBy !== postedBy` separation of duties (`E_AUTH_DENIED`).
 - Bank import is clean-room and bounded (file-size/line/field limits,
-  exact-rational amounts, ISO dates and real calendar validation) with
-  `E_BANK_IMPORT_INVALID` on malformed input; duplicate file SHA-256 or FITID
-  conflicts return `E_CONFLICT`; locked statements/sessions reject mutation
-  with `E_SUBLEDGER_IMMUTABLE`; active reconciliation sessions conflict with
-  `E_LOCK_HELD`; unmatched/difference closing returns
+  hoisted lowercasing, UTF-8/`i64` parse errors mapped to
+  `E_BANK_IMPORT_INVALID`, OFX `<BALAMT>`/`<BAL>`, exact-rational amounts, ISO
+  dates and real calendar validation) with `E_BANK_IMPORT_INVALID` on malformed
+  input; duplicate file SHA-256 or account-scoped FITID conflicts return
+  `E_CONFLICT`; double-matching a split/line or rational-unequal amount is
+  rejected (`E_RECONCILIATION_MISMATCH`); reconciliation sessions validate
+  completeness/difference and cleared splits (`reconcile_state = 'y'` up to
+  statement end) before mutating state or sealing WORM, then transition to
+  `completed` so the next period can reconcile; locked statements/sessions
+  reject mutation with `E_SUBLEDGER_IMMUTABLE`; active reconciliation
+  sessions conflict with `E_LOCK_HELD`; unmatched/difference closing returns
   `E_RECONCILIATION_MISMATCH`.
+- FX revaluation/realized actions and CLI verbs require upfront `journal:post`
+  as well as `fx:manage`; unauthorized account creation is refused and
+  pre-existing gain/loss accounts (or explicit `account:manage`) are required.
+  Realized FX signs/labels are correct for credit notes/bill credits
+  (`controlDebit = invoice|bill_credit`) and emit `subledger.fx.realized`.
+  Scheduled runs use an optimistic-versioned cursor/reservation with
+  idempotent unique-conflict replay, cap iterations per run at 366, guard all
+  read/status helpers with `tableExists`, and fail without mutating on missing
+  `advanced-gl`/`subledgers` tables.
 - AI workflow actions require the `ai` schema module and RBAC (`ai:read`,
   `ai:manage`, `ai:approve`). Approval always requires a verified MFA session
-  (`E_MFA_REQUIRED`), rejects creator self-approval (`E_AUTH_DENIED`), and
-  posting additionally requires an explicit `controller`/`company_owner`/
-  `system_admin` role and policy authorization; malformed/unknown proposal
-  status/payload fails closed with `E_CLI_ARGS`/`E_SUBLEDGER_NOT_FOUND`.
-  Mail operations with `MailPort` unconfigured fail with `E_MAIL_DISABLED`;
-  `sure-mail-model` is imported lazily only when an enabled mail action or
-  adapter is invoked.
+  (`E_MFA_REQUIRED`); when auth is active it specifically requires an enrolled
+  MFA user and a session with real MFA attestation
+  (`mfaAuthenticated === true` set only for `mfaMethod` `totp`/`recovery`;
+  `getSession()`/HTTP session expose `mfaAuthenticated` and `mfaMethod`), so
+  password-only sessions cannot approve or seal `mfaVerified: true`.
+  Approval rejects creator self-approval (`E_AUTH_DENIED`) and auth-active
+  approval with null `created_by`, scopes every proposal/checklist operation
+  by `(company_id, book_id)`, validates `subtotal = total - tax` and account
+  type/placeholder with escaped `LIKE`, and posting additionally requires an
+  explicit `controller`/`company_owner`/`system_admin` role and policy
+  authorization; malformed/unknown proposal status/payload fails closed with
+  `E_CLI_ARGS`/`E_SUBLEDGER_NOT_FOUND`. `BrainPort.recall`/`ask` require
+  `{ companyId, bookId? }` and enforce tenant filtering. Mail operations with
+  `MailPort` unconfigured fail with `E_MAIL_DISABLED`; all email headers,
+  mailboxes and MIME metadata reject CR/LF/control bytes, non-controller
+  recipients are restricted to the customer's registered email, file/attachment
+  reads enforce regular-file/no-symlink/16 MiB/32-attachment bounds, invoice
+  emailing emits `subledger.invoice.emailed`, and `sure-mail-model` is imported
+  lazily only when an enabled mail action or adapter is invoked.
+- Auth-active HTTP/CLI order authorizes before resolving tenant/book targets,
+  avoiding 404/409 existence oracles; rejected targets never mutate state.
+  CLI rejects self-asserted auth flags (`mfa-verified`, `started-by`,
+  `closed-by`, `reviewed-by`) and compound secret keys, and command schemas
+  enforce per-command flag allowlists (including `idempotency-key`/`base64`).
+- HTTP hardening rejects malformed JSON on all mutation routes as `E_CLI_ARGS`
+  (400), decodes path params safely, validates `fiscalYear`, checks line/split
+  caps before SQL lookups, enforces `docType` route compatibility, restricts
+  `POST /api/invoices/:id/email` to invoices, and gates WebSocket
+  `subledger`/`ai` broadcasts on read permissions. Subledger reports exclude
+  closing entries and include posted credit notes/bill credits as negative
+  aging items only when GL transactions are `posted`; vendor 1099/tax summary
+  uses cash-basis `payment_date` within the calendar year with `bill_credit`
+  netting and posted joins; budget variance uses class-aware favorable signs
+  (`INCOME`: `actual - budget`, others: `budget - actual`), fiscal-year start
+  month, date intersection, company/book/currency/metadata filters and
+  closing-entry exclusion. Mixed-currency aging fails closed without an
+  explicit currency filter.
 
 ## Reports Notes (Phase 6A)
 

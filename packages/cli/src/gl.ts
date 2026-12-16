@@ -36,11 +36,62 @@ const SELF_ASSERTED_AUTH_FLAGS = [
   "created-by",
   "approved-by",
   "posted-by",
+  "mfa-verified",
+  "started-by",
+  "closed-by",
+  "reviewed-by",
 ];
 
 interface AuthzResult {
   identity: { id: string; email?: string };
   roles: string[];
+  mfaAuthenticated: boolean;
+  mfaEnabled: boolean;
+  mfaMethod?: string;
+}
+
+/** Authenticate an active-auth CLI session before any book/target lookup. */
+export async function assertCliSession(
+  host: HostModule,
+  driver: import("@shing.wong/sure-store").StoreDriver,
+  flags: Flags,
+  ctx: Context,
+): Promise<void> {
+  const status = await host.schemaStatus(driver, { profile: "all" });
+  const active =
+    status.actualTables.includes("users") &&
+    status.actualTables.includes("sure_state_sessions");
+  if (!active) return;
+  for (const name of SELF_ASSERTED_AUTH_FLAGS) {
+    if (flags.values.has(name) || flags.structured.has(name)) {
+      throw new CliError(
+        "E_AUTH_DENIED",
+        `self-asserted --${name} override is not allowed while the auth module is active`,
+        3,
+      );
+    }
+  }
+  const token =
+    ctx.env.SURE_ACCOUNTING_SESSION_TOKEN ??
+    ctx.env.SURE_ACCOUNTING_TOKEN ??
+    (typeof ctx.inputs["token"] === "string" ? ctx.inputs["token"] : undefined) ??
+    (typeof ctx.inputs["sessiontoken"] === "string" ? ctx.inputs["sessiontoken"] : undefined) ??
+    (typeof ctx.inputs["session_token"] === "string" ? ctx.inputs["session_token"] : undefined);
+  if (!token) {
+    throw new CliError(
+      "E_AUTH_UNAUTHENTICATED",
+      "auth module is active; provide a session token via SURE_ACCOUNTING_SESSION_TOKEN or stdin",
+      3,
+    );
+  }
+  const auth = await host.createAccountingAuth({ driver });
+  const session = await auth.getSession(token);
+  if (!session) {
+    throw new CliError("E_AUTH_UNAUTHENTICATED", "invalid or expired session token", 3);
+  }
+  if (session.mfaVerified === false) {
+    throw new CliError("E_MFA_REQUIRED", "MFA verification is required before this action", 3);
+  }
 }
 
 export async function authorizeGl(
@@ -107,10 +158,12 @@ export async function authorizeGl(
   if (extra.creatorId) context.creatorId = extra.creatorId;
   await auth.authorize(session.identity, action, context);
   const roles = await auth.rolesFor(session.identity.id, companyId);
+  const mfaEnabled = auth.isMfaEnabled(session.identity.id);
+  const user = await auth.getUser(session.identity.id);
+  if (user?.isSystemAdmin && !roles.includes("system_admin")) roles.push("system_admin");
   if (action === "backup:run" && status.actualTables.includes("companies")) {
     // Presence of the multi-company schema module activates the global
     // backup/restore system_admin requirement (matching server.ts).
-    const user = await auth.getUser(session.identity.id);
     if (!user?.isSystemAdmin && !roles.includes("system_admin")) {
       throw new CliError(
         "E_AUTH_DENIED",
@@ -119,7 +172,13 @@ export async function authorizeGl(
       );
     }
   }
-  return { identity: session.identity, roles };
+  return {
+    identity: session.identity,
+    roles,
+    mfaAuthenticated: session.mfaAuthenticated === true,
+    mfaEnabled,
+    ...(session.mfaMethod ? { mfaMethod: session.mfaMethod } : {}),
+  };
 }
 
 function authRoleOptions(auth: AuthzResult | null, flags: Flags): {

@@ -4,7 +4,7 @@
 // default Core GL boot path never imports subledgers or host extensions.
 
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { lstatSync, readFileSync } from "node:fs";
 import { basename, resolve } from "node:path";
 import {
   CliError,
@@ -15,6 +15,7 @@ import {
   type Flags,
 } from "./framework.js";
 import {
+  assertCliSession,
   authorizeGl,
   openHost,
   resolveAccountOrThrow,
@@ -103,15 +104,22 @@ function parseLines(flags: Flags, bookId: string, companyId: string, store: impo
   if (!Array.isArray(raw) || raw.length === 0) {
     throw new CliError("E_CLI_ARGS", "--lines must be a JSON array of invoice/bill line objects", 2);
   }
+  if (raw.length > 256) {
+    throw new CliError("E_CLI_ARGS", "--lines exceeds the 256-line limit", 2);
+  }
+  for (let index = 0; index < raw.length; index += 1) {
+    const item = raw[index];
+    if (!isRecord(item)) throw new CliError("E_CLI_ARGS", `--lines[${index}] must be an object`, 2);
+    const accountRef = item.accountId ?? item.account;
+    if (typeof accountRef !== "string" || accountRef.length === 0) {
+      throw new CliError("E_CLI_ARGS", `--lines[${index}].account is required`, 2);
+    }
+  }
   const result: Array<Record<string, unknown>> = [];
   return (async () => {
     for (let index = 0; index < raw.length; index += 1) {
-      const item = raw[index];
-      if (!isRecord(item)) throw new CliError("E_CLI_ARGS", `--lines[${index}] must be an object`, 2);
-      const accountRef = item.accountId ?? item.account;
-      if (typeof accountRef !== "string" || accountRef.length === 0) {
-        throw new CliError("E_CLI_ARGS", `--lines[${index}].account is required`, 2);
-      }
+      const item = raw[index] as Record<string, unknown>;
+      const accountRef = (item.accountId ?? item.account) as string;
       const account = await resolveAccountOrThrow(store, bookId, accountRef, companyId);
       result.push({
         ...item,
@@ -123,10 +131,23 @@ function parseLines(flags: Flags, bookId: string, companyId: string, store: impo
   })();
 }
 
+function readRegularFileBounded(path: string, maxBytes: number, label: string): Buffer {
+  const info = lstatSync(path);
+  if (info.isSymbolicLink() || !info.isFile()) {
+    throw new CliError("E_CLI_ARGS", `${label} must be a regular non-symlink file`, 2);
+  }
+  if (info.size > maxBytes) {
+    throw new CliError("E_CLI_ARGS", `${label} exceeds ${maxBytes} bytes`, 2);
+  }
+  return readFileSync(path);
+}
+
 export async function runSubledgerCommand(name: string, flags: Flags, ctx: Context): Promise<Record<string, unknown>> {
   const opened = await openHost(flags, ctx);
   const { host, driver, store } = opened;
   try {
+    // Authenticate before any book/target existence lookup (no 404 oracle).
+    await assertCliSession(host, driver, flags, ctx);
     const sub = await import("@shing.wong/sure-accounting-host-node/subledgers");
     const ai = name.startsWith("ai.") || name === "invoice.email"
       ? await import("@shing.wong/sure-accounting-host-node/ai-workflows")
@@ -134,7 +155,10 @@ export async function runSubledgerCommand(name: string, flags: Flags, ctx: Conte
 
     const { book, companyId } = await resolveBook(store, flags);
     const scope = { companyId, bookId: book.id };
-    const authorize = async (action: string, extra: { creatorId?: string } = {}): Promise<{ identity: { id: string }; roles: string[] } | null> => {
+    const authorize = async (
+      action: string,
+      extra: { creatorId?: string } = {},
+    ): Promise<{ identity: { id: string }; roles: string[]; mfaAuthenticated: boolean; mfaEnabled: boolean; mfaMethod?: string } | null> => {
       return await authorizeGl(host, driver, flags, ctx, action, companyId, extra);
     };
     const authFields = (auth: { identity: { id: string }; roles: string[] } | null, kind: "created" | "approved" | "posted") =>
@@ -270,11 +294,18 @@ export async function runSubledgerCommand(name: string, flags: Flags, ctx: Conte
     }
     if (name === "invoice.approve" || name === "bill.approve") {
       const isBill = name === "bill.approve";
-      const auth = await authorize(isBill ? "bill:manage" : "invoice:manage");
+      const id = requiredFlag(flags, "id", "--id");
+      const auth = await authorize("journal:approve", { creatorId: "__pending_creator__" });
+      const existing = await sub.getInvoice(driver, { ...scope, id });
+      const validTypes = isBill ? ["bill", "bill_credit"] : ["invoice", "credit_note"];
+      if (!validTypes.includes(existing.docType)) {
+        throw new CliError("E_SUBLEDGER_NOT_FOUND", `document "${id}" not found on ${isBill ? "bill" : "invoice"} route`, 1);
+      }
+      await authorize("journal:approve", existing.createdBy ? { creatorId: existing.createdBy } : {});
       const approvedBy = actorId(auth, flags, "approved") ?? requiredFlag(flags, "approved-by", "--approved-by");
       const invoice = await sub.approveInvoice(driver, store, {
         ...scope,
-        id: requiredFlag(flags, "id", "--id"),
+        id,
         approvedBy,
         ...(optionalPositiveInt(flags, "expected-version") !== undefined
           ? { expectedVersion: optionalPositiveInt(flags, "expected-version")! }
@@ -284,9 +315,13 @@ export async function runSubledgerCommand(name: string, flags: Flags, ctx: Conte
     }
     if (name === "invoice.post" || name === "bill.post") {
       const isBill = name === "bill.post";
-      const auth = await authorize(isBill ? "bill:manage" : "invoice:manage");
+      const auth = await authorize("journal:post", { creatorId: "__pending_creator__" });
       const postId = requiredFlag(flags, "id", "--id");
       const existingInvoice = await sub.getInvoice(driver, { ...scope, id: postId });
+      const validTypes = isBill ? ["bill", "bill_credit"] : ["invoice", "credit_note"];
+      if (!validTypes.includes(existingInvoice.docType)) {
+        throw new CliError("E_SUBLEDGER_NOT_FOUND", `document "${postId}" not found on ${isBill ? "bill" : "invoice"} route`, 1);
+      }
       await authorize("journal:post", existingInvoice.createdBy ? { creatorId: existingInvoice.createdBy } : {});
       const postedBy = actorId(auth, flags, "posted") ?? requiredFlag(flags, "posted-by", "--posted-by");
       const result = await sub.postInvoice(driver, store, {
@@ -311,9 +346,15 @@ export async function runSubledgerCommand(name: string, flags: Flags, ctx: Conte
     if (name === "invoice.void" || name === "bill.void") {
       const isBill = name === "bill.void";
       const auth = await authorize(isBill ? "bill:manage" : "invoice:manage");
+      const voidId = requiredFlag(flags, "id", "--id");
+      const existingVoid = await sub.getInvoice(driver, { ...scope, id: voidId });
+      const validVoidTypes = isBill ? ["bill", "bill_credit"] : ["invoice", "credit_note"];
+      if (!validVoidTypes.includes(existingVoid.docType)) {
+        throw new CliError("E_SUBLEDGER_NOT_FOUND", `document "${voidId}" not found on ${isBill ? "bill" : "invoice"} route`, 1);
+      }
       const invoice = await sub.voidInvoice(driver, store, {
         ...scope,
-        id: requiredFlag(flags, "id", "--id"),
+        id: voidId,
         actor: actorId(auth, flags, "created"),
         ...(optionalPositiveInt(flags, "expected-version") !== undefined
           ? { expectedVersion: optionalPositiveInt(flags, "expected-version")! }
@@ -322,7 +363,7 @@ export async function runSubledgerCommand(name: string, flags: Flags, ctx: Conte
       return { invoice };
     }
     if (name === "invoice.email") {
-      await authorize("invoice:manage");
+      const auth = await authorize("invoice:manage");
       if (!ai) throw new CliError("E_MAIL_DISABLED", "mail module is unavailable", 1);
       const result = await ai.emailInvoice(driver, store, {
         ...scope,
@@ -331,12 +372,14 @@ export async function runSubledgerCommand(name: string, flags: Flags, ctx: Conte
         to: requiredFlag(flags, "to", "--to"),
         ...(flagString(flags, "subject") ? { subject: flagString(flags, "subject")! } : {}),
         ...(flagString(flags, "body") ? { body: flagString(flags, "body")! } : {}),
+        ...(auth ? { actorRoles: auth.roles } : {}),
       });
       return result as unknown as Record<string, unknown>;
     }
 
     if (name === "payment.apply") {
-      const auth = await authorize("payment:manage");
+      const auth = await authorize("journal:post", { creatorId: "__pending_creator__" });
+      await authorize("payment:manage");
       const bankAccount = flagString(flags, "bank-account");
       const payment = await sub.applyPayment(driver, store, {
         companyId,
@@ -383,11 +426,14 @@ export async function runSubledgerCommand(name: string, flags: Flags, ctx: Conte
       return { batch };
     }
     if (name === "payment-batch.approve") {
-      const auth = await authorize("payment:manage");
+      const id = requiredFlag(flags, "id", "--id");
+      const auth = await authorize("journal:approve", { creatorId: "__pending_creator__" });
+      const existingBatch = await sub.getPaymentBatch(driver, { ...scope, id });
+      await authorize("journal:approve", existingBatch.createdBy ? { creatorId: existingBatch.createdBy } : {});
       const approvedBy = actorId(auth, flags, "approved") ?? requiredFlag(flags, "approved-by", "--approved-by");
       const batch = await sub.approvePaymentBatch(driver, store, {
         ...scope,
-        id: requiredFlag(flags, "id", "--id"),
+        id,
         approvedBy,
         ...(optionalPositiveInt(flags, "expected-version") !== undefined
           ? { expectedVersion: optionalPositiveInt(flags, "expected-version")! }
@@ -396,11 +442,14 @@ export async function runSubledgerCommand(name: string, flags: Flags, ctx: Conte
       return { batch };
     }
     if (name === "payment-batch.post") {
-      const auth = await authorize("payment:manage");
+      const id = requiredFlag(flags, "id", "--id");
+      const auth = await authorize("journal:post", { creatorId: "__pending_creator__" });
+      const existingBatch = await sub.getPaymentBatch(driver, { ...scope, id });
+      await authorize("journal:post", existingBatch.createdBy ? { creatorId: existingBatch.createdBy } : {});
       const bankAccount = flagString(flags, "bank-account");
       const result = await sub.postPaymentBatch(driver, store, {
         ...scope,
-        id: requiredFlag(flags, "id", "--id"),
+        id,
         ...(bankAccount ? { bankAccountId: (await resolveAccountOrThrow(store, book.id, bankAccount, companyId)).id } : {}),
         ...(auth ? { actorRoles: auth.roles } : {}),
         ...(flagString(flags, "role") ? { actorRole: flagString(flags, "role")! } : {}),
@@ -416,7 +465,7 @@ export async function runSubledgerCommand(name: string, flags: Flags, ctx: Conte
       const fileRaw = flagString(flags, "file");
       let content: string | Uint8Array;
       if (fileRaw) {
-        content = readFileSync(resolve(fileRaw));
+        content = readRegularFileBounded(resolve(fileRaw), 8 * 1024 * 1024, "bank statement file");
       } else {
         const rawContent = flagString(flags, "content");
         if (rawContent === undefined) {
@@ -539,7 +588,8 @@ export async function runSubledgerCommand(name: string, flags: Flags, ctx: Conte
       return { ...rate, rate: sub.wireRational(rate.rate) };
     }
     if (name === "fx.revalue") {
-      const auth = await authorize("fx:manage");
+      const auth = await authorize("journal:post", { creatorId: "__pending_creator__" });
+      await authorize("fx:manage");
       const result = await sub.postFxRevaluation(driver, store, {
         companyId,
         bookId: book.id,
@@ -552,7 +602,8 @@ export async function runSubledgerCommand(name: string, flags: Flags, ctx: Conte
       return result as unknown as Record<string, unknown>;
     }
     if (name === "fx.realized") {
-      const auth = await authorize("fx:manage");
+      const auth = await authorize("journal:post", { creatorId: "__pending_creator__" });
+      await authorize("fx:manage");
       const result = await sub.postRealizedFx(driver, store, {
         companyId,
         bookId: book.id,
@@ -744,7 +795,8 @@ export async function runSubledgerCommand(name: string, flags: Flags, ctx: Conte
       return { count: scheduled.length, scheduled };
     }
     if (name === "scheduled.run") {
-      const auth = await authorize("scheduled:manage");
+      const auth = await authorize("journal:post", { creatorId: "__pending_creator__" });
+      await authorize("scheduled:manage");
       const result = await sub.runScheduledTransactions(driver, store, {
         companyId,
         bookId: book.id,
@@ -782,7 +834,9 @@ export async function runSubledgerCommand(name: string, flags: Flags, ctx: Conte
         const fileRaw = flagString(flags, "file");
         const contentRaw = flagString(flags, "content");
         if (!fileRaw && contentRaw === undefined) throw new CliError("E_CLI_ARGS", "ai ingest requires --file <path> or --content <text>", 2);
-        const bytes = fileRaw ? readFileSync(resolve(fileRaw)) : Buffer.from(contentRaw!, "utf8");
+        const bytes = fileRaw
+          ? readRegularFileBounded(resolve(fileRaw), 16 * 1024 * 1024, "AI document file")
+          : Buffer.from(contentRaw!, "utf8");
         const filename = flagString(flags, "filename") ?? (fileRaw ? basename(fileRaw) : "document.txt");
         const mimeType = flagString(flags, "format") ?? "text/plain";
         const result = await ai.ingestDocument(driver, store, {
@@ -805,23 +859,40 @@ export async function runSubledgerCommand(name: string, flags: Flags, ctx: Conte
         const mailFile = flagString(flags, "mail-file");
         let mailPort: import("@shing.wong/sure-accounting-host-node/ports").MailPort;
         if (mailFile) {
-          const parsed = JSON.parse(readFileSync(resolve(mailFile), "utf8")) as unknown;
+          const parsed = JSON.parse(
+            readRegularFileBounded(resolve(mailFile), 16 * 1024 * 1024, "mail fixture file").toString("utf8"),
+          ) as unknown;
           const list = Array.isArray(parsed)
             ? parsed
             : isRecord(parsed) && Array.isArray(parsed.inbound)
               ? parsed.inbound
               : null;
           if (!list) throw new CliError("E_CLI_ARGS", "--mail-file must be a JSON array or {inbound:[...]}", 2);
+          if (list.length > 100) throw new CliError("E_CLI_ARGS", "--mail-file exceeds 100 messages", 2);
           const inbound = list.map((item, index) => {
             if (!isRecord(item)) throw new CliError("E_CLI_ARGS", `--mail-file[${index}] must be an object`, 2);
+            if (Array.isArray(item.attachments) && item.attachments.length > 32) {
+              throw new CliError("E_CLI_ARGS", `--mail-file[${index}] exceeds 32 attachments`, 2);
+            }
             const attachments = Array.isArray(item.attachments)
               ? item.attachments.map((att) => {
                   if (!isRecord(att)) throw new CliError("E_CLI_ARGS", "mail attachment must be an object", 2);
                   const contentBase64 = typeof att.contentBase64 === "string" ? att.contentBase64 : "";
+                  if (contentBase64.length > Math.ceil((16 * 1024 * 1024 * 4) / 3) + 8) {
+                    throw new CliError("E_CLI_ARGS", "mail attachment exceeds the 16 MiB bound", 2);
+                  }
                   const bytes = Buffer.from(contentBase64, "base64");
+                  if (bytes.byteLength > 16 * 1024 * 1024) {
+                    throw new CliError("E_CLI_ARGS", "mail attachment exceeds the 16 MiB bound", 2);
+                  }
+                  const filename = String(att.filename ?? "attachment.bin");
+                  const mimeType = String(att.mimeType ?? "application/octet-stream");
+                  if (/[\r\n\u0000-\u001f\u007f]/.test(filename) || /[\r\n\u0000-\u001f\u007f]/.test(mimeType)) {
+                    throw new CliError("E_CLI_ARGS", "mail attachment metadata contains control characters", 2);
+                  }
                   return {
-                    filename: String(att.filename ?? "attachment.bin"),
-                    mimeType: String(att.mimeType ?? "application/octet-stream"),
+                    filename,
+                    mimeType,
                     contentBase64,
                     sha256: createHash("sha256").update(bytes).digest("hex"),
                   };
@@ -861,14 +932,14 @@ export async function runSubledgerCommand(name: string, flags: Flags, ctx: Conte
         return result as unknown as Record<string, unknown>;
       }
       if (name === "ai.categorize") {
-        await authorize("ai:manage");
+        const auth = await authorize("ai:manage");
         const proposal = await ai.autoCategorizeProposal(driver, store, {
           companyId,
           bookId: book.id,
           description: requiredFlag(flags, "description", "--description"),
-          contactName: flagString(flags, "name") ?? null,
+          contactName: flagString(flags, "contact-id") ?? flagString(flags, "name") ?? null,
           ...(flagString(flags, "amount") ? { amount: flagString(flags, "amount")! } : {}),
-          ...(flagString(flags, "created-by") ? { createdBy: flagString(flags, "created-by")! } : {}),
+          createdBy: actorId(auth, flags, "created"),
         });
         return { proposal };
       }
@@ -896,13 +967,23 @@ export async function runSubledgerCommand(name: string, flags: Flags, ctx: Conte
         const auth = await authorize("ai:approve");
         const proposalId = flagString(flags, "proposal-id") ?? requiredFlag(flags, "id", "--proposal-id or --id");
         const approvedBy = actorId(auth, flags, "approved") ?? requiredFlag(flags, "approved-by", "--approved-by");
-        const mfaVerified = flagBool(flags, "mfa-verified") || Boolean(auth);
+        let mfaVerified = false;
+        if (auth) {
+          mfaVerified = auth.mfaEnabled && auth.mfaAuthenticated;
+          if (!mfaVerified) {
+            throw new CliError("E_MFA_REQUIRED", "auth-active AI approval requires an enrolled real MFA-verified session", 3);
+          }
+        } else {
+          mfaVerified = flagBool(flags, "mfa-verified");
+        }
         const result = await ai.approveAiProposal(driver, store, {
           companyId,
           bookId: book.id,
           proposalId,
           approvedBy,
           mfaVerified,
+          authActive: Boolean(auth),
+          ...(auth?.mfaMethod ? { mfaMethod: auth.mfaMethod } : {}),
           post: flagBool(flags, "post"),
           ...(auth ? { actorRoles: auth.roles } : flagString(flags, "role") ? { actorRole: flagString(flags, "role")!, actorRoles: [flagString(flags, "role")!] } : {}),
         });
@@ -912,7 +993,7 @@ export async function runSubledgerCommand(name: string, flags: Flags, ctx: Conte
         const auth = await authorize("ai:approve");
         const proposalId = flagString(flags, "proposal-id") ?? requiredFlag(flags, "id", "--proposal-id or --id");
         const reviewedBy = actorId(auth, flags, "reviewed") ?? requiredFlag(flags, "reviewed-by", "--reviewed-by");
-        const proposal = await ai.rejectAiProposal(driver, { companyId, id: proposalId, reviewedBy });
+        const proposal = await ai.rejectAiProposal(driver, { companyId, bookId: book.id, id: proposalId, reviewedBy });
         return { proposal };
       }
       if (name === "ai.qa") {

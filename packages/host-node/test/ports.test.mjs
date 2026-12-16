@@ -148,11 +148,14 @@ test("deterministic offline ports: WORM chain, mail, brain and draft-only AI", a
   assert.equal((await mail.ingest()).length, 1);
 
   const brain = createFakeBrainPort({
-    episodes: [{ id: "e1", subject: "Vendor ACME", summary: "Coded to COGS", tags: ["acme"] }],
-    dossiers: { ACME: { paymentTerms: "net30" } },
+    episodes: [{ id: "e1", subject: "Vendor ACME", summary: "Coded to COGS", tags: ["acme"], companyId: "default" }],
+    dossiers: { ACME: { paymentTerms: "net30", companyId: "default" } },
   });
-  assert.equal((await brain.recall("acme")).length, 1);
-  assert.deepEqual(await brain.ask("ACME"), { paymentTerms: "net30" });
+  assert.equal((await brain.recall("acme", { companyId: "default" })).length, 1);
+  assert.equal((await brain.recall("acme", { companyId: "other-co" })).length, 0);
+  assert.deepEqual(await brain.ask("ACME", { companyId: "default" }), { paymentTerms: "net30", companyId: "default" });
+  assert.equal(await brain.ask("ACME", { companyId: "other-co" }), null);
+  await assert.rejects(() => brain.recall("acme"), (error) => error instanceof AccountingError && error.code === "E_CLI_ARGS");
 
   const ai = createFakeAiPort();
   const proposal = await ai.propose({

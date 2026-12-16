@@ -80,16 +80,16 @@ export interface MfaRequirement {
 export interface AccountingAuth {
   readonly name: string;
   readonly mfaIssuer: string;
-  register(email: string, password: string): Promise<{ token: string; identity: RoleIdentity; expiresAt: number; mfaVerified?: boolean }>;
+  register(email: string, password: string): Promise<{ token: string; identity: RoleIdentity; expiresAt: number; mfaVerified?: boolean; mfaAuthenticated?: boolean; mfaMethod?: string }>;
   bootstrapOwner(input: {
     email: string;
     password: string;
     displayName?: string;
     companyId?: string;
-  }): Promise<{ token: string; identity: RoleIdentity; expiresAt: number; mfaVerified?: boolean }>;
-  login(email: string, password: string, mfa?: { code?: string; recoveryCode?: string }): Promise<{ token: string; identity: RoleIdentity; expiresAt: number; mfaVerified?: boolean }>;
+  }): Promise<{ token: string; identity: RoleIdentity; expiresAt: number; mfaVerified?: boolean; mfaAuthenticated?: boolean; mfaMethod?: string }>;
+  login(email: string, password: string, mfa?: { code?: string; recoveryCode?: string }): Promise<{ token: string; identity: RoleIdentity; expiresAt: number; mfaVerified?: boolean; mfaAuthenticated?: boolean; mfaMethod?: string }>;
   logout(token: string): Promise<void>;
-  getSession(token: string): Promise<{ identity: RoleIdentity; expiresAt: number; mfaVerified?: boolean } | null>;
+  getSession(token: string): Promise<{ identity: RoleIdentity; expiresAt: number; mfaVerified?: boolean; mfaAuthenticated?: boolean; mfaMethod?: string } | null>;
   assignRole(input: { companyId: string; userId: string; role: AccountingRole; policy?: unknown; id?: string }): Promise<{ id: string }>;
   rolesFor(userId: string, companyId: string): Promise<string[]>;
   getUser(userId: string): Promise<UserSummary | null>;
@@ -482,9 +482,20 @@ export async function createAccountingAuth(options: AccountingAuthOptions): Prom
     user: UserRow,
     mfaVerified: boolean,
     mfaMethod?: "totp" | "recovery",
-  ): Promise<{ token: string; identity: RoleIdentity; expiresAt: number; mfaVerified: boolean }> {
+  ): Promise<{
+    token: string;
+    identity: RoleIdentity;
+    expiresAt: number;
+    mfaVerified: boolean;
+    mfaAuthenticated: boolean;
+    mfaMethod?: "totp" | "recovery";
+  }> {
     const token = randomUUID();
     const timestamp = now();
+    // Real MFA attestation is true only when a TOTP or recovery code was
+    // actually verified for this session; password-only sessions are never
+    // treated as MFA-authenticated even when mfaVerified defaults to true.
+    const mfaAuthenticated = mfaVerified === true && (mfaMethod === "totp" || mfaMethod === "recovery");
     // Never cache elevated roles (especially system_admin) in the session;
     // authorization always re-derives them from live DB state.
     const identity: RoleIdentity = {
@@ -497,12 +508,20 @@ export async function createAccountingAuth(options: AccountingAuthOptions): Prom
       token,
       expiresAt: timestamp + maxAgeMs,
       mfaVerified,
-      ...(mfaVerified && mfaMethod
+      mfaAuthenticated,
+      ...(mfaAuthenticated && mfaMethod
         ? { mfaVerifiedAt: timestamp, mfaMethod }
         : {}),
     };
     await sessionStore.set(token, session as never);
-    return { token, identity, expiresAt: session.expiresAt, mfaVerified };
+    return {
+      token,
+      identity,
+      expiresAt: session.expiresAt,
+      mfaVerified,
+      mfaAuthenticated,
+      ...(mfaAuthenticated && mfaMethod ? { mfaMethod } : {}),
+    };
   }
 
   interface MfaReadResult {
@@ -743,6 +762,7 @@ export async function createAccountingAuth(options: AccountingAuthOptions): Prom
     identity: RoleIdentity;
     expiresAt: number;
     mfaVerified?: boolean;
+    mfaAuthenticated?: boolean;
     mfaVerifiedAt?: number;
     mfaMethod?: string;
     token: string;
@@ -762,13 +782,28 @@ export async function createAccountingAuth(options: AccountingAuthOptions): Prom
       ...session.identity,
       roles: (session.identity.roles ?? []).filter((role) => role !== "system_admin"),
     };
-    return { ...session, identity: cleanedIdentity, token } as never;
+    const stored = session as typeof session & {
+      mfaAuthenticated?: boolean;
+      mfaMethod?: string;
+    };
+    const mfaMethod = stored.mfaMethod === "totp" || stored.mfaMethod === "recovery" ? stored.mfaMethod : undefined;
+    const mfaAuthenticated =
+      stored.mfaAuthenticated === true && stored.mfaVerified !== false && mfaMethod !== undefined;
+    return {
+      ...session,
+      identity: cleanedIdentity,
+      mfaAuthenticated,
+      ...(mfaMethod ? { mfaMethod } : {}),
+      token,
+    } as never;
   }
 
   async function requireSession(token: string): Promise<{
     identity: RoleIdentity;
     expiresAt: number;
     mfaVerified?: boolean;
+    mfaAuthenticated?: boolean;
+    mfaMethod?: string;
     token: string;
   }> {
     const session = await getValidSession(token);
@@ -949,10 +984,13 @@ export async function createAccountingAuth(options: AccountingAuthOptions): Prom
     async getSession(token) {
       const session = await getValidSession(token);
       if (!session) return null;
+      const mfaMethod = session.mfaMethod === "totp" || session.mfaMethod === "recovery" ? session.mfaMethod : undefined;
       return {
         identity: session.identity,
         expiresAt: session.expiresAt,
         ...(session.mfaVerified !== undefined ? { mfaVerified: session.mfaVerified } : {}),
+        ...(session.mfaAuthenticated !== undefined ? { mfaAuthenticated: session.mfaAuthenticated === true } : {}),
+        ...(mfaMethod ? { mfaMethod } : {}),
       };
     },
     async assignRole(input) {
@@ -1077,6 +1115,7 @@ export async function createAccountingAuth(options: AccountingAuthOptions): Prom
         await sessionStore.set(token, {
           ...raw,
           mfaVerified: true,
+          mfaAuthenticated: true,
           mfaVerifiedAt: timestamp,
           mfaMethod: "totp",
         } as never);
@@ -1134,6 +1173,7 @@ export async function createAccountingAuth(options: AccountingAuthOptions): Prom
           ...raw,
           token: newToken,
           mfaVerified: true,
+          mfaAuthenticated: true,
           mfaVerifiedAt: timestamp,
           mfaMethod: method,
         } as never);

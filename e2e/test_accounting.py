@@ -948,11 +948,70 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
 
     step("mobile viewport GL screens", mobile_matrix)
 
+    def subledger_rbac_denial() -> str:
+        auditor_email = "auditor-e2e@example.test"
+        auditor_password = f"Aud-{secrets.token_hex(4)}A1"
+        _click_nav(page, "Settings")
+        _wait_body(page, "Users & roles")
+        page.fill('form[aria-label="Create user"] #field-email', auditor_email)
+        page.fill('form[aria-label="Create user"] #field-password', auditor_password)
+        page.fill('form[aria-label="Create user"] #field-displayName', "Auditor")
+        page.select_option('form[aria-label="Create user"] #field-newRole', "auditor")
+        _submit(page, "Create user")
+        _wait_body(page, auditor_email)
+        context_aud = new_context()
+        page_aud = context_aud.new_page()
+        track(page_aud, "auditor", ignore=("403 (Forbidden)",))
+        _login(page_aud, auditor_email, auditor_password)
+        _click_nav(page_aud, "Subledgers")
+        _wait_body(page_aud, "Customers and vendors")
+        mutation_forms = [
+            "customer-create", "vendor-create", "invoice-create", "invoice-action",
+            "payment-apply", "bank-import", "bank-reconcile", "fx-rate",
+            "budget-create", "scheduled-create", "ai-ingest", "ai-review",
+        ]
+        for form_id in mutation_forms:
+            if page_aud.locator(f'form[aria-label="{form_id}"]').count() != 0:
+                raise AssertionError(f"read-only auditor unexpectedly sees mutation form {form_id}")
+        denied = page_aud.evaluate(
+            """async () => {
+              const session = await (await fetch('/api/session')).json();
+              const response = await fetch('/api/customers', {
+                method: 'POST',
+                headers: { 'content-type': 'application/json', 'x-csrf-token': session.data.csrfToken },
+                body: JSON.stringify({ name: 'Forbidden Auditor Customer' }),
+              });
+              return { status: response.status, body: await response.json() };
+            }"""
+        )
+        if denied["status"] != 403 or denied["body"].get("code") != "E_AUTH_DENIED":
+            raise AssertionError(f"auditor mutation was not denied: {denied}")
+        page_aud.close()
+        return "auditor sees subledger read lists but zero mutation forms; POST /api/customers -> 403 E_AUTH_DENIED"
+
+    step("Subledger RBAC denial in UI", subledger_rbac_denial)
+
     def subledgers_ui() -> str:
         context_sub = new_context()
         page_ctrl = context_sub.new_page()
-        track(page_ctrl, "subledger-controller")
+        track(page_ctrl, "subledger-controller", ignore=("403 (Forbidden)",))
         _login(page_ctrl, CONTROLLER_EMAIL, CONTROLLER_PASSWORD)
+        # Real MFA is required for auth-active AI approval; enroll + confirm TOTP now.
+        _click_nav(page_ctrl, "Settings")
+        _wait_body(page_ctrl, "Users & roles")
+        if page_ctrl.locator('section[role="region"] button', has_text="Enroll MFA").count() == 0:
+            raise AssertionError("controller MFA enrollment action missing")
+        page_ctrl.locator('section[role="region"] button', has_text="Enroll MFA").first.click()
+        enrollment_text = _poll(
+            lambda: page_ctrl.locator("pre.sa-pre").first.inner_text(),
+            lambda text: "otpauthUri" in text,
+            timeout=11,
+            message="controller MFA enrollment secret never rendered",
+        )
+        controller_secret = json.loads(enrollment_text)["secret"]
+        page_ctrl.fill('form[aria-label="Confirm MFA enrollment"] #field-confirmCode', _safe_totp(controller_secret))
+        _submit(page_ctrl, "Confirm MFA enrollment")
+        _wait_body(page_ctrl, "MFA enabled.")
         _click_nav(page, "Subledgers")
         _wait_body(page, "Customers and vendors")
         _click_nav(page_ctrl, "Subledgers")

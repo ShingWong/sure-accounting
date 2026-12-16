@@ -301,7 +301,7 @@ export const COMMAND_SCHEMA: Record<string, CommandInfo> = {
   },
   report: {
     summary:
-      "Render a deterministic print-ready GL report (trial-balance, gl-detail, income-statement, balance-sheet, cash-flow, journal-register, worm-certificate) as sure-document HTML, exact JSON or CSV using closed-grammar E_GUARD checks.",
+      "Render a deterministic print-ready GL report (trial-balance, gl-detail, income-statement, balance-sheet, cash-flow, journal-register, worm-certificate, ar-aging, ap-aging, vendor-tax, budget-variance) as sure-document HTML, exact JSON or CSV using closed-grammar E_GUARD checks.",
     flags: [
       ...DB_FLAGS,
       "type",
@@ -336,7 +336,7 @@ export const COMMAND_SCHEMA: Record<string, CommandInfo> = {
   },
   "customer.add": {
     summary: "Create an AR customer in the active book (subledgers module).",
-    flags: [...DB_FLAGS, ...RECORD_FLAGS],
+    flags: [...DB_FLAGS, "name", "email", "phone", "address", "billing-address", "terms-days", "tax-id", "currency", "role", "actor"],
   },
   "customer.list": {
     summary: "List AR customers in the active book.",
@@ -348,7 +348,7 @@ export const COMMAND_SCHEMA: Record<string, CommandInfo> = {
   },
   "vendor.add": {
     summary: "Create an AP vendor with optional 1099/tax flags and default expense account.",
-    flags: [...DB_FLAGS, ...RECORD_FLAGS],
+    flags: [...DB_FLAGS, "name", "email", "phone", "address", "currency", "terms-days", "tax-id", "is-1099", "default-expense-account", "role", "actor"],
   },
   "vendor.list": {
     summary: "List AP vendors in the active book (optionally only 1099 vendors).",
@@ -360,7 +360,7 @@ export const COMMAND_SCHEMA: Record<string, CommandInfo> = {
   },
   "invoice.create": {
     summary: "Create a draft AR invoice or credit note with exact rational lines, tax and optional dimensions.",
-    flags: [...DB_FLAGS, ...RECORD_FLAGS],
+    flags: [...DB_FLAGS, "doc-type", "number", "customer-id", "contact-id", "issue-date", "due-date", "currency", "memo", "lines", "created-by", "idempotency-key", "role", "actor"],
   },
   "invoice.list": {
     summary: "List AR invoices/credit notes in the active book with doc-type/status/contact filters.",
@@ -388,7 +388,7 @@ export const COMMAND_SCHEMA: Record<string, CommandInfo> = {
   },
   "bill.create": {
     summary: "Create a draft AP bill or bill credit with exact rational lines, tax and optional dimensions.",
-    flags: [...DB_FLAGS, ...RECORD_FLAGS],
+    flags: [...DB_FLAGS, "doc-type", "number", "vendor-id", "contact-id", "issue-date", "due-date", "currency", "memo", "lines", "created-by", "idempotency-key", "role", "actor"],
   },
   "bill.list": {
     summary: "List AP bills/bill credits in the active book with status/contact filters.",
@@ -437,7 +437,7 @@ export const COMMAND_SCHEMA: Record<string, CommandInfo> = {
   },
   "bank.import": {
     summary: "Import a bounded OFX/QFX/QIF/CSV/MT940 bank statement into the active book with SHA-256 provenance.",
-    flags: [...DB_FLAGS, "account", "account-id", "file", "format", "filename", "content", "created-by", "role", "actor"],
+    flags: [...DB_FLAGS, "account", "account-id", "file", "format", "filename", "content", "base64", "created-by", "role", "actor"],
   },
   "bank.statement.list": {
     summary: "List imported bank statements for an account or the active book.",

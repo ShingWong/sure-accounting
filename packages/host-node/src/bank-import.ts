@@ -134,14 +134,16 @@ function tagValue(block: string, tag: string): string | null {
 
 function parseOfx(input: string, format: "ofx" | "qfx"): ParsedBankStatement {
   const blocks: string[] = [];
+  const lowerInput = input.toLowerCase();
+  const closeTag = "</stmttrn>";
   const open = /<STMTTRN>/gi;
   let match: RegExpExecArray | null;
   while ((match = open.exec(input)) !== null) {
     const start = match.index + match[0].length;
-    const end = input.toLowerCase().indexOf("</stmttrn>", start);
+    const end = lowerInput.indexOf(closeTag, start);
     if (end === -1) throw importError("OFX/QFX has an unterminated <STMTTRN> block");
     blocks.push(input.slice(start, end));
-    open.lastIndex = end + "</stmttrn>".length;
+    open.lastIndex = end + closeTag.length;
     if (blocks.length > MAX_BANK_STATEMENT_LINES) throw importError("OFX/QFX exceeds line limit");
   }
   if (blocks.length === 0) throw importError("OFX/QFX contains no <STMTTRN> entries");
@@ -168,7 +170,7 @@ function parseOfx(input: string, format: "ofx" | "qfx"): ParsedBankStatement {
       amount,
     });
   }
-  const balanceMatch = /<LEDGERBAL>[\s\S]{0,500}?<BAL>([^<\r\n]+)/i.exec(input);
+  const balanceMatch = /<LEDGERBAL>[\s\S]{0,500}?<(?:BALAMT|BAL)>([^<\r\n]+)/i.exec(input);
   const balanceDate = /<LEDGERBAL>[\s\S]{0,500}?<DTASOF>([^<\r\n]+)/i.exec(input);
   const endingBalance = balanceMatch?.[1]
     ? parseExactDecimal(decodeXmlEntities(balanceMatch[1].trim()), "OFX ledger balance")
@@ -496,31 +498,39 @@ export function parseBankStatement(
   }
   // Strip UTF-8 BOM and reject NUL bytes early.
   if (bytes.includes(0)) throw importError("bank statement contains NUL bytes");
-  let text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
-  if (text.charCodeAt(0) === 0xfeff) text = text.slice(1);
-  if (text.trim().length === 0) throw importError("bank statement is blank");
-  let parsed: ParsedBankStatement;
-  if (normalizedFormat === "ofx" || normalizedFormat === "qfx") {
-    parsed = parseOfx(text, normalizedFormat);
-  } else if (normalizedFormat === "qif") {
-    parsed = parseQif(text);
-  } else if (normalizedFormat === "csv") {
-    parsed = parseCsv(text);
-  } else {
-    parsed = parseMt940(text);
-  }
-  const seenFitids = new Set<string>();
-  for (const line of parsed.lines) {
-    if (line.fitid) {
-      if (seenFitids.has(line.fitid)) {
-        throw importError(`duplicate FITID "${line.fitid}" in statement`);
-      }
-      seenFitids.add(line.fitid);
+  try {
+    let text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    if (text.charCodeAt(0) === 0xfeff) text = text.slice(1);
+    if (text.trim().length === 0) throw importError("bank statement is blank");
+    let parsed: ParsedBankStatement;
+    if (normalizedFormat === "ofx" || normalizedFormat === "qfx") {
+      parsed = parseOfx(text, normalizedFormat);
+    } else if (normalizedFormat === "qif") {
+      parsed = parseQif(text);
+    } else if (normalizedFormat === "csv") {
+      parsed = parseCsv(text);
+    } else {
+      parsed = parseMt940(text);
     }
-    if (line.amount.denom <= 0n) throw importError("statement amount has an invalid denominator");
+    const seenFitids = new Set<string>();
+    for (const line of parsed.lines) {
+      if (line.fitid) {
+        if (seenFitids.has(line.fitid)) {
+          throw importError(`duplicate FITID "${line.fitid}" in statement`);
+        }
+        seenFitids.add(line.fitid);
+      }
+      if (line.amount.denom <= 0n) throw importError("statement amount has an invalid denominator");
+    }
+    if (parsed.lines.length > MAX_BANK_STATEMENT_LINES) throw importError("statement exceeds line limit");
+    return parsed;
+  } catch (error) {
+    if (error instanceof AccountingError) throw error;
+    if (error instanceof TypeError || error instanceof RangeError) {
+      throw importError(`bank statement is not valid bounded UTF-8/rational input: ${error.message}`);
+    }
+    throw error;
   }
-  if (parsed.lines.length > MAX_BANK_STATEMENT_LINES) throw importError("statement exceeds line limit");
-  return parsed;
 }
 
 export function statementLineTotal(lines: readonly ParsedBankLine[]): RationalAmount {

@@ -569,7 +569,10 @@ export const TABLES: readonly TableSpec[] = [
     description: "Scheduling rules for recurring transactions.",
     columns: [
       PK(),
-      T("scheduled_tx_id", { comment: "Template id in scheduled_transactions (advanced-gl module)" }),
+      T("scheduled_tx_id", {
+        comment: "Template id in scheduled_transactions (advanced-gl module)",
+        references: { table: "scheduled_transactions", column: "id" },
+      }),
       T("frequency"),
       INT("interval_count", { default: 1 }),
       INT("day_of_month", { nullable: true }),
@@ -589,6 +592,7 @@ export const TABLES: readonly TableSpec[] = [
     columns: [
       PK(),
       T("company_id", { default: "default" }),
+      T("book_id", { nullable: true, references: { table: "books", column: "id" } }),
       T("skill_name"),
       T("source_attachment_id", { nullable: true }),
       T("source_mail_id", { nullable: true }),
@@ -599,10 +603,14 @@ export const TABLES: readonly TableSpec[] = [
       T("reviewed_by", { nullable: true }),
       T("reviewed_at", { nullable: true }),
       T("resulting_tx_id", { nullable: true }),
+      T("resulting_invoice_id", { nullable: true }),
       T("created_by", { nullable: true }),
       T("created_at"),
     ],
-    indexes: [{ columns: ["company_id", "status"] }],
+    indexes: [
+      { columns: ["company_id", "status"] },
+      { columns: ["company_id", "book_id", "status"] },
+    ],
   },
 
   // ----------------------------------------------------------- subledgers
@@ -835,6 +843,7 @@ export const TABLES: readonly TableSpec[] = [
     indexes: [
       { columns: ["book_id", "account_id"] },
       { columns: ["company_id", "sha256"] },
+      { columns: ["company_id", "book_id", "account_id", "sha256"], unique: true },
     ],
   },
   {
@@ -861,6 +870,12 @@ export const TABLES: readonly TableSpec[] = [
     indexes: [
       { columns: ["statement_id", "line_no"] },
       { columns: ["statement_id", "fitid"], unique: true, where: "fitid IS NOT NULL", kind: "partial" },
+      {
+        columns: ["company_id", "matched_split_id"],
+        unique: true,
+        where: "matched_split_id IS NOT NULL",
+        kind: "partial",
+      },
     ],
   },
   {
@@ -946,7 +961,33 @@ export const TABLES: readonly TableSpec[] = [
       T("cost_center_id", { nullable: true, references: { table: "cost_centers", column: "id" } }),
       T("job_id", { nullable: true, references: { table: "jobs", column: "id" } }),
     ],
-    indexes: [{ columns: ["budget_id", "account_id", "period"] }],
+    indexes: [
+      { columns: ["budget_id", "account_id", "period"] },
+      {
+        columns: ["budget_id", "account_id", "period"],
+        unique: true,
+        where: "cost_center_id IS NULL AND job_id IS NULL",
+        kind: "partial",
+      },
+      {
+        columns: ["budget_id", "account_id", "period", "cost_center_id"],
+        unique: true,
+        where: "cost_center_id IS NOT NULL AND job_id IS NULL",
+        kind: "partial",
+      },
+      {
+        columns: ["budget_id", "account_id", "period", "job_id"],
+        unique: true,
+        where: "cost_center_id IS NULL AND job_id IS NOT NULL",
+        kind: "partial",
+      },
+      {
+        columns: ["budget_id", "account_id", "period", "cost_center_id", "job_id"],
+        unique: true,
+        where: "cost_center_id IS NOT NULL AND job_id IS NOT NULL",
+        kind: "partial",
+      },
+    ],
   },
   {
     name: "scheduled_runs",

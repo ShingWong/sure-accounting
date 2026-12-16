@@ -76,11 +76,13 @@ const VALUE_FLAGS = new Set([
   "commodity",
   "scu",
   "id",
+  "number",
   "account",
   "date",
   "post-date",
   "num",
   "idempotency-key",
+  "invoice-id",
   "created-by",
   "approved-by",
   "posted-by",
@@ -447,13 +449,20 @@ function aliasFor(command: string): string {
 }
 
 function resolveCommand(argv: string[]): { name: string; rest: string[] } | null {
-  const [first, second, ...tail] = argv;
+  const [first, second, third, ...tail] = argv;
   if (first === undefined) return null;
+  if (third !== undefined) {
+    const threeKey = `${first}.${second}.${third}`;
+    const threeName = aliasFor(threeKey);
+    if (Object.prototype.hasOwnProperty.call(COMMAND_SCHEMA, threeName)) {
+      return { name: threeName, rest: tail };
+    }
+  }
   if (second !== undefined) {
     const twoKey = `${first}.${second}`;
     const twoName = aliasFor(twoKey);
     if (Object.prototype.hasOwnProperty.call(COMMAND_SCHEMA, twoName)) {
-      return { name: twoName, rest: tail };
+      return { name: twoName, rest: [third, ...tail].filter((item): item is string => item !== undefined) };
     }
   }
   const oneName = aliasFor(first);
@@ -582,7 +591,21 @@ async function readStdin(): Promise<string> {
 }
 
 function hasSecretKey(key: string): boolean {
-  return SECRET_FIELDS.has(canonicalSecretKey(key));
+  if (key === "backup-secret-key" || key === "backupSecretKey") return false;
+  const canonical = canonicalSecretKey(key);
+  if (SECRET_FIELDS.has(canonical)) return true;
+  const suffixes = [
+    "password",
+    "passphrase",
+    "secret",
+    "secretkey",
+    "token",
+    "apikey",
+    "accesskey",
+    "privatekey",
+    "credential",
+  ];
+  return suffixes.some((suffix) => canonical.endsWith(suffix));
 }
 
 function assertNoArgvSecrets(value: unknown, path: string, fromStdin: boolean): void {

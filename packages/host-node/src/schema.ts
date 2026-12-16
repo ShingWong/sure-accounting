@@ -98,7 +98,38 @@ export async function applySchema(driver: StoreDriver, options: SchemaOptions = 
   // One transaction batches DDL + schema-version write fsyncs (SQLite/Turso)
   // and keeps schema application atomic across all three engines.
   await driver.withTransaction(async (tx) => {
+    // Create tables first so in-place column upgrades can run before indexes.
+    const tableStatements: string[] = [];
+    const indexStatements: string[] = [];
     for (const statement of rendered.statements) {
+      if (/^\s*CREATE\s+TABLE\b/i.test(statement)) tableStatements.push(statement);
+      else indexStatements.push(statement);
+    }
+    for (const statement of tableStatements) {
+      await tx.execute(statement);
+    }
+    // Idempotent column upgrades for databases created by earlier phases
+    // (Phase 5/6A ai_proposals lacked created_by/book_id/resulting_invoice_id).
+    const ph = (index: number) => placeholderFor(tx as never, index);
+    let aiColumns: string[] = [];
+    if (engine === "postgres") {
+      const rows = await tx.query(
+        `SELECT column_name FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = ${ph(1)}`,
+        ["ai_proposals"] as never[],
+      );
+      aiColumns = rows.map((row) => String(row.column_name));
+    } else {
+      const rows = await tx.query(`PRAGMA table_info("ai_proposals")`);
+      aiColumns = rows.map((row) => String(row.name));
+    }
+    if (aiColumns.length > 0) {
+      for (const column of ["created_by", "resulting_invoice_id", "book_id"]) {
+        if (!aiColumns.includes(column)) {
+          await tx.execute(`ALTER TABLE "ai_proposals" ADD COLUMN "${column}" TEXT`);
+        }
+      }
+    }
+    for (const statement of indexStatements) {
       await tx.execute(statement);
     }
     await writeSchemaVersion(tx, engine, tx.bindingName, rendered.schemaVersion, contractDocument());
