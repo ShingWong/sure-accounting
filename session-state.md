@@ -2,8 +2,8 @@
 # `sure-accounting` — Session State
 
 **Updated:** 2026-12-16
-**Current Phase:** **Phase 6B offline flagship — COMPLETE (2026-12-16); all 26 Phase 6B review findings `REV-ACC-6B-001`..`026` remediated with regression coverage and the verification-addendum residual P1s (`REV-ACC-6B-012`/`016`/`017`) plus P2 cleanups closed (see §15); live AI/mail provider backends, Android APK and v1.0.0 public release remain gated.** All 16 Phase 6A review findings `REV-ACC-6A-001..016` are closed with regression coverage: standalone HTML doctype/utf-8/title/style/@page shell + compact print cell padding and regenerated goldens, fail-closed WORM certificate verification/receipts/sanitization, multi-year trial-balance close preservation and current-period adjustment scope, strict archived `tx.posted` status, multi-currency year-end-close closing-ID union, GAAP cash-flow classification with metadata overrides and prior-currency detection, exact BigInt identity assertions + bounded guard scaling + tightened empty-row YAML guards, CSV formula neutralization + plain-decimal `moneyCsv`, Company B print-view query scope, CSP/framing headers, CLI `--out` symlink/sidecar/atomic safety, strict `generatedAt`/title/accounts/row+transaction ceilings and single-format materialization, residual Phase 5 edge cases, report query/view/rational edges, CLI/HTTP/UI scoping/RBAC/hygiene polish, and auth-active CLI/E2E/SEA regression coverage. Phase 4A/4B/5 invariants, live LAN S3 WORM suite, cold/SEA performance gates and all prior gates remain green (see §12.4 and §14).
-**License:** MIT (GitHub repository `ShingWong/sure-accounting` stays **private** until `v1.0.0`)
+**Current Phase:** **Release Candidate 1 (`0.1.0-rc.1`) — PUBLISHED (2026-12-16).** All six scoped MIT workspace packages (`@shing.wong/sure-accounting-{model,core,reports,host-node,cli,ui}`) are published on npm at `0.1.0-rc.1`, annotated tag `v0.1.0-rc.1` and GitHub pre-release are created, and `ShingWong/sure-accounting` is public under MIT (see §16). Phase 6B offline flagship is COMPLETE; all 26 Phase 6B review findings `REV-ACC-6B-001`..`026` were remediated with regression coverage and the verification-addendum residual P1s (`REV-ACC-6B-012`/`016`/`017`) plus P2 cleanups closed (see §15); upstream `sure-worm` is consumed at `^0.1.3`. Live AI/mail provider backends remain env-gated, Windows SEA must run on a Windows host, Android APK remains blocked upstream, and the `v1.0.0` stable release + independent security audit remain ahead (not claimed). All 16 Phase 6A review findings `REV-ACC-6A-001..016` are closed with regression coverage: standalone HTML doctype/utf-8/title/style/@page shell + compact print cell padding and regenerated goldens, fail-closed WORM certificate verification/receipts/sanitization, multi-year trial-balance close preservation and current-period adjustment scope, strict archived `tx.posted` status, multi-currency year-end-close closing-ID union, GAAP cash-flow classification with metadata overrides and prior-currency detection, exact BigInt identity assertions + bounded guard scaling + tightened empty-row YAML guards, CSV formula neutralization + plain-decimal `moneyCsv`, Company B print-view query scope, CSP/framing headers, CLI `--out` symlink/sidecar/atomic safety, strict `generatedAt`/title/accounts/row+transaction ceilings and single-format materialization, residual Phase 5 edge cases, report query/view/rational edges, CLI/HTTP/UI scoping/RBAC/hygiene polish, and auth-active CLI/E2E/SEA regression coverage. Phase 4A/4B/5 invariants, live LAN S3 WORM suite, cold/SEA performance gates and all prior gates remain green (see §12.4 and §14).
+**License:** MIT (public GitHub repository `ShingWong/sure-accounting` since Release Candidate 1 `0.1.0-rc.1`; `v1.0.0` stable and independent security audit still ahead)
 **Project Brain:** `sure-accounting` (`profile: long_term`, `embed: local`, `uuid: 36cb171f-a59d-43a6-b17d-61a72d987fa4`, BGE & Qwen verified `ok`)
 **Control Topology:** `sure-master` controls the hub registry/docs; this dedicated `sure-accounting` session owns product build commits. Phase 4A product implementation lives in `packages/model`, `packages/core`, `packages/host-node` (+ lazy `./gnucash` subpath), `packages/cli`, and `catalog/coa/`.
 
@@ -27,6 +27,7 @@
 | **Phase 6B (offline flagship)** | Extended modules (AR/AP invoicing & payments, bank import/reconciliation, multi-currency FX, budgets/dimensions/scheduled journals, optional AI/mail workflows), 4 new reports, Subledgers UI/API/CLI, SEA/Windows/Android scaffolding | **COMPLETE (2026-12-16)** — 15-table opt-in `subledgers` (profile-all 38 tables / 7 modules), lazy host modules/CLI (98 commands)/UI screen + Playwright E2E 25/25, exact-rational SQLite/Turso/PostgreSQL tests, 11 `sure-document` reports, green CI/Security gates; **deferred:** live Qwen-VL/Positronic/`sure-gentic` backends (env-gated), Windows SEA binary execution (must run on Windows), Android APK (upstream `sure-android-helper` blocked), v1.0.0 audit/public flip/tag/npm publish; see §13 |
 | **Phase 6B Review Remediation** | Close all 26 findings `REV-ACC-6B-001`..`026` (P0 MFA/atomicity/reconciliation/FX/RBAC; P1 book scope/headers/parser/report correctness/CLI/UI; P2 HTTP/schema/mail/report/CLI/E2E hardening) with regression tests, re-verify CI/E2E/SEA/live S3 gates | **COMPLETE (2026-12-16)** — all 26 closed; 202/202 unit/integration tests (new host/server/CLI remediation suites), 25/25 Playwright E2E incl. auditor RBAC denial + real-MFA AI approval + mobile, smoke:sea subledger flow, live LAN S3 PASS; see §14 |
 | **Phase 6B Residual Closure** | Close verification-addendum residual P1s (`REV-ACC-6B-012`/`016`/`017`) and P2 cleanups (E2E form locators, CLI compound secret flags, multi-dimension metadata slots, reconciled-statement guards, payment form RBAC gate, variance header) with regression tests, re-verify CI/E2E/SEA/live S3 gates | **COMPLETE (2026-12-16)** — 202/202 tests incl. new regressions, 25/25 E2E, live LAN S3 PASS; see §15 |
+| **Release Candidate 1 (`0.1.0-rc.1`) public release** | Consume `sure-worm@^0.1.3`; bump all packages to `0.1.0-rc.1`; publish metadata/assets for six scoped packages with package-local UI/COA resolution; Windows path-to-URL script fixes; CHANGELOG/docs/status; npm publish, `v0.1.0-rc.1` tag/GitHub pre-release and public MIT repo flip | **COMPLETE (2026-12-16)** — six packages published at `0.1.0-rc.1`, tag/release/public repo live; see §16 |
 
 ---
 
@@ -76,7 +77,8 @@
    - Private GitHub repo `ShingWong/sure-accounting` created and pushed;
      registered in `sure-master` (`stack-registry.json`,
      `docs/SURE-STACK-OVERVIEW.md`, `docs/SURE-STACK-INVENTORY.md`,
-     `spec/parts.yaml`, `spec/stack-policy.json`).
+     `spec/parts.yaml`, `spec/stack-policy.json`). *(Made public under MIT at
+     Release Candidate 1 `0.1.0-rc.1` on 2026-12-16 — see §16.)*
 6. **Binding Rules:**
    - **Upstream-first enhancements:** Always enhance upstream Sure stack
      packages and Positronic whenever a capability is generic/reusable.
@@ -1522,10 +1524,12 @@ work started.
 - Android APK: upstream `sure-android-helper` release is blocked by
   physical-arm64 evidence + owner signing secrets; only the schema-validated
   root `sure-apk.json` manifest scaffold + docs exist (`sure-apk version`
-  reports versionName `0.1.0-alpha.0`/versionCode `1000`), no APK produced or
+  derives its version from the root `package.json`), no APK produced or
   claimed.
 - Live AI/mail/provider credentials remain env-gated; no secrets committed.
-  `v1.0.0` audit/public visibility flip/tag/npm publish not performed.
+  `v1.0.0` audit/public visibility flip/tag/npm publish not performed at
+  Phase 6B time (later RC1 public flip/tag/npm publish were performed under
+  owner approval — see §16; no v1.0.0 tag/audit claim).
 
 ### 13.3 Gate Evidence (2026-12-16)
 
@@ -1711,7 +1715,8 @@ work started.
 - **Brain/docs:** docs updated (`ERRORS`, `SCHEMA-DESIGN`, `WEB-UI`, `PLAN`,
   `ARCHITECTURE`, `SKILL.md`), session state recorded; Positronic brain
   consolidation updated without private IPs/secrets. No v1.0.0 tag, public
-  visibility flip, audit, or npm publish performed.
+  visibility flip, audit, or npm publish performed at remediation time
+  (later RC1 public flip/tag/npm publish performed — see §16; no v1.0.0 claim).
 
 ---
 
@@ -1772,4 +1777,67 @@ work started.
 - **Brain/docs:** `docs/PLAN.md`, `docs/ARCHITECTURE.md`, `README.md`,
   `session-state.md` updated; Positronic `sure-accounting` brain consolidation
   updated without private IPs/secrets. No v1.0.0 tag, public visibility flip,
-  audit, or npm publish performed.
+  audit, or npm publish performed at residual-closure time. *(Public RC1 flip,
+  npm publish and `v0.1.0-rc.1` tag were later performed separately under
+  owner approval — see §16; no v1.0.0 tag or security audit claim.)*
+
+---
+
+## 16. Release Candidate 1 (`0.1.0-rc.1`) — First Public MIT Release (2026-12-16)
+
+### 16.1 Release Content
+
+- Consumed `@shing.wong/sure-worm@^0.1.3` in root, `packages/host-node`,
+  `packages/cli` and the lockfile; full 3-engine tests green.
+- Bumped root aggregator and all six scoped packages to `0.1.0-rc.1`;
+  `CLI_VERSION` and server version strings match; internal workspace ranges use
+  exact `0.1.0-rc.1`; UI `sure-factor` aligned to `^0.8.2`.
+- Removed `private` from the six scoped packages and added
+  `publishConfig.access=public`, repository/homepage/bugs metadata and
+  per-package LICENSE/README; root `sure-accounting` remains private and is not
+  published.
+- Published runtime asset resolution: CLI and host-node default UI resolves
+  `@shing.wong/sure-accounting-ui/dist` from the installed package;
+  `scripts/sync-coa.mjs` mirrors `catalog/coa/*.json` into gitignored
+  `packages/host-node/catalog/coa` for the npm tarball and `coaCatalogDir()`
+  checks the package-local catalog first. In-repo/SEA behavior remains intact.
+- Windows parity fixes: `packages/model/scripts/export-schemas.mjs`,
+  `packages/reports/scripts/update-goldens.mjs` and `scripts/verify-skill.mjs`
+  use `pathToFileURL()` for computed ESM imports (scan found no other raw
+  absolute-path dynamic imports in scripts/tests).
+- Added `CHANGELOG.md` and updated README/AGENTS/docs/package READMEs for the
+  public RC1 status, license wording, upstream versions and deferred items.
+
+### 16.2 Local Verification Evidence (2026-12-16)
+
+- **Full CI:** `SURE_ACCOUNTING_REQUIRE_ALL_ENGINES=1 npm run ci` **PASS** —
+  build clean (`core.wasm` 3,956 B / 0 imports; 11 document parts; UI 6
+  components / 7 themes / `app.js` 207,918 B); **202/202 tests PASS** including
+  SQLite/Turso/PostgreSQL parity and the live LAN S3 WORM test (run, not
+  skipped, via gitignored `.env.local`; no endpoint/credentials printed or
+  committed); `verify:docs` OK (241 files); `verify:skill` OK (98 commands);
+  `security:check` OK (216 tracked files); `bench:cold` median **126.6 ms**
+  (<150 ms); `bench:reports` 100-row Trial Balance median **3.795 ms** / GL
+  Detail **2.763 ms** (<10 ms); packed SEA **121.1 MB**
+  (`ui-536174aeaa7cfeb9`); `bench:sea` median **247.0 ms** (<300 ms);
+  `smoke:sea` PASS.
+- **Playwright E2E:** `SURE_WEB_TESTING_SRC=../sure-web-testing/src
+  python3 e2e/run_tests.py` **25/25 PASS**, zero console/page errors.
+- **Stack reuse:** `sure-master/scripts/check-stack-reuse.mjs` reports
+  `sure-accounting` conformant with **0 findings**; unrelated
+  pre-existing exceptions remain in `sure-mail` (`EXC-UI-001`) and
+  `positronic-management` (`EXC-UI-003`).
+- **Tarball install smoke:** `npm pack` of all six packages installed into a
+  clean temp directory outside the repo passed `--version` (`sure-accounting
+  0.1.0-rc.1`), `--agent doctor` (long version, zero-I/O core), `help.schema`
+  (98 commands), `init` (7-table core), `coa list`/`coa apply` (7 templates from
+  bundled catalog), `report trial-balance --format json` (guard passed),
+  neutral-cwd host-node/model/core/reports/UI programmatic imports, and
+  `serve` default UI (`/` 200, `/app.js` 200, `/api/coa` 7 templates).
+
+### 16.3 Publication, Tag and Visibility Evidence
+
+Recorded in the follow-up docs commit on `main` after npm publication, tag /
+GitHub pre-release creation and the public visibility flip; `v0.1.0-rc.1`
+remains on the release commit. No `v1.0.0` tag, stable audit claim or Android
+APK claim is made.

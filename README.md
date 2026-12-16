@@ -6,12 +6,12 @@ An agentic-friendly, multi-platform double-entry accounting system built on the
 `sure-document`, `sure-wasm-helper`, `sure-android-helper`, `sure-mail`,
 optional `sure-gentic`, and optional Positronic memory).
 
-> **Status: Phase 6B offline flagship complete (2026-12-16).**
+> **Status: Release Candidate 1 (`0.1.0-rc.1`, 2026-12-16) — public MIT repository.**
 > Phases 3–6A delivered the canonical schemas, checked `i64` rational
 > `core.wasm`, SQLite/Turso/PostgreSQL store layer with lazy opt-in
 > auth/MFA/RBAC/locks, GL verbs, 7 MIT COA templates, clean-room GnuCash
 > bridge, zero-hydration Web UI (`sure-factor@0.8.2` + `sure-ui` +
-> `sure-state`), packed SEA server, `@shing.wong/sure-worm@^0.1.2` Tier 1+2
+> `sure-state`), packed SEA server, `@shing.wong/sure-worm@^0.1.3` Tier 1+2
 > WORM archival/backups, and the 11 `sure-document` reports (Trial Balance,
 > GL Detail, Income Statement, Balance Sheet, Cash Flows, Journal Register,
 > WORM Certificate plus AR aging, AP aging, vendor 1099/tax and budget
@@ -22,12 +22,18 @@ optional `sure-gentic`, and optional Positronic memory).
 > and optional `ai` workflows (document ingestion with SHA-256/WORM seal,
 > categorization/anomaly proposals, MFA/RBAC-gated approval, invoice email and
 > read-only Q&A/checklist) across the host API, CLI (98 documented commands),
-> Web UI Subledgers screen and HTTP/WS routes. Live AI/mail backends remain
+> Web UI Subledgers screen and HTTP/WS routes. All six MIT workspace packages
+> are published on npm at `0.1.0-rc.1`: `@shing.wong/sure-accounting-model`,
+> `@shing.wong/sure-accounting-core`, `@shing.wong/sure-accounting-reports`,
+> `@shing.wong/sure-accounting-host-node`, `@shing.wong/sure-accounting-cli`
+> and `@shing.wong/sure-accounting-ui`. Live AI/mail backends remain
 > env-gated/lazy, Windows SEA packaging runs on a Windows host, Android APK
 > remains blocked upstream (only the schema-validated `sure-apk.json` manifest
-> scaffold is present), and no public release action was taken. All Phase 6B
-> review findings plus verification-addendum residuals are closed with
-> regression coverage (see [`session-state.md`](session-state.md) §14–§15). See [`docs/PLAN.md`](docs/PLAN.md),
+> scaffold is present), and the `v1.0.0` stable release + independent security
+> audit are still ahead. All Phase 6B review findings plus
+> verification-addendum residuals are closed with regression coverage (see
+> [`CHANGELOG.md`](CHANGELOG.md) and [`session-state.md`](session-state.md)
+> §14–§16). See [`docs/PLAN.md`](docs/PLAN.md),
 > [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md), [`docs/WEB-UI.md`](docs/WEB-UI.md),
 > [`docs/SCHEMA-DESIGN.md`](docs/SCHEMA-DESIGN.md) and
 > [`session-state.md`](session-state.md).
@@ -42,6 +48,13 @@ npm run verify:docs
 npm run security:check
 npm run bench:cold
 npm run bench:reports
+```
+
+```sh
+# Published Release Candidate 1 packages from npm
+npm install @shing.wong/sure-accounting-cli@0.1.0-rc.1
+npx sure-accounting --version
+npx sure-accounting --agent '{"command":"doctor"}'
 ```
 
 ```sh
@@ -68,7 +81,11 @@ npm run bench:sea
 
 ## Packages
 
-| Package | Phase 3 implementation |
+All six scoped packages below are published on npm at `0.1.0-rc.1` with
+`publishConfig.access=public` and depend on matching RC versions. The root
+`package.json` remains a private workspace aggregator.
+
+| Package | Implementation |
 | --- | --- |
 | `packages/model` | 15 canonical JSON Schema v1 definitions mirrored under `schemas/`, `SchemaInfo`, exact `BigInt` rational value objects, modular table specs (**7-table Core GL default; 38 tables / 7 modules when all are enabled**) and deterministic DDL rendered through `@shing.wong/sure-store@0.6.1` for SQLite, Turso and PostgreSQL. |
 | `packages/core` | Zero-I/O AssemblyScript `core.wasm` (3,956 bytes, **zero imports**) implementing Sure ABI v1 (`sure_version`, `sure_alloc`, `sure_init`, `sure_drain`, `sure_feed`, plus `sure_abi_version` / `sure_effects*` helper aliases), checked `i64` rational math, split/multi-currency validation, account sign rules and exact trial-balance sums. |
@@ -125,6 +142,7 @@ npm run bench:sea
 
 See [`docs/index.md`](docs/index.md) for the complete documentation index:
 
+- [`CHANGELOG.md`](CHANGELOG.md) — Release Candidate 1 (`0.1.0-rc.1`) capabilities, upstream versions and deferred items
 - [`docs/STACK-STRENGTHS.md`](docs/STACK-STRENGTHS.md) — Stack package strengths, Positronic episodic memory, and strategic positioning
 - [`docs/PLAN.md`](docs/PLAN.md) — Multi-phase roadmap (Phase 1 through Phase 6B+)
 - [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — System architecture & ports
@@ -137,5 +155,6 @@ See [`docs/index.md`](docs/index.md) for the complete documentation index:
 
 ## License
 
-MIT — Copyright (c) 2026 Shing Wong / Project Sure. Repository remains private
-until the first stable release (`v1.0.0`).
+MIT — Copyright (c) 2026 Shing Wong / Project Sure. This repository is public
+under MIT at Release Candidate 1 (`0.1.0-rc.1`); the first stable release
+(`v1.0.0`) and independent security audit are still ahead.

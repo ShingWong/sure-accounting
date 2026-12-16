@@ -27,5 +27,8 @@ data/
 ui/src/generated/
 packages/reports/src/generated/
 
+# Build-time mirrored COA catalog inside the publishable host package
+packages/host-node/catalog/
+
 # Python bytecode from E2E suites
 e2e/__pycache__/

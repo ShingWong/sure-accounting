@@ -297,7 +297,7 @@ spec-driven UI/documents** pattern established by `sure-mail`,
 - **Upstream versions consumed (all published on npm, no vendored runtime
   code):** `@shing.wong/sure-store` `^0.6.1`, `@shing.wong/sure-state`
   `^0.2.0`, `@shing.wong/sure-ui` `^0.5.0`, `@shing.wong/sure-factor` `^0.8.2`,
-  `@shing.wong/sure-wasm-helper` `^0.2.1`, `@shing.wong/sure-worm` `^0.1.2`,
+  `@shing.wong/sure-wasm-helper` `^0.2.1`, `@shing.wong/sure-worm` `^0.1.3`,
   `@shing.wong/sure-document` `^0.2.2`.
 
 ## 4. Phase 4A Implementation Notes (2026-12-15)
@@ -421,7 +421,7 @@ spec-driven UI/documents** pattern established by `sure-mail`,
 > and fail closed; snapshots are transactional with per-book anchors; year-end
 > close is atomic/multi-currency/reopen-safe; restore validates identifiers,
 > propagates delete errors and enforces byte/chunk caps; key rotation uses the
-> `sure-worm@0.1.2` verifyKeys keyring + recipient-scoped dedup; Tier 2 WORM
+> `sure-worm@^0.1.3` verifyKeys keyring + recipient-scoped dedup; Tier 2 WORM
 > events are transactional and strict attachment promotion waits for sealed
 > attachments; HTTP/CLI input bounds and secret redaction hardened; SEA
 > packaging consumes `sure-wasm-helper@0.2.1` (`minify` + `useCodeCache`).

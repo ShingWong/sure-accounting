@@ -4,12 +4,12 @@
 
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const cliPkg = JSON.parse(readFileSync(resolve(ROOT, "packages/cli/package.json"), "utf8"));
 const { COMMAND_SCHEMA, CLI_VERSION } = await import(
-  resolve(ROOT, "packages/cli/dist/catalog.js")
+  pathToFileURL(resolve(ROOT, "packages/cli/dist/catalog.js")).href
 );
 const skill = readFileSync(resolve(ROOT, "packages/cli/SKILL.md"), "utf8");
 const errors = [];

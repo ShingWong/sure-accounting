@@ -38,7 +38,7 @@ foundational gaps, and scaffold `/sure-accounting`.
 
 > **Status (2026-12-15): code complete.** Published packages now consumed:
 > `sure-store@^0.6.1`, `sure-state@0.2.0`, `sure-ui@0.5.0`,
-> `sure-factor@^0.8.2`, `sure-wasm-helper@^0.2.1`, `sure-worm@^0.1.2`, and
+> `sure-factor@^0.8.2`, `sure-wasm-helper@^0.2.1`, `sure-worm@^0.1.3`, and
 > `sure-document@^0.2.2`. Separate `sure-store-driver-*` packages remain
 > unpublished; host-node consumes the `sure-store@0.6.x` contract directly.**
 
@@ -262,7 +262,7 @@ by both humans and AI agents via CLI and API.
 ## Phase 5 — S3 WORM Archival, Hybrid PQC Provenance & Epoch DB Backups
 
 > **Status (2026-12-15): implemented, verified and review-remediated.**
-> Consumes published `@shing.wong/sure-worm@^0.1.2` (multi-key `verifyKeys`
+> Consumes published `@shing.wong/sure-worm@^0.1.3` (multi-key `verifyKeys`
 > keyring + recipient-keyId-scoped chunk dedup) and
 > `@shing.wong/sure-wasm-helper@^0.2.1` (minified SEA entry + code cache)
 > strictly lazily: minimal 7-table Core GL default boot and `worm_enabled=false`
@@ -402,6 +402,13 @@ certificates using `@shing.wong/sure-document` (zero headless browser).
 > corrections; CLI 3-word/strict-flag/secret hardening; UI RBAC/module
 > gating/409 resync; and expanded server/CLI/host/E2E/SEA regressions.
 >
+> **Release Candidate 1 (`0.1.0-rc.1`, 2026-12-16):** the owner approved and
+> completed the first public MIT publication — all six scoped packages
+> (`model`, `core`, `reports`, `host-node`, `cli`, `ui`) published to npm at
+> `0.1.0-rc.1`, annotated tag `v0.1.0-rc.1` and GitHub pre-release created,
+> and `ShingWong/sure-accounting` made public. Upstream `sure-worm` is consumed
+> at `^0.1.3`.
+>
 > **Still deferred / gated:** live Qwen-VL/Positronic/`sure-gentic` provider
 > backends remain env-gated optional adapters (offline deterministic fakes are
 > the tested path); Windows SEA binary is scaffolded through the same
@@ -409,9 +416,8 @@ certificates using `@shing.wong/sure-document` (zero headless browser).
 > not executed on Linux CI); Android APK remains blocked by upstream
 > `sure-android-helper` release evidence and owner signing secrets (only the
 > schema-validated `sure-apk.json` manifest scaffold is present; no APK is
-> produced or claimed). `v1.0.0` security audit, public visibility flip, tag
-> and npm publication were intentionally not performed (require owner
-> approval/separate release action).
+> produced or claimed). The `v1.0.0` stable release, independent security
+> audit, and stable tag remain ahead and are not claimed by this RC.
 
 **Goal:** Expand from core GL into a full small/mid-business agentic accounting
 suite and ship standalone multi-platform binaries.
@@ -442,5 +448,5 @@ suite and ship standalone multi-platform binaries.
    - Standalone Android APK via `sure-android-helper` (`sure-apk.json`,
      bundled SQLite, Keystore, `FLAG_SECURE`).
 8. **First Stable Release (`v1.0.0`):** Security audit, full E2E matrix,
-   documentation freeze, and transition of the GitHub repository from private
-   to public under MIT.
+   documentation freeze, and stable release tag. (Release Candidate 1
+   `0.1.0-rc.1` already made the GitHub repository public under MIT.)

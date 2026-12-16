@@ -1,11 +1,22 @@
 {
   "$comment": "SPDX-License-Identifier: MIT",
   "name": "@shing.wong/sure-accounting-core",
-  "version": "0.1.0-alpha.0",
-  "private": true,
+  "version": "0.1.0-rc.1",
   "description": "Zero-I/O AssemblyScript WASM double-entry accounting core (ABI v1)",
   "type": "module",
   "license": "MIT",
+  "publishConfig": {
+    "access": "public"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ShingWong/sure-accounting.git",
+    "directory": "packages/core"
+  },
+  "homepage": "https://github.com/ShingWong/sure-accounting#readme",
+  "bugs": {
+    "url": "https://github.com/ShingWong/sure-accounting/issues"
+  },
   "engines": {
     "node": ">=22"
   },
@@ -21,7 +32,8 @@
   },
   "files": [
     "dist",
-    "assembly"
+    "assembly",
+    "LICENSE"
   ],
   "scripts": {
     "build": "node scripts/build.mjs && tsc -p tsconfig.json",

@@ -7,7 +7,7 @@
 import { createHash } from "node:crypto";
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(HERE, "..");
@@ -15,7 +15,7 @@ const FIXTURES = join(ROOT, "test", "fixtures");
 const GOLDENS = join(ROOT, "test", "goldens");
 const SPDX = "SPDX-License-Identifier: MIT";
 
-const { renderReportPayload } = await import(join(ROOT, "dist", "index.js"));
+const { renderReportPayload } = await import(pathToFileURL(join(ROOT, "dist", "index.js")).href);
 mkdirSync(GOLDENS, { recursive: true });
 
 for (const file of readdirSync(FIXTURES).filter((name) => name.endsWith(".json")).sort()) {

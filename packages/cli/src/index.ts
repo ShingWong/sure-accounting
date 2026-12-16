@@ -1036,6 +1036,19 @@ const WORM_COMMANDS = new Set([
   "worm.restore",
 ]);
 
+function defaultUiDir(): string {
+  try {
+    if (typeof import.meta.resolve === "function") {
+      const uiPackage = fileURLToPath(import.meta.resolve("@shing.wong/sure-accounting-ui/package.json"));
+      const packaged = join(dirname(uiPackage), "dist");
+      if (existsSync(join(packaged, "index.html"))) return packaged;
+    }
+  } catch {
+    // fall through to the repository-relative path
+  }
+  return fileURLToPath(new URL("../../../ui/dist", import.meta.url));
+}
+
 async function commandServe(flags: Flags, ctx: Context, stdout: (text: string) => void): Promise<number> {
   const rawHost = flagString(flags, "host") ?? ctx.env.SURE_ACCOUNTING_HOST ?? "127.0.0.1";
   const rawPort = flagString(flags, "port") ?? ctx.env.SURE_ACCOUNTING_PORT;
@@ -1053,7 +1066,7 @@ async function commandServe(flags: Flags, ctx: Context, stdout: (text: string) =
     flagString(flags, "ui-dir") ??
     ctx.env.SURE_ACCOUNTING_UI_DIR ??
     ctx.env.SURE_APP_UI_DIR ??
-    fileURLToPath(new URL("../../../ui/dist", import.meta.url));
+    defaultUiDir();
   const target = dbTarget(flags, ctx.env);
   if (target.path) mkdirSync(dirname(target.path), { recursive: true });
   const moduleSelection = selectedModules(flags);

@@ -5,6 +5,7 @@
 // imports (GnuCash bridge is loaded only for its routes).
 
 import { randomBytes, timingSafeEqual } from "node:crypto";
+import { existsSync } from "node:fs";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
@@ -116,10 +117,19 @@ interface ServerState {
 }
 
 function containerRoot(): string {
-  return resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "..");
+  return resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
 }
 
 function defaultUiDir(): string {
+  try {
+    if (typeof import.meta.resolve === "function") {
+      const uiPackage = fileURLToPath(import.meta.resolve("@shing.wong/sure-accounting-ui/package.json"));
+      const packaged = join(dirname(uiPackage), "dist");
+      if (existsSync(join(packaged, "index.html"))) return packaged;
+    }
+  } catch {
+    // fall through to the repository-relative path
+  }
   return join(containerRoot(), "ui", "dist");
 }
 
@@ -1057,7 +1067,7 @@ async function sessionPayload(
       registrationOpen: await registrationOpen(state),
       csrfToken: ctx.csrfToken,
       modules: state.modules,
-      version: "0.1.0-alpha.0",
+      version: "0.1.0-rc.1",
     };
   }
   if (state.authActive && ctx.session?.mfaVerified === false) {
@@ -1072,7 +1082,7 @@ async function sessionPayload(
       user: user ? { email: user.email, displayName: user.displayName } : null,
       csrfToken: ctx.csrfToken,
       modules: state.modules,
-      version: "0.1.0-alpha.0",
+      version: "0.1.0-rc.1",
     };
   }
   const companies = await discoverCompanies(state.driver, state.store);
@@ -1126,7 +1136,7 @@ async function sessionPayload(
     baseCurrency,
     baseCurrencyId,
     modules: state.modules,
-    version: "0.1.0-alpha.0",
+    version: "0.1.0-rc.1",
   };
 }
 
@@ -1220,7 +1230,7 @@ async function handleRequest(state: ServerState, req: IncomingMessage, res: Serv
           registrationOpen: await registrationOpen(state),
           csrfToken,
           modules: state.modules,
-          version: "0.1.0-alpha.0",
+          version: "0.1.0-rc.1",
         },
       });
       return true;

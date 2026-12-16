@@ -90,6 +90,7 @@ export function coaCatalogDir(): string {
   if (fromEnv && existsSync(fromEnv)) return resolve(fromEnv);
   const moduleDir = dirname(fileURLToPath(import.meta.url));
   const candidates = [
+    resolve(moduleDir, "../catalog/coa"),
     resolve(moduleDir, "../../../catalog/coa"),
     resolve(process.cwd(), "catalog/coa"),
   ];

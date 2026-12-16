@@ -182,7 +182,7 @@ and the `SURE_STORE_CONTRACTS` override for packaged hosts (upstream commits
 `6018415`, `bdfd3dd`, `01e8a2d`). `sure-accounting` consumes it directly from
 npm; the temporary `vendor/` tarball was removed (`HUB-VER-002`).
 
-The published `@shing.wong/sure-factor@^0.8.1` generator fixes the
+The published `@shing.wong/sure-factor@^0.8.2` generator fixes the
 `auth-login`/`auth-register` classification heuristic and emits an exact
 string→BigInt decimal `split-line-editor` (no IEEE-754 `Number` math).
 

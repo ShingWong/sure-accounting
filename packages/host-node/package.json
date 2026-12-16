@@ -1,11 +1,22 @@
 {
   "$comment": "SPDX-License-Identifier: MIT",
   "name": "@shing.wong/sure-accounting-host-node",
-  "version": "0.1.0-alpha.0",
-  "private": true,
+  "version": "0.1.0-rc.1",
   "description": "Node host for sure-accounting: sure-store multi-DB, RBAC/MFA, lease locks, WORM/mail/AI ports",
   "type": "module",
   "license": "MIT",
+  "publishConfig": {
+    "access": "public"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ShingWong/sure-accounting.git",
+    "directory": "packages/host-node"
+  },
+  "homepage": "https://github.com/ShingWong/sure-accounting#readme",
+  "bugs": {
+    "url": "https://github.com/ShingWong/sure-accounting/issues"
+  },
   "engines": {
     "node": ">=22"
   },
@@ -55,20 +66,23 @@
     }
   },
   "files": [
-    "dist"
+    "dist",
+    "catalog",
+    "LICENSE"
   ],
   "scripts": {
-    "build": "tsc -p tsconfig.json",
+    "build": "node ../../scripts/sync-coa.mjs && tsc -p tsconfig.json",
     "test": "node --test test/*.test.mjs"
   },
   "dependencies": {
-    "@shing.wong/sure-accounting-model": "*",
-    "@shing.wong/sure-accounting-core": "*",
-    "@shing.wong/sure-accounting-reports": "*",
+    "@shing.wong/sure-accounting-model": "0.1.0-rc.1",
+    "@shing.wong/sure-accounting-core": "0.1.0-rc.1",
+    "@shing.wong/sure-accounting-reports": "0.1.0-rc.1",
+    "@shing.wong/sure-accounting-ui": "0.1.0-rc.1",
     "@shing.wong/sure-state": "^0.2.0",
     "@shing.wong/sure-store": "^0.6.1",
     "@shing.wong/sure-wasm-helper": "^0.2.1",
-    "@shing.wong/sure-worm": "^0.1.2"
+    "@shing.wong/sure-worm": "^0.1.3"
   },
   "optionalDependencies": {
     "@shing.wong/sure-mail-model": "^0.2.1",

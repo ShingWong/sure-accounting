@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: MIT -->
 # @shing.wong/sure-accounting-cli
 
-**Status:** Phase 6B offline flagship implemented (GL + COA + GnuCash + WORM + 11 reports + AR/AP/bank/FX/budgets/schedules/AI CLI + `serve` Web UI host).
+**Status:** Release Candidate 1 (`0.1.0-rc.1`, 2026-12-16) — Phase 6B offline flagship implemented (GL + COA + GnuCash + WORM + 11 reports + AR/AP/bank/FX/budgets/schedules/AI CLI + `serve` Web UI host). Published on npm with default UI and COA assets resolved from the installed workspace packages.
 
 Dual-mode command-line interface matching the Sure stack `--agent` contract
 (identical envelope semantics to `sure-agent-term`):

@@ -1,11 +1,11 @@
 <!-- SPDX-License-Identifier: MIT -->
 # @shing.wong/sure-accounting-host-node
 
-**Status:** Phase 6B offline flagship implemented (GL backend + COA + lazy GnuCash bridge + Web host + lazy WORM/epoch backups + lazy subledgers/bank-import/AI workflows).
+**Status:** Release Candidate 1 (`0.1.0-rc.1`, 2026-12-16) — Phase 6B offline flagship implemented (GL backend + COA + lazy GnuCash bridge + Web host + lazy WORM/epoch backups + lazy subledgers/bank-import/AI workflows). Published on npm with the 7 MIT COA templates bundled under `catalog/coa/`.
 
 Host application layer over the zero-I/O core and the published Sure stack
 (`@shing.wong/sure-store` ^0.6.1, `@shing.wong/sure-state` 0.2.0,
-`@shing.wong/sure-worm` ^0.1.2, `@shing.wong/sure-wasm-helper` ^0.2.1):
+`@shing.wong/sure-worm` ^0.1.3, `@shing.wong/sure-wasm-helper` ^0.2.1):
 
 - **Multi-database `StoreDriver` adapters** (`openDriver`, `sqlExecutorFor`,
   `placeholderFor`) for SQLite (`node:sqlite`, default), Turso
@@ -27,7 +27,8 @@ Host application layer over the zero-I/O core and the published Sure stack
   register running balances, and zero-sum trial-balance reports.
 - **MIT COA catalog** (`listCoaTemplates`, `getCoaTemplate`,
   `applyCoaTemplate`): validates and atomically applies the 7 clean-room
-  templates in `catalog/coa/` on all three engines.
+  templates in `catalog/coa/` (bundled in the published npm package and also
+  overridable via `SURE_ACCOUNTING_COA_DIR`) on all three engines.
 - **Lazy clean-room GnuCash bridge** exported only at
   `@shing.wong/sure-accounting-host-node/gnucash` (`exportGnuCashFile`,
   `importGnuCashFile`, `parseGnuCashXml`/`serializeGnuCashXml`,

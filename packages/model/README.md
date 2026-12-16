@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: MIT -->
 # @shing.wong/sure-accounting-model
 
-**Status:** Phase 3 implemented.
+**Status:** Release Candidate 1 (`0.1.0-rc.1`, 2026-12-16) — Phase 3 implemented; published on npm.
 
 Storage-agnostic accounting domain contract modeled after `sure-mail-model`:
 

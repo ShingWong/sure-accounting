@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: MIT -->
 # @shing.wong/sure-accounting-reports
 
-**Status:** Phase 6B offline flagship implemented and verified (2026-12-16); 11 report types (Phase 6A GL/governance + Phase 6B subledger projections).
+**Status:** Release Candidate 1 (`0.1.0-rc.1`, 2026-12-16) — Phase 6B offline flagship implemented and verified; 11 report types (Phase 6A GL/governance + Phase 6B subledger projections); published on npm.
 
 Deterministic, print-ready financial reports built on
 `@shing.wong/sure-document@^0.2.2` and `sure-factor` document-part definitions.

@@ -4,11 +4,11 @@
 
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const pkg = resolve(here, "..");
-const { CANONICAL_SCHEMAS, SCHEMA_NAMES } = await import(join(pkg, "dist", "schemas.js"));
+const { CANONICAL_SCHEMAS, SCHEMA_NAMES } = await import(pathToFileURL(join(pkg, "dist", "schemas.js")).href);
 const outDir = join(pkg, "schemas");
 mkdirSync(outDir, { recursive: true });
 

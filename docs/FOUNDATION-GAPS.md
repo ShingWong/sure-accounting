@@ -9,8 +9,12 @@ before `sure-accounting` builds product code on top of them.
 This table captures the exact measured baseline as of 2026-12-15 and the
 targeted Phase 2 enhancements required.
 
+> **Release Candidate 1 consumption note (2026-12-16):** all six
+> `@shing.wong/sure-accounting-*` packages are published at `0.1.0-rc.1` and
+> upstream `@shing.wong/sure-worm` is consumed at `^0.1.3`.
+>
 > **Phase 5 review remediation consumption note (2026-12-15):** the host now
-> consumes published `@shing.wong/sure-worm@^0.1.2` (multi-key `verifyKeys`
+> consumes published `@shing.wong/sure-worm@^0.1.3` (multi-key `verifyKeys`
 > keyring across verify/chain/manifest/restore/replay + recipient-keyId-scoped
 > chunk dedup and CLI `--verify-key`/keyring support) and
 > `@shing.wong/sure-wasm-helper@^0.2.1` (SEA `minify: true` +
