@@ -672,6 +672,14 @@ test("REV-ACC-6A-014: currency detection includes period.fromDate/comparativeAsO
     assert.equal(gl.generatedAt, "2026-01-31");
     const glFallback = await buildGlDetailPayload(driver, scope, { currency: "USD" });
     assert.equal(glFallback.generatedAt, "2026-01-15", "maxPostDate must filter by currency");
+    const bsFallback = await import("../dist/index.js").then((m) =>
+      m.buildBalanceSheetPayload(driver, scope, { currency: "USD" }),
+    );
+    assert.equal(bsFallback.asOf, "2026-01-15", "balance sheet maxPostDate must filter by currency");
+    const incomeFallback = await buildIncomeStatementPayload(driver, scope, { currency: "USD" });
+    assert.equal(incomeFallback.period.toDate, "2026-01-15", "income statement maxPostDate must filter by currency");
+    const cfFallback = await buildCashFlowPayload(driver, scope, { currency: "USD" });
+    assert.equal(cfFallback.period.toDate, "2026-01-15", "cash flow maxPostDate must filter by currency");
   });
 });
 

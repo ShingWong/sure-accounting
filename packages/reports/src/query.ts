@@ -802,6 +802,7 @@ async function resolveReportDates(
   book: BookInfo,
   options: ReportOptions,
   statuses: readonly string[],
+  preferredCurrencyId?: string | null,
 ): Promise<{ period: { fromDate: string; toDate: string }; ytd: { fromDate: string; toDate: string } }> {
   if (options.period) {
     const periods = await loadPeriods(driver, book);
@@ -820,7 +821,7 @@ async function resolveReportDates(
       ytd: { fromDate: fyStart, toDate: found.endDate },
     };
   }
-  const maxDate = await maxPostDate(driver, book, statuses);
+  const maxDate = await maxPostDate(driver, book, statuses, null, preferredCurrencyId);
   const fallback = maxDate ?? "1970-01-01";
   const startMonth = await fiscalYearStartMonth(driver, book.companyId);
   const range = periodRange(options, fallback, startMonth);
@@ -855,7 +856,10 @@ export async function buildIncomeStatementPayload(
     options.includePending ? ["posted", "posting_pending_worm"] : ["posted"],
   );
   if (statuses.length === 0) throw new ReportError("E_CLI_ARGS", "income statement requires at least one status");
-  const dates = await resolveReportDates(driver, book, options, statuses);
+  const explicitCurrency = options.currency
+    ? await resolveCurrency(driver, book, options.currency, [])
+    : null;
+  const dates = await resolveReportDates(driver, book, options, statuses, explicitCurrency?.id);
   const prior = options.comparative ? priorRange(dates.period, options) : null;
   const detectionStart = minDate(minDate(dates.period.fromDate, dates.ytd.fromDate), prior?.fromDate ?? dates.period.fromDate);
   const detectionEnd = maxDate(dates.ytd.toDate, prior?.toDate ?? dates.period.toDate);
@@ -863,7 +867,7 @@ export async function buildIncomeStatementPayload(
     fromDate: detectionStart,
     toDate: detectionEnd,
   });
-  const currency = await resolveCurrency(driver, book, options.currency, txCurrencies);
+  const currency = explicitCurrency ?? (await resolveCurrency(driver, book, options.currency, txCurrencies));
   const closingIds = await loadClosingTxIds(driver, book);
   const excludeClosing = (tx: TransactionRow): boolean => !closingIds.has(tx.txId);
 
@@ -1002,7 +1006,10 @@ export async function buildBalanceSheetPayload(
     options.includePending ? ["posted", "posting_pending_worm"] : ["posted"],
   );
   if (statuses.length === 0) throw new ReportError("E_CLI_ARGS", "balance sheet requires at least one status");
-  const maxDate = await maxPostDate(driver, book, statuses);
+  const explicitCurrency = options.currency
+    ? await resolveCurrency(driver, book, options.currency, [])
+    : null;
+  const maxDate = await maxPostDate(driver, book, statuses, null, explicitCurrency?.id);
   const asOf = options.asOf
     ? assertIsoDate(options.asOf, "asOf")
     : options.toDate
@@ -1016,7 +1023,7 @@ export async function buildBalanceSheetPayload(
   const txCurrencies = await queryTxCurrencies(driver, book, statuses, {
     toDate: comparativeAsOf ? maxDateOf(asOf, comparativeAsOf) : asOf,
   });
-  const currency = await resolveCurrency(driver, book, options.currency, txCurrencies);
+  const currency = explicitCurrency ?? (await resolveCurrency(driver, book, options.currency, txCurrencies));
   const currentTx = await queryTransactions(driver, book, {
     statuses,
     toDate: asOf,
@@ -1329,7 +1336,10 @@ export async function buildCashFlowPayload(
     options.includePending ? ["posted", "posting_pending_worm"] : ["posted"],
   );
   if (statuses.length === 0) throw new ReportError("E_CLI_ARGS", "cash flow statement requires at least one status");
-  const dates = await resolveReportDates(driver, book, options, statuses);
+  const explicitCurrency = options.currency
+    ? await resolveCurrency(driver, book, options.currency, [])
+    : null;
+  const dates = await resolveReportDates(driver, book, options, statuses, explicitCurrency?.id);
   const prior = options.comparative ? priorRange(dates.period, options) : null;
   const detectionStart = minDate(dates.period.fromDate, prior?.fromDate ?? dates.period.fromDate);
   const detectionEnd = maxDate(dates.period.toDate, prior?.toDate ?? dates.period.toDate);
@@ -1337,7 +1347,7 @@ export async function buildCashFlowPayload(
   const txCurrencies = await queryTxCurrencies(driver, book, statuses, {
     toDate: detectionEnd,
   });
-  const currency = await resolveCurrency(driver, book, options.currency, txCurrencies);
+  const currency = explicitCurrency ?? (await resolveCurrency(driver, book, options.currency, txCurrencies));
   const accounts = await loadAccounts(driver, book);
   const overrides = await loadCashFlowOverrides(driver, book, accounts);
   const currencyId = currency.id;
