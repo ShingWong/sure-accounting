@@ -371,7 +371,10 @@ certificates using `@shing.wong/sure-document` (zero headless browser).
 ## Phase 6B+ — Extended Accounting Modules, AI Automation & Multi-Platform Releases
 
 > **Status (2026-12-16): offline flagship implemented and verified; Phase 6B
-> review remediation `REV-ACC-6B-001`..`026` COMPLETE.**
+> review remediation `REV-ACC-6B-001`..`026` COMPLETE, including the
+> verification-addendum residual P1s (`REV-ACC-6B-012`/`016`/`017`: exact
+> rational tax validation, negative aging credit rows, 1099-vendor-only
+> currency detection) and P2 cleanups (see `session-state.md` §15).**
 > Delivered: opt-in `subledgers` schema module (15 tables; profile-all now
 > **38 tables / 7 modules**, minimal 7-table Core GL default untouched) and
 > lazy host modules `./subledgers`, `./bank-import`, `./ai-workflows`; AR/AP

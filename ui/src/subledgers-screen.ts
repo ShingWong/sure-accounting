@@ -48,6 +48,7 @@ export function subledgersScreen(ctx: ScreenContext): ScreenHandle {
   };
   const canReportRead = hasRole("company_owner", "controller", "bookkeeper", "ap_ar_clerk", "auditor", "agent_scoped");
   const canManageArAp = hasRole("ap_ar_clerk", "bookkeeper", "controller", "company_owner");
+  const canJournalPost = hasRole("controller", "company_owner");
   const canBank = hasRole("bookkeeper", "controller", "company_owner");
   const canFx = hasRole("bookkeeper", "controller", "company_owner");
   const canBudget = hasRole("bookkeeper", "controller", "company_owner");
@@ -339,7 +340,7 @@ export function subledgersScreen(ctx: ScreenContext): ScreenHandle {
       await loadDocuments();
     }));
   }
-  const mountPaymentForm = subledgersEnabled && canManageArAp;
+  const mountPaymentForm = subledgersEnabled && canManageArAp && canJournalPost;
   if (mountPaymentForm) {
     mount(paymentFormHost, formSpec("payment-apply", "Apply invoice or bill payment", [
       field("paymentInvoiceId", "Invoice/bill id", { required: true, type: "text" }),

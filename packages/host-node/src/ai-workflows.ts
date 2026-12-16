@@ -831,7 +831,7 @@ export async function approveAiProposal(
           }
           if (subtotal.num <= 0n) throw new AccountingError("E_CLI_ARGS", "proposal subtotal must be positive");
         } else {
-          if (total.num <= tax.num) {
+          if (compareRational(total, tax) <= 0) {
             throw new AccountingError("E_CLI_ARGS", "proposal total must exceed tax so subtotal = total - tax is positive");
           }
           subtotal = rationalSub(total, tax);

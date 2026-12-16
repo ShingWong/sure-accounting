@@ -628,6 +628,9 @@ spec-driven UI/documents** pattern established by `sure-mail`,
   SoD/RBAC denial, malformed bank imports, atomic/WORM seals, FX/budget/
   schedule/AI flagship flows, HTTP API routes and all four new reports, plus
   the Phase 6B review regression suites (`phase6b-remediation*.test.mjs`) for
-  all 26 findings; the committed Playwright matrix includes a Phase 6B UI flow
-  across two users with real-TOTP AI approval and a dedicated auditor RBAC
-  denial step (25/25 passing). See `session-state.md` §13–§14 for exact gates.
+  all 26 findings plus the verification-addendum residual P1/P2 closures
+  (rational tax checks, negative aging credit rows, 1099-vendor-only currency
+  detection, reconciled-statement guards and payment-form RBAC gating); the
+  committed Playwright matrix includes a Phase 6B UI flow across two users
+  with real-TOTP AI approval and a dedicated auditor RBAC denial step (25/25
+  passing). See `session-state.md` §13–§15 for exact gates.

@@ -410,8 +410,8 @@ function assertAgingIdentities(payload: AgingReportPayload): void {
   let total = ZERO;
   for (const row of payload.rows) {
     const outstanding = money(row.outstanding);
-    if (outstanding.num <= 0n) {
-      throw reportGuardError("row.outstanding > 0", `aging row ${row.number} has non-positive outstanding balance`);
+    if (outstanding.num === 0n) {
+      throw reportGuardError("row.outstanding != 0", `aging row ${row.number} has a zero outstanding balance`);
     }
     const expectedBucket =
       row.ageDays <= 0
@@ -1746,7 +1746,7 @@ export function budgetVarianceView(payload: BudgetVariancePayload): ReportView {
     { key: "dimension", label: "Dimension", align: "left" },
     { key: "budget", label: "Budget", align: "right" },
     { key: "actual", label: "Actual", align: "right" },
-    { key: "variance", label: "Variance (budget - actual)", align: "right" },
+    { key: "variance", label: "Variance (favorable +)", align: "right" },
   ];
   const displayRows: Array<Record<string, string>> = [];
   const csvRows: Array<Record<string, string>> = [];

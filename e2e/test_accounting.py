@@ -966,13 +966,14 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
         _click_nav(page_aud, "Subledgers")
         _wait_body(page_aud, "Customers and vendors")
         mutation_forms = [
-            "customer-create", "vendor-create", "invoice-create", "invoice-action",
-            "payment-apply", "bank-import", "bank-reconcile", "fx-rate",
-            "budget-create", "scheduled-create", "ai-ingest", "ai-review",
+            "New customer", "New vendor", "New invoice or bill", "Invoice/bill workflow",
+            "Apply invoice or bill payment", "Import bank statement", "Match and reconcile",
+            "Exchange rate / FX actions", "Budget setup", "Recurring journal",
+            "AI document ingestion", "Review AI proposal",
         ]
-        for form_id in mutation_forms:
-            if page_aud.locator(f'form[aria-label="{form_id}"]').count() != 0:
-                raise AssertionError(f"read-only auditor unexpectedly sees mutation form {form_id}")
+        for form_title in mutation_forms:
+            if page_aud.locator(f'form[aria-label="{form_title}"]').count() != 0:
+                raise AssertionError(f"read-only auditor unexpectedly sees mutation form {form_title}")
         denied = page_aud.evaluate(
             """async () => {
               const session = await (await fetch('/api/session')).json();

@@ -25,7 +25,9 @@ optional `sure-gentic`, and optional Positronic memory).
 > Web UI Subledgers screen and HTTP/WS routes. Live AI/mail backends remain
 > env-gated/lazy, Windows SEA packaging runs on a Windows host, Android APK
 > remains blocked upstream (only the schema-validated `sure-apk.json` manifest
-> scaffold is present), and no public release action was taken. See [`docs/PLAN.md`](docs/PLAN.md),
+> scaffold is present), and no public release action was taken. All Phase 6B
+> review findings plus verification-addendum residuals are closed with
+> regression coverage (see [`session-state.md`](session-state.md) §14–§15). See [`docs/PLAN.md`](docs/PLAN.md),
 > [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md), [`docs/WEB-UI.md`](docs/WEB-UI.md),
 > [`docs/SCHEMA-DESIGN.md`](docs/SCHEMA-DESIGN.md) and
 > [`session-state.md`](session-state.md).

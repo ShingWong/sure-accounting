@@ -140,6 +140,47 @@ async function runScenario(engine, t) {
     });
     assert.equal(JSON.parse(viaGenerator.json).reportType, "ar-aging");
 
+    // Open credit note and bill credit produce negative aging rows and still render all formats.
+    const creditNote = await sub.createInvoice(driver, store, {
+      ...scope,
+      docType: "credit_note",
+      number: "R-CN-1",
+      contactId: customer.id,
+      issueDate: "2026-01-15",
+      dueDate: "2026-02-15",
+      currencyId: usd.id,
+      lines: [{ description: "Credit return", accountId: rev.id, amount: "25.00" }],
+      createdBy: "creator",
+    });
+    await sub.approveInvoice(driver, store, { ...scope, id: creditNote.invoice.id, approvedBy: "approver" });
+    await sub.postInvoice(driver, store, { ...scope, id: creditNote.invoice.id, postedBy: "approver" });
+    const billCredit = await sub.createInvoice(driver, store, {
+      ...scope,
+      docType: "bill_credit",
+      number: "R-BC-1",
+      contactId: vendor.id,
+      issueDate: "2026-01-16",
+      dueDate: "2026-02-16",
+      currencyId: usd.id,
+      lines: [{ description: "Vendor credit", accountId: exp.id, amount: "15.00" }],
+      createdBy: "creator",
+    });
+    await sub.approveInvoice(driver, store, { ...scope, id: billCredit.invoice.id, approvedBy: "approver" });
+    await sub.postInvoice(driver, store, { ...scope, id: billCredit.invoice.id, postedBy: "approver" });
+    const arWithCredit = await buildAgingReportPayload(driver, scope, { asOf: "2026-03-01", currency: "USD" }, "ar-aging");
+    assert.equal(arWithCredit.rows.length, 2);
+    assert.ok(arWithCredit.rows.some((row) => JSON.stringify(row.outstanding) === JSON.stringify({ num: "-25", denom: "1" })));
+    assert.deepEqual(wire(arWithCredit.totals.outstanding), { num: "45", denom: "1" });
+    for (const format of ["html", "json", "csv"]) {
+      assert.equal(renderReportPayload(arWithCredit, { format }).guardStatus, "passed");
+    }
+    const apWithCredit = await buildAgingReportPayload(driver, scope, { asOf: "2026-03-01", currency: "USD" }, "ap-aging");
+    assert.equal(apWithCredit.rows.length, 1);
+    assert.deepEqual(wire(apWithCredit.totals.outstanding), { num: "-15", denom: "1" });
+    for (const format of ["html", "json", "csv"]) {
+      assert.equal(renderReportPayload(apWithCredit, { format }).guardStatus, "passed");
+    }
+
     // Guard tampering fails closed.
     const tampered = structuredClone(arAging);
     tampered.totals.days1to30 = { num: "1", denom: "1" };

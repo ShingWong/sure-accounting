@@ -2,7 +2,7 @@
 # `sure-accounting` — Session State
 
 **Updated:** 2026-12-16
-**Current Phase:** **Phase 6B offline flagship — COMPLETE (2026-12-16); all 26 Phase 6B review findings `REV-ACC-6B-001`..`026` remediated with regression coverage; live AI/mail provider backends, Android APK and v1.0.0 public release remain gated.** All 16 Phase 6A review findings `REV-ACC-6A-001..016` are closed with regression coverage: standalone HTML doctype/utf-8/title/style/@page shell + compact print cell padding and regenerated goldens, fail-closed WORM certificate verification/receipts/sanitization, multi-year trial-balance close preservation and current-period adjustment scope, strict archived `tx.posted` status, multi-currency year-end-close closing-ID union, GAAP cash-flow classification with metadata overrides and prior-currency detection, exact BigInt identity assertions + bounded guard scaling + tightened empty-row YAML guards, CSV formula neutralization + plain-decimal `moneyCsv`, Company B print-view query scope, CSP/framing headers, CLI `--out` symlink/sidecar/atomic safety, strict `generatedAt`/title/accounts/row+transaction ceilings and single-format materialization, residual Phase 5 edge cases, report query/view/rational edges, CLI/HTTP/UI scoping/RBAC/hygiene polish, and auth-active CLI/E2E/SEA regression coverage. Phase 4A/4B/5 invariants, live LAN S3 WORM suite, cold/SEA performance gates and all prior gates remain green (see §12.4 and §14).
+**Current Phase:** **Phase 6B offline flagship — COMPLETE (2026-12-16); all 26 Phase 6B review findings `REV-ACC-6B-001`..`026` remediated with regression coverage and the verification-addendum residual P1s (`REV-ACC-6B-012`/`016`/`017`) plus P2 cleanups closed (see §15); live AI/mail provider backends, Android APK and v1.0.0 public release remain gated.** All 16 Phase 6A review findings `REV-ACC-6A-001..016` are closed with regression coverage: standalone HTML doctype/utf-8/title/style/@page shell + compact print cell padding and regenerated goldens, fail-closed WORM certificate verification/receipts/sanitization, multi-year trial-balance close preservation and current-period adjustment scope, strict archived `tx.posted` status, multi-currency year-end-close closing-ID union, GAAP cash-flow classification with metadata overrides and prior-currency detection, exact BigInt identity assertions + bounded guard scaling + tightened empty-row YAML guards, CSV formula neutralization + plain-decimal `moneyCsv`, Company B print-view query scope, CSP/framing headers, CLI `--out` symlink/sidecar/atomic safety, strict `generatedAt`/title/accounts/row+transaction ceilings and single-format materialization, residual Phase 5 edge cases, report query/view/rational edges, CLI/HTTP/UI scoping/RBAC/hygiene polish, and auth-active CLI/E2E/SEA regression coverage. Phase 4A/4B/5 invariants, live LAN S3 WORM suite, cold/SEA performance gates and all prior gates remain green (see §12.4 and §14).
 **License:** MIT (GitHub repository `ShingWong/sure-accounting` stays **private** until `v1.0.0`)
 **Project Brain:** `sure-accounting` (`profile: long_term`, `embed: local`, `uuid: 36cb171f-a59d-43a6-b17d-61a72d987fa4`, BGE & Qwen verified `ok`)
 **Control Topology:** `sure-master` controls the hub registry/docs; this dedicated `sure-accounting` session owns product build commits. Phase 4A product implementation lives in `packages/model`, `packages/core`, `packages/host-node` (+ lazy `./gnucash` subpath), `packages/cli`, and `catalog/coa/`.
@@ -26,6 +26,7 @@
 | **Phase 6A** | General Ledger reports with `@shing.wong/sure-document` (Trial Balance, GL Detail, P&L, Balance Sheet, Cash Flows, Journal Register, WORM Provenance Certificate) | **COMPLETE (2026-12-15)** — `packages/reports` + 7 sure-factor document parts + closed-grammar `E_GUARD` guards; CLI `report` + Web UI Reports screen/API; golden snapshots; 3-engine GL/scoping/multi-currency tests; 100-row medians Trial Balance **3.060 ms** / GL Detail **2.989 ms** (<10 ms); CLI cold **111.9 ms** (<150 ms); SEA **224.6 ms** (<300 ms); E2E **21/21**; see §12 |
 | **Phase 6B (offline flagship)** | Extended modules (AR/AP invoicing & payments, bank import/reconciliation, multi-currency FX, budgets/dimensions/scheduled journals, optional AI/mail workflows), 4 new reports, Subledgers UI/API/CLI, SEA/Windows/Android scaffolding | **COMPLETE (2026-12-16)** — 15-table opt-in `subledgers` (profile-all 38 tables / 7 modules), lazy host modules/CLI (98 commands)/UI screen + Playwright E2E 25/25, exact-rational SQLite/Turso/PostgreSQL tests, 11 `sure-document` reports, green CI/Security gates; **deferred:** live Qwen-VL/Positronic/`sure-gentic` backends (env-gated), Windows SEA binary execution (must run on Windows), Android APK (upstream `sure-android-helper` blocked), v1.0.0 audit/public flip/tag/npm publish; see §13 |
 | **Phase 6B Review Remediation** | Close all 26 findings `REV-ACC-6B-001`..`026` (P0 MFA/atomicity/reconciliation/FX/RBAC; P1 book scope/headers/parser/report correctness/CLI/UI; P2 HTTP/schema/mail/report/CLI/E2E hardening) with regression tests, re-verify CI/E2E/SEA/live S3 gates | **COMPLETE (2026-12-16)** — all 26 closed; 202/202 unit/integration tests (new host/server/CLI remediation suites), 25/25 Playwright E2E incl. auditor RBAC denial + real-MFA AI approval + mobile, smoke:sea subledger flow, live LAN S3 PASS; see §14 |
+| **Phase 6B Residual Closure** | Close verification-addendum residual P1s (`REV-ACC-6B-012`/`016`/`017`) and P2 cleanups (E2E form locators, CLI compound secret flags, multi-dimension metadata slots, reconciled-statement guards, payment form RBAC gate, variance header) with regression tests, re-verify CI/E2E/SEA/live S3 gates | **COMPLETE (2026-12-16)** — 202/202 tests incl. new regressions, 25/25 E2E, live LAN S3 PASS; see §15 |
 
 ---
 
@@ -234,6 +235,14 @@ None — all Phase 1 planning decisions are resolved and locked.
   111.8 / 87.0 ms). GitHub Actions `CI` run `49612447669` and pinned
   `Security gate` run `49612449266` (history scan enabled) green on pushed
   remediation evidence HEAD `478e676`.
+- `2026-12-16`: **Phase 6B residual review addendum complete** — closed the
+  verification-addendum residual P1s `REV-ACC-6B-012` (exact rational
+  total/tax check for fractional tax), `REV-ACC-6B-016` (aging guards allow
+  negative credit-note rows), `REV-ACC-6B-017` (1099-vendor-only currency
+  detection in both report query paths) and the recommended P2 cleanups with
+  regression coverage; full 3-engine CI **202/202 PASS**, Playwright E2E
+  **25/25 PASS**, live LAN S3 PASS, SEA **216.0 ms**, reports **3.785/3.078
+  ms**, CLI cold **112.2 ms**; see §15.
 
 ---
 
@@ -1703,3 +1712,64 @@ work started.
   `ARCHITECTURE`, `SKILL.md`), session state recorded; Positronic brain
   consolidation updated without private IPs/secrets. No v1.0.0 tag, public
   visibility flip, audit, or npm publish performed.
+
+---
+
+## 15. Phase 6B Verification-Addendum Residual Closure (`REV-ACC-6B-012`/`016`/`017` + P2)
+
+### 15.1 Per-Finding Closure (2026-12-16)
+
+- **`REV-ACC-6B-012` residual P1:** `packages/host-node/src/ai-workflows.ts`
+  compares exact rationals with `compareRational(total, tax) <= 0` instead of
+  raw numerators, so whole-dollar total + fractional tax (`$100.00` with
+  `$9.99` tax → `$90.01` subtotal) is accepted while `$9.99` total with
+  `$10.00` tax is rejected before a negative subtotal; regression tests cover
+  both.
+- **`REV-ACC-6B-016` residual P1:** `packages/reports/src/views.ts`
+  `assertAgingIdentities` rejects only zero outstanding (`outstanding.num ===
+  0n`) and allows negative credit-note/bill-credit open rows; full
+  `renderReportPayload` regression covers open `credit_note` and `bill_credit`
+  rows in HTML/JSON/CSV across SQLite/Turso/PostgreSQL.
+- **`REV-ACC-6B-017` residual P1:** `packages/reports/src/subledger.ts`
+  `buildVendorTaxPayload` and `packages/host-node/src/subledgers.ts`
+  `vendorTaxSummary` now both join `vendors ... AND v.is_1099 = true` for
+  bills/bill-credits as well as payments, so non-1099 foreign-currency bills
+  cannot contaminate 1099 currency detection; all-engine regression with a
+  non-1099 EUR bill plus all-USD 1099 report (no explicit currency) passes in
+  both query paths.
+- **P2 cleanups folded in:** E2E auditor RBAC denial uses real form titles
+  (`"New customer"`, etc.) rather than form IDs; CLI `checkSecretFlag` and
+  `normalizeAgentArgs` use `hasSecretKey` (compound secret flags/args);
+  multi-dimension invoice posting uses unique suffixed `metadata_slots` keys
+  with matching budget-variance queries and `tagTransactionDimension` cleanup;
+  reconciled bank statements are rejected like locked statements on match/
+  reconcile/start-session; `mountPaymentForm` is gated on `canJournalPost`;
+  budget-variance variance header reads `"Variance (favorable +)"` with
+  regenerated golden.
+
+### 15.2 Gate Evidence (2026-12-16)
+
+- **Full CI:** `SURE_ACCOUNTING_REQUIRE_ALL_ENGINES=1 npm run ci` **PASS** —
+  build clean (`core.wasm` 3,956 B / 0 imports; 11 document parts), **202/202
+  tests PASS** (SQLite/Turso/PostgreSQL + new regressions),
+  `verify:docs` OK (226 files), `verify:skill` OK (98 commands),
+  `security:check` OK (208 tracked files), `bench:cold` median **112.2 ms**
+  (<150 ms; runs 112.2/81.0/117.9/121.0/76.2), `bench:reports` 100-row Trial
+  Balance **3.785 ms** / GL Detail **3.078 ms** (<10 ms), packaged SEA
+  **121.1 MB** (`ui-df2bd93a1c68b7c0`), `bench:sea` median **216.0 ms**
+  (<300 ms; runs 348.5/201.0/216.0/224.3/192.8), `smoke:sea` PASS (isolated
+  COA/accounts, subledger AR aging flow, report HTTP JSON/HTML + CSP, UI
+  assets, GnuCash dry-run, packaged CLI human + `--agent`).
+- **Playwright E2E:** `SURE_WEB_TESTING_SRC=../sure-web-testing/src python3
+  e2e/run_tests.py` **25/25 PASS** (zero console/page errors; auditor denial
+  now checks actual form titles).
+- **Live LAN S3 suite:** `packages/host-node/test/worm-live.test.mjs` **1/1
+  PASS** using gitignored `.env.local` (credentials/endpoint not printed or
+  committed; CI skips cleanly without env).
+- **Stack reuse:** `scripts/check-stack-reuse.mjs` reports `sure-accounting`
+  **ok, 0 findings** (storage + UI scans); master-wide unrelated pre-existing
+  findings remain untouched outside this repo.
+- **Brain/docs:** `docs/PLAN.md`, `docs/ARCHITECTURE.md`, `README.md`,
+  `session-state.md` updated; Positronic `sure-accounting` brain consolidation
+  updated without private IPs/secrets. No v1.0.0 tag, public visibility flip,
+  audit, or npm publish performed.

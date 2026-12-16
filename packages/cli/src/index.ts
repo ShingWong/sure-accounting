@@ -351,7 +351,7 @@ travel in argv; use stdin/env instead. Exit codes: 0 ok, 1 domain/runtime,
 
 function checkSecretFlag(name: string): void {
   const normalized = name.replace(/^--/, "");
-  if (SECRET_FIELDS.has(canonicalSecretKey(normalized))) {
+  if (hasSecretKey(normalized)) {
     throw new CliError(
       "E_CLI_AGENT",
       `secret field "${normalized}" must not travel in argv; use stdin or environment variables`,
@@ -492,7 +492,7 @@ function normalizeAgentArgs(args: unknown, allowedFlags: ReadonlySet<string>): F
       continue;
     }
     const name = toKebab(rawKey);
-    if (SECRET_FIELDS.has(canonicalSecretKey(rawKey))) {
+    if (hasSecretKey(rawKey)) {
       // Secrets are only allowed on stdin; argv scanning already rejected them.
       // No command consumes secret args directly, so do not expose them as flags.
       continue;

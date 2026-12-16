@@ -720,22 +720,16 @@ export async function tagTransactionDimension(
       ["dim.job", input.jobId ?? null],
     ] as const) {
       const existing = await tx.query(
-        `SELECT id FROM metadata_slots WHERE obj_type = ${ph(tx, 1)} AND obj_id = ${ph(tx, 2)} AND slot_key = ${ph(tx, 3)} AND company_id = ${ph(tx, 4)}`,
-        ["transaction", input.txId, slotKey, scope.companyId],
+        `SELECT id FROM metadata_slots WHERE obj_type = ${ph(tx, 1)} AND obj_id = ${ph(tx, 2)} AND company_id = ${ph(tx, 3)} AND (slot_key = ${ph(tx, 4)} OR slot_key LIKE ${ph(tx, 5)})`,
+        ["transaction", input.txId, scope.companyId, slotKey, `${slotKey}:%`],
       );
-      if (guid === null) {
-        if (existing[0]) {
-          await tx.execute(
-            `DELETE FROM metadata_slots WHERE id = ${ph(tx, 1)} AND company_id = ${ph(tx, 2)}`,
-            [String(existing[0].id), scope.companyId],
-          );
-        }
-      } else if (existing[0]) {
+      for (const row of existing) {
         await tx.execute(
-          `UPDATE metadata_slots SET company_id = ${ph(tx, 1)}, slot_type = ${ph(tx, 2)}, guid_val = ${ph(tx, 3)}, string_val = ${ph(tx, 4)} WHERE id = ${ph(tx, 5)} AND company_id = ${ph(tx, 6)}`,
-          [scope.companyId, "guid", guid, guid, String(existing[0].id), scope.companyId],
+          `DELETE FROM metadata_slots WHERE id = ${ph(tx, 1)} AND company_id = ${ph(tx, 2)}`,
+          [String(row.id), scope.companyId],
         );
-      } else {
+      }
+      if (guid !== null) {
         await insertRow(tx, "metadata_slots", {
           id: newId(),
           company_id: scope.companyId,
@@ -1499,13 +1493,15 @@ export async function postInvoice(
         ["dim.cost_center", costCenters],
         ["dim.job", jobs],
       ] as const) {
+        let index = 0;
         for (const value of values) {
+          const key = index === 0 ? slotKey : `${slotKey}:${index + 1}`;
           await insertRow(tx, "metadata_slots", {
             id: newId(),
             company_id: scope.companyId,
             obj_type: "transaction",
             obj_id: created.id,
-            slot_key: slotKey,
+            slot_key: key,
             slot_type: "guid",
             int_val: null,
             num_val: null,
@@ -1514,6 +1510,7 @@ export async function postInvoice(
             json_val: null,
             guid_val: value,
           });
+          index += 1;
         }
       }
       const ev = await appendWormEventSafe(store, tx, {
@@ -2477,10 +2474,12 @@ export async function vendorTaxSummary(
   }
   const billRows = await driver.query(
     `SELECT i.* FROM invoices i JOIN transactions t ON t.id = i.gl_tx_id
+     JOIN vendors v ON v.id = i.contact_id
      WHERE i.company_id = ${ph(driver, 1)} AND i.book_id = ${ph(driver, 2)} AND i.doc_type IN ('bill', 'bill_credit')
        AND i.status IN ('posted', 'paid') AND i.issue_date >= ${ph(driver, 3)} AND i.issue_date <= ${ph(driver, 4)}
-       AND t.company_id = ${ph(driver, 5)} AND t.book_id = ${ph(driver, 6)} AND t.status = ${ph(driver, 7)}`,
-    [scope.companyId, scope.bookId, startDate, endDate, scope.companyId, scope.bookId, "posted"],
+       AND t.company_id = ${ph(driver, 5)} AND t.book_id = ${ph(driver, 6)} AND t.status = ${ph(driver, 7)}
+       AND v.company_id = ${ph(driver, 8)} AND v.book_id = ${ph(driver, 9)} AND v.is_1099 = ${ph(driver, 10)}`,
+    [scope.companyId, scope.bookId, startDate, endDate, scope.companyId, scope.bookId, "posted", scope.companyId, scope.bookId, boolParam(driver, true)],
   );
   const paymentRows = await driver.query(
     `SELECT p.amount_num, p.amount_denom, p.payment_date, i.contact_id, i.currency_id
@@ -2900,7 +2899,9 @@ export async function matchBankStatement(
   const scope = scopeOf(input);
   await requireBankSchema(driver);
   const statement = await getBankStatement(driver, { ...scope, id: input.statementId });
-  if (statement.status === "locked") throw new AccountingError("E_SUBLEDGER_IMMUTABLE", "bank statement is locked");
+  if (statement.status === "locked" || statement.status === "reconciled") {
+    throw new AccountingError("E_SUBLEDGER_IMMUTABLE", "bank statement is locked or reconciled");
+  }
   const rules = await driver.query(
     `SELECT * FROM bank_rules WHERE company_id = ${ph(driver, 1)} AND book_id = ${ph(driver, 2)} AND active = ${ph(driver, 3)} ORDER BY priority, id`,
     [scope.companyId, scope.bookId, boolParam(driver, true)],
@@ -3043,7 +3044,9 @@ export async function reconcileBankLine(
   );
   if (!lineRows[0]) throw new AccountingError("E_SUBLEDGER_NOT_FOUND", `bank statement line "${input.lineId}" not found`);
   const lineRow = lineRows[0];
-  if (String(lineRow.statement_status) === "locked") throw new AccountingError("E_SUBLEDGER_IMMUTABLE", "bank statement is locked");
+  if (String(lineRow.statement_status) === "locked" || String(lineRow.statement_status) === "reconciled") {
+    throw new AccountingError("E_SUBLEDGER_IMMUTABLE", "bank statement is locked or reconciled");
+  }
   if (String(lineRow.reconcile_state) !== "unmatched") {
     throw new AccountingError("E_CONFLICT", "bank statement line is already matched or excluded");
   }
@@ -3116,7 +3119,9 @@ export async function startReconciliationSession(
   if (input.statementId) {
     const statement = await getBankStatement(driver, { ...scope, id: input.statementId });
     if (statement.accountId !== input.accountId) throw new AccountingError("E_CLI_ARGS", "statement does not belong to the reconciliation account");
-    if (statement.status === "locked") throw new AccountingError("E_SUBLEDGER_IMMUTABLE", "bank statement is already locked");
+    if (statement.status === "locked" || statement.status === "reconciled") {
+      throw new AccountingError("E_SUBLEDGER_IMMUTABLE", "bank statement is locked or reconciled");
+    }
   }
   const existing = await driver.query(
     `SELECT id FROM reconciliation_sessions WHERE company_id = ${ph(driver, 1)} AND book_id = ${ph(driver, 2)} AND account_id = ${ph(driver, 3)} AND status IN ('open', 'locked')`,
@@ -4208,13 +4213,13 @@ export async function budgetVarianceReport(
       const pMetric = ph(driver, params.push(scope.companyId) as number);
       const cc1 = ph(driver, params.push(entry.costCenterId) as number);
       const cc2 = ph(driver, params.push(entry.costCenterId) as number);
-      sql += ` AND EXISTS (SELECT 1 FROM metadata_slots m WHERE m.company_id = ${pMetric} AND m.obj_type = 'transaction' AND m.obj_id = t.id AND m.slot_key = 'dim.cost_center' AND (m.guid_val = ${cc1} OR m.string_val = ${cc2}))`;
+      sql += ` AND EXISTS (SELECT 1 FROM metadata_slots m WHERE m.company_id = ${pMetric} AND m.obj_type = 'transaction' AND m.obj_id = t.id AND (m.slot_key = 'dim.cost_center' OR m.slot_key LIKE 'dim.cost_center:%') AND (m.guid_val = ${cc1} OR m.string_val = ${cc2}))`;
     }
     if (entry.jobId) {
       const pMetric = ph(driver, params.push(scope.companyId) as number);
       const job1 = ph(driver, params.push(entry.jobId) as number);
       const job2 = ph(driver, params.push(entry.jobId) as number);
-      sql += ` AND EXISTS (SELECT 1 FROM metadata_slots m WHERE m.company_id = ${pMetric} AND m.obj_type = 'transaction' AND m.obj_id = t.id AND m.slot_key = 'dim.job' AND (m.guid_val = ${job1} OR m.string_val = ${job2}))`;
+      sql += ` AND EXISTS (SELECT 1 FROM metadata_slots m WHERE m.company_id = ${pMetric} AND m.obj_type = 'transaction' AND m.obj_id = t.id AND (m.slot_key = 'dim.job' OR m.slot_key LIKE 'dim.job:%') AND (m.guid_val = ${job1} OR m.string_val = ${job2}))`;
     }
     if (closingTxIds.size > 0) {
       const marks = [...closingTxIds].map((id) => ph(driver, params.push(id) as number));

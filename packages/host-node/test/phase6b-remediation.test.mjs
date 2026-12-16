@@ -340,6 +340,21 @@ test("REV-ACC-6B-005: reconciliation validates before mutation, transitions to c
     await sub.reconcileBankLine(driver, ctx.store, { ...ctx.scope, lineId: statement.statement.lines[0].id, txId: payment.transaction.id, actor: "clerk" });
     const completed = await sub.completeReconciliationSession(driver, ctx.store, { ...ctx.scope, sessionId: session.id, closedBy: "controller" });
     assert.equal(completed.status, "completed");
+    const completedStatement = await sub.getBankStatement(driver, { ...ctx.scope, id: statement.statement.id });
+    assert.equal(completedStatement.status, "reconciled");
+    // Reconciled statements are treated like locked statements for mutation paths.
+    await assert.rejects(
+      () => sub.matchBankStatement(driver, ctx.store, { ...ctx.scope, statementId: statement.statement.id }),
+      (error) => error instanceof AccountingError && error.code === "E_SUBLEDGER_IMMUTABLE",
+    );
+    await assert.rejects(
+      () => sub.reconcileBankLine(driver, ctx.store, { ...ctx.scope, lineId: statement.statement.lines[0].id, txId: payment.transaction.id, actor: "clerk" }),
+      (error) => error instanceof AccountingError && error.code === "E_SUBLEDGER_IMMUTABLE",
+    );
+    await assert.rejects(
+      () => sub.startReconciliationSession(driver, ctx.store, { ...ctx.scope, accountId: accounts.cash.id, statementId: statement.statement.id, startedBy: "clerk" }),
+      (error) => error instanceof AccountingError && error.code === "E_SUBLEDGER_IMMUTABLE",
+    );
     const nextSession = await sub.startReconciliationSession(driver, ctx.store, { ...ctx.scope, accountId: accounts.cash.id, startedBy: "clerk" });
     assert.equal(nextSession.status, "open");
     // Unreconciled split inside statement period is ignored; a second reconciled period works.
@@ -663,6 +678,29 @@ test("REV-ACC-6B-012: AI document approval derives subtotal=total-tax and filter
       ...ctx.scope, proposalId: ingest2.proposal.id, approvedBy: "approver", mfaVerified: true, post: false, actorRoles: ["controller"],
     });
     assert.equal(approved2.invoice.entries[0].accountId, accounts.expense.id);
+    // Whole-dollar total with fractional tax (100.00 - 9.99 = 90.01) must be accepted.
+    const ingestFractionalTax = await ai.ingestDocument(driver, ctx.store, {
+      ...ctx.scope, filename: "fractional-tax.txt", mimeType: "text/plain",
+      bytes: "Vendor: Tax Vendor\nDate: 2026-03-07\nTotal: 100.00\nTax: 9.99\nAccount: 5100\n", createdBy: "intake",
+    });
+    const approvedFractionalTax = await ai.approveAiProposal(driver, ctx.store, {
+      ...ctx.scope, proposalId: ingestFractionalTax.proposal.id, approvedBy: "approver", mfaVerified: true, post: false, actorRoles: ["controller"],
+    });
+    assert.equal(approvedFractionalTax.invoice.subtotal.num, 9001n);
+    assert.equal(approvedFractionalTax.invoice.subtotal.denom, 100n);
+    assert.equal(approvedFractionalTax.invoice.tax.num, 999n);
+    assert.equal(approvedFractionalTax.invoice.tax.denom, 100n);
+    // Fractional total below whole-dollar tax must be rejected (never negative subtotal).
+    const ingestNegativeSubtotal = await ai.ingestDocument(driver, ctx.store, {
+      ...ctx.scope, filename: "negative-subtotal.txt", mimeType: "text/plain",
+      bytes: "Vendor: Tax Vendor\nDate: 2026-03-08\nTotal: 9.99\nTax: 10.00\nAccount: 5100\n", createdBy: "intake",
+    });
+    await assert.rejects(
+      () => ai.approveAiProposal(driver, ctx.store, {
+        ...ctx.scope, proposalId: ingestNegativeSubtotal.proposal.id, approvedBy: "approver", mfaVerified: true, post: false, actorRoles: ["controller"],
+      }),
+      (error) => error instanceof AccountingError && error.code === "E_CLI_ARGS" && /must exceed tax/.test(error.message),
+    );
   } finally {
     await driver.close();
   }
@@ -930,6 +968,32 @@ test("REV-ACC-6B-016/017/018/024: aging credits, cash-basis 1099 netting, budget
     const qa = await ai.qaFinancial(driver, ctx.store, { ...ctx.scope, question: "trial balance" });
     assert.ok(qa.citations.some((c) => String(c.accountType) === "BANK"));
     assert.ok(qa.citations.some((c) => String(c.accountType) === "RECEIVABLE"));
+    // Multiple invoice dimension values persist without violating metadata_slots uniqueness.
+    const costCenter2 = await sub.createCostCenter(driver, { ...ctx.scope, code: "SALES", name: "Sales" });
+    const job2 = await sub.createJob(driver, { ...ctx.scope, code: "J2", name: "Job 2" });
+    const multiDim = await sub.createInvoice(driver, ctx.store, {
+      ...ctx.scope, docType: "invoice", number: "DIM-MULTI", contactId: customer.id,
+      issueDate: "2026-09-15", currencyId: ctx.usd.id,
+      lines: [
+        { description: "Dim A", accountId: accounts.revenue.id, amount: "10.00", costCenterId: costCenter.id, jobId: job.id },
+        { description: "Dim B", accountId: accounts.revenue.id, amount: "20.00", costCenterId: costCenter2.id, jobId: job2.id },
+      ],
+      createdBy: "c1",
+    });
+    await sub.approveInvoice(driver, ctx.store, { ...ctx.scope, id: multiDim.invoice.id, approvedBy: "a1" });
+    const multiPosted = await sub.postInvoice(driver, ctx.store, { ...ctx.scope, id: multiDim.invoice.id, postedBy: "a1", actorRoles: ["controller"] });
+    const multiSlots = await driver.query("SELECT slot_key, guid_val FROM metadata_slots WHERE obj_id = ? AND obj_type = 'transaction'", [multiPosted.invoice.glTxId]);
+    const multiValues = new Set(multiSlots.map((row) => String(row.guid_val)));
+    assert.ok(multiValues.has(costCenter.id) && multiValues.has(costCenter2.id));
+    assert.ok(multiValues.has(job.id) && multiValues.has(job2.id));
+    assert.equal(new Set(multiSlots.map((row) => String(row.slot_key))).size, multiSlots.length);
+    const dimBudget = await sub.createBudget(driver, { ...ctx.scope, name: "FY2026 Dim", fiscalYear: 2026 });
+    await sub.setBudgetAmount(driver, { ...ctx.scope, budgetId: dimBudget.id, accountId: accounts.revenue.id, period: "2026", amount: "0", costCenterId: costCenter2.id });
+    const dimVariance = await sub.budgetVarianceReport(driver, { ...ctx.scope, budgetId: dimBudget.id, currency: "USD" });
+    const dimRow = dimVariance.rows.find((row) => row.accountId === accounts.revenue.id);
+    // Dimensions are transaction-level slots (a multi-dimension invoice still
+    // attributes its full 10 + 20 transaction to each budgeted dimension).
+    assert.deepEqual(wire(dimRow.actual), { num: "30", denom: "1" });
   } finally {
     await driver.close();
   }
@@ -1005,6 +1069,29 @@ test("REV-ACC-6B-025: reports subledger aging/vendor-tax/budget-variance edge ca
       assert.equal(tax.rows.length, 1);
       assert.deepEqual(wire(tax.rows[0].totalPaid), { num: "180", denom: "1" });
       assert.deepEqual(wire(tax.rows[0].totalBilled), { num: "75", denom: "1" });
+      // A non-1099 vendor's foreign-currency bill must not contaminate 1099 currency detection.
+      const non1099Vendor = await sub.createVendor(driver, store, { ...scope, name: "EUR Non-1099 Vendor", is1099: false });
+      const eurAp = await mk("2011", "EUR AP", "PAYABLE", eur.id);
+      const eurExpense = await mk("5101", "EUR Expense", "EXPENSE", eur.id);
+      const non1099Bill = await sub.createInvoice(driver, store, {
+        ...scope, docType: "bill", number: "R-NON1099-EUR", contactId: non1099Vendor.id, issueDate: "2026-02-15", currencyId: eur.id,
+        lines: [{ description: "EUR non-1099", accountId: eurExpense.id, amount: "50.00" }], createdBy: "c1",
+      });
+      await sub.approveInvoice(driver, store, { ...scope, id: non1099Bill.invoice.id, approvedBy: "a1" });
+      await sub.postInvoice(driver, store, { ...scope, id: non1099Bill.invoice.id, postedBy: "a1", actorRoles: ["controller"] });
+      const hostAllUsdTax = await sub.vendorTaxSummary(driver, { ...scope, year: 2026 });
+      assert.equal(hostAllUsdTax.currencyMnemonic, "USD");
+      assert.equal(hostAllUsdTax.rows.length, 1);
+      assert.equal(hostAllUsdTax.rows[0].vendorId, vendor.id);
+      assert.deepEqual(wire(hostAllUsdTax.rows[0].totalPaid), { num: "180", denom: "1" });
+      assert.deepEqual(wire(hostAllUsdTax.rows[0].totalBilled), { num: "75", denom: "1" });
+      const reportAllUsdTax = await reports.buildVendorTaxPayload(driver, scope, { year: 2026 });
+      assert.equal(reportAllUsdTax.currency.mnemonic, "USD");
+      assert.equal(reportAllUsdTax.rows.length, 1);
+      assert.equal(reportAllUsdTax.rows[0].vendorId, vendor.id);
+      assert.deepEqual(wire(reportAllUsdTax.rows[0].totalPaid), { num: "180", denom: "1" });
+      assert.deepEqual(wire(reportAllUsdTax.rows[0].totalBilled), { num: "75", denom: "1" });
+      void eurAp;
       // Budget variance fiscal-year start month, class-aware sign, closing exclusion, date intersection.
       const budget = await sub.createBudget(driver, { ...scope, name: "R Budget", fiscalYear: 2026 });
       await sub.setBudgetAmount(driver, { ...scope, budgetId: budget.id, accountId: rev.id, period: "2026", amount: "80.00" });

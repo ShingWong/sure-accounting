@@ -113,13 +113,23 @@ test("REV-ACC-6B-019/026: human 3-word commands, value flags, strict allowlists 
     assert.equal(res.result.code, 2, `${command} should reject disallowed flag`);
     assert.equal(res.body.code, "E_CLI_ARGS");
   }
-  // Compound secret keys are rejected anywhere in argv JSON.
+  // Compound secret keys are rejected anywhere in argv.
   for (const key of ["smtpPassword", "openaiApiKey", "accessToken", "clientSecret"]) {
     const res = run(["--agent", JSON.stringify({ command: "doctor", args: { [key]: "secret-value" } })], opts);
     assert.equal(res.code, 2, `${key} should be blocked in argv`);
     const body = JSON.parse(res.stdout.trim());
     assert.equal(body.code, "E_CLI_AGENT", `${key} must fail as secret in argv`);
   }
+  // Compound secret human flags and stdin args use the same hasSecretKey predicate.
+  const humanSecret = run(["doctor", "--smtp-password", "secret-value"], opts);
+  assert.equal(humanSecret.code, 2);
+  assert.match(humanSecret.stderr, /E_CLI_AGENT/);
+  const stdinSecret = run(["--agent", "-"], {
+    ...opts,
+    input: JSON.stringify({ command: "doctor", args: { smtpPassword: "secret-value" } }),
+  });
+  assert.equal(stdinSecret.code, 0, `${stdinSecret.stdout}${stdinSecret.stderr}`);
+  assert.equal(JSON.parse(stdinSecret.stdout.trim()).ok, true);
 });
 
 test("REV-ACC-6B-001/007/008/015: auth-active CLI MFA, creator attribution, approval/posting gates and auth order", async (t) => {

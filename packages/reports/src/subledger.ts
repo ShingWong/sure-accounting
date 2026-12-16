@@ -470,10 +470,12 @@ export async function buildVendorTaxPayload(
   const billSql = sqlHelper(driver);
   let billQuery = `SELECT i.id, i.contact_id, i.currency_id, i.doc_type, i.total_num, i.total_denom
     FROM invoices i JOIN transactions t ON t.id = i.gl_tx_id
+    JOIN vendors v ON v.id = i.contact_id
     WHERE i.company_id = ${billSql.mark(book.companyId)} AND i.book_id = ${billSql.mark(book.id)}
       AND i.doc_type IN ('bill', 'bill_credit') AND i.status IN ('posted', 'paid')
       AND i.issue_date >= ${billSql.mark(startDate)} AND i.issue_date <= ${billSql.mark(endDate)}
-      AND t.company_id = ${billSql.mark(book.companyId)} AND t.book_id = ${billSql.mark(book.id)} AND t.status = ${billSql.mark("posted")}`;
+      AND t.company_id = ${billSql.mark(book.companyId)} AND t.book_id = ${billSql.mark(book.id)} AND t.status = ${billSql.mark("posted")}
+      AND v.company_id = ${billSql.mark(book.companyId)} AND v.book_id = ${billSql.mark(book.id)} AND v.is_1099 = ${billSql.mark(true)}`;
   if (requestedCurrencyId) billQuery += ` AND i.currency_id = ${billSql.mark(requestedCurrencyId)}`;
   const billRows = await billSql.query<Record<string, unknown>>(billQuery);
   const paySql = sqlHelper(driver);
@@ -644,11 +646,11 @@ export async function buildBudgetVariancePayload(
         AND t.currency_id = ${actualSql.mark(currencyId)}`;
     if (amountRow.cost_center_id) {
       const cc = String(amountRow.cost_center_id);
-      actualQuery += ` AND EXISTS (SELECT 1 FROM metadata_slots m WHERE m.company_id = ${actualSql.mark(book.companyId)} AND m.obj_type = 'transaction' AND m.obj_id = t.id AND m.slot_key = 'dim.cost_center' AND (m.guid_val = ${actualSql.mark(cc)} OR m.string_val = ${actualSql.mark(cc)}))`;
+      actualQuery += ` AND EXISTS (SELECT 1 FROM metadata_slots m WHERE m.company_id = ${actualSql.mark(book.companyId)} AND m.obj_type = 'transaction' AND m.obj_id = t.id AND (m.slot_key = 'dim.cost_center' OR m.slot_key LIKE 'dim.cost_center:%') AND (m.guid_val = ${actualSql.mark(cc)} OR m.string_val = ${actualSql.mark(cc)}))`;
     }
     if (amountRow.job_id) {
       const job = String(amountRow.job_id);
-      actualQuery += ` AND EXISTS (SELECT 1 FROM metadata_slots m WHERE m.company_id = ${actualSql.mark(book.companyId)} AND m.obj_type = 'transaction' AND m.obj_id = t.id AND m.slot_key = 'dim.job' AND (m.guid_val = ${actualSql.mark(job)} OR m.string_val = ${actualSql.mark(job)}))`;
+      actualQuery += ` AND EXISTS (SELECT 1 FROM metadata_slots m WHERE m.company_id = ${actualSql.mark(book.companyId)} AND m.obj_type = 'transaction' AND m.obj_id = t.id AND (m.slot_key = 'dim.job' OR m.slot_key LIKE 'dim.job:%') AND (m.guid_val = ${actualSql.mark(job)} OR m.string_val = ${actualSql.mark(job)}))`;
     }
     if (closingTxIds.size > 0) {
       const marks = [...closingTxIds].map((id) => actualSql.mark(id)).join(", ");
