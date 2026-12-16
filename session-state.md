@@ -1835,9 +1835,47 @@ work started.
   neutral-cwd host-node/model/core/reports/UI programmatic imports, and
   `serve` default UI (`/` 200, `/app.js` 200, `/api/coa` 7 templates).
 
-### 16.3 Publication, Tag and Visibility Evidence
+### 16.3 Publication, Tag and Visibility Evidence (2026-12-16)
 
-Recorded in the follow-up docs commit on `main` after npm publication, tag /
-GitHub pre-release creation and the public visibility flip; `v0.1.0-rc.1`
-remains on the release commit. No `v1.0.0` tag, stable audit claim or Android
-APK claim is made.
+- **npm publication:** all six scoped packages were published with
+  `npm publish --workspace <pkg> --access public` as the authenticated
+  `shing.wong` account. After npm's asynchronous processing completed (initial
+  `0.0.0-stage` placeholders promoted automatically; no 2FA bypass), `npm view`
+  reports `version: 0.1.0-rc.1` and `dist-tags.latest: 0.1.0-rc.1` for every
+  package, and `npm access get status` reports `public` for all six:
+  `@shing.wong/sure-accounting-{model,core,reports,host-node,ui,cli}`.
+- **Published-registry install smoke:** a fresh temporary directory installing
+  `@shing.wong/sure-accounting-cli@0.1.0-rc.1` from npm passed `--version`
+  (`sure-accounting 0.1.0-rc.1`), `--agent doctor` (meta version and zero-I/O
+  core), `help.schema` (98 commands), `init` (7-table Core GL), `coa list` /
+  `coa apply` (7 templates / 34 accounts), and `serve` default asset resolution
+  (`/` HTTP 200, `/api/health` `ui:true`, `/api/coa` 7 templates).
+- **Tag and GitHub Release:** annotated tag `v0.1.0-rc.1` was created and
+  pushed, pointing to main HEAD `fd3cbeb` (release commit `c0d2e8b` plus
+  README docs tidy `fd3cbeb`). GitHub pre-release
+  `https://github.com/ShingWong/sure-accounting/releases/tag/v0.1.0-rc.1` was
+  created with `isPrerelease=true` and `isDraft=false`. No `v1.0.0` tag exists.
+- **Repository visibility:** `gh repo edit ShingWong/sure-accounting --visibility
+  public --accept-visibility-change-consequences` completed. `gh repo view` and
+  the unauthenticated GitHub API both show `private: false`,
+  `visibility: public`, MIT license and HTTP 200; the repository description
+  was updated to remove the old private-until-v1.0.0 wording.
+- **GitHub Actions:** on release commit `c0d2e8b`, CI run `49850652607` and
+  Security gate run `49850654641` succeeded; on main HEAD `fd3cbeb`, CI run
+  `49854112217` and Security gate run `49854113849` succeeded; the tag-push
+  Security gate rerun `49855202566` also succeeded. History scan remains
+  enabled by the pinned workflow.
+- **Windows validation (Master Control, Win10 22H2 / Node 22.24.0):** the
+  `pathToFileURL` fix included in the release commit lets full `npm run build`
+  succeed on Windows; `npm run package:sea:win` built a working 85.4 MB
+  `dist/sure-accounting.exe`, and the Windows SEA binary passed `--version`,
+  `--agent-stdin doctor` (zero-I/O core, win32/x64), `init --data-dir` (SQLite
+  7-table Core GL), `coa list` (7 templates), and `serve` (HTTP 200 UI index +
+  `/api/health` with UI true). Runtime package UI/COA resolution changes are
+  included in the release commit. Known test-only Windows caveat: `npm test`
+  hit an `EBUSY` `unlink` cleanup on `gnucash.db` in
+  `packages/host-node/test/phase4a-remediation.test.mjs` and lingering server
+  test handles under the Windows node test runner; this does not affect the
+  published runtime/CLI/SEA behavior.
+
+No `v1.0.0` tag, stable audit claim or Android APK claim is made.
