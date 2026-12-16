@@ -103,7 +103,8 @@ ahead of Phase 4B / Phase 5 / Phase 6A.
 > parity and cold-start evidence. Implementation notes:
 > - `packages/model`: 15 canonical JSON Schema v1 files + `SchemaInfo` +
 >   deterministic DDL from `@shing.wong/sure-store` 0.6.0 contracts; minimal
->   7-table Core GL simple profile plus opt-in modules (23 tables total).
+>   7-table Core GL simple profile plus opt-in modules (38 tables / 7 modules
+>   total after Phase 6B).
 > - `packages/core`: zero-I/O AssemblyScript `core.wasm` (ABI v1:
 >   `sure_version`, `sure_alloc`, `sure_init`, `sure_drain`, `sure_feed`, plus
 >   `sure_abi_version`/`sure_effects*` helper aliases), checked `i64` rational
@@ -368,6 +369,34 @@ certificates using `@shing.wong/sure-document` (zero headless browser).
 ---
 
 ## Phase 6B+ — Extended Accounting Modules, AI Automation & Multi-Platform Releases
+
+> **Status (2026-12-16): offline flagship implemented and verified.**
+> Delivered: opt-in `subledgers` schema module (15 tables; profile-all now
+> **38 tables / 7 modules**, minimal 7-table Core GL default untouched) and
+> lazy host modules `./subledgers`, `./bank-import`, `./ai-workflows`; AR/AP
+> customers/vendors, invoices/bills/credit notes with SoD approval/posting and
+> immutability, payments/payment batches, clean-room OFX/QFX/QIF/CSV/MT940
+> bank import + matching + reconciliation sessions, FX rates/revaluation/
+> realized/consolidation, budgets/dimensions/variance, scheduled journals with
+> idempotent runs, and optional AI document ingestion/approval/categorization/
+> anomaly/Q&A/checklist with lazy `sure-mail-model` adapter and WORM Tier 2
+> `subledger.*`/`ai.decision_sealed` events. Added 4 `sure-document` reports
+> (`ar-aging`, `ap-aging`, `vendor-tax`, `budget-variance`; **11 reports
+> total**), 98 CLI commands, Subledgers Web UI screen + HTTP/WS routes with
+> auth/RBAC/MFA/tenant scoping, and green Node/SQLite/Turso/PostgreSQL tests
+> plus Playwright E2E (24/24), SEA and performance gates (see
+> `session-state.md` §13).
+>
+> **Still deferred / gated:** live Qwen-VL/Positronic/`sure-gentic` provider
+> backends remain env-gated optional adapters (offline deterministic fakes are
+> the tested path); Windows SEA binary is scaffolded through the same
+> platform-host packager (`npm run package:sea:win` must run on Windows and was
+> not executed on Linux CI); Android APK remains blocked by upstream
+> `sure-android-helper` release evidence and owner signing secrets (only the
+> schema-validated `sure-apk.json` manifest scaffold is present; no APK is
+> produced or claimed). `v1.0.0` security audit, public visibility flip, tag
+> and npm publication were intentionally not performed (require owner
+> approval/separate release action).
 
 **Goal:** Expand from core GL into a full small/mid-business agentic accounting
 suite and ship standalone multi-platform binaries.

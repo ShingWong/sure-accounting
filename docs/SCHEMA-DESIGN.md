@@ -65,7 +65,7 @@ opt-in feature modules** (applied only when enabled):
 | **WORM & Epoch Backups (`worm`)** | Opt-in (`false`) | `worm_archives`, `worm_backup_epochs`, `worm_backup_manifests`, `attachments` |
 | **Prices, Lots & Recurrences (`advanced-gl`)** | Opt-in (`false`) | `prices`, `lots`, `scheduled_transactions`, `recurrences` |
 | **AI Workflows (`ai`)** | Opt-in (`false`) | `ai_proposals` |
-| **Business Subledgers (`subledgers`)** | Opt-in (Phase 6B+) | `customers`, `vendors`, `employees`, `jobs`, `tax_tables`, `invoices`, `budgets`, `bank_statements`, … |
+| **Business Subledgers (`subledgers`)** | Opt-in (`false`) | 15 tables: `customers`, `vendors`, `jobs`, `cost_centers`, `invoices`, `invoice_entries`, `payment_batches`, `invoice_payments`, `bank_statements`, `bank_statement_lines`, `bank_rules`, `reconciliation_sessions`, `budgets`, `budget_amounts`, `scheduled_runs` |
 
 ### 3.1 Multi-Company (Opt-In) & Books (Core)
 - **`companies`**: `id`, `slug` (unique), `legal_name`, `tax_id_encrypted`,
@@ -177,20 +177,64 @@ opt-in feature modules** (applied only when enabled):
 - **`ai_proposals`** (optional AI workflow queue): `id`, `company_id`,
   `skill_name`, `source_attachment_id`, `source_mail_id`, `confidence`,
   `proposed_payload_json`, `status` (`pending | approved | rejected |
-  applied`), `reviewed_by`, `reviewed_at`, `resulting_tx_id`, `created_at`.
+  applied`), `created_by`, `reviewed_by`, `reviewed_at`, `resulting_tx_id`,
+  `created_at`. `created_by` records the human/agent that queued the proposal
+  so MFA/RBAC/SoD approval rejects creator self-approval (`E_AUTH_DENIED`).
 
 ---
 
-## 5. Business Subledger Tables (Phase 6B+ — Planned)
+## 5. Business Subledger Tables (Phase 6B — Implemented 2026-12-16)
 
-Clean-room schemas aligned conceptually with GnuCash business entities so
-invoices, bills, and tax tables post cleanly to AR/AP GL accounts:
-- `customers`, `vendors`, `employees`, `jobs`
-- `tax_tables`, `tax_table_entries`, `bill_terms`
-- `invoices` (covers AR invoices, AP bills, and credit notes with `doc_type`),
-  `invoice_entries`, `orders`
-- `budgets`, `budget_amounts`
-- `bank_statements`, `bank_statement_lines`, `reconciliation_sessions`
+Clean-room MIT schemas aligned conceptually with GnuCash business entities so
+invoices, bills, payments, bank reconciliations, budgets and scheduled journals
+post cleanly to AR/AP GL accounts. Every table is explicitly scoped by
+`(company_id, book_id)`, uses exact rational `(num, denom)` columns for money
+and quantities, UTC ISO-8601 timestamps, optimistic `version` stamps where
+mutable, and fail-closed SQL/domain validation:
+
+- **Contacts and dimensions:** `customers` and `vendors` (email/phone/address,
+  currency/terms, vendor `is_1099` + `tax_id`, optional default expense
+  account); `jobs` (customer-scoped projects); `cost_centers` (parent/archive
+  hierarchy).
+- **Legal documents:** `invoices` covers AR `invoice`/`credit_note` and AP
+  `bill`/`bill_credit` (`contact_type`, `contact_id`, `issue_date`, `due_date`,
+  `currency_id`, `memo`, exact `subtotal`/`tax`/`total`, status
+  `draft | approved | posted | paid | voided`, `gl_tx_id`,
+  `created_by`/`approved_by`/`posted_by`/`posted_at`, `idempotency_key`).
+  `invoice_entries` stores `line_no`, `description`, `account_id`, exact
+  quantity/unit-price/amount/tax rationals, `tax_code` and optional
+  `cost_center_id`/`job_id`. Posted/paid legal documents are immutable
+  (`E_SUBLEDGER_IMMUTABLE`); corrections use credit notes/reversals.
+- **Payments:** `invoice_payments` (`invoice_id`, `payment_date`, exact amount,
+  `method`/`reference`, optional `batch_id`, GL settlement `gl_tx_id`,
+  idempotency key, `created_by`); `payment_batches` (`batch_date`, status,
+  exact total, `gl_tx_id`, `created_by`/`approved_by`, `memo`) with SoD
+  approval and atomic batch posting to invoice payments + GL.
+- **Bank reconciliation:** `bank_statements` (`account_id`, `source_format`,
+  `filename`, `sha256`, statement start/end dates, beginning/ending balances,
+  import metadata, status); `bank_statement_lines` (`line_no`, `post_date`,
+  description/reference/FITID, exact amount, reconcile state
+  `unmatched | matched | excluded`, matched GL tx/split, rule id, memo);
+  `bank_rules` (description/memo/reference/FITID pattern, account, memo,
+  priority/active); `reconciliation_sessions` (`account_id`, optional
+  `statement_id`, status `open | locked`, started/closed actors/timestamps,
+  exact difference) with one active session per account (`E_LOCK_HELD`).
+- **Budgets and schedules:** `budgets` (`name`, `fiscal_year`, status,
+  `created_by`); `budget_amounts` (`budget_id`, `account_id`, `period`
+  `YYYY`/`YYYY-MM` within fiscal year, exact amount, optional cost-center/job
+  dimensions); `scheduled_runs` (`scheduled_tx_id`, `run_date`, `tx_id`,
+  `status`, unique `(company_id, book_id, scheduled_tx_id, run_date)`
+  idempotency key) linking `advanced-gl` `scheduled_transactions`/`recurrences`
+  to posted journals without a cross-module foreign key so subledgers can be
+  installed without `advanced-gl` on PostgreSQL.
+
+WORM Tier 2 events (`subledger.*`, `ai.decision_sealed`) are appended in the
+same transaction as the legal-document/payment/bank/schedule/decision change
+(and strict-mode flush is awaited) so provenance chains cover subledger
+lineage. `advanced-gl` `prices` supplies FX rate history; foreign-currency
+invoices/bills require matching-commodity control/revenue/expense accounts or
+explicit trading accounts because signed splits enforce per-account commodity
+quantity invariants.
 
 ---
 
@@ -220,12 +264,14 @@ DDL and `SchemaInfo`:
 - **Minimal Core GL default (7 tables):** `books`, `commodities`, `accounts`,
   `accounting_periods`, `transactions`, `splits`, `metadata_slots` — applied by
   `sure-accounting init` on embedded SQLite with zero ceremony.
-- **Opt-in modules (23 tables total with core):** `multi-company`
-  (`companies`), `auth` (`users`, `user_mfa`, `company_memberships`,
-  `sure_state_sessions`, `sure_state_leases`, `audit_events`), `worm` (`worm_archives`,
-  `worm_backup_epochs`, `worm_backup_manifests`, `attachments`), `advanced-gl`
-  (`prices`, `lots`, `scheduled_transactions`, `recurrences`), and `ai`
-  (`ai_proposals`). Future `subledgers` tables remain Phase 6B+.
+- **Opt-in modules (38 tables total with core; 7 modules):** `multi-company`
+  (1 table), `auth` (`users`, `user_mfa`, `company_memberships`,
+  `sure_state_sessions`, `sure_state_leases`, `audit_events`), `worm`
+  (`worm_archives`, `worm_backup_epochs`, `worm_backup_manifests`,
+  `attachments`), `advanced-gl` (`prices`, `lots`, `scheduled_transactions`,
+  `recurrences`), `ai` (`ai_proposals`), and Phase 6B `subledgers` (15 tables
+  listed in §5). The minimal default profile remains exactly **7 tables** and
+  loads no opt-in module.
 - **DDL rendering:** `renderSchemaDdl(engine, options)` reads identifier
   quoting, boolean mapping (`INTEGER`/`BOOLEAN`), JSON mapping (`TEXT`/`JSONB`),
   and schema-version handling from the `@shing.wong/sure-store` 0.6.0 contract.

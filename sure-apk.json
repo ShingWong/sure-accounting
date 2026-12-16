@@ -1,0 +1,16 @@
+{
+  "appName": "Sure Accounting",
+  "appId": "com.shingwong.sureaccounting",
+  "versionSource": "package.json",
+  "versionCodeFormula": "semver-monotonic",
+  "assetsDir": "ui/dist",
+  "requiredAssets": ["index.html", "app.js"],
+  "minSdk": 29,
+  "compileSdk": 36,
+  "targetSdk": 36,
+  "abiFilters": ["arm64-v8a"],
+  "capabilities": ["keystore", "sqlite", "http"],
+  "fgsType": null,
+  "flagSecure": "sensitive",
+  "plugins": []
+}

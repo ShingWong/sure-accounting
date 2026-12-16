@@ -7,7 +7,8 @@ Public contract and planning record for `sure-accounting`.
 - [Stack Strengths & Positioning](STACK-STRENGTHS.md) — why each Sure stack
   package and Positronic episodic memory give `sure-accounting` its edge.
 - [Master Build Plan](PLAN.md) — multi-phase roadmap from Phase 1 (planning)
-  through Phase 6B+ (extended modules, AI workflows, Android APK).
+  through Phase 6B+ (Phase 6B offline flagship modules/AI workflows delivered;
+  live AI/Android APK/v1.0.0 release remain gated).
 - [Architecture](ARCHITECTURE.md) — layered architecture, zero-I/O WASM core,
   multi-DB `sure-store` layer, auth/RBAC/MFA, locking, `--agent` CLI, mail,
   optional AI/Positronic, and S3 WORM provenance.
@@ -23,7 +24,7 @@ Public contract and planning record for `sure-accounting`.
   `E_GUARD`).
 - [Reports Package](../packages/reports/README.md) — `sure-document` layouts,
   `sure-factor` document parts, closed-grammar guards, golden snapshots and
-  performance gates for the seven Phase 6A reports.
+  performance gates for all 11 reports (Phase 6A + Phase 6B aging/tax/budget).
 - [Session State](../session-state.md) — live milestone log, decisions, and
   open questions.
 

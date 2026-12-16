@@ -55,6 +55,11 @@ In `--agent` mode, stdout emits `{ "ok": false, "code": "E_...", "error": "...",
 | `E_AI_DISABLED` | `host` | `503` | `1` | AI workflow requested while `sure-gentic` provider is disabled. |
 | `E_AI_POLICY_DENIED` | `host` | `403` | `3` | AI agent attempted a direct post or disallowed tool outside its policy allowlist. |
 | `E_IMPORT_INVALID` | `host` | `422` | `1` | GnuCash XML/SQLite import failed regular-file/64 MiB safety checks, XML DOCTYPE/character/attribute validation, schema/account/commodity/price/status/reversal validation, or double-entry balance validation (imports are atomic). |
+| `E_SUBLEDGER_NOT_FOUND` | `host` | `404` | `1` | Referenced customer, vendor, job, cost center, invoice/bill/credit note, payment, statement, rule, reconciliation session, budget, scheduled transaction/run or AI proposal does not exist in the active company/book scope. |
+| `E_SUBLEDGER_IMMUTABLE` | `host` | `409` | `1` | Attempted to void/mutate a posted/paid/approved subledger legal document or a locked bank statement/reconciliation session; issue a credit note/reversal or a new document instead. |
+| `E_FX_RATE_MISSING` | `host` | `404` | `1` | No direct/inverse exchange rate between the requested currencies exists on or before the requested date (or an open foreign balance has no rate feed); set a rate or supply an explicit rate for realized FX. |
+| `E_BANK_IMPORT_INVALID` | `host` | `422` | `1` | Bank statement import failed fail-closed format/size/UTF-8/control-character/date/weekday/amount/header validation for OFX/QFX/QIF/CSV/MT940 input; no rows are written. |
+| `E_RECONCILIATION_MISMATCH` | `host` | `409` | `1` | Bank line/session reconciliation cannot match or close: statement amount differs from the GL split or unmatched lines/difference remain; match or exclude lines and retry. |
 
 
 ## HTTP / Web Host Notes (Phase 4B)
@@ -107,6 +112,40 @@ In `--agent` mode, stdout emits `{ "ok": false, "code": "E_...", "error": "...",
   `SURE_ACCOUNTING_ALLOW_HTTP_RESTORE=1` + `system_admin` with offline key
   material; timeout/rollback failures restore prior signing key files.
   `details.replay` reports replay progress when post-snapshot replay fails.
+
+## Subledger, Bank & AI Workflow Notes (Phase 6B)
+
+- Subledger, bank-import, FX, budget, scheduled and AI workflow services are
+  opt-in/lazy and scope every query by `(company_id, book_id)`. Running them
+  without the schema module fails closed with `E_CLI_ARGS` (missing
+  `subledgers` tables) or `E_AI_DISABLED` (missing `ai_proposals` table);
+  missing `advanced-gl` tables fail for FX/scheduled operations. Cross-tenant
+  or cross-book references return `E_COMPANY_NOT_FOUND`/
+  `E_SUBLEDGER_NOT_FOUND`/`E_ACCOUNT_NOT_FOUND` and never disclose foreign
+  records.
+- Legal documents are immutable once posted: draft voiding is allowed, posted
+  documents reject void/update with `E_SUBLEDGER_IMMUTABLE` (HTTP 409);
+  posted/paid documents also reject duplicate edit/posting and enforce
+  idempotency keys (`E_CONFLICT` on payload mismatch). Payment reconciliation
+  and payment batches enforce creator/approver separation of duties
+  (`E_AUTH_DENIED`), explicit privileged roles for posting where applicable,
+  and atomic GL+WORM transactions.
+- Bank import is clean-room and bounded (file-size/line/field limits,
+  exact-rational amounts, ISO dates and real calendar validation) with
+  `E_BANK_IMPORT_INVALID` on malformed input; duplicate file SHA-256 or FITID
+  conflicts return `E_CONFLICT`; locked statements/sessions reject mutation
+  with `E_SUBLEDGER_IMMUTABLE`; active reconciliation sessions conflict with
+  `E_LOCK_HELD`; unmatched/difference closing returns
+  `E_RECONCILIATION_MISMATCH`.
+- AI workflow actions require the `ai` schema module and RBAC (`ai:read`,
+  `ai:manage`, `ai:approve`). Approval always requires a verified MFA session
+  (`E_MFA_REQUIRED`), rejects creator self-approval (`E_AUTH_DENIED`), and
+  posting additionally requires an explicit `controller`/`company_owner`/
+  `system_admin` role and policy authorization; malformed/unknown proposal
+  status/payload fails closed with `E_CLI_ARGS`/`E_SUBLEDGER_NOT_FOUND`.
+  Mail operations with `MailPort` unconfigured fail with `E_MAIL_DISABLED`;
+  `sure-mail-model` is imported lazily only when an enabled mail action or
+  adapter is invoked.
 
 ## Reports Notes (Phase 6A)
 

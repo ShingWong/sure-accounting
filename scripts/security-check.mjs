@@ -20,7 +20,13 @@ const BINARY_EXTS = new Set([
   ".zip",
 ]);
 const SPDX_EXTS = new Set([".md", ".ts", ".mjs", ".js", ".yml", ".yaml", ".json"]);
-const LEGACY_NO_SPDX = new Set([".security-gate.json", "tsconfig.base.json", "package-lock.json"]);
+const LEGACY_NO_SPDX = new Set([
+  ".security-gate.json",
+  "tsconfig.base.json",
+  "package-lock.json",
+  // Android packaging schema sets additionalProperties:false (no comment key).
+  "sure-apk.json",
+]);
 
 function trackedFiles() {
   try {

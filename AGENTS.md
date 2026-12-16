@@ -69,9 +69,11 @@ commit 1.
    gitignored.
 9. **Performance gates & lazy-import discipline.**
    - All opt-in modules (`@shing.wong/sure-worm`/PQC, `pg`, `turso`,
-     `sure-gentic`, `sure-mail`, Positronic, `sure-accounting-reports`/`sure-document`)
-     MUST be lazy-imported only when enabled so the default Core GL boot path
-     never absorbs their startup cost.
+     `sure-gentic`, `sure-mail`, `sure-mail-model`,
+     `@shing.wong/sure-accounting-host-node/{subledgers,ai-workflows,bank-import}`,
+     Positronic, `sure-accounting-reports`/`sure-document`) MUST be lazy-imported
+     only when enabled so the default Core GL boot path never absorbs their
+     startup cost.
    - CI enforces hard 5-run median budgets (Linux x64, via
      `@shing.wong/sure-wasm-helper/bench-cold` and `scripts/bench-reports.mjs`):
      - Packaged SEA server cold start (spawn → HTTP 200 UI + `core.wasm` +
@@ -88,9 +90,9 @@ commit 1.
 ```text
 packages/model/       Canonical JSON Schemas, SchemaInfo, rational money types, repo contracts
 packages/core/        Zero-I/O AssemblyScript WASM accounting core (ABI v1)
-packages/host-node/   Node host: sure-store multi-DB, RBAC/MFA, lease locks, S3 WORM, mail/AI ports, server
+packages/host-node/   Node host: sure-store multi-DB, RBAC/MFA, lease locks, S3 WORM, subledgers/bank/FX/budgets/AI workflows, server
 packages/cli/         Dual human + --agent JSON envelope CLI
-packages/reports/     sure-document declarative GL & financial report layouts
+packages/reports/     sure-document declarative GL, subledger aging/tax/budget report layouts
 catalog/coa/          MIT-licensed sample Charts of Accounts catalog
 ui/                   Server-hosted & client web UI (sure-factor + sure-ui + sure-state)
 docs/                 Architecture, schema design, foundation gaps, error codes, master plan

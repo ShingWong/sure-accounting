@@ -149,9 +149,10 @@ spec-driven UI/documents** pattern established by `sure-mail`,
        `reopened` / `year_end_closed` (with trial balance digest), and
        content-addressed `attachment.sealed` blobs (`blobs/sha256/<ab>/<cd>/<sha256>`).
      - *Tier 2 (Control-Plane, Subledger & AI Lineage):* `account.mutated` /
-       `coa.applied`, subledger legal documents (Phase 6B+ invoices/bills/
-       payments/reconciliations), `policy.changed`, `key.rotated`, and
-       `ai.decision_sealed` (model, skill version, source attachment SHA-256,
+       `coa.applied`, subledger legal documents (Phase 6B implemented:
+       invoices/bills/credit notes, payments/batches, bank imports/matches/
+       reconciliation sessions, schedule runs), `policy.changed`, `key.rotated`,
+       and `ai.decision_sealed` (model, skill version, source attachment SHA-256,
        proposal hash, human edits, MFA-verified approver).
    - **Hybrid PQC Canonical Envelope & Hash Chain:**
      - Deterministic RFC 8785 JCS-style canonical JSON emitted by `core.wasm`
@@ -248,9 +249,10 @@ spec-driven UI/documents** pattern established by `sure-mail`,
       (all opt-in modules strictly lazy-imported).
     - **Financial Report Projection (`sure-document`):** **`< 10 ms`** 5-run
       median (100-row Trial Balance, zero headless browser).
-    - **Standalone Android APK (Phase 6B+):** `sure-apk.json` via
-      `sure-android-helper` (`bundled-sqlite`, `keystore`, `http`, `updater`,
-      `FLAG_SECURE`).
+    - **Standalone Android APK (Phase 6B+ scaffolding; release blocked):**
+      `sure-apk.json` via `sure-android-helper` (`bundled-sqlite`, `keystore`,
+      `http`, `updater`, `FLAG_SECURE`); upstream release evidence + owner
+      signing secrets remain prerequisites, so no APK is produced yet.
 
 ---
 
@@ -555,3 +557,75 @@ spec-driven UI/documents** pattern established by `sure-mail`,
   report scope query params, CSP/framing headers, CLI `--out` symlink/sidecar/
   atomic guards, strict input limits, single-format materialization and
   auth-active CLI coverage are enforced. See `session-state.md` §12.1.
+
+
+## 8. Phase 6B Implementation Notes (2026-12-16)
+
+- **Schema modules:** added opt-in `subledgers` (15 tables: customers,
+  vendors, jobs, cost_centers, invoices, invoice_entries, payment_batches,
+  invoice_payments, bank_statements, bank_statement_lines, bank_rules,
+  reconciliation_sessions, budgets, budget_amounts, scheduled_runs) and
+  `ai_proposals.created_by`. Profile-all is **38 tables / 7 modules**; the
+  default Core GL profile remains exactly 7 tables with zero opt-in modules.
+  `scheduled_runs` intentionally has no cross-module FK to `advanced-gl` so
+  subledgers applies cleanly without `advanced-gl` on PostgreSQL.
+- **Lazy host modules:**
+  - `packages/host-node/src/subledgers.ts` (exported as
+    `@shing.wong/sure-accounting-host-node/subledgers`) implements contacts,
+    dimensions, invoices/bills/credit notes (draft → approved → posted, SoD
+    creator/approver checks, immutability, credit notes, idempotency),
+    payments/payment batches, bank rules/match/reconciliation sessions,
+    exact-rational FX rate feeds/revaluation/realized/consolidation, budgets/
+    dimensions/variance and recurring scheduled journals with idempotent runs.
+    Every query is company/book scoped; legal documents append WORM Tier 2
+    events (`subledger.*`) inside the mutation transaction with strict-mode
+    flush.
+  - `packages/host-node/src/bank-import.ts` (subpath `./bank-import`) provides
+    clean-room bounded OFX/QFX/QIF/CSV/MT940 parsers with exact rational
+    amounts and `E_BANK_IMPORT_INVALID` fail-closed validation.
+  - `packages/host-node/src/ai-workflows.ts` (subpath `./ai-workflows`) adds
+    optional document ingestion (SHA-256 + attachment WORM seal),
+    categorization/anomaly proposals with optional `BrainPort`, MFA/RBAC/SoD-
+    gated approval (optional bill/invoice creation + GL posting) and
+    rejection, invoice email, read-only financial Q&A and month-end checklist.
+    `@shing.wong/sure-mail-model` is an optional dependency imported lazily;
+    `sure-gentic` and Positronic remain optional/env-gated with deterministic
+    offline fakes for CI.
+- **Auth/RBAC extensions:** new actions `payment:manage`, `fx:manage`,
+  `budget:manage`, `scheduled:manage`, `dimension:manage`, `ai:manage`,
+  `ai:read`, `ai:approve`; `ap_ar_clerk` gains payment/AI management,
+  `bookkeeper` gains bank/reconciliation/FX/budget/scheduled/dimension
+  management, and `controller` gains `ai:approve`. AI approval requires a
+  verified MFA session, rejects creator self-approval, and posting requires
+  explicit controller/owner/system-admin roles. New errors
+  `E_SUBLEDGER_NOT_FOUND`, `E_SUBLEDGER_IMMUTABLE`, `E_FX_RATE_MISSING`,
+  `E_BANK_IMPORT_INVALID`, `E_RECONCILIATION_MISMATCH` map to
+  `docs/ERRORS.md`.
+- **Reports:** added `sure-document`/`sure-factor` document parts and exact
+  query builders for `ar-aging`, `ap-aging`, `vendor-tax` and
+  `budget-variance` (11 report types total), with fixtures/goldens, guard
+  checks, `--budget-id`/`--year` CLI options and HTTP query support; exports
+  remain deterministic HTML/JSON/CSV and tenant/book scoped.
+- **CLI & UI:** `packages/cli/src/subledgers.ts` adds dual human/`--agent`
+  verbs (98 documented commands in `SKILL.md`) lazily dispatched by command
+  prefix; `packages/cli/test/forbid-optin-hooks.mjs` blocks the new subpaths
+  during default boot. `ui/src/subledgers-screen.ts` composes the generated
+  sure-factor form/data-table controls and uses the shared `sure-ui` `h()` for the
+  Subledgers screen (contacts, invoices/bills, payment, bank import/match, FX,
+  budgets/variance, scheduled journals, AI review/Q&A/checklist) with WS
+  reloads for `subledger`/`ai` events.
+- **Server:** `/api/customers`, `/api/vendors`, `/api/invoices`, `/api/bills`,
+  `/api/payments`, `/api/payment-batches`, `/api/bank/*`, `/api/fx/*`,
+  `/api/dimensions/*`, `/api/budgets`, `/api/scheduled`, `/api/ai/*` routes
+  reuse auth/RBAC/MFA/company+book scoping and broadcast reloads; dynamic
+  imports keep default boot and report routes clean. `scripts/sea-entry.mjs`
+  accepts `--subledgers`; Windows SEA packaging shares `scripts/package-sea.mjs`
+  on a Windows host (`npm run package:sea:win`). Android scaffolding is a
+  schema-validated root `sure-apk.json` manifest (keystore/sqlite/http,
+  `flagSecure: "sensitive"`, `arm64-v8a`) targeting `sure-apk`; actual APK
+  build remains blocked upstream as noted above.
+- **Verification:** SQLite/Turso/PostgreSQL suites cover subledger lifecycle,
+  SoD/RBAC denial, malformed bank imports, atomic/WORM seals, FX/budget/
+  schedule/AI flagship flows, HTTP API routes and all four new reports; the
+  committed Playwright matrix includes a Phase 6B UI flow across two users
+  (24/24 passing). See `session-state.md` §13 for exact gates.

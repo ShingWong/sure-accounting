@@ -1,8 +1,8 @@
 <!-- SPDX-License-Identifier: MIT -->
 # `sure-accounting` — Session State
 
-**Updated:** 2026-12-15
-**Current Phase:** **Phase 6A remediation — COMPLETE (2026-12-16), HOLD Phase 6B**. All 16 Phase 6A review findings `REV-ACC-6A-001..016` are closed with regression coverage: standalone HTML doctype/utf-8/title/style/@page shell + compact print cell padding and regenerated goldens, fail-closed WORM certificate verification/receipts/sanitization, multi-year trial-balance close preservation and current-period adjustment scope, strict archived `tx.posted` status, multi-currency year-end-close closing-ID union, GAAP cash-flow classification with metadata overrides and prior-currency detection, exact BigInt identity assertions + bounded guard scaling + tightened empty-row YAML guards, CSV formula neutralization + plain-decimal `moneyCsv`, Company B print-view query scope, CSP/framing headers, CLI `--out` symlink/sidecar/atomic safety, strict `generatedAt`/title/accounts/row+transaction ceilings and single-format materialization, residual Phase 5 edge cases, report query/view/rational edges, CLI/HTTP/UI scoping/RBAC/hygiene polish, and auth-active CLI/E2E/SEA regression coverage. Phase 4A/4B/5 invariants, live LAN S3 WORM suite, cold/SEA performance gates and all prior gates remain green (see §12.4).
+**Updated:** 2026-12-16
+**Current Phase:** **Phase 6B offline flagship — COMPLETE (2026-12-16); live AI/mail provider backends, Android APK and v1.0.0 public release remain gated.** All 16 Phase 6A review findings `REV-ACC-6A-001..016` are closed with regression coverage: standalone HTML doctype/utf-8/title/style/@page shell + compact print cell padding and regenerated goldens, fail-closed WORM certificate verification/receipts/sanitization, multi-year trial-balance close preservation and current-period adjustment scope, strict archived `tx.posted` status, multi-currency year-end-close closing-ID union, GAAP cash-flow classification with metadata overrides and prior-currency detection, exact BigInt identity assertions + bounded guard scaling + tightened empty-row YAML guards, CSV formula neutralization + plain-decimal `moneyCsv`, Company B print-view query scope, CSP/framing headers, CLI `--out` symlink/sidecar/atomic safety, strict `generatedAt`/title/accounts/row+transaction ceilings and single-format materialization, residual Phase 5 edge cases, report query/view/rational edges, CLI/HTTP/UI scoping/RBAC/hygiene polish, and auth-active CLI/E2E/SEA regression coverage. Phase 4A/4B/5 invariants, live LAN S3 WORM suite, cold/SEA performance gates and all prior gates remain green (see §12.4).
 **License:** MIT (GitHub repository `ShingWong/sure-accounting` stays **private** until `v1.0.0`)
 **Project Brain:** `sure-accounting` (`profile: long_term`, `embed: local`, `uuid: 36cb171f-a59d-43a6-b17d-61a72d987fa4`, BGE & Qwen verified `ok`)
 **Control Topology:** `sure-master` controls the hub registry/docs; this dedicated `sure-accounting` session owns product build commits. Phase 4A product implementation lives in `packages/model`, `packages/core`, `packages/host-node` (+ lazy `./gnucash` subpath), `packages/cli`, and `catalog/coa/`.
@@ -24,7 +24,7 @@
 | **Phase 5** | `@shing.wong/sure-worm` integration + live verification of Tier 1+2 WORM chain (`strict`/`outbox`, Hybrid `Ed25519 + ML-DSA-65`) and Epoch-Pinned Chunked DB Backups (`AES-256-GCM + X25519 + ML-KEM-768`) against configured LAN S3 WORM buckets | **COMPLETE (2026-12-15)** — lazy sure-worm 0.1.2 integration, Tier 1+2 events, strict/outbox gates, year-end close, encrypted epoch backups + restore/replay, CLI/UI, 3-engine offline tests, live LAN S3 suite PASS; see §10 |
 | **Phase 5 Review Remediation** | Close `REV-ACC-5-001`..`019` (7 P0, 8 P1, 4 P2) with regression tests, consume `sure-worm@^0.1.2` + `sure-wasm-helper@^0.2.1`, re-verify live S3, SEA/E2E/gates | **COMPLETE (2026-12-15)** — all 19 findings closed; 134/134 tests, 20/20 Playwright E2E, live LAN S3 PASS, SEA median **238.6 ms**, see §11 |
 | **Phase 6A** | General Ledger reports with `@shing.wong/sure-document` (Trial Balance, GL Detail, P&L, Balance Sheet, Cash Flows, Journal Register, WORM Provenance Certificate) | **COMPLETE (2026-12-15)** — `packages/reports` + 7 sure-factor document parts + closed-grammar `E_GUARD` guards; CLI `report` + Web UI Reports screen/API; golden snapshots; 3-engine GL/scoping/multi-currency tests; 100-row medians Trial Balance **3.060 ms** / GL Detail **2.989 ms** (<10 ms); CLI cold **111.9 ms** (<150 ms); SEA **224.6 ms** (<300 ms); E2E **21/21**; see §12 |
-| **Phase 6B+** | Extended modules (AR/AP, Invoicing, Bank Reconciliation, Multi-Currency FX, Budgets, AI Document Ingestion via `sure-gentic`/Positronic, SEA + Android APK) | Planned |
+| **Phase 6B (offline flagship)** | Extended modules (AR/AP invoicing & payments, bank import/reconciliation, multi-currency FX, budgets/dimensions/scheduled journals, optional AI/mail workflows), 4 new reports, Subledgers UI/API/CLI, SEA/Windows/Android scaffolding | **COMPLETE (2026-12-16)** — 15-table opt-in `subledgers` (profile-all 38 tables / 7 modules), lazy host modules/CLI (98 commands)/UI screen + Playwright E2E 24/24, exact-rational SQLite/Turso/PostgreSQL tests, 11 `sure-document` reports, green CI/Security gates; **deferred:** live Qwen-VL/Positronic/`sure-gentic` backends (env-gated), Windows SEA binary execution (must run on Windows), Android APK (upstream `sure-android-helper` blocked), v1.0.0 audit/public flip/tag/npm publish; see §13 |
 
 ---
 
@@ -1411,3 +1411,138 @@ work started.
   `positronic-management` (EXC-UI-003), plus unchecked
   `positronic-agent-interface`; no upstream changes were made from this
   product repo.
+
+
+## 13. Phase 6B Offline Flagship Implementation & Evidence (2026-12-16)
+
+### 13.1 Delivered Surface
+
+- **Schema (`packages/model`):** added opt-in `subledgers` module with 15
+  tables (`customers`, `vendors`, `jobs`, `cost_centers`, `invoices`,
+  `invoice_entries`, `payment_batches`, `invoice_payments`, `bank_statements`,
+  `bank_statement_lines`, `bank_rules`, `reconciliation_sessions`, `budgets`,
+  `budget_amounts`, `scheduled_runs`) and `ai_proposals.created_by`; `ALL_MODULES`
+  remains lazy/explicit (`core` default 7 tables); profile-all is **38 tables /
+  7 modules**. `scheduled_runs.scheduled_tx_id` has no cross-module FK so
+  `subledgers` applies on PostgreSQL without `advanced-gl`; FX/scheduled
+  flows require `advanced-gl` tables.
+- **Host modules (`packages/host-node`):** new lazy subpaths
+  `./subledgers`, `./bank-import`, `./ai-workflows`.
+  - AR/AP: contacts, invoices/bills/credit notes (draft → approved → posted,
+    creator/approver SoD, immutable posted docs, idempotency, credit-note
+    reversal signs, exact rational subtotal/tax/total), payments (partial/full,
+    idempotent), payment batches (SoD approval/post), AR/AP aging, vendor
+    1099/tax summary.
+  - Bank: clean-room bounded OFX/QFX/QIF/CSV/MT940 parsers; exact rational
+    lines; duplicate file SHA-256/FITID conflict; rule/candidate matching;
+    manual line reconcile; reconciliation sessions with company/book lock
+    (`E_LOCK_HELD`) and fail-closed differences/session complete mismatch
+    (`E_RECONCILIATION_MISMATCH`).
+  - FX: exact direct/inverse rates in `prices`; unrealized revaluation via
+    zero-quantity FX adjustment splits; realized gain/loss; consolidation
+    projection; missing rate fails `E_FX_RATE_MISSING`.
+  - Budgets/dimensions/schedules: cost centers, jobs, transaction metadata
+    tags, budgets/amounts with period/fiscal-year validation, variance,
+    recurring journals with unique idempotent `scheduled_runs` through
+    `advanced-gl` recurrences.
+  - WORM Tier 2: legal docs/payments/bank/reconciliation/scheduled/AI events
+    (`subledger.*`, `ai.decision_sealed`) append inside the mutation
+    transaction and await strict flush; fail-closed validation throughout.
+  - AI workflows: document ingestion with source SHA-256 + sealed attachment
+    and parsed draft payload, categorization/anomaly proposals (optional
+    `BrainPort`), MFA-gated approval (`E_MFA_REQUIRED`), creator self-approval
+    rejection, privileged-role posting (`controller`/`company_owner`/
+    `system_admin`) with optional bill/invoice creation + GL posting, reject,
+    read-only financial Q&A, month-end checklist, invoice email and inbound
+    mailbox ingestion via lazy `@shing.wong/sure-mail-model` adapter or
+    offline fixture/fake `MailPort`. Live Qwen-VL/Positronic/`sure-gentic`
+    providers remain env-gated/lazy; CI uses deterministic offline providers.
+  - Auth/RBAC: new actions `payment:manage`, `fx:manage`, `budget:manage`,
+    `scheduled:manage`, `dimension:manage`, `ai:manage`, `ai:read`,
+    `ai:approve`; new errors `E_SUBLEDGER_NOT_FOUND` (404),
+    `E_SUBLEDGER_IMMUTABLE` (409), `E_FX_RATE_MISSING` (404),
+    `E_BANK_IMPORT_INVALID` (422), `E_RECONCILIATION_MISMATCH` (409).
+- **Reports (`packages/reports`):** added `sure-factor`/`sure-document`
+  document parts, exact query builders, fixtures/goldens/views/guards for
+  `ar-aging`, `ap-aging`, `vendor-tax`, `budget-variance` (11 report types
+  total); `--budget-id`/`--year` CLI/HTTP options, tenant/book scoping,
+  currency/mixed-currency fail-closed checks.
+- **CLI (`packages/cli`):** dual human/`--agent` verbs for all new modules
+  (98 commands documented in bundled `SKILL.md`), lazy dispatch by command
+  prefix, auth/RBAC/MFA/scope enforcement, JSON BigInt-safe serialization;
+  `forbid-optin-hooks.mjs` now blocks the new host subpaths and
+  `sure-mail-model` during default boot, with regression tests.
+- **Server & UI:** REST routes under `/api/customers`, `/api/vendors`,
+  `/api/invoices`, `/api/bills`, `/api/payments`, `/api/payment-batches`,
+  `/api/bank/*`, `/api/fx/*`, `/api/dimensions/*`, `/api/budgets`,
+  `/api/scheduled`, `/api/ai/*` with auth/RBAC/MFA/scope checks and WS reload
+  broadcasts; `ui/src/subledgers-screen.ts` composed from generated
+  sure-factor forms/data-tables + `sure-ui` `h()` (zero HTML sinks) with live
+  `subledger`/`ai` push and mobile-safe table wrappers; nav gated on
+  `session.modules.subledgers`. `scripts/sea-entry.mjs` accepts `--subledgers`;
+  Windows packaging shares `scripts/package-sea.mjs` on a Windows host; Android
+  APK remains blocked upstream.
+- **Tests added:** `packages/host-node/test/subledgers.test.mjs` (all-engine
+  AR/AP/bank/FX/budget/schedule/AI scenario + flagship mail → proposal →
+  MFA/RBAC approval → GL + WORM seal + `sure-mail-model` adapter + parser
+  fuzz/malformed cases), `packages/host-node/test/subledgers-server.test.mjs`
+  (simple-mode API + auth-active fail-closed/CSRF/tenant tests),
+  `packages/cli/test/subledgers-cli.test.mjs` (human/agent verbs, auth-active
+  RBAC/MFA/SoD, lazy import blockers), `packages/reports/test/subledger-reports.test.mjs`
+  (3-engine aging/vendor-tax/budget-variance + guard/missing-schema fails);
+  updated existing count/report tests; extended `e2e/test_accounting.py` with
+  a multi-user Phase 6B flows step + mobile Subledgers overflow check.
+
+### 13.2 Decisions / Caveats
+
+- FX revaluation/realized adjustment splits use zero quantity because core
+  enforced split quantity zero-sum; foreign-currency invoice/bill posting
+  requires matching-commodity control/revenue/expense accounts or explicit
+  trading accounts.
+- Simple default profile remains exactly 7 tables; extended modules require
+  explicit opt-in (`--modules subledgers,advanced-gl,ai,worm` or `db migrate`).
+- `sure-mail-model` is pinned `^0.2.1` (root dependency + host-node optional
+  dependency) and imported lazily only for mail actions.
+- No changes were needed in `sure-master` or other upstream repositories;
+  master-wide unrelated reuse findings remain pre-existing.
+- Android APK: upstream `sure-android-helper` release is blocked by
+  physical-arm64 evidence + owner signing secrets; only the schema-validated
+  root `sure-apk.json` manifest scaffold + docs exist (`sure-apk version`
+  reports versionName `0.1.0-alpha.0`/versionCode `1000`), no APK produced or
+  claimed.
+- Live AI/mail/provider credentials remain env-gated; no secrets committed.
+  `v1.0.0` audit/public visibility flip/tag/npm publish not performed.
+
+### 13.3 Gate Evidence (2026-12-16)
+
+- **Full CI:** `SURE_ACCOUNTING_REQUIRE_ALL_ENGINES=1 npm run ci` **PASS** —
+  build clean (`core.wasm` 3,956 B / 0 imports; 11 sure-factor document parts
+  validated/generated; UI 6 generated components · 7 themes · `app.js`
+  205,793 B); **179/179 tests PASS** (SQLite/Turso/PostgreSQL parity + Phase
+  6B subledger scenario, flagship mail → proposal → MFA/RBAC approval → GL +
+  WORM seal + `sure-mail-model` adapter + clean-room parser matrix, HTTP
+  auth/CSRF/tenant tests, CLI human/agent/RBAC/MFA/SoD + lazy blocker tests,
+  and 4 new reports on all 3 engines); `verify:docs` OK (222 files);
+  `verify:skill` OK (98 commands); `security:check` OK (182 tracked files);
+  `bench:cold` median **115.2 ms** (<150 ms; runs
+  115.2/119.9/84.6/120.4/79.7); `bench:reports` 100-row Trial Balance median
+  **3.996 ms** and GL Detail **2.773 ms** (<10 ms); packaged SEA **121.0 MB**
+  (`ui-decfa2ebdf4bb606`); `bench:sea` median **225.2 ms** (<300 ms; runs
+  3288.9/203.2/236.9/194.9/225.2); `smoke:sea` PASS (isolated COA/accounts,
+  report HTTP JSON/HTML + CSP sandbox, UI assets, GnuCash export/import
+  dry-run, packaged `coa` + `report` CLI human/`--agent`).
+- **Playwright E2E:** `python3 e2e/run_tests.py` **24/24 PASS** including new
+  Phase 6B Subledgers UI flows across owner/controller sessions (contacts,
+  invoice/bill create/approve/post with cross-user SoD, payment, bank
+  import/match, FX rate, budget variance, scheduled run, AI ingest/approve/GL
+  post, Q&A/checklist) and mobile Subledgers overflow check; zero page/console
+  errors.
+- **Stack reuse:** `scripts/check-stack-reuse.mjs` reports **sure-accounting
+  conformant, 0 findings** (storage + UI scans).
+- **Live LAN S3 suite:** `SURE_ACCOUNTING_WORM_LIVE=1 node --test
+  packages/host-node/test/worm-live.test.mjs` **1/1 PASS** using gitignored
+  `.env.local`; no endpoint/credentials printed or committed (CI skips cleanly
+  without env).
+- **Dedicated brain:** Positronic `sure-accounting` consolidation summary
+  recorded (episode `4179de3e-6d47-4322-9400-5f115bc1b301`, no private IPs or
+  secrets); `.positronic/` remains gitignored.
