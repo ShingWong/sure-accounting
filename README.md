@@ -119,7 +119,7 @@ packages below are public (`publishConfig.access=public`) and depend on matching
 
 | npm package | Path | Purpose |
 | --- | --- | --- |
-| `@shing.wong/sure-accounting-model` | `packages/model` | Canonical JSON Schema v1 (15 definitions), `SchemaInfo`, exact rational value objects and modular DDL (7-table Core GL default; 38 tables / 7 modules with all opt-ins). |
+| `@shing.wong/sure-accounting-model` | `packages/model` | Canonical JSON Schema v1 (15 definitions), `SchemaInfo`, exact rational value objects and modular DDL (7-table Core GL default; 39 tables / 7 modules with all opt-ins). |
 | `@shing.wong/sure-accounting-core` | `packages/core` | Zero-I/O AssemblyScript `core.wasm` (3,956 bytes, zero imports) implementing Sure ABI v1, checked `i64` rational math and exact trial-balance sums. |
 | `@shing.wong/sure-accounting-reports` | `packages/reports` | 11 deterministic `sure-document` reports with closed-grammar `E_GUARD` checks, exact-rational HTML/JSON/CSV output and a `< 10 ms` 100-row projection gate. |
 | `@shing.wong/sure-accounting-host-node` | `packages/host-node` | SQLite/Turso/PostgreSQL `StoreDriver` adapters, `AccountingStore`, lazy auth/MFA/RBAC/locks, WORM/backup engine, REST/WS server and lazy `./subledgers`, `./bank-import`, `./ai-workflows` modules. |
@@ -179,6 +179,8 @@ See [`docs/index.md`](docs/index.md) for the complete documentation index:
 - [`docs/WEB-UI.md`](docs/WEB-UI.md) — Server-hosted UI screens, HTTP/WS API and 409 resync
 - [`docs/SCHEMA-DESIGN.md`](docs/SCHEMA-DESIGN.md) — Clean-room double-entry schema and GnuCash mapping
 - [`docs/FOUNDATION-GAPS.md`](docs/FOUNDATION-GAPS.md) — Phase 2 enhancements to the Sure stack and Positronic
+- [`docs/DEMO-COMPANY.md`](docs/DEMO-COMPANY.md) — Example Company (Demo & Training) synthetic dataset, safety/isolation and production switch checklist
+- [`docs/INVOICE-BRANDING.md`](docs/INVOICE-BRANDING.md) — Company branding, inline SVG logo sanitizer contract and branded invoice documents
 - [`docs/ERRORS.md`](docs/ERRORS.md) — Stable `E_*` error code catalog
 - [`packages/cli/SKILL.md`](packages/cli/SKILL.md) — Bundled agent skill
 - [`session-state.md`](session-state.md) — Current progress and handoff state

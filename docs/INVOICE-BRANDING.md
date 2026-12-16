@@ -1,0 +1,135 @@
+<!-- SPDX-License-Identifier: MIT -->
+# Company Branding & Branded Invoice Documents
+
+`company_branding` stores one branding row per company (module:
+`subledgers`). It drives branded invoice, credit-note, bill and bill-credit
+documents rendered deterministically through `@shing.wong/sure-document`.
+
+## Branding fields and defaults
+
+| Field | Storage / fallback |
+| --- | --- |
+| Display name | `display_name`; falls back to `companies.legal_name` (or `Default Company` in simple profiles) |
+| Legal name | `legal_name`; falls back to `companies.legal_name` |
+| Address | `address_lines` JSON array (max 10 lines, 200 chars each) |
+| Contact | `email`, `phone`, `website` (http/https only), `tax_id` |
+| Invoice content | `invoice_footer`, `invoice_terms`, `payment_instructions` (max 4,000 chars each) |
+| Numbering | `invoice_prefix` (default `INV-`), `invoice_number_pattern` (default `{prefix}{year}-{seq}`) |
+| Accent | `accent_color` 6-digit hex (default `#1f5f8b`) |
+| Logo | `logo_svg` canonical sanitized SVG, `logo_sha256`, `logo_alt`, `logo_max_height_pt` (4–300, default 48), `logo_monochrome` |
+| Concurrency | `version`, `created_at`, `updated_at` (optimistic `expectedVersion`) |
+
+Text values are trimmed and reject control characters and over-length input
+with `E_BRANDING_INVALID`. An unknown company fails with `E_COMPANY_NOT_FOUND`.
+`getBranding` returns defaults with `version: 0` when no row exists yet;
+`setBranding` / `upsertBranding` creates or updates the single row.
+
+## Logo sanitization contract
+
+Logos are **plain inline SVG only**; remote URLs, data URLs, HTML, raw
+`<img src>` payloads or non-UTF-8 base64 are rejected. Accepted input is either
+a raw SVG string (`svg`) or strict base64 (`base64`) via API/CLI; CLI file
+reads enforce regular-file/non-symlink checks and the 32 KiB bound.
+
+- Maximum size is `SVG_LIMITS.maxBytes` (**32,768 bytes**, UTF-8) from
+  `@shing.wong/sure-document@^0.3.1`; larger inputs fail `E_SVG`.
+- The text is parsed by `sanitizeInlineSvg(svg, { alt, monochrome })`
+  (allowlist elements/attributes, strict value grammars, no scripts/event
+  handlers/`foreignObject`/`<style>`/CSS `url()`/`@import`/`href`/`use`,
+  no nested `<svg>`, bounded elements/depth). Sanitizer failures map to
+  `E_SVG` with the document error detail.
+- The canonical re-serialized SVG and its SHA-256 (`logo_sha256`) are stored;
+  `logo_alt`, `logo_max_height_pt` and `logo_monochrome` are stored alongside.
+- `clearBrandingLogo` removes the SVG/hash/alt so invoice documents use the
+  wordmark fallback (`display_name` or `legal_name`).
+
+## API
+
+All routes are same-origin, require CSRF on mutation, resolve the active
+`{companyId, bookId}` scope and write an audit event (`audit_events` when the
+auth module is active):
+
+| Route | Auth | Body |
+| --- | --- | --- |
+| `GET /api/branding` | `report:read` | — |
+| `PUT /api/branding` | `company:manage` (`company_owner`/`system_admin`) | branding text fields + optional `expectedVersion` |
+| `POST /api/branding/logo` | `company:manage` | `{ svg }` or `{ base64 }`, optional `alt`, `maxHeight`, `monochrome`, `expectedVersion`; `src`/`url`/`href` keys are rejected |
+| `DELETE /api/branding/logo` | `company:manage` | `{ expectedVersion? }` |
+
+Stale versions return `409 E_CONFLICT`; validation errors return `422`
+`E_BRANDING_INVALID`/`E_SVG`. Responses are `{ ok: true, data: { branding } }`.
+
+## CLI
+
+```sh
+sure-accounting branding show --db ./data/accounting.db
+sure-accounting branding set --db ./data/accounting.db \
+  --display-name "Example Company" --legal-name "Example Company LLC" \
+  --address "100 Synthetic Way|Demo City, ST 00000" \
+  --email "$COMPANY_EMAIL" --website https://example.invalid \
+  --footer "Thank you for your business." --terms "Net 30." \
+  --payment-instructions "Pay by ACH to the account shown on the invoice." \
+  --invoice-prefix "INV-" --color "#1f5f8b" --expected-version 1
+sure-accounting branding logo --db ./data/accounting.db --file ./logo.svg \
+  --alt "Example Company logo" --max-height 44 --monochrome
+sure-accounting branding clear-logo --db ./data/accounting.db
+```
+
+Set `COMPANY_EMAIL` to a valid synthetic/company address (the demo uses a
+reserved `@example.invalid` address). `branding.logo` also accepts `--content '<svg…>'` (or `--content <base64>
+--base64`) and `--file -` for stdin; `--agent` accepts the same keys in JSON
+(`company-id`, `display-name`, `address`, `file`, etc.). Secrets are rejected in
+argv by the normal CLI envelope rules.
+
+## Branded invoice document
+
+`@shing.wong/sure-accounting-reports` adds a generated sure-factor document
+part `packages/reports/catalog/components/invoice.yaml` and the
+`invoice.ts` projection. It renders `invoice`, `credit_note`, `bill` and
+`bill_credit` legal documents from the stored invoice, entries, posted payment
+applications, customer/vendor and `company_branding` data.
+
+- **Layout:** letter portrait, header/footer, page number, inline SVG logo
+  (`kind: "image"` with `svg`, `alt`, `maxHeight`, `monochrome`,
+  `fallback: "wordmark"` and `wordmark = display/legal name`) — never a
+  non-empty `src`; company legal name/address/contact/tax id; document title
+  and number/dates/currency; bill-to; flowing multi-page line table with
+  repeated headers; subtotal/tax/total/paid/balance due; payment instructions,
+  terms and footer.
+- **Closed-grammar guards:** the invoice part and renderer enforce exact
+  identities before output (including JSON):
+  `totals.subtotal == sum(lines.amount)`,
+  `totals.tax == sum(lines.taxAmount)`,
+  `totals.subtotal + totals.tax == totals.total`,
+  `totals.paid <= totals.total`,
+  `totals.balance_due == totals.total - totals.paid`, plus non-negative guard
+  totals. A violation fails closed with `E_REPORT_GUARD` (`E_GUARD`) before any
+  HTML/JSON is emitted.
+- **No external resources:** emitted HTML uses sure-document's inline SVG and
+  sure-ui CSS, has `@page`, and contains no `<img>`, `<link>`, `<script>`,
+  `@import`, or network URL. API HTML responses carry
+  `Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; sandbox`
+  plus `X-Frame-Options: DENY` and `nosniff`.
+- **Formats:** deterministic HTML and JSON (`schema:
+  "sure-accounting-invoice-document/1"` with exact rational wire totals and
+  display rows). Golden snapshot:
+  `packages/reports/test/goldens/invoice-document.golden.json`; tests cover
+  golden bytes, wordmark fallback when cleared, malicious SVG rejection and
+  tampered-total `E_GUARD` failures.
+
+### CLI report
+
+```sh
+sure-accounting report invoice --db ./data/accounting.db \
+  --invoice-id <document-id> --format html --out ./data/invoice.html
+sure-accounting --agent '{"command":"report","args":{"db":"./data/accounting.db","type":"invoice","invoice-id":"<id>","format":"json","out":"./data/invoice.json"}}'
+```
+
+### API
+
+- `GET /api/invoices/:id/document?format=html|json&download=true|false&generatedAt=YYYY-MM-DD`
+  (and `/api/bills/:id/document` for AP documents) — requires `report:read`;
+  `format=json` returns the JSON preview envelope unless `download=1`; HTML
+  returns the CSP-sandboxed document.
+- `GET /api/reports/invoice?invoiceId=<id>&format=html|json` — same artifact
+  through the reports endpoint.

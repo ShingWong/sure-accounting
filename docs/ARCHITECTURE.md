@@ -561,11 +561,11 @@ spec-driven UI/documents** pattern established by `sure-mail`,
 
 ## 8. Phase 6B Implementation Notes (2026-12-16)
 
-- **Schema modules:** added opt-in `subledgers` (15 tables: customers,
+- **Schema modules:** added opt-in `subledgers` (16 tables: customers,
   vendors, jobs, cost_centers, invoices, invoice_entries, payment_batches,
   invoice_payments, bank_statements, bank_statement_lines, bank_rules,
   reconciliation_sessions, budgets, budget_amounts, scheduled_runs) and
-  `ai_proposals.created_by`. Profile-all is **38 tables / 7 modules**; the
+  `ai_proposals.created_by`. Profile-all is **39 tables / 7 modules**; the
   default Core GL profile remains exactly 7 tables with zero opt-in modules.
   `scheduled_runs` intentionally has no cross-module FK to `advanced-gl` so
   subledgers applies cleanly without `advanced-gl` on PostgreSQL.

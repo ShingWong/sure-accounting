@@ -103,7 +103,7 @@ ahead of Phase 4B / Phase 5 / Phase 6A.
 > parity and cold-start evidence. Implementation notes:
 > - `packages/model`: 15 canonical JSON Schema v1 files + `SchemaInfo` +
 >   deterministic DDL from `@shing.wong/sure-store` 0.6.0 contracts; minimal
->   7-table Core GL simple profile plus opt-in modules (38 tables / 7 modules
+>   7-table Core GL simple profile plus opt-in modules (39 tables / 7 modules
 >   total after Phase 6B).
 > - `packages/core`: zero-I/O AssemblyScript `core.wasm` (ABI v1:
 >   `sure_version`, `sure_alloc`, `sure_init`, `sure_drain`, `sure_feed`, plus
@@ -375,8 +375,8 @@ certificates using `@shing.wong/sure-document` (zero headless browser).
 > verification-addendum residual P1s (`REV-ACC-6B-012`/`016`/`017`: exact
 > rational tax validation, negative aging credit rows, 1099-vendor-only
 > currency detection) and P2 cleanups (see `session-state.md` §15).**
-> Delivered: opt-in `subledgers` schema module (15 tables; profile-all now
-> **38 tables / 7 modules**, minimal 7-table Core GL default untouched) and
+> Delivered: opt-in `subledgers` schema module (16 tables; profile-all now
+> **39 tables / 7 modules**, minimal 7-table Core GL default untouched) and
 > lazy host modules `./subledgers`, `./bank-import`, `./ai-workflows`; AR/AP
 > customers/vendors, invoices/bills/credit notes with SoD approval/posting and
 > immutability, payments/payment batches, clean-room OFX/QFX/QIF/CSV/MT940

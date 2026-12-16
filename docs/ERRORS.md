@@ -60,6 +60,8 @@ In `--agent` mode, stdout emits `{ "ok": false, "code": "E_...", "error": "...",
 | `E_FX_RATE_MISSING` | `host` | `404` | `1` | No direct/inverse exchange rate between the requested currencies exists on or before the requested date (or an open foreign balance has no rate feed); set a rate or supply an explicit rate for realized FX. |
 | `E_BANK_IMPORT_INVALID` | `host` | `422` | `1` | Bank statement import failed fail-closed format/size/UTF-8/control-character/date/weekday/amount/header validation for OFX/QFX/QIF/CSV/MT940 input; no rows are written. |
 | `E_RECONCILIATION_MISMATCH` | `host` | `409` | `1` | Bank line/session reconciliation cannot match or close: statement amount differs from the GL split or unmatched lines/difference remain; match or exclude lines and retry. |
+| `E_BRANDING_INVALID` | `host` | `422` | `1` | Invalid company branding input: text/contact/color/prefix/pattern validation failure, remote URL/`src`/HTML logo attempt, invalid UTF-8 base64, or missing/unknown assigned user; correct the payload and retry. |
+| `E_SVG` | `host` | `422` | `1` | Inline SVG logo rejected by `@shing.wong/sure-document` `sanitizeInlineSvg` (`E_SVG`): malformed XML, non-allowlisted element/attribute, script/event handler/`foreignObject`/nested `<svg>`/CSS `url()`/`@import`/external `href`, invalid options/alt, or over 32 KiB / 512 elements / depth 32; supply safe inline SVG vector markup (`E_ASYNC` for non-empty image `src` remains rejected by the document layer). |
 
 
 ## HTTP / Web Host Notes (Phase 4B)

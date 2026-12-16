@@ -65,7 +65,7 @@ opt-in feature modules** (applied only when enabled):
 | **WORM & Epoch Backups (`worm`)** | Opt-in (`false`) | `worm_archives`, `worm_backup_epochs`, `worm_backup_manifests`, `attachments` |
 | **Prices, Lots & Recurrences (`advanced-gl`)** | Opt-in (`false`) | `prices`, `lots`, `scheduled_transactions`, `recurrences` |
 | **AI Workflows (`ai`)** | Opt-in (`false`) | `ai_proposals` |
-| **Business Subledgers (`subledgers`)** | Opt-in (`false`) | 15 tables: `customers`, `vendors`, `jobs`, `cost_centers`, `invoices`, `invoice_entries`, `payment_batches`, `invoice_payments`, `bank_statements`, `bank_statement_lines`, `bank_rules`, `reconciliation_sessions`, `budgets`, `budget_amounts`, `scheduled_runs` |
+| **Business Subledgers (`subledgers`)** | Opt-in (`false`) | 16 tables: `company_branding`, `customers`, `vendors`, `jobs`, `cost_centers`, `invoices`, `invoice_entries`, `payment_batches`, `invoice_payments`, `bank_statements`, `bank_statement_lines`, `bank_rules`, `reconciliation_sessions`, `budgets`, `budget_amounts`, `scheduled_runs` |
 
 ### 3.1 Multi-Company (Opt-In) & Books (Core)
 - **`companies`**: `id`, `slug` (unique), `legal_name`, `tax_id_encrypted`,
@@ -297,12 +297,12 @@ DDL and `SchemaInfo`:
 - **Minimal Core GL default (7 tables):** `books`, `commodities`, `accounts`,
   `accounting_periods`, `transactions`, `splits`, `metadata_slots` — applied by
   `sure-accounting init` on embedded SQLite with zero ceremony.
-- **Opt-in modules (38 tables total with core; 7 modules):** `multi-company`
+- **Opt-in modules (39 tables total with core; 7 modules):** `multi-company`
   (1 table), `auth` (`users`, `user_mfa`, `company_memberships`,
   `sure_state_sessions`, `sure_state_leases`, `audit_events`), `worm`
   (`worm_archives`, `worm_backup_epochs`, `worm_backup_manifests`,
   `attachments`), `advanced-gl` (`prices`, `lots`, `scheduled_transactions`,
-  `recurrences`), `ai` (`ai_proposals`), and Phase 6B `subledgers` (15 tables
+  `recurrences`), `ai` (`ai_proposals`), and Phase 6B `subledgers` (16 tables
   listed in §5). The minimal default profile remains exactly **7 tables** and
   loads no opt-in module.
 - **DDL rendering:** `renderSchemaDdl(engine, options)` reads identifier

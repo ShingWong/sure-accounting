@@ -1879,3 +1879,103 @@ work started.
   published runtime/CLI/SEA behavior.
 
 No `v1.0.0` tag, stable audit claim or Android APK claim is made.
+
+---
+
+## 17. Release Candidate 2 (`0.1.0-rc.2`) — Work Order A Backend/CLI/Docs Foundation (2026-12-16)
+
+> Status: Work Order A implemented and verified locally; version remains
+> `0.1.0-rc.1` (no rc.2 bump, tag, publish or release in this work order).
+> Work Order B (UI screens/E2E) and Work Order C (rc.2 version/release) follow.
+
+### 17.1 Delivered Surface
+
+- **Schema/migrations:** `companies.is_demo` marker (default false, additive
+  idempotent `ALTER TABLE` upgrade on SQLite/Turso/PostgreSQL), new
+  `company_branding` table (subledgers module, unique `company_id`, text/logo
+  fields, version/timestamps; profile-all **39 tables / 7 modules**, default
+  7-table Core GL unchanged), production-safe orphaned `books.company_id`
+  company backfill, and `listCompanies`/session discovery merging companies
+  rows + orphaned books with `isDemo` flags.
+- **Company management:** `listCompanies`/`createCompany` host helpers,
+  `company list|create` CLI and `GET/POST /api/companies` with validated
+  id/slug/legal name/base currency/fiscal-year start month, no-overwrite
+  conflict guards, and `system_admin`/`company_owner` auth-active checks.
+- **Example Company (Demo & Training):** lazy `@shing.wong/sure-accounting-host-node/demo`
+  module with deterministic synthetic generator seeded by fixed seed relative
+  to `--as-of`, reserved `example-company` identity, `is_demo=true`,
+  `worm_enabled=false`, additive-only modules (`multi-company`, `subledgers`,
+  `advanced-gl`, `ai`; never auth/worm), non-destructive production checksums,
+  FK-safe scoped cleanup, failure rollback/retry, explicit confirm for
+  reset/remove, auth-active membership grant/`--assign`, and full dataset:
+  closed prior FY + open current FY periods, 12+ months of balanced posted GL
+  journals with reversal/void/draft, AR/AP invoices, credit notes, draft and
+  approved docs, payments/payment batch, aging/tax tie-outs, bank CSV/OFX
+  imports/rules/completed+open reconciliations, EUR rates/HX invoice+bill/
+  realized+revaluation/consolidation, cost centers/jobs/budget monthly
+  amounts/tagged transactions, two recurring schedules (due + history),
+  offline AI proposals/attachment metadata hash/Q&A/checklist, clean-room SVG
+  branding/terms/footer; deterministic demo- IDs and idempotency keys.
+- **Branding:** lazy `@shing.wong/sure-accounting-host-node/branding` module
+  (`getBranding`, `setBranding`/`upsertBranding`, `setBrandingLogo`,
+  `clearBrandingLogo`) with text/color/prefix validation, company fallbacks,
+  optimistic versions, UTF-8/base64/file input, <=32 KiB cap and
+  `sanitizeInlineSvg`/`SVG_LIMITS` from `@shing.wong/sure-document@^0.3.1`
+  (`E_BRANDING_INVALID`/`E_SVG`); API `GET/PUT /api/branding`,
+  `POST/DELETE /api/branding/logo` with CSRF/RBAC/audit; CLI
+  `branding show|set|logo|clear-logo` with bounded regular-file/stdin/base64
+  reads.
+- **Branded invoice document:** new `invoice.yaml` sure-factor document part +
+  `invoice` sure-document layout/API (`generateInvoiceDocument` /
+  `buildInvoiceDocumentPayload` / `renderInvoiceDocumentPayload`) for
+  invoices/credit notes/bills/bill credits with inline SVG logo/alt/max-height/
+  monochrome/`fallback:"wordmark"`, no `src`/external resources, flowing line
+  table, exact totals guards (`E_GUARD` before HTML/JSON), deterministic
+  golden HTML/JSON, CLI `report invoice --invoice-id`, API
+  `/api/invoices/:id/document`, `/api/bills/:id/document`, `/api/reports/invoice`
+  with CSP sandbox headers.
+- **Data-entry prerequisites:** draft journal update (`journal.update` / PATCH
+  `/api/transactions/:id`) with period/immutability/expectedVersion guards;
+  contact update (`customer.update`/`vendor.update`/PATCH with expectedVersion
+  and WORM Tier 2 event); draft invoice/bill update (`invoice.update`/
+  `bill.update`/PATCH) with server-side exact rational recomputation, line-sum
+  validation, draft-only/immutable guards, account active/non-placeholder/
+  currency checks; list filters/search/cursor pagination for transactions,
+  customers, vendors, invoices/bills, payments, payment batches and bank
+  statements; `GET /api/payments`, `/api/payment-batches(/:id)`,
+  `payment.list`/`payment-batch.list|get`, `bank.statement.list` filters;
+  CLI/SKILL/COMMAND_SCHEMA synced (116 commands).
+- **Docs:** added `docs/DEMO-COMPANY.md` (dataset per module, synthetic
+  warning, isolated `--db ./example-company.db`, CLI/API, reset/remove safety,
+  detailed production switch checklist) and `docs/INVOICE-BRANDING.md`;
+  updated `docs/ERRORS.md`, `docs/SCHEMA-DESIGN.md`, `docs/WEB-UI.md`,
+  `docs/ARCHITECTURE.md`, `docs/PLAN.md`, `docs/index.md`, `README.md` and
+  `packages/cli/SKILL.md`. Public RC1 version statements remain accurate until
+  Work Order C.
+
+### 17.2 Local Verification Evidence (2026-12-16)
+
+- **Full CI:** `SURE_ACCOUNTING_REQUIRE_ALL_ENGINES=1 npm run ci` **PASS** —
+  build clean (`core.wasm` 3,956 B / 0 imports; 12 document parts; UI 6
+  components); **219/219 tests PASS** (SQLite/Turso/PostgreSQL, new RC2
+  foundation, updates/filters, demo/branding/invoice, API/CLI suites);
+  `verify:docs` OK (257 files); `verify:skill` OK (116 commands);
+  `security:check` OK (231 tracked files); `bench:cold` median **121.4 ms**
+  (<150 ms); `bench:reports` 100-row Trial Balance **3.833 ms** / GL Detail
+  **2.707 ms** (<10 ms); packed SEA **121.3 MB** (`ui-84357bdfd803c983`);
+  `bench:sea` median **223.3 ms** (<300 ms); `smoke:sea` PASS.
+- **Live LAN S3 WORM:** `packages/host-node/test/worm-live.test.mjs` **PASS
+  (1/1)** with gitignored `.env.local` sourced (no endpoint/credentials
+  printed or committed); clean-env CI skips live cleanly. Sourcing the full
+  `.env.local` for all deterministic tests globally overrides lock-mode
+  defaults in two pre-existing Phase 5 tests, so live suite is run separately.
+- **Playwright E2E:** `SURE_WEB_TESTING_SRC=.../sure-web-testing/src
+  python3 e2e/run_tests.py` **25/25 PASS**, zero console/page errors.
+- **Stack reuse:** `sure-master/scripts/check-stack-reuse.mjs` 0 findings for
+  `sure-accounting`; only pre-existing `sure-mail`/`positronic-management`
+  exceptions remain.
+- **New test coverage:** `packages/host-node/test/rc2-foundation.test.mjs`,
+  `rc2-updates.test.mjs`, `rc2-demo.test.mjs`, `rc2-api.test.mjs`,
+  `packages/reports/test/invoice-document.test.mjs`,
+  `packages/cli/test/rc2-cli.test.mjs` (all engines + auth-active RBAC/API +
+  CLI + golden invoice).
