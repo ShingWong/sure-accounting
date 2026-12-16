@@ -1144,4 +1144,7 @@ work started.
   **sure-accounting 0 findings** (storage conformant, UI scan clean).
 - Live LAN S3 Object Lock suite PASS against configured bucket via gitignored
   `.env.local` (endpoint/credentials redacted; never printed/committed).
-- GitHub Actions: pending push evidence (update after push).
+- **GitHub Actions (pushed implementation HEAD `1ddf0c4`):** `CI` run
+  `49699500375` green (verify + E2E jobs) and pinned `Security gate` run
+  `49699501320` (`history: true`, private denylist loaded) both **green**
+  (2026-12-15).
