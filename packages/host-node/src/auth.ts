@@ -127,6 +127,7 @@ function buildAccountingPolicy(state: {
               "period:read",
               "worm:verify",
               "audit:read",
+              "ai:read",
             ],
           },
         ],
@@ -134,7 +135,16 @@ function buildAccountingPolicy(state: {
       ap_ar_clerk: {
         inherits: ["auditor"],
         permissions: [
-          { action: ["invoice:manage", "bill:manage", "customer:manage", "vendor:manage"] },
+          {
+            action: [
+              "invoice:manage",
+              "bill:manage",
+              "customer:manage",
+              "vendor:manage",
+              "payment:manage",
+              "ai:manage",
+            ],
+          },
           { action: "journal:draft" },
         ],
       },
@@ -143,7 +153,16 @@ function buildAccountingPolicy(state: {
         permissions: [
           { action: "journal:draft" },
           { action: ["journal:read", "account:read", "report:read", "period:read"], creator: "any" },
-          { action: ["bank:import", "reconciliation:manage"] },
+          {
+            action: [
+              "bank:import",
+              "reconciliation:manage",
+              "fx:manage",
+              "budget:manage",
+              "scheduled:manage",
+              "dimension:manage",
+            ],
+          },
         ],
       },
       controller: {
@@ -151,7 +170,7 @@ function buildAccountingPolicy(state: {
         permissions: [
           { action: ["journal:approve", "journal:post"], creator: "other" },
           { action: ["period:soft-close", "period:hard-close", "period:year-end-close", "period:open", "period:reopen"] },
-          { action: ["account:manage", "coa:apply", "report:export", "worm:verify"] },
+          { action: ["account:manage", "coa:apply", "report:export", "worm:verify", "ai:approve"] },
         ],
       },
       company_owner: {

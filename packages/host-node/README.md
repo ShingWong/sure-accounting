@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: MIT -->
 # @shing.wong/sure-accounting-host-node
 
-**Status:** Phase 5 implemented, verified and review-remediated (GL backend + COA + lazy GnuCash bridge + Web host + lazy WORM/epoch backups).
+**Status:** Phase 6B offline flagship implemented (GL backend + COA + lazy GnuCash bridge + Web host + lazy WORM/epoch backups + lazy subledgers/bank-import/AI workflows).
 
 Host application layer over the zero-I/O core and the published Sure stack
 (`@shing.wong/sure-store` ^0.6.1, `@shing.wong/sure-state` 0.2.0,
@@ -48,10 +48,33 @@ Host application layer over the zero-I/O core and the published Sure stack
   host with CSRF/Origin guards, HttpOnly sessions, scoped company/book
   isolation, 409 conflict resync and lazy GnuCash import/export routes. See
   `docs/WEB-UI.md`.
+- **Lazy extended accounting modules:**
+  - `@shing.wong/sure-accounting-host-node/subledgers`: AR/AP contacts, jobs
+    and cost centers; invoices/bills/credit notes with atomic draft →
+    approved → posted workflow and immutable posted documents; payment
+    application and payment batches; bank statement import/list/rules/match
+    and reconciliation sessions; exact-rational FX rates/revaluation/realized
+    adjustments/consolidation; budgets/dimensions/variance; recurring
+    scheduled journals with idempotent `scheduled_runs`. Legal documents and
+    decisions append WORM Tier 2 events (`subledger.*`, `ai.decision_sealed`).
+  - `@shing.wong/sure-accounting-host-node/bank-import`: clean-room bounded
+    OFX/QFX/QIF/CSV/MT940 statement parsers with exact rational amounts and
+    fail-closed `E_BANK_IMPORT_INVALID` validation.
+  - `@shing.wong/sure-accounting-host-node/ai-workflows`: optional
+    document ingestion (SHA-256 + WORM attachment seal), categorization and
+    anomaly proposals with optional `BrainPort`, MFA/RBAC/SoD-gated approval
+    (optional bill/invoice creation + GL posting), rejection, invoice email,
+    read-only financial Q&A and month-end checklist; lazy
+    `@shing.wong/sure-mail-model` adapter and optional `sure-gentic` bridge.
 - **Pluggable ports + deterministic offline fakes**: `WormArchivePort`
   (`createFakeWormPort`), `MailPort` (`createFakeMailPort`), `BrainPort`
-  (`createFakeBrainPort`), `AiProviderPort` (`createFakeAiPort`), plus a lazy
-  `importOptionalModule` helper for Phase 5/6 opt-in adapters.
+  (`createFakeBrainPort`), `AiProviderPort` (`createFakeAiPort`), plus lazy
+  `importOptionalModule` and env-gated `sure-mail-model`/`sure-gentic`/
+  Positronic adapters. Extend the HTTP host (`./server`) with `/api/customers`,
+  `/api/vendors`, `/api/invoices`, `/api/bills`, `/api/payments`,
+  `/api/payment-batches`, `/api/bank/*`, `/api/fx/*`, `/api/dimensions/*`,
+  `/api/budgets`, `/api/scheduled`, `/api/ai/*` routes using the same
+  auth/RBAC/MFA/scope enforcement as GL routes.
 
 ```js
 import { initCoreBook, openAccountingHost } from "@shing.wong/sure-accounting-host-node";

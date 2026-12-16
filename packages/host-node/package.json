@@ -40,6 +40,18 @@
     "./worm": {
       "types": "./dist/worm.d.ts",
       "import": "./dist/worm.js"
+    },
+    "./subledgers": {
+      "types": "./dist/subledgers.d.ts",
+      "import": "./dist/subledgers.js"
+    },
+    "./ai-workflows": {
+      "types": "./dist/ai-workflows.d.ts",
+      "import": "./dist/ai-workflows.js"
+    },
+    "./bank-import": {
+      "types": "./dist/bank-import.d.ts",
+      "import": "./dist/bank-import.js"
     }
   },
   "files": [
@@ -59,6 +71,7 @@
     "@shing.wong/sure-worm": "^0.1.2"
   },
   "optionalDependencies": {
+    "@shing.wong/sure-mail-model": "^0.2.1",
     "@tursodatabase/database": "^0.8.3",
     "pg": "^8.23.1"
   }

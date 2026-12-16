@@ -105,6 +105,7 @@ export interface AiProviderPort {
 }
 
 function sha256Hex(input: unknown): string {
+  if (input instanceof Uint8Array) return createHash("sha256").update(Buffer.from(input)).digest("hex");
   const text = typeof input === "string" ? input : JSON.stringify(input);
   return createHash("sha256").update(text, "utf8").digest("hex");
 }

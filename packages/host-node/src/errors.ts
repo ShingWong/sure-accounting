@@ -38,6 +38,11 @@ export type AccountingErrorCode =
   | "E_AI_DISABLED"
   | "E_AI_POLICY_DENIED"
   | "E_IMPORT_INVALID"
+  | "E_SUBLEDGER_NOT_FOUND"
+  | "E_SUBLEDGER_IMMUTABLE"
+  | "E_FX_RATE_MISSING"
+  | "E_BANK_IMPORT_INVALID"
+  | "E_RECONCILIATION_MISMATCH"
   | "E_CLI_FAILED";
 
 interface ErrorMeta {
@@ -81,6 +86,11 @@ const ERROR_META: Record<AccountingErrorCode, ErrorMeta> = {
   E_AI_DISABLED: { httpStatus: 503, exitCode: 1 },
   E_AI_POLICY_DENIED: { httpStatus: 403, exitCode: 3 },
   E_IMPORT_INVALID: { httpStatus: 422, exitCode: 1 },
+  E_SUBLEDGER_NOT_FOUND: { httpStatus: 404, exitCode: 1 },
+  E_SUBLEDGER_IMMUTABLE: { httpStatus: 409, exitCode: 1 },
+  E_FX_RATE_MISSING: { httpStatus: 404, exitCode: 1 },
+  E_BANK_IMPORT_INVALID: { httpStatus: 422, exitCode: 1 },
+  E_RECONCILIATION_MISMATCH: { httpStatus: 409, exitCode: 1 },
   E_CLI_FAILED: { httpStatus: 500, exitCode: 1 },
 };
 
