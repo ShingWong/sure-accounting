@@ -64,29 +64,41 @@ test("golden snapshots: every report renders deterministic HTML/JSON/CSV with gu
     const expected = golden(type);
     const first = renderReportPayload(payload, { format: "html" });
     const second = renderReportPayload(payload, { format: "html" });
+    const firstJson = renderReportPayload(payload, { format: "json" });
+    const secondJson = renderReportPayload(payload, { format: "json" });
+    const firstCsv = renderReportPayload(payload, { format: "csv" });
+    const secondCsv = renderReportPayload(payload, { format: "csv" });
     assert.equal(first.html, second.html, `${type}: HTML not deterministic`);
-    assert.equal(first.json, second.json, `${type}: JSON not deterministic`);
-    assert.equal(first.csv, second.csv, `${type}: CSV not deterministic`);
+    assert.equal(firstJson.json, secondJson.json, `${type}: JSON not deterministic`);
+    assert.equal(firstCsv.csv, secondCsv.csv, `${type}: CSV not deterministic`);
+    assert.equal(first.json, "", `${type}: HTML render must not materialize JSON`);
+    assert.equal(first.csv, "", `${type}: HTML render must not materialize CSV`);
+    assert.equal(firstJson.html, "", `${type}: JSON render must not materialize HTML`);
+    assert.equal(firstCsv.html, "", `${type}: CSV render must not materialize HTML`);
     assert.equal(first.html, expected.html, `${type}: HTML golden drift`);
-    assert.equal(first.json, expected.json, `${type}: JSON golden drift`);
-    assert.equal(first.csv, expected.csv, `${type}: CSV golden drift`);
+    assert.equal(firstJson.json, expected.json, `${type}: JSON golden drift`);
+    assert.equal(firstCsv.csv, expected.csv, `${type}: CSV golden drift`);
     assert.equal(sha(first.html), expected.htmlSha256);
-    assert.equal(sha(first.json), expected.jsonSha256);
-    assert.equal(sha(first.csv), expected.csvSha256);
+    assert.equal(sha(firstJson.json), expected.jsonSha256);
+    assert.equal(sha(firstCsv.csv), expected.csvSha256);
     assert.equal(first.sheetCount, expected.sheetCount);
     assert.deepEqual(first.guards, expected.guards);
     assert.equal(first.guardStatus, "passed");
+    assert.ok(first.html.startsWith("<!doctype html>"), `${type}: missing doctype`);
+    assert.match(first.html, /<meta charset="utf-8">/);
+    assert.match(first.html, /<style>/);
     assert.match(first.html, /@page \{ size: [0-9.]+pt [0-9.]+pt; margin: /);
     assert.match(first.html, /sure-document__sheet/);
     assert.ok(first.rows.length > 0, `${type}: expected rows`);
     assert.ok(first.columns.length > 0, `${type}: expected columns`);
     if (type !== "worm-certificate") {
-      const parsed = parseJson(first.json);
+      const parsed = parseJson(firstJson.json);
       assert.equal(parsed.schema, "sure-accounting-report/1");
       assert.equal(parsed.reportType, type);
       assert.equal(parsed.guardStatus, "passed");
       assert.equal(parsed.rows.length, first.rows.length);
-      assert.ok(first.csv.endsWith("\n"));
+      assert.equal(parsed.payload, undefined);
+      assert.ok(firstCsv.csv.endsWith("\n"));
     }
   }
 });
@@ -287,6 +299,7 @@ async function runReportsScenario(engine, t) {
     const base = { currency: "USD", generatedAt: "2026-12-31" };
 
     const reports = {};
+    const htmlReports = {};
     for (const type of REPORT_TYPES) {
       const options =
         type === "trial-balance"
@@ -302,15 +315,23 @@ async function runReportsScenario(engine, t) {
                   : type === "journal-register"
                     ? { ...base, fromDate: "2026-01-01", toDate: "2026-12-31" }
                     : { ...base };
-      const artifact = await generateReport({
+      const htmlArtifact = await generateReport({
         type,
         driver,
         scope,
         options,
         format: "html",
       });
-      assert.equal(artifact.guardStatus, "passed", `${engine}/${type}: guards must pass`);
-      assert.match(artifact.html, /@page/);
+      assert.equal(htmlArtifact.guardStatus, "passed", `${engine}/${type}: guards must pass`);
+      assert.match(htmlArtifact.html, /@page/);
+      htmlReports[type] = htmlArtifact.html;
+      const artifact = await generateReport({
+        type,
+        driver,
+        scope,
+        options,
+        format: "json",
+      });
       reports[type] = artifact;
     }
 
@@ -389,7 +410,7 @@ async function runReportsScenario(engine, t) {
     const cert = parseJson(reports["worm-certificate"].json);
     assert.equal(cert.totals.errors, "0");
     assert.equal(reports["worm-certificate"].rows.length, 0);
-    assert.match(reports["worm-certificate"].html, /WORM Provenance Verification Certificate/);
+    assert.match(htmlReports["worm-certificate"], /WORM Provenance Verification Certificate/);
 
     // Mixed-currency reports fail closed without an explicit currency filter.
     await assert.rejects(
@@ -553,8 +574,16 @@ test("GL detail paginates 100+ rows across multiple sheets with running balances
     format: "html",
   });
   assert.ok(artifact.sheetCount >= 3, `expected multi-sheet output, got ${artifact.sheetCount}`);
-  assert.ok(artifact.rows.length >= 242);
-  const json = JSON.parse(artifact.json);
+  assert.match(artifact.html, /<!doctype html>/);
+  const jsonArtifact = await generateReport({
+    type: "gl-detail",
+    driver,
+    scope: { companyId: init.companyId, bookId: init.bookId },
+    options: { fromDate: "2026-01-01", toDate: "2026-01-31", currency: "USD", generatedAt: "2026-01-31" },
+    format: "json",
+  });
+  assert.ok(jsonArtifact.rows.length >= 242);
+  const json = JSON.parse(jsonArtifact.json);
   assert.equal(json.guardStatus, "passed");
   const cashClosing = json.rows.filter((row) => row.account.includes("Cash")).at(-1).balance;
   assert.equal(cashClosing, "12,000.00");
@@ -580,6 +609,7 @@ test("WORM certificate verifies a real live-chain book and fails closed on tampe
       simulator: "fs",
       storeDir: join(dir, "worm-store"),
       keyDir: join(dir, "worm-keys"),
+      bucket: "report-test-bucket",
       retentionDays: 30,
     },
   });
@@ -623,7 +653,17 @@ test("WORM certificate verifies a real live-chain book and fails closed on tampe
     },
     format: "html",
   });
-  const json = JSON.parse(artifact.json);
+  const jsonArtifact = await generateReport({
+    type: "worm-certificate",
+    driver,
+    scope,
+    options: {
+      generatedAt: "2026-12-31",
+      wormVerify: (target) => store.wormVerify(target, { mode: "db-vs-s3", full: true }),
+    },
+    format: "json",
+  });
+  const json = JSON.parse(jsonArtifact.json);
   assert.equal(artifact.guardStatus, "passed");
   assert.equal(json.parameters && typeof json.parameters, "object");
   const cert = json.rows;

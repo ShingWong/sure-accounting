@@ -2,7 +2,7 @@
 # `sure-accounting` — Session State
 
 **Updated:** 2026-12-15
-**Current Phase:** **Phase 6A — COMPLETE (2026-12-15)**. `packages/reports` delivers deterministic, print-ready `sure-document` reports built from `sure-factor` document-part YAML definitions and closed-grammar `E_GUARD` guards: Trial Balance (unadjusted/adjusted/post-closing, comparative), multi-page General Ledger Detail (per-account running balances), Income Statement (period/YTD/comparative), Balance Sheet (as-of/comparative), Statement of Cash Flows (indirect method MVP), Journal Entry Register & Audit Trail and the WORM Provenance Verification Certificate (chain root, entry hashes, hybrid signature algorithms, S3 retention receipts, optional full verification callback). Exact BigInt-rational aggregation, explicit multi-currency filtering, tenant/company/book scoping, CLI `report <type> --format html|json|csv --out` (human + fail-closed `--agent`), Web UI Reports screen/API with catalog components and RBAC/module visibility, golden snapshots for every report, synthetic `E_GUARD` imbalance failures, real 3-engine GL fixtures, and sub-10 ms 100-row Trial Balance / GL Detail renders. Phase 4A/4B/5 invariants, live LAN S3 WORM suite, cold/SEA performance gates and all prior gates remain green (see §12).
+**Current Phase:** **Phase 6A remediation — COMPLETE (2026-12-16), HOLD Phase 6B**. All 16 Phase 6A review findings `REV-ACC-6A-001..016` are closed with regression coverage: standalone HTML doctype/utf-8/title/style/@page shell + compact print cell padding and regenerated goldens, fail-closed WORM certificate verification/receipts/sanitization, multi-year trial-balance close preservation and current-period adjustment scope, strict archived `tx.posted` status, multi-currency year-end-close closing-ID union, GAAP cash-flow classification with metadata overrides and prior-currency detection, exact BigInt identity assertions + bounded guard scaling + tightened empty-row YAML guards, CSV formula neutralization + plain-decimal `moneyCsv`, Company B print-view query scope, CSP/framing headers, CLI `--out` symlink/sidecar/atomic safety, strict `generatedAt`/title/accounts/row+transaction ceilings and single-format materialization, residual Phase 5 edge cases, report query/view/rational edges, CLI/HTTP/UI scoping/RBAC/hygiene polish, and auth-active CLI/E2E/SEA regression coverage. Phase 4A/4B/5 invariants, live LAN S3 WORM suite, cold/SEA performance gates and all prior gates remain green (see §12.4).
 **License:** MIT (GitHub repository `ShingWong/sure-accounting` stays **private** until `v1.0.0`)
 **Project Brain:** `sure-accounting` (`profile: long_term`, `embed: local`, `uuid: 36cb171f-a59d-43a6-b17d-61a72d987fa4`, BGE & Qwen verified `ok`)
 **Control Topology:** `sure-master` controls the hub registry/docs; this dedicated `sure-accounting` session owns product build commits. Phase 4A product implementation lives in `packages/model`, `packages/core`, `packages/host-node` (+ lazy `./gnucash` subpath), `packages/cli`, and `catalog/coa/`.
@@ -1289,3 +1289,123 @@ work started.
 - `worm-certificate` CLI/API passes the full `wormVerify` callback when entries
   or a chain head exist; non-WORM books produce a `not-enabled` certificate
   with zero entries and passing structural guards.
+
+
+### 12.4 Phase 6A Review Remediation (`REV-ACC-6A-001`..`016`) — COMPLETE (2026-12-16)
+
+- **`REV-ACC-6A-001` (P0, HTML/style/goldens):** `format.ts`
+  `attachReportStylesheet` now preserves sure-document's opening `<style>`/
+  `@page` block, injects `@shing.wong/sure-ui/compose` CSS plus compact print
+  cell padding/line-height matching `rowHeight`, and wraps standalone HTML in
+  `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>…</title>…`.
+  All 7 goldens regenerated; Playwright opens downloaded HTML and print-view
+  popups asserting style/@page framing, zero raw `@layer` CSS body text and
+  zero clipped rows/sheets. (See §12.2/§12.3 historical notes superseded here.)
+- **`REV-ACC-6A-002` (P0, WORM certificate fail-closed):** reads company
+  `worm_enabled`; invokes `wormVerify` whenever enabled/rows/head present and
+  requires `ok === true`; omitted callback fails with `E_WORM_UNVERIFIED`;
+  missing enabled `worm_archives` fails with `E_WORM_TABLE_MISSING`; requires
+  valid canonical JSON and complete `s3Bucket`/`s3Key`/`s3VersionId`/`s3Etag`;
+  keys `entriesWithErrors` by row index; path-sanitizes caught callback errors.
+  Host fs simulator records etag as version fallback for offline insights.
+- **`REV-ACC-6A-003` (P0, multi-year trial balance):** adjusted/unadjusted only
+  exclude current fiscal-year/period closes (prior-year closes remain);
+  unadjusted excludes only book/current-period explicit `metadata_slots`
+  adjustment markers, not every `reverses_tx_id`.
+- **`REV-ACC-6A-004` (P0 residual 5-004):** `store.ts` `wormVerify` requires
+  strict `tx.status === "posted"` for archived `tx.posted` entries; regression
+  updates a posted transaction to `posting_pending_worm` and verifies failure.
+- **`REV-ACC-6A-005` (P1, multi-currency close):** `loadClosingTxIds` unions
+  `accounting_periods.closing_tx_id` with scoped
+  `transactions.idempotency_key LIKE 'year-end-close:%'`; regression closes a
+  two-currency book and verifies both P&L statements remain non-zero/trial
+  balance adjusted excludes both closes.
+- **`REV-ACC-6A-006` (P1, cash flows):** GAAP classification defaults for
+  current operating assets (receivables, 1000-1499, inventory/prepaid, contra
+  assets/accumulated depreciation) vs investing/long-term assets and financing
+  long-term debt/equity, with per-account `metadata_slots` section overrides;
+  cash-flow currency detection omits `fromDate` so prior-period currencies
+  affect beginning cash.
+- **`REV-ACC-6A-007` (P1, closed-grammar guards):** exact BigInt identity
+  assertions run before `renderDocument` for all 7 reports; guard scaling
+  normalizes rationals, bounds `sum(|scaled_i|) <= MAX_SAFE_INTEGER`
+  (`E_REPORT_NUMERIC` on exact overflow), degrades coprime-overflow denominator
+  families safely after exact checks (no lcm DoS), passes every scaled total
+  (incl. trial `balance`/prior and balance-sheet
+  `totalLiabilitiesAndEquity`) into `createGuardScaler`, and tightens all
+  financial YAML empty-row guards + comparative row-sum guards.
+- **`REV-ACC-6A-008` (P1, CSV):** `csvCell` neutralizes leading
+  `[=+\-@\t\r]` and non-numeric leading `-` with `'`+quoting; views generate
+  `csvRows` with plain signed decimal `moneyCsv` columns; regression covers
+  formula injection and plain decimals/negative values.
+- **`REV-ACC-6A-009` (P1, multi-company print view):** `getReport` route accepts
+  membership/book-validated `companyId`/`bookId` query params via
+  `resolveScope` (header/query conflicts rejected); UI print URL carries active
+  scope; server-unit and Playwright Company B print-view tests prove Company B
+  data and no Company A leak.
+- **`REV-ACC-6A-010` (P1, framing/CSP):** HTML report responses emit CSP
+  `default-src 'none'; style-src 'unsafe-inline'; base-uri 'none';
+  form-action 'none'; frame-ancestors 'none'; sandbox`,
+  `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`,
+  `Cross-Origin-Opener-Policy: same-origin`; server tests verify.
+- **`REV-ACC-6A-011` (P1, CLI `--out`):** rejects symlinks (`lstatSync`),
+  compares `realpathSync` against DB and `-wal`/`-shm`/`-journal` sidecars,
+  writes via sibling temp file + `renameSync` with `unlinkSync` cleanup; CLI
+  regression tests cover symlink/sidecars/atomic replacement.
+- **`REV-ACC-6A-012` (P1, bounds/materialization):** strict ISO-8601
+  `generatedAt` regex, title <=200 control-free chars, `?accounts=` <=100,
+  configurable transaction/row ceilings
+  (`SURE_ACCOUNTING_REPORT_MAX_TRANSACTIONS` default 50000,
+  `SURE_ACCOUNTING_REPORT_MAX_ROWS` default 200000), only requested format
+  materialized (JSON preview avoids parse round-trip via `jsonData`), no
+  duplicate `payload` JSON field; server/CLI 400/exit2 `E_CLI_ARGS` tests.
+- **`REV-ACC-6A-013` (P2, residual Phase 5):** restore replay skips
+  WORM-disabled anchored books in multi-book restore; CLI `authorizeGl`
+  `backup:run` aligns with multi-company module/`companies` presence requiring
+  `system_admin`; `reverseTransaction` idempotent retry resumes strict flush
+  when replay is `posting_pending_worm`; regressions added.
+- **`REV-ACC-6A-014` (P2, report edges):** journal-register keeps `entry.num`
+  in HTML; validates `fiscalYearStart <= period.endDate`, journal
+  `fromDate <= effectiveTo` and WORM cert `asOf`; currency detection includes
+  period fromDate/comparativeAsOf; `maxPostDate` filters by currency; malformed
+  wire rationals become `E_REPORT_NUMERIC`; GL Detail uses a Map; comparative
+  row-sum guards added; metadata_slots book-scoped by joins; journal WORM
+  lookup surfaces non-missing-table DB errors; tests added.
+- **`REV-ACC-6A-015` (P2, scoping/RBAC/hygiene):** CLI `resolveBook` passes
+  requested company and report authorizes requested company before book
+  disclosure; WORM certificate requires `report:read` + `worm:verify`;
+  `reportsScreen` commits query only after API success; company-switch
+  redirects Reports when `!canReportRead`; removed unused
+  `canReportWormCertificate`; server reads live DB `defaultCurrency`;
+  `@shing.wong/sure-accounting-reports` added to
+  `forbid-optin-hooks.mjs` and report packages/sure-document/sure-factor/
+  sure-ui to doctor `lazyOptionalModules`.
+- **`REV-ACC-6A-016` (P2, coverage):** added auth-active CLI RBAC/MFA tests,
+  Playwright downloaded HTML/print-view style/raw-CSS/clipping, Company B,
+  WORM certificate UI and mobile comparative table tests, and SEA smoke HTTP
+  `GET /api/reports` + `GET /api/reports/:type` JSON/HTML CSP checks.
+
+**Exact gate evidence (2026-12-16):**
+- `SURE_ACCOUNTING_REQUIRE_ALL_ENGINES=1 npm run ci` **PASS** — build clean
+  (`core.wasm` 3,956 B / 0 imports; 7 generated document parts; UI 189,671 B);
+  **163/163 tests PASS** (SQLite/Turso/PostgreSQL parity + all new
+  remediation suites); `verify:docs` OK (196 files); `verify:skill` OK
+  (38 commands); `security:check` OK (182 tracked files);
+  `bench:cold` median **102.7 ms** (<150 ms; runs 109.8/102.7/107.2/78.9/82.7);
+  `bench:reports` 100-row Trial Balance median **3.802 ms** and GL Detail
+  **2.424 ms** (<10 ms); packaged SEA **120.8 MB** (`ui-932c824706046299`),
+  `bench:sea` median **226.1 ms** (<300 ms; runs 634.1/201.6/772.9/195.3/226.1);
+  `smoke:sea` PASS including isolated HTTP report JSON/HTML + CSP sandbox.
+- Playwright E2E `SURE_WEB_TESTING_SRC=<sure-web-testing>/src
+  python3 e2e/run_tests.py` **23/23 PASS** (new: opened HTML/print-view style,
+  raw CSS absence, clipping checks, Company B scope, WORM certificate UI,
+  mobile comparative table, zero console/page errors).
+- Live LAN S3 Object Lock suite (`packages/host-node/test/worm-live.test.mjs`)
+  **1/1 PASS** using gitignored `.env.local`; no endpoint/credentials printed or
+  committed (CI skips cleanly without env).
+- `sure-master/scripts/check-stack-reuse.mjs`: **sure-accounting 0 findings**
+  (storage conformant; UI scan clean). Master-wide output still lists
+  pre-existing unrelated findings in `sure-mail` (EXC-UI-001) and
+  `positronic-management` (EXC-UI-003), plus unchecked
+  `positronic-agent-interface`; no upstream changes were made from this
+  product repo.

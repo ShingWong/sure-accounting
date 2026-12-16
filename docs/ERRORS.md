@@ -111,17 +111,32 @@ In `--agent` mode, stdout emits `{ "ok": false, "code": "E_...", "error": "...",
 ## Reports Notes (Phase 6A)
 
 - `E_REPORT_GUARD` (HTTP 500, CLI exit 1) is raised by the report surface when
-  any `sure-document` closed-grammar guard fails (`E_GUARD`); `details.guard`
-  is `"E_GUARD"` and `details.rule` is the failed expression. Missing or
-  unbalanced rows, tampered WORM chain entries/head and failed WORM
-  verification callbacks all fail closed before HTML/JSON/CSV is produced.
+  any `sure-document` closed-grammar guard fails (`E_GUARD`) or an exact BigInt
+  accounting identity assertion fails before rendering; `details.guard` is
+  `"E_GUARD"` and `details.rule` is the failed expression. Missing or
+  unbalanced rows, tampered WORM chain entries/head, incomplete/missing S3
+  receipts, missing canonical JSON, wiped enabled books and failed or omitted
+  WORM verification callbacks all fail closed before HTML/JSON/CSV is produced;
+  certificate `chain.errors` may carry `E_WORM_UNVERIFIED`,
+  `E_WORM_TABLE_MISSING`, `E_RETENTION_MISSING`, `E_DB_MISMATCH` etc.
 - Report query errors reuse the existing domain codes: unknown report
-  types/flags/formats/dates, mixed-currency reports without an explicit
-  `currency` filter, and `--out` targeting the active database return
+  types/flags/formats/dates, malformed strict `generatedAt` timestamps, titles
+  over 200 chars or with control chars, more than 100 `accounts` filters,
+  configured transaction/row ceilings, mixed-currency reports without an
+  explicit `currency` filter, query/header scope conflicts and `--out`
+  targeting the active database, SQLite sidecars or symlinks return
   `E_CLI_ARGS` (HTTP 400, CLI exit 2); cross-company book probes return
   `E_COMPANY_NOT_FOUND` (404); missing accounts/periods in scope return
   `E_ACCOUNT_NOT_FOUND` / `E_PERIOD_NOT_FOUND` (404); `worm-certificate`
-  without the `worm` schema module returns `E_CLI_ARGS` (HTTP 400) and without
-  `worm:verify` RBAC returns `E_AUTH_DENIED` (HTTP 403). `E_REPORT_NUMERIC`
-  (HTTP 500, CLI exit 1) fails closed if exact rationals exceed the common
-  guard scale range.
+  requires both `report:read` and `worm:verify` (and the `worm` schema module,
+  else `E_CLI_ARGS` HTTP 400), returning `E_AUTH_DENIED` (HTTP 403) when
+  unauthorized. `E_REPORT_NUMERIC` (HTTP 500, CLI exit 1) fails closed for
+  malformed wire rationals or exact rationals exceeding the bounded common
+  guard scale (`sum(|scaled_i|) > Number.MAX_SAFE_INTEGER`).
+- Report HTTP HTML responses emit `Content-Security-Policy: default-src
+  'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none';
+  frame-ancestors 'none'; sandbox`, `X-Frame-Options: DENY`,
+  `Referrer-Policy: no-referrer`, `Cross-Origin-Opener-Policy: same-origin`
+  and `X-Content-Type-Options: nosniff`; only the requested format is
+  materialized. `GET /api/reports/:type` accepts membership-validated
+  `companyId`/`bookId` query scope for header-less print views.

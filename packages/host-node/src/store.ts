@@ -2722,6 +2722,13 @@ export class AccountingStore {
                 { idempotencyKey: options.idempotencyKey, existingTransactionId: replay.id },
               );
             }
+            if (replay.status === "posting_pending_worm") {
+              strictPendingScope = {
+                companyId: original.companyId,
+                bookId: original.bookId,
+                txId: replay.id,
+              };
+            }
             return replay;
           }
         }
@@ -4147,7 +4154,7 @@ export class AccountingStore {
           });
           continue;
         }
-        if (tx.status !== "posted" && tx.status !== "posting_pending_worm") {
+        if (tx.status !== "posted") {
           report.errors.push({
             code: "E_DB_MISMATCH",
             seqNo: entry.seqNo,

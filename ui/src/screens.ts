@@ -810,6 +810,10 @@ export function reportsScreen(ctx: ScreenContext): ScreenHandle {
           if (action === "print") {
             const params = new URLSearchParams(currentQuery);
             params.set("format", "html");
+            const companyId = String(report.scope?.companyId ?? ctx.session.activeCompanyId ?? "");
+            const bookId = String(report.scope?.bookId ?? ctx.session.activeBookId ?? "");
+            if (companyId) params.set("companyId", companyId);
+            if (bookId) params.set("bookId", bookId);
             window.open(`/api/reports/${encodeURIComponent(reportType)}?${params.toString()}`, "_blank", "noopener");
             return;
           }
@@ -837,10 +841,11 @@ export function reportsScreen(ctx: ScreenContext): ScreenHandle {
           notify("error", "No report types are available for this role or book.");
           return;
         }
-        currentQuery = buildParams(values);
+        const query = buildParams(values);
         const report = await api<Record<string, any>>(
-          `/api/reports/${encodeURIComponent(reportType)}?${currentQuery.toString()}&format=json`,
+          `/api/reports/${encodeURIComponent(reportType)}?${query.toString()}&format=json`,
         );
+        currentQuery = query;
         currentResult = report;
         clearConflictBanner();
         renderResult();

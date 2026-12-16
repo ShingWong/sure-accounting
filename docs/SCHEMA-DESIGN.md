@@ -365,16 +365,31 @@ DDL and `SchemaInfo`:
   report query filters explicitly by `company_id` and `book_id`; book lookup
   also verifies company ownership so cross-tenant book ids fail with
   `E_COMPANY_NOT_FOUND`.
-- **Trial-balance basis classification:** `unadjusted` excludes
-  year-end-closing transactions referenced by `accounting_periods.closing_tx_id`,
-  reversing entries (`transactions.reverses_tx_id IS NOT NULL`) and adjusting
-  entries tagged in `metadata_slots` (`obj_type='transaction'`,
-  `slot_key IN ('report.adjustment','reporting.adjustment','adjustment')` with
-  string value `true/1/yes/on` or non-zero `int_val`); `adjusted` includes
-  reversing/adjusting entries but still excludes closing entries;
-  `post-closing` includes closing entries. Every basis still sums each
-  split's exact rational `(value_num, value_denom)` and requires the ledger to
-  net to zero (`totals.balance == 0` guard fails closed with `E_GUARD`).
+- **Trial-balance basis classification:** closing transactions are the union
+  of `accounting_periods.closing_tx_id` and scoped
+  `transactions.idempotency_key LIKE 'year-end-close:%'` rows (covering every
+  currency created by multi-currency year-end close). For `adjusted`/
+  `unadjusted`, only closing entries belonging to the current fiscal year or
+  the period ending at the report date are excluded, so prior-year closes stay
+  closed; `post-closing` includes closing entries. `unadjusted` additionally
+  excludes only explicit adjusting entries tagged in `metadata_slots`
+  (`obj_type='transaction'`, `slot_key IN
+  ('report.adjustment','reporting.adjustment','adjustment')` with string value
+  `true/1/yes/on` or non-zero `int_val`) scoped to the active book and current
+  period; ordinary `reverses_tx_id` reversals remain included. Every basis
+  sums each split's exact rational `(value_num, value_denom)` and requires the
+  ledger to net to zero via exact BigInt assertions and the closed-grammar
+  `E_GUARD` checks.
+- **Cash-flow classification:** GAAP defaults route cash (`CASH`/`BANK`) out
+  of activity sections, current operating assets (`RECEIVABLE`, codes
+  1000-1499, inventory/prepaid and contra-assets such as accumulated
+  depreciation) to operating adjustments, long-term assets to investing, and
+  equity/long-term debt (codes 2500-2999 or long-term/mortgage/bond/note names)
+  to financing. Per-account metadata overrides in `metadata_slots`
+  (`obj_type='account'`, keys such as `report.cashflow.section` /
+  `cash_flow.section` with string or JSON value `operating|investing|financing`)
+  override defaults; currency detection for cash flow covers the full date
+  history so prior-period beginning-cash currencies are visible.
 - **Exactness & currency:** report arithmetic uses BigInt rationals with no
   floats. Multi-currency transaction sets fail closed with `E_CLI_ARGS` unless
   an explicit currency filter is provided; no report converts or sums across
@@ -390,11 +405,23 @@ DDL and `SchemaInfo`:
   `totals.total_debit == totals.total_credit`,
   `count(rows.account) == 0 or totals.total_debit == sum(rows.debitGuard)`)
   are the single source of truth for fail-closed validation.
-- **WORM certificate scope:** the certificate reads canonical
-  `worm_archives.entry_json` plus row columns and verifies row-vs-canonical
-  equality, contiguous `seq_no`, SHA-256 `prev_entry_hash` links, 64-hex
-  hashes, both `ed25519` and `ml-dsa-65` signature algorithm entries, archived/
-  verified status, retention mode/date receipts, chain range and
-  `books.worm_seq_no`/`worm_head_hash`; an optional `wormVerify` callback adds
-  full cryptographic/S3 verification and failures fail closed through the
-  certificate guard.
+- **WORM certificate scope:** the certificate reads company
+  `worm_enabled` and canonical `worm_archives.entry_json` plus row columns and
+  verifies valid canonical JSON, row-vs-canonical equality, contiguous
+  `seq_no`, SHA-256 `prev_entry_hash` links, 64-hex hashes, both `ed25519` and
+  `ml-dsa-65` signature algorithm entries, archived/verified status, complete
+  S3 receipt fields (`s3_bucket`/`s3_key`/`s3_version_id`/`s3_etag`),
+  retention mode/date receipts, chain range and
+  `books.worm_seq_no`/`worm_head_hash`. `wormVerify` is required and must
+  return `ok === true` whenever the book is WORM-enabled or has archive rows/
+  head sequence; omitted callbacks fail closed with `E_WORM_UNVERIFIED`,
+  missing enabled tables fail with `E_WORM_TABLE_MISSING`, and caught callback
+  errors are path-sanitized. Per-row errors are keyed by row index.
+- **Report input/output hardening:** `generatedAt` requires strict ISO-8601
+  date/timestamp syntax, titles are capped at 200 control-free characters,
+  GL `accounts` filters at 100, and transaction/row ceilings are configurable
+  (`SURE_ACCOUNTING_REPORT_MAX_TRANSACTIONS`/`_MAX_ROWS`). Only the requested
+  output format is materialized; the standalone HTML shell preserves
+  sure-document `<style>`/@page CSS with compact print cell padding, doctype
+  and utf-8 meta/title; CSV neutralizes spreadsheet formula prefixes while
+  emitting plain signed decimals for money.

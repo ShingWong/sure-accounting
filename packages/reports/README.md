@@ -18,7 +18,7 @@ point ledger arithmetic.
 | `balance-sheet` | Statement of financial position as of a date with comparative prior period and `Assets == Liabilities + Equity` guards. |
 | `cash-flow` | Indirect-method operating, investing and financing cash flows reconciled from beginning cash to ending cash. |
 | `journal-register` | Journal entry register and audit trail (lifecycle actors, reversals, attachments, WORM links) with balanced debit/credit guards. |
-| `worm-certificate` | WORM provenance verification certificate with chain genesis/root/head, per-entry hashes, hybrid signature algorithms and S3 Object Lock retention receipts; fails closed when chain links, signatures, statuses or verification fail. |
+| `worm-certificate` | WORM provenance verification certificate with chain genesis/root/head, per-entry hashes, hybrid signature algorithms and complete S3 Object Lock retention receipts; fails closed when enabled/empty books lack a successful `wormVerify` callback, canonical JSON is missing/corrupt, receipts are incomplete, or chain links/signatures/statuses fail. |
 
 ## Declarative layout + document parts
 
@@ -33,9 +33,12 @@ point ledger arithmetic.
   and builds a flow-mode `sure-document` layout per report (letter portrait or
   landscape, running headers/footers, `Page N of M`, sheet furniture and a
   flowing table with repeated headers).
-- `src/format.ts` wraps sure-document's `@page` output in a standalone HTML
-  shell using `@shing.wong/sure-ui/compose` CSS (no custom markup controls) and
-  implements exact BigInt decimal formatting, CSV escaping and guard scaling.
+- `src/format.ts` wraps sure-document's `@page` output in a standalone
+  `<!doctype html>` HTML shell (utf-8 charset, escaped title, shared
+  `@shing.wong/sure-ui/compose` CSS and compact print cell padding matching
+  `rowHeight`) and implements exact BigInt decimal formatting, formula-safe CSV
+  escaping and bounded guard scaling (exact BigInt identity assertions run
+  before `renderDocument`).
 
 ## Mathematical guards
 
@@ -52,11 +55,15 @@ totals.beginning_cash + totals.net_change == totals.ending_cash
 totals.errors == 0
 ```
 
-Exact rationals are converted to a common integer scale for guard numbers; if
-the common scale would exceed JavaScript's exact safe-integer range, rendering
-fails closed with `E_REPORT_NUMERIC` instead of silently rounding. A failed
-guard throws `ReportError` with code `E_REPORT_GUARD`, `guardCode: "E_GUARD"`
-and `details.guard: "E_GUARD"`. The underlying `sure-document` error code is
+All accounting identities are asserted in exact `BigInt` rational arithmetic
+before `renderDocument`. Guard numbers are then converted to a bounded common
+integer scale (`sum(|scaled_i|) <= Number.MAX_SAFE_INTEGER`); oversized exact
+scales fail closed with `E_REPORT_NUMERIC`, while coprime-denominator families
+whose lcm exceeds the safe range degrade to a bounded scale after exact
+verification so reports remain available without unbounded lcm work. YAML
+empty-row guards require both zero rows and zero totals. A failed guard throws
+`ReportError` with code `E_REPORT_GUARD`, `guardCode: "E_GUARD"` and
+`details.guard: "E_GUARD"`. The underlying `sure-document` error code is
 `E_GUARD`.
 
 ## Programmatic API
@@ -73,18 +80,24 @@ const artifact = await generateReport({
   options: { asOf: "2026-12-31", basis: "adjusted", comparative: true, currency: "USD" },
   format: "html",
 });
-console.log(artifact.html, artifact.json, artifact.csv, artifact.sheets, artifact.guards);
+console.log(artifact.content, artifact.htmlSha256, artifact.sheets, artifact.guards);
 ```
 
 `renderReportPayload(payload, { format })` is pure and synchronous for
-fixtures and benchmarks. All query functions take an explicit
-`{ companyId, bookId }` scope and filter every SQL statement by both
-`company_id` and `book_id`. Reports fail closed with `E_CLI_ARGS` when a
-ledger spans more than one transaction currency unless an explicit `currency`
-filter is supplied; amounts and totals are exact BigInt rationals `(num, denom)`
-in JSON (`exact`, `exactTotals`, `payload`) and deterministically formatted in
-HTML/CSV (accounting parentheses in HTML/JSON display, plain signed decimals in
-CSV).
+fixtures and benchmarks. Only the requested format is materialized (`html`,
+`json` or `csv`); the other two artifact fields remain empty strings. JSON
+uses the deterministic `sure-accounting-report/1` envelope (no duplicate
+`payload` copy). All query functions take an explicit `{ companyId, bookId }`
+scope and filter every SQL statement by both `company_id` and `book_id`.
+Reports fail closed with `E_CLI_ARGS` when a ledger spans more than one
+transaction currency unless an explicit `currency` filter is supplied; amounts
+and totals are exact BigInt rationals `(num, denom)` in JSON (`exact`,
+`exactTotals`) and deterministically formatted in HTML/CSV (accounting
+parentheses in HTML/JSON display, plain signed decimals in CSV). CSV cells
+neutralize spreadsheet formula prefixes (`=`, `+`, `-`, `@`, tab, CR) for
+non-numeric text. Row/transaction ceilings are configurable via
+`SURE_ACCOUNTING_REPORT_MAX_TRANSACTIONS` and `SURE_ACCOUNTING_REPORT_MAX_ROWS`
+(defaults 50000/200000).
 
 ## Output formats and CLI
 

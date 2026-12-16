@@ -18,6 +18,7 @@ import os
 import secrets
 import sqlite3
 import struct
+import subprocess
 import time
 from pathlib import Path
 
@@ -82,6 +83,52 @@ def _wait_form_value(page, selector: str, expected: str, timeout: float = 10.0) 
 
 def _no_horizontal_overflow(page) -> bool:
     return page.evaluate("() => document.documentElement.scrollWidth <= window.innerWidth + 1")
+
+
+def _assert_print_document(target, expected_text: str) -> None:
+    body = target.inner_text("body")
+    if "@layer" in body or "--sure-" in body:
+        raise AssertionError(f"raw CSS text rendered visibly in report body: {body[:160]!r}")
+    if expected_text not in body:
+        raise AssertionError(f"report body missing expected text {expected_text!r}")
+    info = target.evaluate(
+        """() => {
+          const style = document.querySelector("head style");
+          const meta = document.querySelector('meta[charset="utf-8"]');
+          const cell = document.querySelector(".sure-table__cell");
+          const padding = cell ? getComputedStyle(cell).paddingTop : null;
+          const fontSize = cell ? getComputedStyle(cell).fontSize : null;
+          const clippedRows = [];
+          for (const sheet of document.querySelectorAll(".sure-document__sheet")) {
+            const sr = sheet.getBoundingClientRect();
+            for (const tr of sheet.querySelectorAll("tbody tr")) {
+              const r = tr.getBoundingClientRect();
+              if (r.height > 0 && (r.bottom > sr.bottom + 1 || r.top < sr.top - 1)) {
+                clippedRows.push({ rowBottom: r.bottom, sheetBottom: sr.bottom });
+              }
+            }
+          }
+          const overflowSheets = [...document.querySelectorAll(".sure-document__sheet")]
+            .filter((sheet) => sheet.scrollHeight > sheet.clientHeight + 1).length;
+          return {
+            style: Boolean(style && style.textContent.includes("@page")),
+            lang: document.documentElement.lang,
+            charset: Boolean(meta),
+            padding,
+            fontSize,
+            clippedRows,
+            overflowSheets,
+          };
+        }"""
+    )
+    if not info["style"] or info["lang"] != "en" or not info["charset"]:
+        raise AssertionError(f"report HTML shell/style framing invalid: {info}")
+    if info["clippedRows"] or info["overflowSheets"]:
+        raise AssertionError(f"report rows clipped inside sheets: {info}")
+    if info["fontSize"] is None or float(info["fontSize"].replace("px", "")) > 12:
+        raise AssertionError(f"report cell font not compact: {info}")
+    if info["padding"] is None or float(info["padding"].replace("px", "")) > 3:
+        raise AssertionError(f"report cell padding not compact: {info}")
 
 
 def _totp(secret_b32: str, timestamp: float | None = None) -> str:
@@ -487,9 +534,106 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
         parsed = json.loads(json_path.read_text(encoding="utf-8"))
         if parsed.get("reportType") != "journal-register" or parsed.get("guardStatus") != "passed":
             raise AssertionError("downloaded JSON report envelope was invalid")
-        return "Reports screen preview + HTML/CSV/JSON downloads from the sure-factor catalog UI"
+        # Open the downloaded HTML file in a real browser page and verify shell,
+        # style execution, zero raw CSS body text and zero clipped rows.
+        html_page = page.context.new_page()
+        html_page.goto(html_path.as_uri(), wait_until="load")
+        _assert_print_document(html_page, "E2E Service Sale")
+        if html_page.locator("head style").count() == 0:
+            raise AssertionError("downloaded HTML has no <style> element in <head>")
+        html_page.close()
+        # Open print view uses query-scoped scope params and renders in a popup.
+        with page.expect_popup() as popup_info:
+            page.locator('button', has_text="Open print view").first.click()
+        popup = popup_info.value
+        popup.wait_for_load_state("load")
+        _assert_print_document(popup, "E2E Service Sale")
+        if "format=html" not in popup.url or "companyId=" not in popup.url or "bookId=" not in popup.url:
+            raise AssertionError(f"print view URL missing html/scope query params: {popup.url}")
+        popup.close()
+        return "Reports screen preview + HTML/CSV/JSON downloads, opened HTML & print view with style/CSP framing and zero raw CSS/clipped rows"
 
     step("reports screen and export downloads", reports_export)
+
+    def company_b_print_view() -> str:
+        seed_script = Path(__file__).resolve().parent / "seed_company_b.mjs"
+        seeded = subprocess.run(
+            [
+                "node",
+                str(seed_script),
+                str(Path(WORK) / "ledger.db"),
+                OWNER_EMAIL,
+            ],
+            cwd=str(Path.cwd()),
+            env={**os.environ, "NODE_NO_WARNINGS": "1"},
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        if seeded.returncode != 0:
+            raise AssertionError(f"seed_company_b failed: {seeded.stdout}{seeded.stderr}")
+        ids = json.loads(seeded.stdout.strip().splitlines()[-1])
+        page.reload(wait_until="load")
+        _wait_body(page, "E2E Conflict Recovered")
+        _click_nav(page, "Settings")
+        _wait_body(page, "Users & roles")
+        _poll(
+            lambda: page.locator('form[aria-label="Active company"]').count(),
+            bool,
+            timeout=10,
+            message="company switch form did not render",
+        )
+        page.select_option('form[aria-label="Active company"] #field-companyId', ids["companyBId"])
+        _submit(page, "Active company", "Switch company")
+        _poll(
+            lambda: page.locator('form[aria-label="Active company"] #field-companyId').input_value(),
+            lambda value: value == ids["companyBId"],
+            timeout=12,
+            message="active company did not switch to company-b",
+        )
+        _click_nav(page, "Reports")
+        _wait_body(page, "Reports & exports")
+        _poll(
+            lambda: page.locator('form[aria-label="Generate report"]').count(),
+            bool,
+            timeout=10,
+            message="report form for company B",
+        )
+        page.select_option('form[aria-label="Generate report"] #field-reportType', "trial-balance")
+        page.fill('form[aria-label="Generate report"] #field-asOf', "2026-12-31")
+        _submit(page, "Generate report")
+        _wait_body(page, "B Revenue")
+        _wait_body(page, "777.77")
+        with page.expect_popup() as popup_info:
+            page.locator('button', has_text="Open print view").first.click()
+        popup = popup_info.value
+        popup.wait_for_load_state("load")
+        _assert_print_document(popup, "B Revenue")
+        if "companyId=company-b" not in popup.url:
+            raise AssertionError(f"Company B print URL missing query scope: {popup.url}")
+        if "E2E Service Sale" in popup.inner_text("body"):
+            raise AssertionError("Company B print view leaked Company A data")
+        popup.close()
+        # Switch back to the primary company for subsequent steps.
+        _click_nav(page, "Settings")
+        _wait_body(page, "Users & roles")
+        _poll(
+            lambda: page.locator('form[aria-label="Active company"]').count(),
+            bool,
+            timeout=10,
+            message="company switch form after company B",
+        )
+        page.select_option('form[aria-label="Active company"] #field-companyId', ids["companyAId"])
+        _submit(page, "Active company", "Switch company")
+        _poll(
+            lambda: page.locator('form[aria-label="Active company"] #field-companyId').input_value(),
+            lambda value: value == ids["companyAId"],
+            timeout=12,
+            message="active company did not switch back",
+        )
+        return "Company B switched active scope; print view URL carries companyId/bookId and renders Company B data with no Company A leak"
+
+    step("Company B print view scope", company_b_print_view)
 
     def periods() -> str:
         _click_nav(page, "Periods")
@@ -620,6 +764,33 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
         return "WORM screen: status strict, sync, full verify, proof export, encrypted backup and replay=true restore (sessions invalidated)"
 
     step("WORM archival UI flows", worm_ui)
+
+    def worm_certificate_ui() -> str:
+        _click_nav(page, "Reports")
+        _wait_body(page, "Reports & exports")
+        _poll(
+            lambda: page.locator('form[aria-label="Generate report"]').count(),
+            bool,
+            timeout=10,
+            message="report form for worm certificate",
+        )
+        page.select_option('form[aria-label="Generate report"] #field-reportType', "worm-certificate")
+        _submit(page, "Generate report")
+        _wait_body(page, "WORM Provenance Verification Certificate")
+        _wait_body(page, "tx.posted")
+        with page.expect_popup() as popup_info:
+            page.locator('button', has_text="Open print view").first.click()
+        popup = popup_info.value
+        popup.wait_for_load_state("load")
+        popup_text = popup.inner_text("body")
+        if "@layer" in popup_text or "tx.posted" not in popup_text:
+            raise AssertionError("worm-certificate print view missing chain entry or leaked raw CSS")
+        if "WORM Provenance Verification Certificate" not in popup_text:
+            raise AssertionError("worm-certificate print view missing title")
+        popup.close()
+        return "worm-certificate report generated in UI with verified tx.posted rows and print-ready HTML"
+
+    step("WORM certificate report UI flow", worm_certificate_ui)
 
     def gnucash() -> str:
         _click_nav(page, "GnuCash")
@@ -754,6 +925,16 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
         _wait_body(page_m, "Reports & exports")
         if not _no_horizontal_overflow(page_m):
             raise AssertionError("reports screen overflows horizontally on mobile")
+        _poll(lambda: page_m.locator('form[aria-label="Generate report"]').count(), bool, timeout=10, message="mobile report form")
+        page_m.select_option('form[aria-label="Generate report"] #field-reportType', "trial-balance")
+        page_m.select_option('form[aria-label="Generate report"] #field-comparative', "true")
+        page_m.fill('form[aria-label="Generate report"] #field-asOf', "2026-12-31")
+        _submit(page_m, "Generate report")
+        _wait_body(page_m, "PRIOR")
+        _wait_body(page_m, "4,321.00")
+        _poll(lambda: page_m.locator(".sure-table__row").count(), lambda count: count > 0, timeout=10, message="mobile comparative report rows")
+        if not _no_horizontal_overflow(page_m):
+            raise AssertionError("mobile comparative report overflows horizontally")
         _click_nav(page_m, "Settings")
         _wait_body(page_m, "Appearance")
         if not _no_horizontal_overflow(page_m):

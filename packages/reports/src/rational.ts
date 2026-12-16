@@ -3,6 +3,8 @@
 // deterministic decimal formatting. No floating point is used for ledger
 // balances, report totals, CSV cells or exact JSON values.
 
+import { ReportError } from "./errors.js";
+
 export interface Rat {
   num: bigint;
   denom: bigint;
@@ -49,7 +51,29 @@ export function rat(num: bigint | string | number, denom: bigint | string | numb
 }
 
 export function ratFromWire(value: RationalWire): Rat {
-  return rat(value.num, value.denom);
+  if (
+    !value ||
+    typeof value !== "object" ||
+    typeof value.num !== "string" ||
+    typeof value.denom !== "string" ||
+    !/^-?\d+$/.test(value.num.trim()) ||
+    !/^-?\d+$/.test(value.denom.trim())
+  ) {
+    throw new ReportError("E_REPORT_NUMERIC", "malformed rational wire value");
+  }
+  try {
+    const parsed = rat(value.num.trim(), value.denom.trim());
+    if (parsed.denom <= 0n) {
+      throw new ReportError("E_REPORT_NUMERIC", "report rational has a non-positive denominator");
+    }
+    return parsed;
+  } catch (error) {
+    if (error instanceof ReportError) throw error;
+    throw new ReportError("E_REPORT_NUMERIC", "malformed rational wire value", {
+      num: value.num,
+      denom: value.denom,
+    });
+  }
 }
 
 export function ratToWire(value: Rat): RationalWire {

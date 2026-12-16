@@ -154,6 +154,35 @@ try {
     throw new Error("GET /api/accounts missing applied COA account");
   }
 
+  const reportsMetaResponse = await call("/api/reports");
+  if (!reportsMetaResponse.ok) throw new Error(`GET /api/reports -> ${reportsMetaResponse.status} ${await reportsMetaResponse.text()}`);
+  const reportsMeta = await reportsMetaResponse.json();
+  if (!reportsMeta.data?.reports?.some((entry) => entry.type === "trial-balance")) {
+    throw new Error("GET /api/reports did not list trial-balance");
+  }
+  if (reportsMeta.data.defaultCurrency !== "USD") {
+    throw new Error(`GET /api/reports returned defaultCurrency ${String(reportsMeta.data.defaultCurrency)}`);
+  }
+  const reportJsonResponse = await call("/api/reports/trial-balance?format=json&asOf=2026-12-31&currency=USD");
+  if (!reportJsonResponse.ok) throw new Error(`GET /api/reports/trial-balance -> ${reportJsonResponse.status} ${await reportJsonResponse.text()}`);
+  const reportApi = await reportJsonResponse.json();
+  if (
+    reportApi.ok !== true ||
+    reportApi.data?.reportType !== "trial-balance" ||
+    reportApi.data?.guardStatus !== "passed"
+  ) {
+    throw new Error("GET /api/reports/trial-balance returned an invalid report envelope");
+  }
+  const reportHtmlResponse = await call("/api/reports/trial-balance?format=html&download=1&asOf=2026-12-31&currency=USD");
+  if (!reportHtmlResponse.ok) throw new Error(`GET /api/reports/trial-balance?format=html -> ${reportHtmlResponse.status}`);
+  const reportHtmlText = await reportHtmlResponse.text();
+  if (!reportHtmlText.startsWith("<!doctype html>") || !reportHtmlText.includes("@page")) {
+    throw new Error("GET /api/reports HTML output is not a standalone sure-document");
+  }
+  if (!(reportHtmlResponse.headers.get("content-security-policy") ?? "").includes("sandbox")) {
+    throw new Error("GET /api/reports HTML output missing sandbox CSP header");
+  }
+
   const rootResponse = await call("/");
   const html = await rootResponse.text();
   if (!rootResponse.ok || !html.includes("sure-accounting")) throw new Error("GET / UI failed");
@@ -264,7 +293,7 @@ try {
   }
 
   console.log(
-    "smoke:sea PASS — isolated COA GET/apply, accounts, UI assets, GnuCash export/import dry-run, packaged coa + report CLI (human + --agent, @page HTML/JSON)",
+    "smoke:sea PASS — isolated COA GET/apply, accounts, report HTTP API (JSON/HTML + CSP sandbox), UI assets, GnuCash export/import dry-run, packaged coa + report CLI (human + --agent, @page HTML/JSON)",
   );
 } catch (error) {
   console.error(`smoke:sea FAILED — ${error instanceof Error ? error.message : String(error)}`);

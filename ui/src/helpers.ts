@@ -52,10 +52,6 @@ export function canReportRead(session: any): boolean {
   );
 }
 
-export function canReportWormCertificate(session: any): boolean {
-  return canWormVerify(session);
-}
-
 export function canWormVerify(session: any): boolean {
   if (!session?.modules?.worm) return false;
   if (!session.authActive) return true;

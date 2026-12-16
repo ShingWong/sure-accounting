@@ -19,7 +19,7 @@ behavior:
 family: data
 data:
   entity: accounting
-  projection: [line, changeGuard]
+  projection: [line, changeGuard, priorChangeGuard]
   shape: rows
 print:
   keepTogether: false
@@ -33,7 +33,8 @@ guards:
   - totals.operating_cash == totals.net_income + totals.operating_adjustments
   - totals.prior_beginning_cash + totals.prior_net_change == totals.prior_ending_cash
   - totals.prior_net_change == totals.prior_operating_cash + totals.prior_investing_cash + totals.prior_financing_cash
-  - count(rows.line) == 0 or sum(rows.changeGuard) == totals.net_change
+  - (count(rows.line) == 0 and totals.net_change == 0) or (count(rows.line) > 0 and sum(rows.changeGuard) == totals.net_change)
+  - (count(rows.line) == 0 and totals.prior_net_change == 0) or (count(rows.line) > 0 and sum(rows.priorChangeGuard) == totals.prior_net_change)
 fixture:
   input:
     synthetic: true
@@ -43,8 +44,10 @@ fixture:
     rows:
       - line: Net income
         changeGuard: 70
+        priorChangeGuard: 0
       - line: Net cash from operating activities
         changeGuard: 0
+        priorChangeGuard: 0
     totals: { net_income: 70, operating_adjustments: 0, operating_cash: 70, investing_cash: 0, financing_cash: 0, net_change: 70, beginning_cash: 30, ending_cash: 100, prior_beginning_cash: 0, prior_net_change: 0, prior_ending_cash: 0, prior_operating_cash: 0, prior_investing_cash: 0, prior_financing_cash: 0 }
   expect:
     html_contains: ['Statement of Cash Flows', 'Operating activities', 'Ending cash']

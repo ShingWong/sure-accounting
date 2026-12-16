@@ -542,3 +542,16 @@ spec-driven UI/documents** pattern established by `sure-mail`,
   and real SQLite/Turso/PostgreSQL GL fixtures prove guards, tenant/book
   scoping, multi-currency filtering, multi-sheet GL detail and live WORM
   certificate verification/tamper detection.
+- **Phase 6A review remediation:** standalone HTML now preserves the
+  `<style>`/`@page` suffix and adds doctype/utf-8/title plus compact print cell
+  padding with regenerated goldens; WORM certificate fails closed on
+  enabled/wiped/unverified/tampered books with complete S3 receipts and
+  sanitized errors; trial balance preserves prior-year closes and scopes
+  unadjusted exclusions to explicit current adjustment markers; multi-currency
+  year-end closes are recognised via idempotency-key union; cash-flow GAAP
+  classification and prior-currency detection are corrected; exact BigInt
+  identity assertions and bounded guard scaling close float64/coprime DoS
+  paths; CSV formula injection is neutralized with plain-decimal moneyCsv;
+  report scope query params, CSP/framing headers, CLI `--out` symlink/sidecar/
+  atomic guards, strict input limits, single-format materialization and
+  auth-active CLI coverage are enforced. See `session-state.md` §12.1.

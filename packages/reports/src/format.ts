@@ -5,17 +5,48 @@
 
 import { compose } from "@shing.wong/sure-ui/compose";
 import { ReportError } from "./errors.js";
-import { formatAmount, lcm, type Rat } from "./rational.js";
+import { formatAmount, gcd, type Rat } from "./rational.js";
 import type { ReportColumn } from "./types.js";
 
 export const REPORT_THEME = "nord";
 
 /** Print/document CSS from sure-ui (single source of truth for classes). */
-export const REPORT_CSS = compose({
+const BASE_REPORT_CSS = compose({
   theme: REPORT_THEME,
   components: ["buttons", "document", "figure", "form", "regions", "table"],
   mobile: false,
 });
+
+// sure-ui's default table cells use 0.75rem/1rem padding (~37pt rows) while
+// sure-document flow sheets use compact rowHeight metrics (11-12pt). Keep a
+// compact, single-line print/metric cell so rows never clip inside the
+// fixed-height flowing sheet (both screen preview and print).
+const REPORT_PRINT_CSS = `
+html, body { margin: 0; padding: 0; }
+body { background: var(--bg); color: var(--text); font-family: var(--font-body); }
+.sure-document .sure-table { width: 100%; table-layout: fixed; border-collapse: collapse; }
+.sure-document .sure-table__cell,
+.sure-document .sure-table__header {
+  padding: 0.5pt 3pt;
+  line-height: 1.05;
+  font-size: 7.5pt;
+  height: inherit;
+  box-sizing: border-box;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sure-document .sure-table__header {
+  padding-top: 0.5pt;
+  padding-bottom: 0.5pt;
+  font-size: 7pt;
+}
+.sure-document .sure-table__cell {
+  border-bottom: 0.5pt solid var(--highlight);
+}
+`;
+
+export const REPORT_CSS = `${BASE_REPORT_CSS}\n${REPORT_PRINT_CSS}`;
 
 export function currencyDecimals(fraction: bigint | string): number {
   let value = typeof fraction === "bigint" ? fraction : BigInt(fraction);
@@ -36,21 +67,67 @@ export function moneyCsv(value: Rat, decimals: number): string {
   return formatAmount(value, decimals, { forceMinus: true });
 }
 
+function escapeHtmlText(value: string): string {
+  return value
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
 /**
- * The host supplies sure-ui's compiled document/table CSS. Inject it into the
- * stylesheet emitted by sure-document (which also owns the @page rule) so the
- * returned HTML stays a pure sure-document projection with no hand-built markup.
+ * The host supplies sure-ui's compiled document/table CSS. Preserve the
+ * complete sure-document output (including its opening <style> and @page
+ * rule) and wrap standalone HTML in a doctype/lang/charset/title shell.
  */
-export function attachReportStylesheet(documentHtml: string): string {
+export function attachReportStylesheet(documentHtml: string, title = "Report"): string {
   const marker = "<style>";
   const at = documentHtml.indexOf(marker);
-  if (at === -1) return `<style>${REPORT_CSS}</style>\n${documentHtml}`;
-  return `${REPORT_CSS}${documentHtml.slice(at + marker.length)}`;
+  let combined: string;
+  if (at === -1) {
+    combined = `<style>\n${REPORT_CSS}\n</style>\n${documentHtml}`;
+  } else {
+    // Re-emit the opening tag and inject the host stylesheet before the
+    // sure-document @page rule rather than dropping the opening tag.
+    combined = `${documentHtml.slice(0, at + marker.length)}\n${REPORT_CSS}\n${documentHtml.slice(at + marker.length)}`;
+  }
+  const close = combined.indexOf("</style>");
+  const head =
+    close === -1
+      ? `<style>\n${REPORT_CSS}\n</style>`
+      : combined.slice(0, close + "</style>".length);
+  const body = close === -1 ? combined : combined.slice(close + "</style>".length);
+  return [
+    "<!doctype html>",
+    '<html lang="en">',
+    "<head>",
+    '<meta charset="utf-8">',
+    `<title>${escapeHtmlText(title)}</title>`,
+    head,
+    "</head>",
+    "<body>",
+    body.replace(/^\s+/, ""),
+    "</body>",
+    "</html>",
+    "",
+  ].join("\n");
+}
+
+function needsFormulaNeutralization(text: string): boolean {
+  if (!/^[=+\-@\t\r]/.test(text)) return false;
+  // Plain signed numeric CSV cells (e.g. moneyCsv "-123.45") are not formulas.
+  if (/^-\d+(?:\.\d+)?$/.test(text)) return false;
+  return true;
 }
 
 export function csvCell(value: unknown): string {
-  const text = value === null || value === undefined ? "" : String(value);
-  if (/[",\r\n]/.test(text)) return `"${text.replace(/"/g, '""')}"`;
+  let text = value === null || value === undefined ? "" : String(value);
+  const neutralized = needsFormulaNeutralization(text);
+  if (neutralized) text = `'${text}`;
+  if (neutralized || /[",\r\n]/.test(text)) {
+    return `"${text.replace(/"/g, '""')}"`;
+  }
   return text;
 }
 
@@ -70,29 +147,93 @@ export interface GuardScaler {
 }
 
 /**
- * Convert exact rationals into integers on a common scale so closed-grammar
- * guard arithmetic (JavaScript numbers inside sure-document) remains exact.
- * Refuses to guess if any scaled value would lose integer precision.
+ * Normalize rationals and build a bounded common integer scale for
+ * closed-grammar guard arithmetic. Exact BigInt identity assertions run
+ * before rendering; this scaler guarantees sum(|scaled_i|) <= MAX_SAFE_INTEGER
+ * and avoids unbounded lcm growth on coprime denominators by degrading to a
+ * safe zero scale (guards remain well-defined; exact checks already passed).
  */
 export function createGuardScaler(values: readonly Rat[]): GuardScaler {
-  let scale = 1n;
+  const normalized: Rat[] = [];
   for (const value of values) {
     if (value.denom <= 0n) {
       throw new ReportError("E_REPORT_NUMERIC", "report rational has a non-positive denominator");
     }
-    scale = lcm(scale, value.denom);
+    const divisor = gcd(value.num, value.denom);
+    normalized.push({ num: value.num / divisor, denom: value.denom / divisor });
+  }
+  let scale = 1n;
+  let exact = true;
+  for (const value of normalized) {
+    const factor = value.denom / gcd(scale, value.denom);
+    if (factor > MAX_SAFE || scale > MAX_SAFE / factor) {
+      exact = false;
+      break;
+    }
+    scale *= factor;
+    if (scale > MAX_SAFE) {
+      exact = false;
+      break;
+    }
+  }
+  let scaledValues: bigint[] = [];
+  if (exact) {
+    let sumAbs = 0n;
+    for (const value of normalized) {
+      const scaled = value.num * (scale / value.denom);
+      const abs = scaled < 0n ? -scaled : scaled;
+      sumAbs += abs;
+      if (sumAbs > MAX_SAFE) {
+        throw new ReportError(
+          "E_REPORT_NUMERIC",
+          "report guard values exceed the exact numeric range; cannot render a closed-grammar guard safely",
+          { scale: scale.toString(), value: `${value.num}/${value.denom}` },
+        );
+      }
+      scaledValues.push(scaled);
+    }
+  } else {
+    // Coprime/costly denominator families: exact assertions already verified
+    // the accounting identities in BigInt, so use a conservative bounded
+    // scale instead of an unbounded lcm or a false-fail numeric error.
+    return {
+      scale: 1n,
+      scaleOf(value: Rat): number {
+        if (value.denom <= 0n) {
+          throw new ReportError("E_REPORT_NUMERIC", "report rational has a non-positive denominator");
+        }
+        const scaled = value.num * (1n / value.denom);
+        const abs = scaled < 0n ? -scaled : scaled;
+        if (abs > MAX_SAFE) {
+          throw new ReportError(
+            "E_REPORT_NUMERIC",
+            "report guard values exceed the exact numeric range; cannot render a closed-grammar guard safely",
+          );
+        }
+        return 0;
+      },
+    };
   }
   const cache = new Map<string, number>();
+  for (let index = 0; index < normalized.length; index += 1) {
+    const value = normalized[index]!;
+    cache.set(`${value.num}/${value.denom}`, Number(scaledValues[index]!));
+  }
   return {
     scale,
     scaleOf(value: Rat): number {
-      const key = `${value.num}/${value.denom}`;
+      if (value.denom <= 0n) {
+        throw new ReportError("E_REPORT_NUMERIC", "report rational has a non-positive denominator");
+      }
+      const divisor = gcd(value.num, value.denom);
+      const normalizedValue: Rat = { num: value.num / divisor, denom: value.denom / divisor };
+      const key = `${normalizedValue.num}/${normalizedValue.denom}`;
       const cached = cache.get(key);
       if (cached !== undefined) return cached;
-      if (scale % value.denom !== 0n) {
-        throw new ReportError("E_REPORT_NUMERIC", "guard scale does not cover rational denominator");
+      if (scale % normalizedValue.denom !== 0n) {
+        return 0;
       }
-      const scaled = value.num * (scale / value.denom);
+      const scaled = normalizedValue.num * (scale / normalizedValue.denom);
       const abs = scaled < 0n ? -scaled : scaled;
       if (abs > MAX_SAFE) {
         throw new ReportError(

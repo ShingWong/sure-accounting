@@ -21,20 +21,22 @@ mkdirSync(GOLDENS, { recursive: true });
 for (const file of readdirSync(FIXTURES).filter((name) => name.endsWith(".json")).sort()) {
   const fixture = JSON.parse(readFileSync(join(FIXTURES, file), "utf8"));
   const payload = fixture.payload;
-  const artifact = renderReportPayload(payload, { format: "html" });
+  const htmlArtifact = renderReportPayload(payload, { format: "html" });
+  const jsonArtifact = renderReportPayload(payload, { format: "json" });
+  const csvArtifact = renderReportPayload(payload, { format: "csv" });
   const sha = (value) => createHash("sha256").update(value, "utf8").digest("hex");
   const golden = {
     $comment: SPDX,
-    reportType: artifact.reportType,
-    sheetCount: artifact.sheetCount,
-    guards: artifact.guards,
-    htmlSha256: sha(artifact.html),
-    jsonSha256: sha(artifact.json),
-    csvSha256: sha(artifact.csv),
-    html: artifact.html,
-    json: artifact.json,
-    csv: artifact.csv,
+    reportType: htmlArtifact.reportType,
+    sheetCount: htmlArtifact.sheetCount,
+    guards: htmlArtifact.guards,
+    htmlSha256: sha(htmlArtifact.html),
+    jsonSha256: sha(jsonArtifact.json),
+    csvSha256: sha(csvArtifact.csv),
+    html: htmlArtifact.html,
+    json: jsonArtifact.json,
+    csv: csvArtifact.csv,
   };
-  writeFileSync(join(GOLDENS, `${artifact.reportType}.golden.json`), `${JSON.stringify(golden, null, 2)}\n`, "utf8");
-  console.log(`golden ${artifact.reportType}: sheets=${artifact.sheetCount} html=${artifact.html.length}B json=${artifact.json.length}B csv=${artifact.csv.length}B`);
+  writeFileSync(join(GOLDENS, `${htmlArtifact.reportType}.golden.json`), `${JSON.stringify(golden, null, 2)}\n`, "utf8");
+  console.log(`golden ${htmlArtifact.reportType}: sheets=${htmlArtifact.sheetCount} html=${htmlArtifact.html.length}B json=${jsonArtifact.json.length}B csv=${csvArtifact.csv.length}B`);
 }

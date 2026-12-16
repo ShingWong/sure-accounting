@@ -4,8 +4,8 @@
 // The GnuCash bridge module itself is imported dynamically only inside the
 // gnucash.* handlers.
 
-import { dirname, resolve } from "node:path";
-import { existsSync, mkdirSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { basename, dirname, join, resolve } from "node:path";
+import { existsSync, lstatSync, mkdirSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import {
   CliError,
   dbTarget,
@@ -108,16 +108,15 @@ async function authorizeGl(
   await auth.authorize(session.identity, action, context);
   const roles = await auth.rolesFor(session.identity.id, companyId);
   if (action === "backup:run" && status.actualTables.includes("companies")) {
-    const companyRows = await driver.query("SELECT COUNT(*) AS count FROM companies");
-    if (Number(companyRows[0]?.count ?? 0) > 1) {
-      const user = await auth.getUser(session.identity.id);
-      if (!user?.isSystemAdmin && !roles.includes("system_admin")) {
-        throw new CliError(
-          "E_AUTH_DENIED",
-          "database backup/restore requires system_admin in an auth-active multi-company instance",
-          3,
-        );
-      }
+    // Presence of the multi-company schema module activates the global
+    // backup/restore system_admin requirement (matching server.ts).
+    const user = await auth.getUser(session.identity.id);
+    if (!user?.isSystemAdmin && !roles.includes("system_admin")) {
+      throw new CliError(
+        "E_AUTH_DENIED",
+        "database backup/restore requires system_admin in an auth-active multi-company instance",
+        3,
+      );
     }
   }
   return { identity: session.identity, roles };
@@ -327,7 +326,7 @@ async function resolveBook(
 ): Promise<{ book: NonNullable<Awaited<ReturnType<Store["getBook"]>>>; companyId: string }> {
   const bookId = flagString(flags, "book-id");
   const requestedCompany = flagString(flags, "company-id");
-  const book = await store.getBook(bookId);
+  const book = await store.getBook(bookId, requestedCompany);
   if (!book) throw new CliError("E_COMPANY_NOT_FOUND", "no active book found", 1);
   if (requestedCompany && requestedCompany !== book.companyId) {
     throw new CliError(
@@ -682,15 +681,21 @@ export async function runGlCommand(
       if (format !== "html" && format !== "json" && format !== "csv") {
         throw new CliError("E_CLI_ARGS", "--format must be html, json or csv", 2);
       }
+      const authorizeReport = async (targetCompanyId: string): Promise<void> => {
+        await authorizeGl(host, opened.driver, flags, ctx, "report:read", targetCompanyId);
+        if (reportType === "worm-certificate") {
+          await authorizeGl(host, opened.driver, flags, ctx, "worm:verify", targetCompanyId);
+        }
+      };
+      const requestedReportCompany = flagString(flags, "company-id");
+      if (requestedReportCompany) {
+        // Authorize the requested company before book lookup/disclosure.
+        await authorizeReport(requestedReportCompany);
+      }
       const { book, companyId } = await resolveBook(store, flags);
-      await authorizeGl(
-        host,
-        opened.driver,
-        flags,
-        ctx,
-        reportType === "worm-certificate" ? "worm:verify" : "report:read",
-        companyId,
-      );
+      if (companyId !== requestedReportCompany) {
+        await authorizeReport(companyId);
+      }
       const reports = await import("@shing.wong/sure-accounting-reports");
       const statusesRaw = flagString(flags, "statuses") ?? flagString(flags, "status");
       const accountsRaw = flagString(flags, "accounts");
@@ -739,15 +744,53 @@ export async function runGlCommand(
       const outRaw = flagString(flags, "out");
       if (outRaw) {
         const outPath = resolve(outRaw);
+        try {
+          const stat = lstatSync(outPath);
+          if (stat.isSymbolicLink()) {
+            throw new CliError("E_CLI_ARGS", "report --out path must not be a symbolic link", 2);
+          }
+          if (stat.isDirectory()) {
+            throw new CliError("E_CLI_ARGS", "report --out path must be a file, not a directory", 2);
+          }
+        } catch (error) {
+          if (error instanceof CliError) throw error;
+          if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+        }
         const target = dbTarget(flags, ctx.env);
-        if (target.path && resolve(target.path) === outPath) {
-          throw new CliError("E_CLI_ARGS", "report --out path must not overwrite the active database", 2);
+        if (target.path) {
+          const dbLexical = resolve(target.path);
+          const dbReal = existsSync(dbLexical) ? realpathSync(dbLexical) : dbLexical;
+          const outDir = dirname(outPath);
+          const outDirReal = existsSync(outDir) ? realpathSync(outDir) : outDir;
+          const outReal = existsSync(outPath) ? realpathSync(outPath) : join(outDirReal, basename(outPath));
+          const protectedPaths = new Set<string>();
+          for (const dbPath of [dbLexical, dbReal]) {
+            protectedPaths.add(dbPath);
+            protectedPaths.add(`${dbPath}-wal`);
+            protectedPaths.add(`${dbPath}-shm`);
+            protectedPaths.add(`${dbPath}-journal`);
+          }
+          if (protectedPaths.has(outPath) || protectedPaths.has(outReal)) {
+            throw new CliError("E_CLI_ARGS", "report --out path must not overwrite the active database", 2);
+          }
         }
-        if (existsSync(outPath) && statSync(outPath).isDirectory()) {
-          throw new CliError("E_CLI_ARGS", "report --out path must be a file, not a directory", 2);
+        const outDir = dirname(outPath);
+        mkdirSync(outDir, { recursive: true });
+        const tmpPath = join(
+          outDir,
+          `.${basename(outPath)}.tmp-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2)}`,
+        );
+        try {
+          writeFileSync(tmpPath, artifact.content, { encoding: "utf8", mode: 0o600 });
+          renameSync(tmpPath, outPath);
+        } catch (error) {
+          try {
+            unlinkSync(tmpPath);
+          } catch {
+            // temp file was never created or already renamed
+          }
+          throw error;
         }
-        if (dirname(outPath)) mkdirSync(dirname(outPath), { recursive: true });
-        writeFileSync(outPath, artifact.content, "utf8");
         return {
           reportType: artifact.reportType,
           format: artifact.format,

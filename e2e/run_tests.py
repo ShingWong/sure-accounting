@@ -171,6 +171,7 @@ def main() -> int:
             "SURE_ACCOUNTING_DB_ENGINE": "sqlite",
             "SURE_ACCOUNTING_MFA_KEY": secrets.token_hex(32),
             "SURE_ACCOUNTING_WORM_SIMULATOR": "fs",
+            "SURE_ACCOUNTING_WORM_BUCKET": "e2e-worm-bucket",
             "SURE_ACCOUNTING_WORM_STORE_DIR": str(work / "worm-store"),
             "SURE_ACCOUNTING_WORM_KEY_DIR": str(work / "worm-keys"),
             "SURE_ACCOUNTING_WORM_RETENTION_DAYS": "30",

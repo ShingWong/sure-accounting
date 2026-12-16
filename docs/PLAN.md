@@ -336,7 +336,10 @@ S3 WORM buckets.
 > closed as `E_REPORT_GUARD`. CLI `report <type> --format html|json|csv --out`
 > and Web UI Reports screen/API exports are live, tenant/book scoped and RBAC-
 > checked; 100-row Trial Balance / GL Detail renders are gated under 10 ms by
-> `npm run bench:reports`. See `session-state.md` §12 for exact evidence.
+> `npm run bench:reports`. Phase 6A review remediation
+> (`REV-ACC-6A-001`..`016`) is complete with regression coverage across
+> SQLite/Turso/PostgreSQL, Playwright E2E, SEA smoke and benches. See
+> `session-state.md` §12 for exact evidence.
 
 **Goal:** Build deterministic, print-ready financial statements and audit
 certificates using `@shing.wong/sure-document` (zero headless browser).

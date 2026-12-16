@@ -19,7 +19,7 @@ behavior:
 family: data
 data:
   entity: accounting
-  projection: [account, assetsGuard, liabilitiesGuard, equityGuard]
+  projection: [account, assetsGuard, liabilitiesGuard, equityGuard, priorAssetsGuard, priorLiabilitiesGuard, priorEquityGuard]
   shape: rows
 print:
   keepTogether: false
@@ -32,9 +32,12 @@ guards:
   - totals.total_assets == totals.total_liabilities_and_equity
   - totals.prior_total_assets == totals.prior_total_liabilities + totals.prior_total_equity
   - totals.prior_total_assets == totals.prior_total_liabilities_and_equity
-  - count(rows.account) == 0 or sum(rows.assetsGuard) == totals.total_assets
-  - count(rows.account) == 0 or sum(rows.liabilitiesGuard) == totals.total_liabilities
-  - count(rows.account) == 0 or sum(rows.equityGuard) == totals.total_equity
+  - (count(rows.account) == 0 and totals.total_assets == 0) or (count(rows.account) > 0 and sum(rows.assetsGuard) == totals.total_assets)
+  - (count(rows.account) == 0 and totals.total_liabilities == 0) or (count(rows.account) > 0 and sum(rows.liabilitiesGuard) == totals.total_liabilities)
+  - (count(rows.account) == 0 and totals.total_equity == 0) or (count(rows.account) > 0 and sum(rows.equityGuard) == totals.total_equity)
+  - (count(rows.account) == 0 and totals.prior_total_assets == 0) or (count(rows.account) > 0 and sum(rows.priorAssetsGuard) == totals.prior_total_assets)
+  - (count(rows.account) == 0 and totals.prior_total_liabilities == 0) or (count(rows.account) > 0 and sum(rows.priorLiabilitiesGuard) == totals.prior_total_liabilities)
+  - (count(rows.account) == 0 and totals.prior_total_equity == 0) or (count(rows.account) > 0 and sum(rows.priorEquityGuard) == totals.prior_total_equity)
 fixture:
   input:
     synthetic: true
@@ -46,14 +49,23 @@ fixture:
         assetsGuard: 100
         liabilitiesGuard: 0
         equityGuard: 0
+        priorAssetsGuard: 0
+        priorLiabilitiesGuard: 0
+        priorEquityGuard: 0
       - account: '2000 Payable'
         assetsGuard: 0
         liabilitiesGuard: 40
         equityGuard: 0
+        priorAssetsGuard: 0
+        priorLiabilitiesGuard: 0
+        priorEquityGuard: 0
       - account: '3900 Equity'
         assetsGuard: 0
         liabilitiesGuard: 0
         equityGuard: 60
+        priorAssetsGuard: 0
+        priorLiabilitiesGuard: 0
+        priorEquityGuard: 0
     totals: { total_assets: 100, total_liabilities: 40, total_equity: 60, total_liabilities_and_equity: 100, prior_total_assets: 0, prior_total_liabilities: 0, prior_total_equity: 0, prior_total_liabilities_and_equity: 0 }
   expect:
     html_contains: ['Balance Sheet', 'Total assets', '100.00']

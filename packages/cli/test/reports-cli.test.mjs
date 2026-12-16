@@ -5,11 +5,18 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { randomBytes } from "node:crypto";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { DatabaseSync } from "node:sqlite";
+import { generateTotp } from "@shing.wong/sure-state";
+import { createAccountingAuth, initCoreBook, openDriver } from "@shing.wong/sure-accounting-host-node";
+
+if (!process.env.SURE_ACCOUNTING_MFA_KEY) {
+  process.env.SURE_ACCOUNTING_MFA_KEY = randomBytes(32).toString("hex");
+}
 
 const here = dirname(fileURLToPath(import.meta.url));
 const pkg = resolve(here, "..");
@@ -276,6 +283,7 @@ test("report CLI: WORM certificate over a real outbox chain and RBAC on report r
     SURE_ACCOUNTING_WORM_KEY_DIR: join(dir, "keys"),
     SURE_ACCOUNTING_WORM_STORE_DIR: join(dir, "worm-store"),
     SURE_ACCOUNTING_WORM_SIMULATOR: "fs",
+    SURE_ACCOUNTING_WORM_BUCKET: "reports-cli-test-bucket",
     SURE_ACCOUNTING_WORM_RETENTION_DAYS: "30",
   };
   const opts = { dataDir: dir, env };
@@ -338,3 +346,171 @@ test("report CLI: WORM certificate over a real outbox chain and RBAC on report r
   assert.ok(report.rows.every((row) => row.entryHash.length === 64));
   assert.ok(report.rows.every((row) => row.retentionMode && row.retainUntil));
 });
+
+
+test("REV-ACC-6A-011/012: report --out rejects symlinks and SQLite sidecars and writes atomically; strict bounds", (t) => {
+  const dir = tempDir(t);
+  const db = seedBook(dir);
+  const opts = { dataDir: dir };
+  const outDir = join(dir, "out");
+  const target = seedBook(join(dir, "target"));
+  const linkPath = join(dir, "db-link.html");
+  symlinkSync(db, linkPath);
+  for (const [label, out] of [
+    ["symlink-to-db", linkPath],
+    ["sidecar-wal", `${db}-wal`],
+    ["sidecar-shm", `${db}-shm`],
+    ["sidecar-journal", `${db}-journal`],
+  ]) {
+    const res = agent(
+      { command: "report", args: { db, type: "trial-balance", format: "html", out } },
+      opts,
+    );
+    assert.equal(res.result.code, 2, `${label}: ${res.result.stdout}${res.result.stderr}`);
+    assert.equal(res.body.code, "E_CLI_ARGS", label);
+  }
+  // Atomic sibling temp + rename replaces an existing file and leaves no temp.
+  mkdirSync(outDir, { recursive: true });
+  const outFile = join(outDir, "trial.html");
+  writeFileSync(outFile, "stale-content", "utf8");
+  const ok = agent(
+    { command: "report", args: { db, type: "trial-balance", format: "html", out: outFile } },
+    opts,
+  );
+  assert.equal(ok.result.code, 0, ok.result.stdout + ok.result.stderr);
+  assert.match(readFileSync(outFile, "utf8"), /^<!doctype html>/);
+  assert.ok(!readdirSync(outDir).some((name) => name.includes(".tmp-")), "temporary file left behind");
+  // Strict generatedAt/title/accounts bounds fail closed as E_CLI_ARGS (exit 2).
+  const badGeneratedAt = agent(
+    { command: "report", args: { db, type: "trial-balance", generatedAt: "December 31, 2026" } },
+    opts,
+  );
+  assert.equal(badGeneratedAt.result.code, 2);
+  assert.equal(badGeneratedAt.body.code, "E_CLI_ARGS");
+  const longTitle = agent(
+    { command: "report", args: { db, type: "trial-balance", title: "t".repeat(201) } },
+    opts,
+  );
+  assert.equal(longTitle.result.code, 2);
+  assert.equal(longTitle.body.code, "E_CLI_ARGS");
+  const tooManyAccounts = agent(
+    {
+      command: "report",
+      args: { db, type: "gl-detail", accounts: Array.from({ length: 101 }, () => "1010").join(",") },
+    },
+    opts,
+  );
+  assert.equal(tooManyAccounts.result.code, 2);
+  assert.equal(tooManyAccounts.body.code, "E_CLI_ARGS");
+  // Doctor exposes report packages as lazy opt-in modules.
+  const doctor = agent({ command: "doctor" }, opts);
+  assert.equal(doctor.result.code, 0);
+  for (const moduleName of ["sure-accounting-reports", "sure-document", "sure-factor", "sure-ui"]) {
+    assert.ok(doctor.body.data.lazyOptionalModules.includes(moduleName), `doctor missing ${moduleName}`);
+  }
+  void target;
+});
+
+test("REV-ACC-6A-015/016: auth-active CLI report RBAC/MFA and pre-disclosure company authorization", async (t) => {
+  const dir = tempDir(t);
+  const db = join(dir, "auth-reports.db");
+  const env = { SURE_ACCOUNTING_MFA_KEY: process.env.SURE_ACCOUNTING_MFA_KEY };
+  const driver = await openDriver({ engine: "sqlite", path: db });
+  let agentToken;
+  let pendingToken;
+  let ownerToken;
+  let bookB;
+  try {
+    await initCoreBook(driver, {
+      modules: ["auth", "multi-company", "worm"],
+      companyId: "company-a",
+      legalName: "Company A",
+      wormEnabled: true,
+      wormMode: "outbox",
+    });
+    await initCoreBook(driver, {
+      modules: ["multi-company"],
+      companyId: "company-b",
+      legalName: "Company B",
+    });
+    const auth = await createAccountingAuth({ driver });
+    const agentPw = `Agent-${secretsToken()}-A1`;
+    const ownerPw = `Owner-${secretsToken()}-B2`;
+    const agentReg = await auth.register("agent-report@example.test", agentPw);
+    await auth.assignRole({ companyId: "company-a", userId: agentReg.identity.id, role: "agent_scoped" });
+    agentToken = (await auth.login("agent-report@example.test", agentPw)).token;
+    const owner = await auth.register("owner-report@example.test", ownerPw);
+    await auth.assignRole({ companyId: "company-a", userId: owner.identity.id, role: "auditor" });
+    ownerToken = (await auth.login("owner-report@example.test", ownerPw)).token;
+    // Enable MFA for owner; login without a code yields a pre-MFA session.
+    const enroll = await auth.enrollMfa(owner.token);
+    const confirmCode = generateTotp(enroll.secret, { time: Date.now() });
+    await auth.confirmMfa(owner.token, confirmCode);
+    pendingToken = (await auth.login("owner-report@example.test", ownerPw)).token;
+    ownerToken = (
+      await auth.login("owner-report@example.test", ownerPw, {
+        code: generateTotp(enroll.secret, { time: Date.now() + 30_000 }),
+      })
+    ).token;
+    const book = await driver.query("SELECT id, company_id FROM books ORDER BY created_at");
+    bookB = book.find((row) => String(row.company_id) === "company-b");
+  } finally {
+    await driver.close();
+  }
+  const baseArgs = { db, currency: "USD" };
+  const unauth = agent({ command: "report", args: { ...baseArgs, type: "trial-balance" } }, { dataDir: dir, env });
+  assert.equal(unauth.result.code, 3);
+  assert.equal(unauth.body.code, "E_AUTH_UNAUTHENTICATED");
+
+  const preMfa = agent(
+    { command: "report", args: { ...baseArgs, type: "trial-balance" } },
+    { dataDir: dir, env: { ...env, SURE_ACCOUNTING_SESSION_TOKEN: pendingToken } },
+  );
+  assert.equal(preMfa.result.code, 3, preMfa.result.stdout);
+  assert.equal(preMfa.body.code, "E_MFA_REQUIRED");
+
+  const agentRead = agent(
+    { command: "report", args: { ...baseArgs, type: "trial-balance", format: "json" } },
+    { dataDir: dir, env: { ...env, SURE_ACCOUNTING_SESSION_TOKEN: agentToken } },
+  );
+  assert.equal(agentRead.result.code, 0, agentRead.result.stdout + agentRead.result.stderr);
+  assert.equal(agentRead.body.ok, true);
+
+  // agent_scoped has report:read but not worm:verify -> worm-certificate denied.
+  const agentWorm = agent(
+    { command: "report", args: { ...baseArgs, type: "worm-certificate", format: "json" } },
+    { dataDir: dir, env: { ...env, SURE_ACCOUNTING_SESSION_TOKEN: agentToken } },
+  );
+  assert.equal(agentWorm.result.code, 3, agentWorm.result.stdout);
+  assert.equal(agentWorm.body.code, "E_AUTH_DENIED");
+
+  // Auditor has report:read + worm:verify, passes authz.
+  const auditorReport = agent(
+    { command: "report", args: { ...baseArgs, type: "trial-balance", format: "json" } },
+    { dataDir: dir, env: { ...env, SURE_ACCOUNTING_SESSION_TOKEN: ownerToken } },
+  );
+  assert.equal(auditorReport.result.code, 0, auditorReport.result.stdout + auditorReport.result.stderr);
+
+  // Requested-company book lookup is authorized before disclosing existence.
+  const crossCompany = agent(
+    {
+      command: "report",
+      args: { ...baseArgs, type: "trial-balance", "company-id": "company-b", "book-id": String(bookB.id) },
+    },
+    { dataDir: dir, env: { ...env, SURE_ACCOUNTING_SESSION_TOKEN: agentToken } },
+  );
+  assert.equal(crossCompany.result.code, 3, crossCompany.result.stdout);
+  assert.equal(crossCompany.body.code, "E_AUTH_DENIED");
+
+  // Single/multi-company schema module presence requires system_admin for backup:run.
+  const backupDenied = agent(
+    { command: "worm.backup", args: { db, mode: "full" } },
+    { dataDir: dir, env: { ...env, SURE_ACCOUNTING_SESSION_TOKEN: ownerToken } },
+  );
+  assert.equal(backupDenied.result.code, 3, backupDenied.result.stdout);
+  assert.equal(backupDenied.body.code, "E_AUTH_DENIED");
+});
+
+function secretsToken() {
+  return Math.random().toString(16).slice(2, 12);
+}

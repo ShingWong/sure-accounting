@@ -694,7 +694,16 @@ function parseReportOptionsFromUrl(url: URL): Record<string, unknown> {
   if (account) options.account = account;
   const accountsRaw = reportQueryString(url, "accounts");
   if (accountsRaw) {
+    if (accountsRaw.length > 100 * 201) {
+      throw new AccountingError("E_CLI_ARGS", "accounts query parameter exceeds the allowed size");
+    }
     const accounts = accountsRaw.split(",").map((item) => item.trim()).filter(Boolean);
+    if (accounts.length > 100) {
+      throw new AccountingError("E_CLI_ARGS", "accounts query parameter accepts at most 100 entries");
+    }
+    if (accounts.some((item) => item.length > 200 || /[\u0000-\u001f\u007f]/.test(item))) {
+      throw new AccountingError("E_CLI_ARGS", "accounts query parameter contains an invalid account reference");
+    }
     if (accounts.length === 1) options.account = accounts[0];
     else if (accounts.length > 1) options.accounts = accounts;
   }
@@ -785,8 +794,28 @@ function requireGlobalWormAdmin(
 
 async function resolveScope(state: ServerState, ctx: RequestContext): Promise<{ companyId: string; bookId: string; roles: string[] }> {
   if (ctx.scope) return ctx.scope;
-  const requestedCompany = (ctx.req.headers["x-company-id"] as string | undefined)?.trim();
-  const requestedBook = (ctx.req.headers["x-book-id"] as string | undefined)?.trim();
+  const isReportRoute =
+    ctx.url.pathname === "/api/reports" || ctx.url.pathname.startsWith("/api/reports/");
+  const queryCompany = isReportRoute ? ctx.url.searchParams.get("companyId")?.trim() || undefined : undefined;
+  const queryBook = isReportRoute ? ctx.url.searchParams.get("bookId")?.trim() || undefined : undefined;
+  const headerCompany = (ctx.req.headers["x-company-id"] as string | undefined)?.trim();
+  const headerBook = (ctx.req.headers["x-book-id"] as string | undefined)?.trim();
+  if (headerCompany && queryCompany && headerCompany !== queryCompany) {
+    throw new AccountingError("E_CLI_ARGS", "companyId query parameter conflicts with x-company-id header");
+  }
+  if (headerBook && queryBook && headerBook !== queryBook) {
+    throw new AccountingError("E_CLI_ARGS", "bookId query parameter conflicts with x-book-id header");
+  }
+  const requestedCompany = headerCompany || queryCompany;
+  const requestedBook = headerBook || queryBook;
+  for (const [label, value] of [
+    ["companyId", requestedCompany],
+    ["bookId", requestedBook],
+  ] as const) {
+    if (value && (value.length > 200 || /[\u0000-\u001f\u007f]/.test(value))) {
+      throw new AccountingError("E_CLI_ARGS", `${label} contains an invalid scope identifier`);
+    }
+  }
   const companies = await discoverCompanies(state.driver, state.store);
   let companyId: string | undefined;
   let resolvedRoles: string[] = [];
@@ -1704,10 +1733,24 @@ async function handleRequest(state: ServerState, req: IncomingMessage, res: Serv
           mnemonic: commodity.mnemonic,
           fraction: commodity.fraction.toString(),
         }));
-      const defaultCurrency =
-        state.companies.find((company) => company.id === scope.companyId)?.baseCurrency ??
-        currencies[0]?.mnemonic ??
-        "USD";
+      let defaultCurrency: string | undefined;
+      try {
+        const rows = await state.driver.query(
+          `SELECT base_currency_code FROM companies WHERE id = ${placeholderFor(state.driver, 1)} LIMIT 1`,
+          [scope.companyId],
+        );
+        if (rows[0]?.base_currency_code) defaultCurrency = String(rows[0].base_currency_code).toUpperCase();
+      } catch {
+        // multi-company module may be absent
+      }
+      if (!defaultCurrency) {
+        try {
+          defaultCurrency = (await state.store.getDefaultCommodity(scope.companyId)).mnemonic;
+        } catch {
+          // fall through to catalog currency
+        }
+      }
+      defaultCurrency ??= currencies[0]?.mnemonic ?? "USD";
       sendJson(res, 200, {
         ok: true,
         data: {
@@ -1744,6 +1787,7 @@ async function handleRequest(state: ServerState, req: IncomingMessage, res: Serv
         );
       }
       if (entry.requiresWorm) {
+        await requireAuthorized(state, ctx, "report:read", scope.companyId);
         if (!state.modules.worm) {
           throw new AccountingError("E_CLI_ARGS", "worm-certificate requires the worm schema module");
         }
@@ -1790,16 +1834,24 @@ async function handleRequest(state: ServerState, req: IncomingMessage, res: Serv
           "x-sure-report-sheets": String(artifact.sheetCount),
           "x-sure-report-guards": String(artifact.guards.length),
           ...(formatRaw === "html"
-            ? { "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'" }
+            ? {
+                "content-security-policy":
+                  "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; sandbox",
+                "x-frame-options": "DENY",
+                "referrer-policy": "no-referrer",
+                "cross-origin-opener-policy": "same-origin",
+              }
             : {}),
         });
         res.end(artifact.content);
         return true;
       }
+      const previewData =
+        artifact.jsonData ?? (JSON.parse(artifact.json) as Record<string, unknown>);
       sendJson(res, 200, {
         ok: true,
         data: {
-          ...(JSON.parse(artifact.json) as Record<string, unknown>),
+          ...previewData,
           htmlSha256: artifact.htmlSha256,
           sheetCount: artifact.sheetCount,
         },

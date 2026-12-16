@@ -8,7 +8,7 @@ import type { StoreDriver } from "@shing.wong/sure-store";
 import { createHash } from "node:crypto";
 import { ReportError, reportGuardError } from "./errors.js";
 import { attachReportStylesheet, toCsv } from "./format.js";
-import { buildReportPayload } from "./query.js";
+import { buildReportPayload, reportRowCeiling } from "./query.js";
 import type {
   ReportColumn,
   ReportCurrencyInfo,
@@ -39,6 +39,7 @@ export interface ReportArtifact {
   html: string;
   json: string;
   csv: string;
+  jsonData?: Record<string, unknown>;
   content: string;
   sheets: string[];
   sheetCount: number;
@@ -58,7 +59,7 @@ function validateFormat(format: string | undefined): ReportFormat {
   return value;
 }
 
-function buildJsonArtifact(view: ReportView, payload: ReportPayload): string {
+function buildJsonArtifact(view: ReportView, payload: ReportPayload): { object: Record<string, unknown>; text: string } {
   const {
     reportType: _reportType,
     title: _title,
@@ -83,9 +84,8 @@ function buildJsonArtifact(view: ReportView, payload: ReportPayload): string {
     exactTotals: view.exactTotals,
     guards: view.guards,
     guardStatus: "passed",
-    payload,
   };
-  return `${JSON.stringify(report, null, 2)}\n`;
+  return { object: report, text: `${JSON.stringify(report, null, 2)}\n` };
 }
 
 export function renderReportPayload(
@@ -94,29 +94,54 @@ export function renderReportPayload(
 ): ReportArtifact {
   const format = validateFormat(options.format);
   const view = buildReportView(payload);
-  let rendered: ReturnType<typeof renderDocument>;
-  try {
-    rendered = renderDocument({ layout: view.layout, data: view.renderData });
-  } catch (error) {
-    if (error instanceof DocumentError) {
-      if (error.code === "E_GUARD") {
-        const rule = typeof error.details?.rule === "string" ? error.details.rule : undefined;
-        throw reportGuardError(rule ?? "unknown guard", error.message, {
+  const maxRows = reportRowCeiling();
+  if (view.renderData.rows.length > maxRows) {
+    throw new ReportError(
+      "E_CLI_ARGS",
+      `report row count ${view.renderData.rows.length} exceeds the configured limit ${maxRows}`,
+      { limit: maxRows },
+    );
+  }
+  let html = "";
+  let json = "";
+  let csv = "";
+  let jsonData: Record<string, unknown> | undefined;
+  let sheets: string[] = [];
+  let sheetCount = 0;
+  let content: string;
+  if (format === "html") {
+    let rendered: ReturnType<typeof renderDocument>;
+    try {
+      rendered = renderDocument({ layout: view.layout, data: view.renderData });
+    } catch (error) {
+      if (error instanceof DocumentError) {
+        if (error.code === "E_GUARD") {
+          const rule = typeof error.details?.rule === "string" ? error.details.rule : undefined;
+          throw reportGuardError(rule ?? "unknown guard", error.message, {
+            ...(error.details ?? {}),
+            ...(rule ? { rule } : {}),
+          });
+        }
+        throw new ReportError("E_REPORT_GUARD", `sure-document ${error.code}: ${error.message}`, {
+          documentCode: error.code,
           ...(error.details ?? {}),
-          ...(rule ? { rule } : {}),
         });
       }
-      throw new ReportError("E_REPORT_GUARD", `sure-document ${error.code}: ${error.message}`, {
-        documentCode: error.code,
-        ...(error.details ?? {}),
-      });
+      throw error;
     }
-    throw error;
+    html = attachReportStylesheet(rendered.html, view.title);
+    sheets = rendered.sheets;
+    sheetCount = rendered.sheetCount;
+    content = html;
+  } else if (format === "json") {
+    const built = buildJsonArtifact(view, payload);
+    json = built.text;
+    jsonData = built.object;
+    content = json;
+  } else {
+    csv = toCsv(view.columns, view.csvRows);
+    content = csv;
   }
-  const html = attachReportStylesheet(rendered.html);
-  const json = buildJsonArtifact(view, payload);
-  const csv = toCsv(view.columns, view.displayRows);
-  const content = format === "html" ? html : format === "json" ? json : csv;
   const sha = (value: string): string => createHash("sha256").update(value, "utf8").digest("hex");
   return {
     reportType: view.reportType,
@@ -136,10 +161,11 @@ export function renderReportPayload(
     html,
     json,
     csv,
+    ...(jsonData ? { jsonData } : {}),
     content,
-    sheets: rendered.sheets,
-    sheetCount: rendered.sheetCount,
-    htmlSha256: sha(html),
+    sheets,
+    sheetCount,
+    htmlSha256: format === "html" ? sha(html) : "",
     contentSha256: sha(content),
   };
 }

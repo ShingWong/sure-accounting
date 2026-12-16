@@ -29,8 +29,8 @@ print:
   paper: letter
 guards:
   - totals.opening_balance + totals.debit_total - totals.credit_total == totals.closing_balance
-  - count(rows.account) == 0 or totals.debit_total == sum(rows.debitGuard)
-  - count(rows.account) == 0 or totals.credit_total == sum(rows.creditGuard)
+  - (count(rows.account) == 0 and totals.debit_total == 0) or (count(rows.account) > 0 and totals.debit_total == sum(rows.debitGuard))
+  - (count(rows.account) == 0 and totals.credit_total == 0) or (count(rows.account) > 0 and totals.credit_total == sum(rows.creditGuard))
 fixture:
   input:
     synthetic: true

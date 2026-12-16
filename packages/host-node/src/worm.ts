@@ -1025,7 +1025,7 @@ export async function flushPendingWorm(
       }
       const head = await store.headObject(key);
       const object = await store.getObject(key).catch(() => null);
-      const versionId = object?.headers?.["x-amz-version-id"] ?? null;
+      const versionId = object?.headers?.["x-amz-version-id"] ?? head.etag ?? null;
       let retention: { mode: string; retainUntil: string } | null = null;
       try {
         const rawRetention = await store.getObjectRetention(key);
@@ -2785,6 +2785,7 @@ export async function restoreWormBackup(
         seqNo: manifest.wormAnchor.seqNo,
         hash: manifest.wormAnchor.hash,
       };
+      if (!replayConfig.enabled && anchor.seqNo === 0) continue;
       const bookStore = await resolveWormStore(replayConfig, runtime.options);
       const archive = archiveFor(replayConfig, bookStore, lib, retentionUntil(replayConfig, now()));
       let entries: WormEntry[];
@@ -2836,8 +2837,8 @@ export async function restoreWormBackup(
       skipped: totalSkipped,
       lastSeqNo,
       lastHash,
-      streamId: perBookResults.length === 1 ? perBookResults[0]!.streamId : "multi-book",
-      ...(perBookResults.length > 1 ? { books: perBookResults } : {}),
+      streamId: replayBooks.length === 1 ? (perBookResults[0]?.streamId ?? "multi-book") : "multi-book",
+      ...(replayBooks.length > 1 ? { books: perBookResults } : {}),
     };
   }
   const ph = (index: number) => placeholderFor(driver, index);

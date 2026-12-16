@@ -314,6 +314,9 @@ async function refreshSession(): Promise<void> {
   }
   const changedCompany = session?.activeCompanyId !== data.activeCompanyId || session?.activeBookId !== data.activeBookId;
   session = data;
+  if (currentScreen === "reports" && !canReportRead(session)) {
+    currentScreen = "accounts";
+  }
   setActiveScope(data.activeCompanyId, data.activeBookId);
   if (changedCompany && stores) {
     await Promise.all([

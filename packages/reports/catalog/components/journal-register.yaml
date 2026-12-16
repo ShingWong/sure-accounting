@@ -30,8 +30,8 @@ print:
   orientation: landscape
 guards:
   - totals.total_debit == totals.total_credit
-  - count(rows.journal) == 0 or totals.total_debit == sum(rows.debitGuard)
-  - count(rows.journal) == 0 or totals.total_credit == sum(rows.creditGuard)
+  - (count(rows.journal) == 0 and totals.total_debit == 0) or (count(rows.journal) > 0 and totals.total_debit == sum(rows.debitGuard))
+  - (count(rows.journal) == 0 and totals.total_credit == 0) or (count(rows.journal) > 0 and totals.total_credit == sum(rows.creditGuard))
 fixture:
   input:
     synthetic: true

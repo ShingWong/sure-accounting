@@ -19,7 +19,7 @@ behavior:
 family: data
 data:
   entity: accounting
-  projection: [account, periodAmountGuard, ytdAmountGuard]
+  projection: [account, periodAmountGuard, ytdAmountGuard, priorPeriodAmountGuard]
   shape: rows
 print:
   keepTogether: false
@@ -31,8 +31,9 @@ guards:
   - totals.period_net_income == totals.period_income - totals.period_expense
   - totals.ytd_net_income == totals.ytd_income - totals.ytd_expense
   - totals.prior_net_income == totals.prior_income - totals.prior_expense
-  - count(rows.account) == 0 or sum(rows.periodAmountGuard) == totals.period_income + totals.period_expense
-  - count(rows.account) == 0 or sum(rows.ytdAmountGuard) == totals.ytd_income + totals.ytd_expense
+  - (count(rows.account) == 0 and totals.period_income + totals.period_expense == 0) or (count(rows.account) > 0 and sum(rows.periodAmountGuard) == totals.period_income + totals.period_expense)
+  - (count(rows.account) == 0 and totals.ytd_income + totals.ytd_expense == 0) or (count(rows.account) > 0 and sum(rows.ytdAmountGuard) == totals.ytd_income + totals.ytd_expense)
+  - (count(rows.account) == 0 and totals.prior_income + totals.prior_expense == 0) or (count(rows.account) > 0 and sum(rows.priorPeriodAmountGuard) == totals.prior_income + totals.prior_expense)
 fixture:
   input:
     synthetic: true
@@ -43,9 +44,11 @@ fixture:
       - account: '4000 Revenue'
         periodAmountGuard: 100
         ytdAmountGuard: 100
+        priorPeriodAmountGuard: 0
       - account: '5000 Expense'
         periodAmountGuard: 30
         ytdAmountGuard: 30
+        priorPeriodAmountGuard: 0
     totals: { period_income: 100, period_expense: 30, period_net_income: 70, ytd_income: 100, ytd_expense: 30, ytd_net_income: 70, prior_income: 0, prior_expense: 0, prior_net_income: 0 }
   expect:
     html_contains: ['Income Statement', 'Net income', '70.00']

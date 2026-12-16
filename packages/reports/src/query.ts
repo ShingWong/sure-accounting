@@ -11,6 +11,7 @@ import {
   isZero,
   neg,
   rat,
+  ratFromWire,
   ratToWire,
   sub,
   ZERO,
@@ -45,6 +46,35 @@ const GENESIS_HASH = "0".repeat(64);
 const ALL_TX_STATUSES = ["draft", "pending_approval", "posting_pending_worm", "posted", "reversed", "voided"];
 const HASH_RE = /^[0-9a-f]{64}$/;
 const ISO_DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
+const ISO_TIMESTAMP_RE = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/;
+const DEFAULT_MAX_REPORT_TRANSACTIONS = 50_000;
+const DEFAULT_MAX_REPORT_ROWS = 200_000;
+const MAX_REPORT_ACCOUNTS_FILTER = 100;
+
+function maxReportTransactions(): number {
+  const raw = Number(process.env.SURE_ACCOUNTING_REPORT_MAX_TRANSACTIONS ?? DEFAULT_MAX_REPORT_TRANSACTIONS);
+  return Number.isInteger(raw) && raw > 0 ? raw : DEFAULT_MAX_REPORT_TRANSACTIONS;
+}
+
+function isMissingTableError(error: unknown): boolean {
+  const text = error instanceof Error ? error.message : String(error);
+  return /no such table|does not exist|undefined table|relation .* does not exist/i.test(text);
+}
+
+export function reportRowCeiling(): number {
+  const raw = Number(process.env.SURE_ACCOUNTING_REPORT_MAX_ROWS ?? DEFAULT_MAX_REPORT_ROWS);
+  return Number.isInteger(raw) && raw > 0 ? raw : DEFAULT_MAX_REPORT_ROWS;
+}
+
+function sanitizeWormText(message: unknown): string {
+  const text = message === null || message === undefined ? "" : String(message);
+  return text
+    .split("\n")
+    .map((line) => line.replace(/(?:[A-Za-z]:)?(?:\/[A-Za-z0-9._-]+){2,}/g, "<redacted-path>"))
+    .join("\n")
+    .replace(/(?:[A-Za-z]:\\[^\s"']+)/g, "<redacted-path>")
+    .slice(0, 500);
+}
 
 interface SqlHelper {
   mark(value: string | number): string;
@@ -163,8 +193,16 @@ function validateGeneratedAt(value: string | undefined, fallback: string): strin
   if (value === undefined || value.trim() === "") return fallback;
   const trimmed = value.trim();
   if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) return assertIsoDate(trimmed, "generatedAt");
-  if (Number.isNaN(Date.parse(trimmed))) {
-    throw new ReportError("E_CLI_ARGS", "generatedAt must be an ISO date or timestamp");
+  const match = ISO_TIMESTAMP_RE.exec(trimmed);
+  if (!match) {
+    throw new ReportError("E_CLI_ARGS", "generatedAt must be an ISO-8601 date or timestamp with timezone");
+  }
+  assertIsoDate(`${match[1]}-${match[2]}-${match[3]}`, "generatedAt");
+  const hour = Number(match[4]);
+  const minute = Number(match[5]);
+  const second = Number(match[6]);
+  if (hour > 23 || minute > 59 || second > 59 || Number.isNaN(Date.parse(trimmed))) {
+    throw new ReportError("E_CLI_ARGS", "generatedAt is not a valid ISO-8601 timestamp");
   }
   return trimmed;
 }
@@ -399,13 +437,22 @@ async function loadClosingTxIds(driver: StoreDriver, book: BookInfo): Promise<Se
   for (const period of periods) {
     if (period.closingTxId) ids.add(period.closingTxId);
   }
+  // Multi-currency year-end close creates one closing transaction per
+  // currency, while accounting_periods.closing_tx_id persists only the first.
+  // Union all scoped year-end-close idempotency keys (and rows linked from
+  // periods) so every currency's closing entry is recognised.
+  const sql = sqlHelper(driver);
+  const rows = await sql.query<{ id: string }>(
+    `SELECT id FROM transactions WHERE company_id = ${sql.mark(book.companyId)} AND book_id = ${sql.mark(book.id)} AND idempotency_key LIKE 'year-end-close:%'`,
+  );
+  for (const row of rows) ids.add(String(row.id));
   return ids;
 }
 
 async function loadAdjustmentTxIds(driver: StoreDriver, book: BookInfo): Promise<Set<string>> {
   const sql = sqlHelper(driver);
   const rows = await sql.query(
-    `SELECT obj_id, string_val, int_val FROM metadata_slots WHERE company_id = ${sql.mark(book.companyId)} AND obj_type = 'transaction' AND slot_key IN ('report.adjustment', 'reporting.adjustment', 'adjustment')`,
+    `SELECT m.obj_id, m.string_val, m.int_val FROM metadata_slots m JOIN transactions t ON t.id = m.obj_id AND t.company_id = m.company_id WHERE m.company_id = ${sql.mark(book.companyId)} AND t.book_id = ${sql.mark(book.id)} AND m.obj_type = 'transaction' AND m.slot_key IN ('report.adjustment', 'reporting.adjustment', 'adjustment')`,
   );
   const ids = new Set<string>();
   for (const row of rows) {
@@ -421,11 +468,13 @@ async function maxPostDate(
   book: BookInfo,
   statuses: readonly string[],
   toDate?: string | null,
+  currencyId?: string | null,
 ): Promise<string | null> {
   if (statuses.length === 0) return null;
   const sql = sqlHelper(driver);
   let query = `SELECT MAX(post_date) AS max_date FROM transactions WHERE company_id = ${sql.mark(book.companyId)} AND book_id = ${sql.mark(book.id)} AND status IN (${statuses.map((status) => sql.mark(status)).join(", ")})`;
   if (toDate) query += ` AND post_date <= ${sql.mark(toDate)}`;
+  if (currencyId) query += ` AND currency_id = ${sql.mark(currencyId)}`;
   const rows = await sql.query<{ max_date: string | null }>(query);
   const value = rows[0]?.max_date;
   return value === null || value === undefined || value === "" ? null : String(value);
@@ -494,12 +543,26 @@ async function queryTransactions(
       accountId: String(row.account_id),
       memo: strOrNull(row.memo),
       reconcileState: String(row.reconcile_state ?? "n"),
-      value: rat(toBigInt(row.value_num), toBigInt(row.value_denom)),
-      quantity: rat(toBigInt(row.quantity_num), toBigInt(row.quantity_denom)),
+      value: ledgerRat(toBigInt(row.value_num), toBigInt(row.value_denom)),
+      quantity: ledgerRat(toBigInt(row.quantity_num), toBigInt(row.quantity_denom)),
       lineOrder: toNumber(row.line_order, 0),
     });
   }
-  return [...byTx.values()];
+  const result = [...byTx.values()];
+  const maxTransactions = maxReportTransactions();
+  if (result.length > maxTransactions) {
+    throw new ReportError(
+      "E_CLI_ARGS",
+      `report transaction count ${result.length} exceeds the configured limit ${maxTransactions}`,
+      { limit: maxTransactions },
+    );
+  }
+  return result;
+}
+
+function ledgerRat(num: bigint, denom: bigint): Rat {
+  if (denom === 0n) throw new ReportError("E_REPORT_NUMERIC", "ledger split has zero denominator");
+  return rat(num, denom);
 }
 
 function addToMap(map: Map<string, Rat>, key: string, value: Rat): void {
@@ -522,7 +585,12 @@ function naturalAmount(account: AccountRow, signedBalance: Rat): Rat {
 }
 
 function titleOr(base: string, override: string | undefined): string {
-  return override && override.trim() !== "" ? override.trim() : base;
+  if (override === undefined || override.trim() === "") return base;
+  const title = override.trim();
+  if ([...title].length > 200 || /[\u0000-\u001f\u007f]/.test(title)) {
+    throw new ReportError("E_CLI_ARGS", "report title must be at most 200 characters with no control characters");
+  }
+  return title;
 }
 
 function defaultTitle(type: ReportType): string {
@@ -570,34 +638,64 @@ export async function buildTrialBalancePayload(
   );
   if (statuses.length === 0) throw new ReportError("E_CLI_ARGS", "trial balance requires at least one status");
   const asOf = options.asOf ? assertIsoDate(options.asOf, "asOf") : null;
-  const txCurrencies = await queryTxCurrencies(driver, book, statuses, { toDate: asOf });
+  const explicitComparativeAsOf = options.comparativeAsOf
+    ? assertIsoDate(options.comparativeAsOf, "comparativeAsOf")
+    : null;
+  const detectionTo =
+    asOf && explicitComparativeAsOf
+      ? maxDateOf(asOf, explicitComparativeAsOf)
+      : (asOf ?? explicitComparativeAsOf);
+  const txCurrencies = await queryTxCurrencies(driver, book, statuses, {
+    ...(detectionTo ? { toDate: detectionTo } : {}),
+  });
   const currency = await resolveCurrency(driver, book, options.currency, txCurrencies);
-
+  const effectiveAsOf = asOf ?? (await maxPostDate(driver, book, statuses, null, currency.id));
   const closingIds = await loadClosingTxIds(driver, book);
   const adjustmentIds = await loadAdjustmentTxIds(driver, book);
+  const startMonth = await fiscalYearStartMonth(driver, book.companyId);
+  const periods = await loadPeriods(driver, book);
   const transactions = await queryTransactions(driver, book, {
     statuses,
     ...(asOf ? { toDate: asOf } : {}),
     currencyId: currency.id,
   });
-  const includeTx = (tx: TransactionRow): boolean => {
-    if (closingIds.has(tx.txId)) return basis === "post-closing";
+  const isCurrentClosing = (tx: TransactionRow, basisDate: string | null): boolean => {
+    if (!basisDate) return true;
+    const fyStart = fiscalYearStart(basisDate, startMonth);
+    if (tx.postDate >= fyStart) return true;
+    const matched = periods.find((period) => period.endDate === basisDate && period.closingTxId === tx.txId);
+    return Boolean(matched);
+  };
+  const includeTx = (tx: TransactionRow, basisDate: string | null): boolean => {
+    if (closingIds.has(tx.txId)) {
+      if (basis === "post-closing") return true;
+      // Only the current fiscal-year/period close is removed from adjusted
+      // and unadjusted views; historical closes remain so prior-year P&L is
+      // not reopened.
+      return !isCurrentClosing(tx, basisDate);
+    }
     if (basis === "unadjusted") {
-      if (adjustmentIds.has(tx.txId) || tx.reversesTxId !== null) return false;
+      if (adjustmentIds.has(tx.txId)) {
+        if (!basisDate) return false;
+        const fyStart = fiscalYearStart(basisDate, startMonth);
+        if (tx.postDate >= fyStart) return false;
+      }
     }
     return true;
   };
-  const currentTx = transactions.filter(includeTx);
+  const currentTx = transactions.filter((tx) => includeTx(tx, effectiveAsOf));
   const currentBalances = sumAccountValues(currentTx);
 
   let comparativeAsOf: string | null = null;
   let priorBalances = new Map<string, Rat>();
   if (options.comparative) {
-    const anchor = options.comparativeAsOf
-      ? assertIsoDate(options.comparativeAsOf, "comparativeAsOf")
+    const anchor = explicitComparativeAsOf
+      ? explicitComparativeAsOf
       : asOf
         ? shiftYears(asOf, -1)
-        : await maxPostDate(driver, book, statuses).then((max) => (max ? shiftYears(max, -1) : null));
+        : await maxPostDate(driver, book, statuses, null, currency.id).then((max) =>
+            max ? shiftYears(max, -1) : null,
+          );
     comparativeAsOf = anchor;
     if (anchor) {
       const priorTx = await queryTransactions(driver, book, {
@@ -605,7 +703,7 @@ export async function buildTrialBalancePayload(
         toDate: anchor,
         currencyId: currency.id,
       });
-      priorBalances = sumAccountValues(priorTx.filter(includeTx));
+      priorBalances = sumAccountValues(priorTx.filter((tx) => includeTx(tx, anchor)));
     }
   }
 
@@ -652,7 +750,7 @@ export async function buildTrialBalancePayload(
         : {}),
     });
   }
-  const fallbackDate = asOf ?? (await maxPostDate(driver, book, statuses)) ?? "1970-01-01";
+  const fallbackDate = asOf ?? (await maxPostDate(driver, book, statuses, null, currency.id)) ?? "1970-01-01";
   return {
     reportType: "trial-balance",
     title: titleOr(defaultTitle("trial-balance"), options.title),
@@ -716,6 +814,7 @@ async function resolveReportDates(
       ? assertIsoDate(options.fiscalYearStart, "fiscalYearStart")
       : fiscalYearStart(found.endDate, startMonth);
     if (found.startDate > found.endDate) throw new ReportError("E_CLI_ARGS", "accounting period start is after end");
+    if (fyStart > found.endDate) throw new ReportError("E_CLI_ARGS", "fiscalYearStart must not be after period end");
     return {
       period: { fromDate: found.startDate, toDate: found.endDate },
       ytd: { fromDate: fyStart, toDate: found.endDate },
@@ -758,7 +857,7 @@ export async function buildIncomeStatementPayload(
   if (statuses.length === 0) throw new ReportError("E_CLI_ARGS", "income statement requires at least one status");
   const dates = await resolveReportDates(driver, book, options, statuses);
   const prior = options.comparative ? priorRange(dates.period, options) : null;
-  const detectionStart = minDate(dates.ytd.fromDate, prior?.fromDate ?? dates.period.fromDate);
+  const detectionStart = minDate(minDate(dates.period.fromDate, dates.ytd.fromDate), prior?.fromDate ?? dates.period.fromDate);
   const detectionEnd = maxDate(dates.ytd.toDate, prior?.toDate ?? dates.period.toDate);
   const txCurrencies = await queryTxCurrencies(driver, book, statuses, {
     fromDate: detectionStart,
@@ -1021,11 +1120,94 @@ function maxDateOf(left: string, right: string): string {
 }
 
 function ratFromWireLocal(value: { num: string; denom: string }): Rat {
-  return rat(value.num, value.denom);
+  return ratFromWire(value);
 }
 
 function isCashAccount(account: AccountRow): boolean {
   return account.accountType === "CASH" || account.accountType === "BANK";
+}
+
+type CashFlowBucket = "operating" | "investing" | "financing";
+
+async function loadCashFlowOverrides(
+  driver: StoreDriver,
+  book: BookInfo,
+  accounts: readonly AccountRow[],
+): Promise<Map<string, CashFlowBucket>> {
+  const overrides = new Map<string, CashFlowBucket>();
+  const accountIds = new Set(accounts.map((account) => account.id));
+  const sql = sqlHelper(driver);
+  let rows: Array<Record<string, unknown>> = [];
+  try {
+    rows = await sql.query(
+      `SELECT obj_id, string_val, json_val FROM metadata_slots WHERE company_id = ${sql.mark(book.companyId)} AND obj_type = 'account' AND slot_key IN ('report.cashflow.section', 'report.cash_flow.section', 'report.cash-flow.section', 'reporting.cashflow.section', 'cashflow.section', 'cash_flow.section', 'cash-flow.section', 'cashflow.classification', 'report.cashflow.classification')`,
+    );
+  } catch (error) {
+    if (!isMissingTableError(error)) throw error;
+  }
+  for (const row of rows) {
+    const accountId = strOrNull(row.obj_id);
+    if (!accountId || !accountIds.has(accountId)) continue;
+    let raw: unknown = row.string_val ?? row.json_val;
+    if (typeof raw === "string") {
+      try {
+        const parsed = JSON.parse(raw);
+        if (typeof parsed === "string") raw = parsed;
+        else if (parsed && typeof parsed === "object") {
+          const record = parsed as Record<string, unknown>;
+          if (typeof record.section === "string") raw = record.section;
+          else if (typeof record.classification === "string") raw = record.classification;
+          else if (typeof record.bucket === "string") raw = record.bucket;
+        }
+      } catch {
+        // plain string value
+      }
+    }
+    const value = typeof raw === "string" ? raw.trim().toLowerCase() : "";
+    if (value === "operating" || value === "investing" || value === "financing") {
+      overrides.set(accountId, value);
+    }
+  }
+  return overrides;
+}
+
+function accountCodeNumber(account: AccountRow): number {
+  const code = account.code ?? "";
+  const match = /^(\d+)/.exec(code);
+  return match ? Number(match[1]) : Number.NaN;
+}
+
+function cashFlowSectionFor(account: AccountRow, overrides: Map<string, CashFlowBucket>): CashFlowBucket {
+  const override = overrides.get(account.id);
+  if (override) return override;
+  if (account.accountType === "EQUITY") return "financing";
+  if (
+    account.accountType === "LIABILITY" ||
+    account.accountType === "CREDIT" ||
+    account.accountType === "PAYABLE"
+  ) {
+    const code = accountCodeNumber(account);
+    const longTerm =
+      (!Number.isNaN(code) && code >= 2500 && code < 3000) ||
+      /long[\s-]?term|mortgage|bond|debenture|note payable/i.test(account.name);
+    return longTerm ? "financing" : "operating";
+  }
+  if (
+    account.accountType === "ASSET" ||
+    account.accountType === "TRADING" ||
+    account.accountType === "RECEIVABLE"
+  ) {
+    const code = accountCodeNumber(account);
+    const contraAsset =
+      account.accountType === "ASSET" &&
+      account.normalBalance === "CREDIT";
+    const currentOperating =
+      account.accountType === "RECEIVABLE" ||
+      (!Number.isNaN(code) && code >= 1000 && code < 1500) ||
+      /inventory|prepaid|receivable|accumulated depreciation|allowance|contra/i.test(account.name);
+    return contraAsset || currentOperating ? "operating" : "investing";
+  }
+  return "operating";
 }
 
 interface CashFlowPeriodResult {
@@ -1048,6 +1230,7 @@ async function computeCashFlowPeriod(
   statuses: readonly string[],
   currencyId: string,
   period: { fromDate: string; toDate: string },
+  overrides: Map<string, CashFlowBucket> = new Map(),
 ): Promise<CashFlowPeriodResult> {
   const closingIds = await loadClosingTxIds(driver, book);
   const beforeTx = await queryTransactions(driver, book, {
@@ -1089,9 +1272,10 @@ async function computeCashFlowPeriod(
     const cashImpact = neg(delta);
     const id = account.id;
     const label = `Change in ${account.code ? `${account.code} ` : ""}${account.name}`;
-    if (account.accountType === "EQUITY") {
+    const bucket = cashFlowSectionFor(account, overrides);
+    if (bucket === "financing") {
       financing.push({ id, label, amount: cashImpact });
-    } else if (account.accountType === "ASSET" || account.accountType === "TRADING") {
+    } else if (bucket === "investing") {
       investing.push({ id, label, amount: cashImpact });
     } else {
       operatingAdjustments.push({ id, label, amount: cashImpact });
@@ -1149,17 +1333,18 @@ export async function buildCashFlowPayload(
   const prior = options.comparative ? priorRange(dates.period, options) : null;
   const detectionStart = minDate(dates.period.fromDate, prior?.fromDate ?? dates.period.fromDate);
   const detectionEnd = maxDate(dates.period.toDate, prior?.toDate ?? dates.period.toDate);
+  void detectionStart;
   const txCurrencies = await queryTxCurrencies(driver, book, statuses, {
-    fromDate: detectionStart,
     toDate: detectionEnd,
   });
   const currency = await resolveCurrency(driver, book, options.currency, txCurrencies);
   const accounts = await loadAccounts(driver, book);
+  const overrides = await loadCashFlowOverrides(driver, book, accounts);
   const currencyId = currency.id;
   if (!currencyId) throw new ReportError("E_COMPANY_NOT_FOUND", "resolved currency has no commodity id");
-  const current = await computeCashFlowPeriod(driver, book, accounts, statuses, currencyId, dates.period);
+  const current = await computeCashFlowPeriod(driver, book, accounts, statuses, currencyId, dates.period, overrides);
   const priorResult = prior
-    ? await computeCashFlowPeriod(driver, book, accounts, statuses, currencyId, prior)
+    ? await computeCashFlowPeriod(driver, book, accounts, statuses, currencyId, prior, overrides)
     : null;
 
   const opById = new Map<string, Rat>();
@@ -1296,6 +1481,16 @@ export async function buildGlDetailPayload(
     ...(options.accounts ?? []),
     ...(options.account ? [options.account] : []),
   ];
+  if (requestedRefs.length > MAX_REPORT_ACCOUNTS_FILTER) {
+    throw new ReportError(
+      "E_CLI_ARGS",
+      `report accepts at most ${MAX_REPORT_ACCOUNTS_FILTER} account filters`,
+      { limit: MAX_REPORT_ACCOUNTS_FILTER },
+    );
+  }
+  if (requestedRefs.some((ref) => typeof ref !== "string" || ref.length > 200 || /[\u0000-\u001f\u007f]/.test(ref))) {
+    throw new ReportError("E_CLI_ARGS", "account filter references must be short control-free strings");
+  }
   let selected: AccountRow[];
   if (requestedRefs.length > 0) {
     selected = [];
@@ -1326,6 +1521,7 @@ export async function buildGlDetailPayload(
   });
   const openingMap = sumAccountValues(beforeTx);
   const selectedIds = new Set(selected.map((account) => account.id));
+  const selectedById = new Map(selected.map((account) => [account.id, account]));
   const entriesByAccount = new Map<string, GlDetailEntry[]>();
   const runningByAccount = new Map<string, Rat>();
   for (const account of selected) {
@@ -1336,7 +1532,7 @@ export async function buildGlDetailPayload(
   for (const tx of periodTx) {
     for (const split of tx.splits) {
       if (!selectedIds.has(split.accountId)) continue;
-      const account = selected.find((item) => item.id === split.accountId)!;
+      const account = selectedById.get(split.accountId)!;
       const opening = openingMap.get(account.id) ?? ZERO;
       const running = add(runningByAccount.get(account.id) ?? opening, split.value);
       runningByAccount.set(account.id, running);
@@ -1394,7 +1590,8 @@ export async function buildGlDetailPayload(
       entries,
     });
   }
-  const fallbackDate = toDate ?? fromDate ?? (await maxPostDate(driver, book, statuses)) ?? "1970-01-01";
+  const fallbackDate =
+    toDate ?? fromDate ?? (await maxPostDate(driver, book, statuses, null, currency.id)) ?? "1970-01-01";
   return {
     reportType: "gl-detail",
     title: titleOr(defaultTitle("gl-detail"), options.title),
@@ -1429,6 +1626,9 @@ export async function buildJournalRegisterPayload(
     throw new ReportError("E_CLI_ARGS", "fromDate must not be after toDate");
   }
   const effectiveTo = toDateOption && asOf ? minDate(toDateOption, asOf) : (toDateOption ?? asOf);
+  if (fromDate && effectiveTo && fromDate > effectiveTo) {
+    throw new ReportError("E_CLI_ARGS", "fromDate must not be after toDate");
+  }
   const txCurrencies = await queryTxCurrencies(driver, book, statuses, {
     ...(fromDate ? { fromDate } : {}),
     ...(effectiveTo ? { toDate: effectiveTo } : {}),
@@ -1459,7 +1659,8 @@ export async function buildJournalRegisterPayload(
       };
       if (!existing || next.seqNo >= existing.seqNo) wormLinks.set(id, next);
     }
-  } catch {
+  } catch (error) {
+    if (!isMissingTableError(error)) throw error;
     wormLinks = new Map();
   }
   const entries: JournalRegisterEntry[] = [];
@@ -1500,7 +1701,7 @@ export async function buildJournalRegisterPayload(
   try {
     const sql = sqlHelper(driver);
     const rows = await sql.query(
-      `SELECT obj_id, slot_key FROM metadata_slots WHERE company_id = ${sql.mark(book.companyId)} AND obj_type = 'transaction' AND slot_key LIKE 'attachment.sha256.%' ORDER BY obj_id, slot_key`,
+      `SELECT m.obj_id, m.slot_key FROM metadata_slots m JOIN transactions t ON t.id = m.obj_id AND t.company_id = m.company_id WHERE m.company_id = ${sql.mark(book.companyId)} AND t.book_id = ${sql.mark(book.id)} AND m.obj_type = 'transaction' AND m.slot_key LIKE 'attachment.sha256.%' ORDER BY m.obj_id, m.slot_key`,
     );
     const byTx = new Map(entries.map((entry) => [entry.txId, entry]));
     for (const row of rows) {
@@ -1513,7 +1714,8 @@ export async function buildJournalRegisterPayload(
   } catch {
     // metadata slots are core, but keep the report resilient
   }
-  const fallbackDate = effectiveTo ?? fromDate ?? (await maxPostDate(driver, book, statuses)) ?? "1970-01-01";
+  const fallbackDate =
+    effectiveTo ?? fromDate ?? (await maxPostDate(driver, book, statuses, null, currency.id)) ?? "1970-01-01";
   return {
     reportType: "journal-register",
     title: titleOr(defaultTitle("journal-register"), options.title),
@@ -1550,6 +1752,7 @@ export async function buildWormCertificatePayload(
   options: ReportOptions = {},
 ): Promise<WormCertificatePayload> {
   const book = await resolveBook(driver, scope);
+  const asOf = options.asOf ? assertIsoDate(options.asOf, "asOf") : null;
   const errors: Array<{ code: string; seqNo?: number; message: string }> = [];
   const addError = (code: string, message: string, seqNo?: number): void => {
     errors.push({ code, message, ...(seqNo !== undefined ? { seqNo } : {}) });
@@ -1580,18 +1783,34 @@ export async function buildWormCertificatePayload(
       lockMode = strOrNull(row.worm_lock_mode);
       retentionDays = row.worm_retention_days === null || row.worm_retention_days === undefined ? null : toNumber(row.worm_retention_days);
     }
-  } catch {
-    // multi-company module may be absent
+  } catch (error) {
+    if (!isMissingTableError(error)) {
+      addError("E_WORM_VERIFY_FAILED", `company WORM policy lookup failed: ${sanitizeWormText(error instanceof Error ? error.message : String(error))}`);
+    }
   }
   let tablePresent = true;
+  let tableError: unknown = null;
   let rawRows: Array<Record<string, unknown>> = [];
   try {
     const sql = sqlHelper(driver);
     rawRows = await sql.query(
       `SELECT seq_no, event_type, obj_id, payload_sha256, prev_entry_hash, entry_hash, occurred_at, entry_json, signatures_json, s3_bucket, s3_key, s3_version_id, s3_etag, s3_last_modified, retention_mode, retain_until, status, archived_at, verified_at FROM worm_archives WHERE company_id = ${sql.mark(book.companyId)} AND book_id = ${sql.mark(book.id)} ORDER BY seq_no, id`,
     );
-  } catch {
+  } catch (error) {
     tablePresent = false;
+    if (!isMissingTableError(error)) tableError = error;
+  }
+  if (!tablePresent) {
+    if (enabled === true) {
+      addError("E_WORM_TABLE_MISSING", "WORM archive table is absent while company WORM is enabled");
+    }
+    if (headSeqNo > 0 || headHash !== GENESIS_HASH) {
+      addError("E_WORM_TABLE_MISSING", "WORM archive table is absent but the book declares a chain head");
+    }
+    if (tableError) {
+      const message = sanitizeWormText(tableError instanceof Error ? tableError.message : String(tableError));
+      addError("E_WORM_TABLE_ERROR", `WORM archive table query failed: ${message}`);
+    }
   }
   const parsedEntries: Array<{ entry: WormCertificateEntry; canonical: Record<string, unknown> | null }> = [];
   const entriesWithErrors = new Set<number>();
@@ -1635,67 +1854,80 @@ export async function buildWormCertificatePayload(
     };
     parsedEntries.push({ entry, canonical });
     const expectedSeq = index + 1;
-    const entryHasError = (() => {
-      let bad = false;
-      if (canonical) {
-        if (canonical.seqNo !== undefined && toNumber(canonical.seqNo) !== toNumber(row.seq_no)) {
-          addError("E_DB_MISMATCH", "worm_archives row seq_no differs from signed canonical entry", seqNo);
-          bad = true;
-        }
-        if (canonical.eventType !== undefined && String(canonical.eventType) !== String(row.event_type)) {
-          addError("E_DB_MISMATCH", "worm_archives row event_type differs from signed canonical entry", seqNo);
-          bad = true;
-        }
-        if (canonical.payloadSha256 !== undefined && String(canonical.payloadSha256) !== String(row.payload_sha256)) {
-          addError("E_DB_MISMATCH", "worm_archives row payload_sha256 differs from signed canonical entry", seqNo);
-          bad = true;
-        }
-        if (canonical.entryHash !== undefined && String(canonical.entryHash) !== String(row.entry_hash)) {
-          addError("E_DB_MISMATCH", "worm_archives row entry_hash differs from signed canonical entry", seqNo);
-          bad = true;
-        }
-        if (
-          canonical.prevEntryHash !== undefined &&
-          strOrNull(canonical.prevEntryHash) !== strOrNull(row.prev_entry_hash)
-        ) {
-          addError("E_DB_MISMATCH", "worm_archives row prev_entry_hash differs from signed canonical entry", seqNo);
+    let bad = false;
+    if (!canonical) {
+      addError("E_DB_MISMATCH", "worm_archives row is missing valid signed canonical entry JSON", seqNo);
+      bad = true;
+    } else {
+      for (const field of ["seqNo", "eventType", "entryHash", "payloadSha256"]) {
+        if (canonical[field] === undefined || canonical[field] === null || canonical[field] === "") {
+          addError("E_DB_MISMATCH", `signed canonical entry is missing ${field}`, seqNo);
           bad = true;
         }
       }
-      if (seqNo !== expectedSeq) {
-        addError("E_CHAIN_SEQUENCE", `expected seqNo ${expectedSeq}, found ${seqNo}`, seqNo);
+      if (canonical.seqNo !== undefined && toNumber(canonical.seqNo) !== toNumber(row.seq_no)) {
+        addError("E_DB_MISMATCH", "worm_archives row seq_no differs from signed canonical entry", seqNo);
         bad = true;
       }
-      const previousHash = index === 0 ? GENESIS_HASH : parsedEntries[index - 1]!.entry.entryHash;
-      if ((prevEntryHash ?? GENESIS_HASH) !== previousHash) {
-        addError("E_CHAIN_LINK", `prevEntryHash does not link to entry ${expectedSeq - 1}`, seqNo);
+      if (canonical.eventType !== undefined && String(canonical.eventType) !== String(row.event_type)) {
+        addError("E_DB_MISMATCH", "worm_archives row event_type differs from signed canonical entry", seqNo);
         bad = true;
       }
-      if (!HASH_RE.test(entryHash)) {
-        addError("E_CHAIN_HASH", `entryHash is not a 64-hex SHA-256 digest`, seqNo);
+      if (canonical.payloadSha256 !== undefined && String(canonical.payloadSha256) !== String(row.payload_sha256)) {
+        addError("E_DB_MISMATCH", "worm_archives row payload_sha256 differs from signed canonical entry", seqNo);
         bad = true;
       }
-      if (!HASH_RE.test(payloadSha256)) {
-        addError("E_CHAIN_HASH", `payloadSha256 is not a 64-hex SHA-256 digest`, seqNo);
+      if (canonical.entryHash !== undefined && String(canonical.entryHash) !== String(row.entry_hash)) {
+        addError("E_DB_MISMATCH", "worm_archives row entry_hash differs from signed canonical entry", seqNo);
         bad = true;
       }
-      const hasEd = signatures.some((signature) => signature.alg.toLowerCase() === "ed25519");
-      const hasMl = signatures.some((signature) => signature.alg.toLowerCase() === "ml-dsa-65");
-      if (!hasEd || !hasMl) {
-        addError("E_SIG_MISSING", `entry is missing hybrid signatures (ed25519=${hasEd}, ml-dsa-65=${hasMl})`, seqNo);
+      if (
+        canonical.prevEntryHash !== undefined &&
+        strOrNull(canonical.prevEntryHash) !== strOrNull(row.prev_entry_hash)
+      ) {
+        addError("E_DB_MISMATCH", "worm_archives row prev_entry_hash differs from signed canonical entry", seqNo);
         bad = true;
       }
-      if (entry.status !== "archived" && entry.status !== "verified") {
-        addError("E_WORM_STATUS", `archive status "${entry.status}" is not archived/verified`, seqNo);
-        bad = true;
-      }
-      if (!entry.retainUntil || !entry.retentionMode) {
-        addError("E_RETENTION_MISSING", "S3 Object Lock retention receipt is incomplete", seqNo);
-        bad = true;
-      }
-      return bad;
-    })();
-    if (entryHasError) entriesWithErrors.add(seqNo);
+    }
+    if (seqNo !== expectedSeq) {
+      addError("E_CHAIN_SEQUENCE", `expected seqNo ${expectedSeq}, found ${seqNo}`, seqNo);
+      bad = true;
+    }
+    const previousHash = index === 0 ? GENESIS_HASH : parsedEntries[index - 1]!.entry.entryHash;
+    if ((prevEntryHash ?? GENESIS_HASH) !== previousHash) {
+      addError("E_CHAIN_LINK", `prevEntryHash does not link to entry ${expectedSeq - 1}`, seqNo);
+      bad = true;
+    }
+    if (!HASH_RE.test(entryHash)) {
+      addError("E_CHAIN_HASH", `entryHash is not a 64-hex SHA-256 digest`, seqNo);
+      bad = true;
+    }
+    if (!HASH_RE.test(payloadSha256)) {
+      addError("E_CHAIN_HASH", `payloadSha256 is not a 64-hex SHA-256 digest`, seqNo);
+      bad = true;
+    }
+    const hasEd = signatures.some((signature) => signature.alg.toLowerCase() === "ed25519");
+    const hasMl = signatures.some((signature) => signature.alg.toLowerCase() === "ml-dsa-65");
+    if (!hasEd || !hasMl) {
+      addError("E_SIG_MISSING", `entry is missing hybrid signatures (ed25519=${hasEd}, ml-dsa-65=${hasMl})`, seqNo);
+      bad = true;
+    }
+    if (entry.status !== "archived" && entry.status !== "verified") {
+      addError("E_WORM_STATUS", `archive status "${entry.status}" is not archived/verified`, seqNo);
+      bad = true;
+    }
+    if (
+      !entry.retainUntil ||
+      !entry.retentionMode ||
+      !entry.s3Bucket ||
+      !entry.s3Key ||
+      !entry.s3VersionId ||
+      !entry.s3Etag
+    ) {
+      addError("E_RETENTION_MISSING", "S3 Object Lock retention receipt is incomplete", seqNo);
+      bad = true;
+    }
+    if (bad) entriesWithErrors.add(index);
   }
   const lastEntry = parsedEntries.length > 0 ? parsedEntries[parsedEntries.length - 1]!.entry : null;
   const lastSeq = lastEntry?.seqNo ?? 0;
@@ -1707,34 +1939,47 @@ export async function buildWormCertificatePayload(
     );
   }
   let verification: Record<string, unknown> | null = null;
-  if (options.wormVerify && (rawRows.length > 0 || headSeqNo > 0)) {
-    try {
-      const result = await options.wormVerify({ companyId: book.companyId, bookId: book.id });
-      verification = result;
-      if (result && result.ok === false) {
-        addError("E_WORM_VERIFY", "WORM verification reported failure");
+  const needsVerification =
+    enabled === true || rawRows.length > 0 || headSeqNo > 0 || headHash !== GENESIS_HASH;
+  if (needsVerification) {
+    if (!options.wormVerify) {
+      addError(
+        "E_WORM_UNVERIFIED",
+        "WORM verification callback is required for a WORM-enabled or non-empty book",
+      );
+    } else {
+      try {
+        const result = await options.wormVerify({ companyId: book.companyId, bookId: book.id });
+        if (result && typeof result === "object") verification = result as Record<string, unknown>;
+        if (!result || result.ok !== true) {
+          addError("E_WORM_VERIFY", "WORM verification reported failure");
+          if (!verification) verification = { ok: false };
+        }
+      } catch (error) {
+        const record = error as { code?: unknown; message?: unknown };
+        const code = typeof record?.code === "string" ? record.code : "E_WORM_VERIFY_FAILED";
+        const message = sanitizeWormText(
+          typeof record?.message === "string" ? record.message : String(error),
+        );
+        addError("E_WORM_VERIFY", `${code}: ${message}`);
+        verification = { ok: false, code, error: message };
       }
-    } catch (error) {
-      const record = error as { code?: unknown; message?: unknown };
-      const code = typeof record?.code === "string" ? record.code : "E_WORM_VERIFY_FAILED";
-      const message = typeof record?.message === "string" ? record.message : String(error);
-      addError("E_WORM_VERIFY", `${code}: ${message}`);
-      verification = { ok: false, code, error: message };
     }
   }
   const entryCount = parsedEntries.length;
   const verifiedEntries = Math.max(0, entryCount - entriesWithErrors.size);
   const status: WormCertificatePayload["status"] =
-    errors.length > 0 ? "failed" : entryCount > 0 ? "enabled" : "not-enabled";
-  if (!tablePresent && (headSeqNo > 0 || headHash !== GENESIS_HASH)) {
-    addError("E_WORM_TABLE_MISSING", "WORM archive table is absent but the book declares a chain head");
-  }
+    errors.length > 0
+      ? "failed"
+      : enabled === true || entryCount > 0
+        ? "enabled"
+        : "not-enabled";
   return {
     reportType: "worm-certificate",
     title: titleOr(defaultTitle("worm-certificate"), options.title),
-    generatedAt: validateGeneratedAt(options.generatedAt, options.asOf ?? "1970-01-01"),
+    generatedAt: validateGeneratedAt(options.generatedAt, asOf ?? "1970-01-01"),
     scope: scopeInfo(book),
-    status: errors.length > 0 ? "failed" : status,
+    status,
     mode,
     bucket,
     prefix,

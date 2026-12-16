@@ -32,10 +32,10 @@ guards:
   - totals.balance == 0
   - totals.prior_total_debit == totals.prior_total_credit
   - totals.prior_balance == 0
-  - count(rows.account) == 0 or totals.total_debit == sum(rows.debitGuard)
-  - count(rows.account) == 0 or totals.total_credit == sum(rows.creditGuard)
-  - count(rows.account) == 0 or totals.prior_total_debit == sum(rows.priorDebitGuard)
-  - count(rows.account) == 0 or totals.prior_total_credit == sum(rows.priorCreditGuard)
+  - (count(rows.account) == 0 and totals.total_debit == 0) or (count(rows.account) > 0 and totals.total_debit == sum(rows.debitGuard))
+  - (count(rows.account) == 0 and totals.total_credit == 0) or (count(rows.account) > 0 and totals.total_credit == sum(rows.creditGuard))
+  - (count(rows.account) == 0 and totals.prior_total_debit == 0) or (count(rows.account) > 0 and totals.prior_total_debit == sum(rows.priorDebitGuard))
+  - (count(rows.account) == 0 and totals.prior_total_credit == 0) or (count(rows.account) > 0 and totals.prior_total_credit == sum(rows.priorCreditGuard))
 fixture:
   input:
     synthetic: true

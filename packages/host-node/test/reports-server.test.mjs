@@ -148,11 +148,21 @@ test("report API: metadata, preview JSON, HTML/CSV/JSON download and module visi
   assert.equal(html.status, 200);
   assert.match(html.headers.get("content-type") ?? "", /text\/html/);
   assert.match(html.headers.get("content-disposition") ?? "", /^attachment; filename="balance-sheet-/);
-  assert.match(html.headers.get("content-security-policy") ?? "", /default-src 'none'/);
+  assert.equal(
+    html.headers.get("content-security-policy"),
+    "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; sandbox",
+  );
+  assert.equal(html.headers.get("x-frame-options"), "DENY");
+  assert.equal(html.headers.get("referrer-policy"), "no-referrer");
+  assert.equal(html.headers.get("cross-origin-opener-policy"), "same-origin");
+  assert.equal(html.headers.get("x-content-type-options"), "nosniff");
   assert.equal(html.headers.get("x-sure-report-type"), "balance-sheet");
+  assert.ok(html.text.startsWith("<!doctype html>"));
   assert.match(html.text, /@page \{ size:/);
   assert.match(html.text, /Balance Sheet/);
   assert.match(html.text, /1,234\.00/);
+  const htmlBody = html.text.slice(html.text.indexOf("<body>"), html.text.indexOf("</body>"));
+  assert.ok(!htmlBody.includes("@layer"), "served HTML must not expose raw CSS in the body");
 
   const csv = await c.request(
     "/api/reports/gl-detail?from=2026-01-01&to=2026-12-31&currency=USD&format=csv&download=1",
@@ -161,7 +171,7 @@ test("report API: metadata, preview JSON, HTML/CSV/JSON download and module visi
   assert.match(csv.headers.get("content-type") ?? "", /text\/csv/);
   assert.match(csv.headers.get("content-disposition") ?? "", /^attachment; filename="gl-detail-/);
   assert.match(csv.text, /^Date,Account,Journal/);
-  assert.match(csv.text, /1,234\.00/);
+  assert.match(csv.text, /1234\.00/);
 
   const jsonDownload = await c.request(
     "/api/reports/income-statement?from=2026-01-01&to=2026-12-31&currency=USD&format=json&download=1",
@@ -177,6 +187,21 @@ test("report API: metadata, preview JSON, HTML/CSV/JSON download and module visi
   const badFormat = await c.request("/api/reports/trial-balance?format=pdf");
   assert.equal(badFormat.status, 400);
   assert.equal(badFormat.body.code, "E_CLI_ARGS");
+  const badGeneratedAt = await c.request(
+    "/api/reports/trial-balance?format=json&generatedAt=December%2031,%202026",
+  );
+  assert.equal(badGeneratedAt.status, 400);
+  assert.equal(badGeneratedAt.body.code, "E_CLI_ARGS");
+  const longTitle = await c.request(
+    `/api/reports/trial-balance?format=json&title=${encodeURIComponent("t".repeat(201))}`,
+  );
+  assert.equal(longTitle.status, 400);
+  assert.equal(longTitle.body.code, "E_CLI_ARGS");
+  const tooManyAccounts = await c.request(
+    `/api/reports/gl-detail?format=json&accounts=${Array.from({ length: 101 }, () => "1010").join(",")}`,
+  );
+  assert.equal(tooManyAccounts.status, 400);
+  assert.equal(tooManyAccounts.body.code, "E_CLI_ARGS");
   const wormDisabled = await c.request("/api/reports/worm-certificate?format=json");
   assert.equal(wormDisabled.status, 400);
   assert.equal(wormDisabled.body.code, "E_CLI_ARGS");
@@ -302,4 +327,96 @@ test("report API: RBAC, company/book scoping, auth/multi-company/worm visibility
   );
   assert.equal(ownBookScoped.status, 200);
   assert.equal(ownBookScoped.body.data.totals.credit, "500.00");
+
+  // REV-ACC-6A-009: query-parameter scope is validated through resolveScope.
+  const queryScoped = await controller.request(
+    `/api/reports/trial-balance?asOf=2026-12-31&currency=USD&format=json&companyId=company-a&bookId=${encodeURIComponent(companyA.id)}`,
+  );
+  assert.equal(queryScoped.status, 200, JSON.stringify(queryScoped.body));
+  assert.equal(queryScoped.body.data.totals.credit, "500.00");
+  const forbiddenCompanyQuery = await controller.request(
+    "/api/reports/trial-balance?asOf=2026-12-31&currency=USD&format=json&companyId=company-b",
+  );
+  assert.equal(forbiddenCompanyQuery.status, 404);
+  assert.equal(forbiddenCompanyQuery.body.code, "E_COMPANY_NOT_FOUND");
+  const crossBookQuery = await controller.request(
+    `/api/reports/trial-balance?asOf=2026-12-31&currency=USD&format=json&companyId=company-a&bookId=${encodeURIComponent(companyB.id)}`,
+  );
+  assert.equal(crossBookQuery.status, 404);
+  assert.equal(crossBookQuery.body.code, "E_COMPANY_NOT_FOUND");
+  const conflictingScope = await controller.request(
+    "/api/reports/trial-balance?asOf=2026-12-31&currency=USD&format=json&companyId=company-b",
+    { headers: { "x-company-id": "company-a" } },
+  );
+  assert.equal(conflictingScope.status, 400);
+  assert.equal(conflictingScope.body.code, "E_CLI_ARGS");
+
+  // REV-ACC-6A-015: defaultCurrency is read live from the database, not the
+  // startup-cached company list.
+  const live = await openDriver({ engine: "sqlite", path: dbPath });
+  try {
+    await live.execute("UPDATE companies SET base_currency_code = ? WHERE id = ?", ["EUR", "company-a"]);
+  } finally {
+    await live.close();
+  }
+  const liveCatalog = await controller.request("/api/reports");
+  assert.equal(liveCatalog.status, 200, JSON.stringify(liveCatalog.body));
+  assert.equal(liveCatalog.body.data.defaultCurrency, "EUR");
+  const restoreLive = await openDriver({ engine: "sqlite", path: dbPath });
+  try {
+    await restoreLive.execute("UPDATE companies SET base_currency_code = ? WHERE id = ?", ["USD", "company-a"]);
+  } finally {
+    await restoreLive.close();
+  }
+});
+
+test("REV-ACC-6A-009: Company B print-view query scope resolves the active company for a member", async (t) => {
+  const dir = tempDir(t);
+  const dbPath = join(dir, "scope.db");
+  const password = `Scope-${randomBytes(6).toString("hex")}-A1`;
+  const setupDriver = await openDriver({ engine: "sqlite", path: dbPath });
+  let bookB;
+  try {
+    await initCoreBook(setupDriver, { companyId: "company-a", legalName: "Company A", modules: ["auth", "multi-company"] });
+    await initCoreBook(setupDriver, { companyId: "company-b", legalName: "Company B", modules: ["multi-company"] });
+    const store = new AccountingStore(setupDriver);
+    for (const [companyId, amount] of [["company-a", 500], ["company-b", 911]]) {
+      const book = await store.getBook(undefined, companyId);
+      await applyCoaTemplate(store, "us-small-business-gaap", { companyId, bookId: book.id });
+      const cash = await store.getAccountByCode(book.id, "1010", companyId);
+      const revenue = await store.getAccountByCode(book.id, "4020", companyId);
+      await store.createTransaction({
+        companyId,
+        bookId: book.id,
+        currencyId: (await store.getDefaultCommodity(companyId)).id,
+        postDate: "2026-01-15",
+        status: "posted",
+        description: `${companyId} sale`,
+        splits: [
+          { accountId: cash.id, valueNum: BigInt(amount * 100), valueDenom: 100n },
+          { accountId: revenue.id, valueNum: -BigInt(amount * 100), valueDenom: 100n },
+        ],
+      });
+      if (companyId === "company-b") bookB = book;
+    }
+    const auth = await createAccountingAuth({ driver: setupDriver });
+    const registered = await auth.register("multi@example.test", password);
+    const user = await auth.getUser(registered.identity.id);
+    await auth.assignRole({ companyId: "company-a", userId: user.id, role: "auditor" });
+    await auth.assignRole({ companyId: "company-b", userId: user.id, role: "auditor" });
+  } finally {
+    await setupDriver.close();
+  }
+  const handle = await startAccountingServer({ uiDir: UI_DIR, path: dbPath, port: 0, noOpen: true });
+  t.after(() => handle.close());
+  const base = handle.uiUrl.replace(/\/$/, "");
+  const c = client(base);
+  await c.request("/api/session");
+  const login = await c.request("/api/auth/login", { method: "POST", body: { email: "multi@example.test", password } });
+  assert.equal(login.status, 200, JSON.stringify(login.body));
+  const companyB = await c.request(
+    `/api/reports/trial-balance?asOf=2026-12-31&currency=USD&format=json&companyId=company-b&bookId=${encodeURIComponent(bookB.id)}`,
+  );
+  assert.equal(companyB.status, 200, JSON.stringify(companyB.body));
+  assert.equal(companyB.body.data.totals.credit, "911.00");
 });

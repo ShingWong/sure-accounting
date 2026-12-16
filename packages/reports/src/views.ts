@@ -4,10 +4,12 @@
 // copies), the rows carry both exact display strings and scaled guard numbers,
 // and all ledger arithmetic stays exact BigInt rationals.
 
-import { createGuardScaler, moneyDisplay } from "./format.js";
-import { ratFromWire, ZERO, type Rat } from "./rational.js";
+import { reportGuardError } from "./errors.js";
+import { createGuardScaler, moneyDisplay, moneyCsv } from "./format.js";
+import { add, compare, ratFromWire, sub, ZERO, type Rat } from "./rational.js";
 import { REPORT_PARTS } from "./generated/index.js";
 import type {
+  BalanceSheetLine,
   BalanceSheetPayload,
   CashFlowPayload,
   GlDetailPayload,
@@ -29,6 +31,7 @@ export interface ReportView {
   parameters: Record<string, unknown>;
   columns: ReportColumn[];
   displayRows: Array<Record<string, string>>;
+  csvRows: Array<Record<string, string>>;
   jsonRows: Array<Record<string, unknown>>;
   totalsDisplay: Record<string, string>;
   exactTotals: Record<string, unknown>;
@@ -187,19 +190,256 @@ function money(value: { num: string; denom: string }): Rat {
   return ratFromWire(value);
 }
 
+function exactEqual(rule: string, message: string, left: Rat, right: Rat): void {
+  if (compare(left, right) !== 0) {
+    throw reportGuardError(rule, `${message}: ${left.num}/${left.denom} != ${right.num}/${right.denom}`);
+  }
+}
+
+function sumRats(values: readonly Rat[]): Rat {
+  return values.reduce((total, value) => add(total, value), ZERO);
+}
+
+function assertTrialBalanceIdentities(payload: TrialBalancePayload): void {
+  let debit = ZERO;
+  let credit = ZERO;
+  let balance = ZERO;
+  let priorDebit = ZERO;
+  let priorCredit = ZERO;
+  let priorBalance = ZERO;
+  for (const account of payload.accounts) {
+    const rowDebit = money(account.debit);
+    const rowCredit = money(account.credit);
+    const rowBalance = money(account.balance);
+    exactEqual("row.balance == row.debit - row.credit", "trial balance row balance mismatch", rowBalance, sub(rowDebit, rowCredit));
+    if (account.priorDebit !== undefined || account.priorBalance !== undefined) {
+      const priorD = money(account.priorDebit ?? { num: "0", denom: "1" });
+      const priorC = money(account.priorCredit ?? { num: "0", denom: "1" });
+      const priorB = money(account.priorBalance ?? { num: "0", denom: "1" });
+      exactEqual("row.prior_balance == row.prior_debit - row.prior_credit", "trial balance prior row balance mismatch", priorB, sub(priorD, priorC));
+      priorDebit = add(priorDebit, priorD);
+      priorCredit = add(priorCredit, priorC);
+      priorBalance = add(priorBalance, priorB);
+    }
+    debit = add(debit, rowDebit);
+    credit = add(credit, rowCredit);
+    balance = add(balance, rowBalance);
+  }
+  exactEqual("totals.total_debit == sum(rows.debit)", "trial balance debit total mismatch", money(payload.totals.debit), debit);
+  exactEqual("totals.total_credit == sum(rows.credit)", "trial balance credit total mismatch", money(payload.totals.credit), credit);
+  exactEqual("totals.balance == sum(rows.balance)", "trial balance balance total mismatch", money(payload.totals.balance), balance);
+  exactEqual("totals.total_debit == totals.total_credit", "trial balance is not balanced", money(payload.totals.debit), money(payload.totals.credit));
+  exactEqual("totals.balance == 0", "trial balance net balance is not zero", money(payload.totals.balance), ZERO);
+  exactEqual("totals.prior_total_debit == sum(rows.priorDebit)", "prior debit total mismatch", money(payload.totals.priorDebit), priorDebit);
+  exactEqual("totals.prior_total_credit == sum(rows.priorCredit)", "prior credit total mismatch", money(payload.totals.priorCredit), priorCredit);
+  exactEqual("totals.prior_balance == sum(rows.priorBalance)", "prior balance total mismatch", money(payload.totals.priorBalance), priorBalance);
+  if (payload.comparative) {
+    exactEqual("totals.prior_total_debit == totals.prior_total_credit", "prior trial balance is not balanced", money(payload.totals.priorDebit), money(payload.totals.priorCredit));
+    exactEqual("totals.prior_balance == 0", "prior trial balance net balance is not zero", money(payload.totals.priorBalance), ZERO);
+  }
+}
+
+function assertGlDetailIdentities(payload: GlDetailPayload): void {
+  let opening = ZERO;
+  let closing = ZERO;
+  let debit = ZERO;
+  let credit = ZERO;
+  for (const account of payload.accounts) {
+    const accountOpening = money(account.openingBalance);
+    const accountClosing = money(account.closingBalance);
+    const accountDebit = money(account.debitTotal);
+    const accountCredit = money(account.creditTotal);
+    let entryDebit = ZERO;
+    let entryCredit = ZERO;
+    let running = accountOpening;
+    for (const entry of account.entries) {
+      const entryD = money(entry.debit);
+      const entryC = money(entry.credit);
+      const entryAmount = money(entry.amount);
+      exactEqual("row.amount == row.debit - row.credit", "gl entry amount mismatch", entryAmount, sub(entryD, entryC));
+      running = add(running, entryAmount);
+      exactEqual("row.running_balance", "gl entry running balance mismatch", money(entry.runningBalance), running);
+      entryDebit = add(entryDebit, entryD);
+      entryCredit = add(entryCredit, entryC);
+    }
+    exactEqual("account.debit_total == sum(entries.debit)", "gl debit total mismatch", accountDebit, entryDebit);
+    exactEqual("account.credit_total == sum(entries.credit)", "gl credit total mismatch", accountCredit, entryCredit);
+    exactEqual("opening + debit - credit == closing", "gl account closing mismatch", accountClosing, add(sub(accountOpening, accountCredit), accountDebit));
+    opening = add(opening, accountOpening);
+    closing = add(closing, accountClosing);
+    debit = add(debit, accountDebit);
+    credit = add(credit, accountCredit);
+  }
+  exactEqual("totals.opening_balance == sum(accounts.opening)", "gl opening total mismatch", money(payload.totals.openingBalance), opening);
+  exactEqual("totals.closing_balance == sum(accounts.closing)", "gl closing total mismatch", money(payload.totals.closingBalance), closing);
+  exactEqual("totals.debit_total == sum(accounts.debit)", "gl debit total mismatch", money(payload.totals.debitTotal), debit);
+  exactEqual("totals.credit_total == sum(accounts.credit)", "gl credit total mismatch", money(payload.totals.creditTotal), credit);
+  exactEqual("totals.opening + debit - credit == totals.closing", "gl total reconciliation failed", money(payload.totals.closingBalance), add(sub(money(payload.totals.openingBalance), money(payload.totals.creditTotal)), money(payload.totals.debitTotal)));
+}
+
+function assertIncomeStatementIdentities(payload: IncomeStatementPayload): void {
+  let periodIncome = ZERO;
+  let periodExpense = ZERO;
+  let ytdIncome = ZERO;
+  let ytdExpense = ZERO;
+  let priorIncome = ZERO;
+  let priorExpense = ZERO;
+  for (const account of payload.accounts) {
+    const period = money(account.periodAmount);
+    const ytd = money(account.ytdAmount);
+    const prior = money(account.priorPeriodAmount);
+    if (account.accountType === "INCOME") {
+      periodIncome = add(periodIncome, period);
+      ytdIncome = add(ytdIncome, ytd);
+      priorIncome = add(priorIncome, prior);
+    } else {
+      periodExpense = add(periodExpense, period);
+      ytdExpense = add(ytdExpense, ytd);
+      priorExpense = add(priorExpense, prior);
+    }
+  }
+  exactEqual("totals.period_income == sum(rows.income)", "income statement period income mismatch", money(payload.totals.periodIncome), periodIncome);
+  exactEqual("totals.period_expense == sum(rows.expense)", "income statement period expense mismatch", money(payload.totals.periodExpense), periodExpense);
+  exactEqual("totals.period_net_income == period_income - period_expense", "income statement period net income mismatch", money(payload.totals.periodNetIncome), sub(money(payload.totals.periodIncome), money(payload.totals.periodExpense)));
+  exactEqual("totals.ytd_income == sum(rows.income)", "income statement ytd income mismatch", money(payload.totals.ytdIncome), ytdIncome);
+  exactEqual("totals.ytd_expense == sum(rows.expense)", "income statement ytd expense mismatch", money(payload.totals.ytdExpense), ytdExpense);
+  exactEqual("totals.ytd_net_income == ytd_income - ytd_expense", "income statement ytd net income mismatch", money(payload.totals.ytdNetIncome), sub(money(payload.totals.ytdIncome), money(payload.totals.ytdExpense)));
+  exactEqual("totals.prior_income == sum(rows.prior)", "income statement prior income mismatch", money(payload.totals.priorIncome), priorIncome);
+  exactEqual("totals.prior_expense == sum(rows.prior)", "income statement prior expense mismatch", money(payload.totals.priorExpense), priorExpense);
+  exactEqual("totals.prior_net_income == prior_income - prior_expense", "income statement prior net income mismatch", money(payload.totals.priorNetIncome), sub(money(payload.totals.priorIncome), money(payload.totals.priorExpense)));
+}
+
+function assertBalanceSheetIdentities(payload: BalanceSheetPayload): void {
+  const sumSection = (lines: readonly BalanceSheetLine[], prior: boolean): Rat =>
+    sumRats(lines.map((line) => money(prior ? line.priorAmount : line.amount)));
+  const totalAssets = sumSection(payload.sections.assets, false);
+  const totalLiabilities = sumSection(payload.sections.liabilities, false);
+  const totalEquity = sumSection(payload.sections.equity, false);
+  exactEqual("totals.total_assets == sum(rows.assetsGuard)", "balance sheet assets mismatch", money(payload.totals.totalAssets), totalAssets);
+  exactEqual("totals.total_liabilities == sum(rows.liabilitiesGuard)", "balance sheet liabilities mismatch", money(payload.totals.totalLiabilities), totalLiabilities);
+  exactEqual("totals.total_equity == sum(rows.equityGuard)", "balance sheet equity mismatch", money(payload.totals.totalEquity), totalEquity);
+  exactEqual("totals.total_assets == totals.total_liabilities + totals.total_equity", "balance sheet equation failed", money(payload.totals.totalAssets), add(money(payload.totals.totalLiabilities), money(payload.totals.totalEquity)));
+  exactEqual("totals.total_assets == totals.total_liabilities_and_equity", "balance sheet liabilities+equity total mismatch", money(payload.totals.totalAssets), money(payload.totals.totalLiabilitiesAndEquity));
+  exactEqual("totals.total_liabilities_and_equity == liabilities + equity", "balance sheet total liabilities+equity mismatch", money(payload.totals.totalLiabilitiesAndEquity), add(money(payload.totals.totalLiabilities), money(payload.totals.totalEquity)));
+  const priorAssets = sumSection(payload.sections.assets, true);
+  const priorLiabilities = sumSection(payload.sections.liabilities, true);
+  const priorEquity = sumSection(payload.sections.equity, true);
+  exactEqual("totals.prior_total_assets == sum(rows.priorAssetsGuard)", "prior balance sheet assets mismatch", money(payload.totals.priorTotalAssets), priorAssets);
+  exactEqual("totals.prior_total_liabilities == sum(rows.priorLiabilitiesGuard)", "prior balance sheet liabilities mismatch", money(payload.totals.priorTotalLiabilities), priorLiabilities);
+  exactEqual("totals.prior_total_equity == sum(rows.priorEquityGuard)", "prior balance sheet equity mismatch", money(payload.totals.priorTotalEquity), priorEquity);
+  exactEqual("totals.prior_total_assets == prior_total_liabilities + prior_total_equity", "prior balance sheet equation failed", money(payload.totals.priorTotalAssets), add(money(payload.totals.priorTotalLiabilities), money(payload.totals.priorTotalEquity)));
+  exactEqual("totals.prior_total_assets == totals.prior_total_liabilities_and_equity", "prior balance sheet liabilities+equity mismatch", money(payload.totals.priorTotalAssets), money(payload.totals.priorTotalLiabilitiesAndEquity));
+}
+
+function assertCashFlowIdentities(payload: CashFlowPayload): void {
+  const t = payload.totals;
+  const netIncome = money(t.netIncome);
+  const adjustments = money(t.operatingAdjustments);
+  const operating = money(t.operatingCash);
+  const investing = money(t.investingCash);
+  const financing = money(t.financingCash);
+  const netChange = money(t.netChange);
+  const beginning = money(t.beginningCash);
+  const ending = money(t.endingCash);
+  exactEqual("totals.operating_cash == totals.net_income + totals.operating_adjustments", "cash flow operating equation failed", operating, add(netIncome, adjustments));
+  exactEqual("totals.net_change == operating + investing + financing", "cash flow net change equation failed", netChange, add(add(operating, investing), financing));
+  exactEqual("totals.beginning_cash + totals.net_change == totals.ending_cash", "cash flow cash reconciliation failed", ending, add(beginning, netChange));
+  const priorNetIncome = money(t.priorNetIncome);
+  const priorOperating = money(t.priorOperatingCash);
+  const priorInvesting = money(t.priorInvestingCash);
+  const priorFinancing = money(t.priorFinancingCash);
+  const priorNetChange = money(t.priorNetChange);
+  const priorBeginning = money(t.priorBeginningCash);
+  const priorEnding = money(t.priorEndingCash);
+  exactEqual("totals.prior_net_change == prior_operating + prior_investing + prior_financing", "prior cash flow net change equation failed", priorNetChange, add(add(priorOperating, priorInvesting), priorFinancing));
+  exactEqual("totals.prior_beginning_cash + totals.prior_net_change == totals.prior_ending_cash", "prior cash flow cash reconciliation failed", priorEnding, add(priorBeginning, priorNetChange));
+  const priorOpAdjustments = payload.lines
+    .filter((line) => line.section === "operating" && !line.subtotal && line.id !== "net-income")
+    .reduce((total, line) => add(total, money(line.priorAmount)), ZERO);
+  exactEqual("totals.prior_operating_cash == totals.prior_net_income + prior_adjustments", "prior cash flow operating equation failed", priorOperating, add(priorNetIncome, priorOpAdjustments));
+  const rowSum = payload.lines
+    .filter((line) => !line.subtotal)
+    .reduce((total, line) => add(total, money(line.amount)), ZERO);
+  exactEqual("sum(rows.changeGuard) == totals.net_change", "cash flow row sum mismatch", rowSum, netChange);
+  const priorRowSum = payload.lines
+    .filter((line) => !line.subtotal)
+    .reduce((total, line) => add(total, money(line.priorAmount)), ZERO);
+  exactEqual("sum(rows.priorChangeGuard) == totals.prior_net_change", "prior cash flow row sum mismatch", priorRowSum, priorNetChange);
+}
+
+function assertJournalRegisterIdentities(payload: JournalRegisterPayload): void {
+  let debit = ZERO;
+  let credit = ZERO;
+  for (const entry of payload.entries) {
+    const rowDebit = money(entry.debitTotal);
+    const rowCredit = money(entry.creditTotal);
+    exactEqual("row.debitGuard == row.creditGuard", "journal entry is not balanced", rowDebit, rowCredit);
+    debit = add(debit, rowDebit);
+    credit = add(credit, rowCredit);
+  }
+  exactEqual("totals.total_debit == sum(entries.debit)", "journal register debit total mismatch", money(payload.totals.debitTotal), debit);
+  exactEqual("totals.total_credit == sum(entries.credit)", "journal register credit total mismatch", money(payload.totals.creditTotal), credit);
+  exactEqual("totals.total_debit == totals.total_credit", "journal register totals differ", money(payload.totals.debitTotal), money(payload.totals.creditTotal));
+  if (payload.totals.count !== payload.entries.length) {
+    throw reportGuardError("totals.count == count(rows.journal)", "journal register row count mismatch");
+  }
+}
+
+function assertWormCertificateIdentities(payload: WormCertificatePayload): void {
+  if (payload.chain.errors.length > 0) {
+    throw reportGuardError("totals.errors == 0", `WORM certificate has verification errors: ${payload.chain.errors.map((error) => error.code).join(", ")}`);
+  }
+  if (payload.chain.entryCount !== payload.chain.verifiedEntries) {
+    throw reportGuardError("totals.entry_count == totals.verified_entries", "WORM certificate verified entry count mismatch");
+  }
+  if (payload.entries.length !== payload.chain.entryCount) {
+    throw reportGuardError("count(rows.entry_hash) == totals.entry_count", "WORM certificate entry count mismatch");
+  }
+}
+
+export function assertReportIdentities(payload: ReportPayload): void {
+  switch (payload.reportType) {
+    case "trial-balance":
+      assertTrialBalanceIdentities(payload);
+      return;
+    case "gl-detail":
+      assertGlDetailIdentities(payload);
+      return;
+    case "income-statement":
+      assertIncomeStatementIdentities(payload);
+      return;
+    case "balance-sheet":
+      assertBalanceSheetIdentities(payload);
+      return;
+    case "cash-flow":
+      assertCashFlowIdentities(payload);
+      return;
+    case "journal-register":
+      assertJournalRegisterIdentities(payload);
+      return;
+    case "worm-certificate":
+      assertWormCertificateIdentities(payload);
+      return;
+  }
+}
+
 export function trialBalanceView(payload: TrialBalancePayload): ReportView {
   const decimals = payload.currency.decimals;
   const scaler = createGuardScaler([
     ...payload.accounts.flatMap((account) => [
       money(account.debit),
       money(account.credit),
+      money(account.balance),
       money(account.priorDebit ?? account.debit),
       money(account.priorCredit ?? account.credit),
+      money(account.priorBalance ?? { num: "0", denom: "1" }),
     ]),
     money(payload.totals.debit),
     money(payload.totals.credit),
+    money(payload.totals.balance),
     money(payload.totals.priorDebit),
     money(payload.totals.priorCredit),
+    money(payload.totals.priorBalance),
   ]);
   const columns: ReportColumn[] = [
     { key: "code", label: "Code", align: "left" },
@@ -217,6 +457,7 @@ export function trialBalanceView(payload: TrialBalancePayload): ReportView {
     );
   }
   const displayRows: Array<Record<string, string>> = [];
+  const csvRows: Array<Record<string, string>> = [];
   const jsonRows: Array<Record<string, unknown>> = [];
   const renderRows: Array<Record<string, unknown>> = [];
   for (const account of payload.accounts) {
@@ -234,12 +475,24 @@ export function trialBalanceView(payload: TrialBalancePayload): ReportView {
       credit: moneyDisplay(credit, decimals),
       balance: moneyDisplay(balance, decimals),
     };
+    const csvRow: Record<string, string> = {
+      code: account.code ?? "",
+      account: account.name,
+      type: account.accountType,
+      debit: moneyCsv(debit, decimals),
+      credit: moneyCsv(credit, decimals),
+      balance: moneyCsv(balance, decimals),
+    };
     if (payload.comparative) {
       display.priorDebit = moneyDisplay(priorDebit, decimals);
       display.priorCredit = moneyDisplay(priorCredit, decimals);
       display.priorBalance = moneyDisplay(priorBalance, decimals);
+      csvRow.priorDebit = moneyCsv(priorDebit, decimals);
+      csvRow.priorCredit = moneyCsv(priorCredit, decimals);
+      csvRow.priorBalance = moneyCsv(priorBalance, decimals);
     }
     displayRows.push(display);
+    csvRows.push(csvRow);
     const exact: Record<string, unknown> = {
       balance: account.balance,
       debit: account.debit,
@@ -327,6 +580,7 @@ export function trialBalanceView(payload: TrialBalancePayload): ReportView {
     },
     columns,
     displayRows,
+    csvRows,
     jsonRows,
     totalsDisplay,
     exactTotals,
@@ -361,9 +615,11 @@ export function balanceSheetView(payload: BalanceSheetPayload): ReportView {
     money(payload.totals.totalAssets),
     money(payload.totals.totalLiabilities),
     money(payload.totals.totalEquity),
+    money(payload.totals.totalLiabilitiesAndEquity),
     money(payload.totals.priorTotalAssets),
     money(payload.totals.priorTotalLiabilities),
     money(payload.totals.priorTotalEquity),
+    money(payload.totals.priorTotalLiabilitiesAndEquity),
   ]);
   const columns: ReportColumn[] = [
     { key: "section", label: "Section", align: "left" },
@@ -380,6 +636,7 @@ export function balanceSheetView(payload: BalanceSheetPayload): ReportView {
     );
   }
   const displayRows: Array<Record<string, string>> = [];
+  const csvRows: Array<Record<string, string>> = [];
   const jsonRows: Array<Record<string, unknown>> = [];
   const renderRows: Array<Record<string, unknown>> = [];
   const sections: Array<["Assets" | "Liabilities" | "Equity", typeof payload.sections.assets]> = [
@@ -398,12 +655,23 @@ export function balanceSheetView(payload: BalanceSheetPayload): ReportView {
         liabilities: sectionName === "Liabilities" ? moneyDisplay(amount, decimals) : "",
         equity: sectionName === "Equity" ? moneyDisplay(amount, decimals) : "",
       };
+      const csvRow: Record<string, string> = {
+        section: sectionName,
+        account: `${line.code ? `${line.code} ` : ""}${line.name}`,
+        assets: sectionName === "Assets" ? moneyCsv(amount, decimals) : "",
+        liabilities: sectionName === "Liabilities" ? moneyCsv(amount, decimals) : "",
+        equity: sectionName === "Equity" ? moneyCsv(amount, decimals) : "",
+      };
       if (payload.comparative) {
         display.priorAssets = sectionName === "Assets" ? moneyDisplay(priorAmount, decimals) : "";
         display.priorLiabilities = sectionName === "Liabilities" ? moneyDisplay(priorAmount, decimals) : "";
         display.priorEquity = sectionName === "Equity" ? moneyDisplay(priorAmount, decimals) : "";
+        csvRow.priorAssets = sectionName === "Assets" ? moneyCsv(priorAmount, decimals) : "";
+        csvRow.priorLiabilities = sectionName === "Liabilities" ? moneyCsv(priorAmount, decimals) : "";
+        csvRow.priorEquity = sectionName === "Equity" ? moneyCsv(priorAmount, decimals) : "";
       }
       displayRows.push(display);
+      csvRows.push(csvRow);
       const exact: Record<string, unknown> = { amount: line.amount };
       if (payload.comparative) exact.priorAmount = line.priorAmount;
       jsonRows.push({
@@ -481,6 +749,7 @@ export function balanceSheetView(payload: BalanceSheetPayload): ReportView {
     },
     columns,
     displayRows,
+    csvRows,
     jsonRows,
     totalsDisplay,
     exactTotals,
@@ -513,6 +782,7 @@ export function incomeStatementView(payload: IncomeStatementPayload): ReportView
     columns.push({ key: "priorPeriod", label: "Comparative", align: "right" });
   }
   const displayRows: Array<Record<string, string>> = [];
+  const csvRows: Array<Record<string, string>> = [];
   const jsonRows: Array<Record<string, unknown>> = [];
   const renderRows: Array<Record<string, unknown>> = [];
   for (const account of payload.accounts) {
@@ -525,8 +795,18 @@ export function incomeStatementView(payload: IncomeStatementPayload): ReportView
       period: moneyDisplay(periodAmount, decimals),
       ytd: moneyDisplay(ytdAmount, decimals),
     };
-    if (payload.comparative) display.priorPeriod = moneyDisplay(priorAmount, decimals);
+    const csvRow: Record<string, string> = {
+      section: account.accountType === "INCOME" ? "Income" : "Expense",
+      account: `${account.code ? `${account.code} ` : ""}${account.name}`,
+      period: moneyCsv(periodAmount, decimals),
+      ytd: moneyCsv(ytdAmount, decimals),
+    };
+    if (payload.comparative) {
+      display.priorPeriod = moneyDisplay(priorAmount, decimals);
+      csvRow.priorPeriod = moneyCsv(priorAmount, decimals);
+    }
     displayRows.push(display);
+    csvRows.push(csvRow);
     const exact: Record<string, unknown> = {
       periodAmount: account.periodAmount,
       ytdAmount: account.ytdAmount,
@@ -537,6 +817,7 @@ export function incomeStatementView(payload: IncomeStatementPayload): ReportView
       ...display,
       periodAmountGuard: scaler.scaleOf(periodAmount),
       ytdAmountGuard: scaler.scaleOf(ytdAmount),
+      priorPeriodAmountGuard: scaler.scaleOf(priorAmount),
     });
   }
   const totalsDisplay: Record<string, string> = {};
@@ -593,6 +874,7 @@ export function incomeStatementView(payload: IncomeStatementPayload): ReportView
     },
     columns,
     displayRows,
+    csvRows,
     jsonRows,
     totalsDisplay,
     exactTotals,
@@ -608,7 +890,7 @@ export function incomeStatementView(payload: IncomeStatementPayload): ReportView
 export function cashFlowView(payload: CashFlowPayload): ReportView {
   const decimals = payload.currency.decimals;
   const scaler = createGuardScaler([
-    ...payload.lines.map((line) => money(line.amount)),
+    ...payload.lines.flatMap((line) => [money(line.amount), money(line.priorAmount)]),
     ...Object.values(payload.totals).map((value) => money(value)),
   ]);
   const columns: ReportColumn[] = [
@@ -626,6 +908,7 @@ export function cashFlowView(payload: CashFlowPayload): ReportView {
     summary: "Summary",
   };
   const displayRows: Array<Record<string, string>> = [];
+  const csvRows: Array<Record<string, string>> = [];
   const jsonRows: Array<Record<string, unknown>> = [];
   const renderRows: Array<Record<string, unknown>> = [];
   for (const line of payload.lines) {
@@ -636,8 +919,17 @@ export function cashFlowView(payload: CashFlowPayload): ReportView {
       line: line.label,
       amount: moneyDisplay(amount, decimals),
     };
-    if (payload.comparative) display.priorAmount = moneyDisplay(priorAmount, decimals);
+    const csvRow: Record<string, string> = {
+      section: sectionLabels[line.section] ?? line.section,
+      line: line.label,
+      amount: moneyCsv(amount, decimals),
+    };
+    if (payload.comparative) {
+      display.priorAmount = moneyDisplay(priorAmount, decimals);
+      csvRow.priorAmount = moneyCsv(priorAmount, decimals);
+    }
     displayRows.push(display);
+    csvRows.push(csvRow);
     const exact: Record<string, unknown> = { amount: line.amount };
     if (payload.comparative) exact.priorAmount = line.priorAmount;
     jsonRows.push({
@@ -651,6 +943,7 @@ export function cashFlowView(payload: CashFlowPayload): ReportView {
       ...display,
       line: line.label,
       changeGuard: line.subtotal ? 0 : scaler.scaleOf(amount),
+      priorChangeGuard: line.subtotal ? 0 : scaler.scaleOf(priorAmount),
     });
   }
   const totalsDisplay: Record<string, string> = {};
@@ -713,6 +1006,7 @@ export function cashFlowView(payload: CashFlowPayload): ReportView {
     },
     columns,
     displayRows,
+    csvRows,
     jsonRows,
     totalsDisplay,
     exactTotals,
@@ -746,6 +1040,7 @@ export function glDetailView(payload: GlDetailPayload): ReportView {
     { key: "balance", label: "Running Balance", align: "right" },
   ];
   const displayRows: Array<Record<string, string>> = [];
+  const csvRows: Array<Record<string, string>> = [];
   const jsonRows: Array<Record<string, unknown>> = [];
   const renderRows: Array<Record<string, unknown>> = [];
   for (const account of payload.accounts) {
@@ -762,6 +1057,10 @@ export function glDetailView(payload: GlDetailPayload): ReportView {
       balance: moneyDisplay(opening, decimals),
     };
     displayRows.push(openingDisplay);
+    csvRows.push({
+      ...openingDisplay,
+      balance: moneyCsv(opening, decimals),
+    });
     jsonRows.push({
       accountId: account.accountId,
       entryKind: "opening",
@@ -789,6 +1088,12 @@ export function glDetailView(payload: GlDetailPayload): ReportView {
         balance: moneyDisplay(running, decimals),
       };
       displayRows.push(display);
+      csvRows.push({
+        ...display,
+        debit: debit.num > 0n ? moneyCsv(debit, decimals) : "",
+        credit: credit.num > 0n ? moneyCsv(credit, decimals) : "",
+        balance: moneyCsv(running, decimals),
+      });
       jsonRows.push({
         accountId: account.accountId,
         entryKind: "entry",
@@ -855,6 +1160,7 @@ export function glDetailView(payload: GlDetailPayload): ReportView {
     },
     columns,
     displayRows,
+    csvRows,
     jsonRows,
     totalsDisplay,
     exactTotals,
@@ -885,6 +1191,7 @@ export function journalRegisterView(payload: JournalRegisterPayload): ReportView
     { key: "evidence", label: "Evidence", align: "left" },
   ];
   const displayRows: Array<Record<string, string>> = [];
+  const csvRows: Array<Record<string, string>> = [];
   const jsonRows: Array<Record<string, unknown>> = [];
   const renderRows: Array<Record<string, unknown>> = [];
   for (const entry of payload.entries) {
@@ -905,6 +1212,11 @@ export function journalRegisterView(payload: JournalRegisterPayload): ReportView
       ].join(" · "),
     };
     displayRows.push(display);
+    csvRows.push({
+      ...display,
+      debit: moneyCsv(debit, decimals),
+      credit: moneyCsv(credit, decimals),
+    });
     jsonRows.push({
       txId: entry.txId,
       enterDate: entry.enterDate,
@@ -921,7 +1233,6 @@ export function journalRegisterView(payload: JournalRegisterPayload): ReportView
     });
     renderRows.push({
       ...display,
-      journal: entry.txId,
       debitGuard: scaler.scaleOf(debit),
       creditGuard: scaler.scaleOf(credit),
     });
@@ -969,6 +1280,7 @@ export function journalRegisterView(payload: JournalRegisterPayload): ReportView
     },
     columns,
     displayRows,
+    csvRows,
     jsonRows,
     totalsDisplay,
     exactTotals,
@@ -991,6 +1303,7 @@ export function wormCertificateView(payload: WormCertificatePayload): ReportView
     { key: "s3Receipt", label: "S3 retention receipt", align: "left" },
   ];
   const displayRows: Array<Record<string, string>> = [];
+  const csvRows: Array<Record<string, string>> = [];
   const jsonRows: Array<Record<string, unknown>> = [];
   const renderRows: Array<Record<string, unknown>> = [];
   for (const entry of payload.entries) {
@@ -1003,6 +1316,7 @@ export function wormCertificateView(payload: WormCertificatePayload): ReportView
       s3Receipt: `${entry.s3Bucket ?? "-"}/${entry.s3Key ?? "-"} · v${entry.s3VersionId ?? "-"} · etag ${entry.s3Etag ?? "-"}`,
     };
     displayRows.push(display);
+    csvRows.push(display);
     jsonRows.push({
       seqNo: entry.seqNo,
       eventType: entry.eventType,
@@ -1091,6 +1405,7 @@ export function wormCertificateView(payload: WormCertificatePayload): ReportView
     parameters: {},
     columns,
     displayRows,
+    csvRows,
     jsonRows,
     totalsDisplay,
     exactTotals,
@@ -1111,6 +1426,7 @@ export function wormCertificateView(payload: WormCertificatePayload): ReportView
 }
 
 export function buildReportView(payload: ReportPayload): ReportView {
+  assertReportIdentities(payload);
   switch (payload.reportType) {
     case "trial-balance":
       return trialBalanceView(payload);
