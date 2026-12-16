@@ -1269,6 +1269,10 @@ work started.
   (storage conformant; UI scan clean).
 - Live LAN S3 Object Lock suite (`worm-live.test.mjs`) **PASS (1/1)** using
   gitignored `.env.local` (endpoint/credentials never printed or committed).
+- **GitHub Actions (pushed implementation HEAD `701edcf`):** `CI` run
+  `49714518891` (verify + E2E jobs) and pinned `Security gate` run
+  `49714519915` (`history: true`, private denylist loaded) both **green**
+  (2026-12-16 UTC).
 
 ### 12.3 Upstream / Caveats
 
