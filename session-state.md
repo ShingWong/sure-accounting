@@ -1385,7 +1385,7 @@ work started.
   WORM certificate UI and mobile comparative table tests, and SEA smoke HTTP
   `GET /api/reports` + `GET /api/reports/:type` JSON/HTML CSP checks.
 
-**Commit:** `2112166` (2026-12-16) — all 16 findings closed with regression tests; no upstream changes required. Push confirmation: `CI` run `49769683018` and pinned `Security gate` run `49769684079` green on `2112166` (history scan enabled).
+**Commits:** `2112166` (2026-12-16) closed all 16 findings with regression tests; follow-up `da46ef5` filters `maxPostDate` by selected currency for remaining trial/income/balance-sheet/cash-flow fallbacks; docs record `ac8dd80`. No upstream changes required. Push confirmation: `CI` run `49771390378` and pinned `Security gate` run `49771391917` green on `da46ef5` (history scan enabled).
 
 **Exact gate evidence (2026-12-16):**
 - `SURE_ACCOUNTING_REQUIRE_ALL_ENGINES=1 npm run ci` **PASS** — build clean
