@@ -2,7 +2,7 @@
 // Machine-readable command catalog exposed by help.schema and checked against
 // the bundled SKILL.md so the agent documentation cannot drift.
 
-export const CLI_VERSION = "0.1.0-rc.2";
+export const CLI_VERSION = "0.1.0-rc.3";
 export const PACKAGE_NAME = "@shing.wong/sure-accounting-cli";
 
 export interface CommandInfo {

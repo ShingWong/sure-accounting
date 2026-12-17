@@ -9,6 +9,13 @@ before `sure-accounting` builds product code on top of them.
 This table captures the exact measured baseline as of 2026-12-15 and the
 targeted Phase 2 enhancements required.
 
+> **Release Candidate 3 consumption note (2026-12-17):** all six
+> `@shing.wong/sure-accounting-*` packages are published at `0.1.0-rc.3`,
+> packaging the completed RC2 review remediation (all 22 `REV-ACC-RC2-001`..`022`
+> findings) with unchanged upstream ranges (`sure-worm@^0.1.3`,
+> `sure-document@^0.3.1`). The upstream `sure-factor` menu regex issue remains
+> a documented upstream follow-up.
+>
 > **Release Candidate 2 consumption note (2026-12-16):** all six
 > `@shing.wong/sure-accounting-*` packages are published at `0.1.0-rc.2` (first
 > public MIT publication was Release Candidate 1 at `0.1.0-rc.1`); upstream

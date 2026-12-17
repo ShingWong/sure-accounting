@@ -4,61 +4,125 @@
 All notable changes to `sure-accounting` are documented here. This project
 follows semantic versioning for its scoped packages.
 
-## [Unreleased] — RC2 review remediation (2026-12-16)
+## [0.1.0-rc.3] — 2026-12-17 (Release Candidate 3)
 
-Security, accounting, report, CLI, UI and test hardening for all 22 RC2 review
-findings (`REV-ACC-RC2-001`..`022`); no version bump, tag, publish or release
-is included in this change set.
+Release Candidate 3 of the six scoped packages:
 
-- **Security:** `system_admin` required for company creation, demo
-  create/reset/remove, global user creation and `assignEmail` escalation in
-  auth-active multi-company mode (never derived from demo-company scope or
-  `X-Company-Id`); `assignEmail` roles capped below `company_owner` and
+- `@shing.wong/sure-accounting-model@0.1.0-rc.3`
+- `@shing.wong/sure-accounting-core@0.1.0-rc.3`
+- `@shing.wong/sure-accounting-reports@0.1.0-rc.3`
+- `@shing.wong/sure-accounting-host-node@0.1.0-rc.3`
+- `@shing.wong/sure-accounting-cli@0.1.0-rc.3`
+- `@shing.wong/sure-accounting-ui@0.1.0-rc.3`
+
+The root `sure-accounting` workspace aggregator remains private and is not
+published. This is a release candidate, not the `v1.0.0` stable release, and no
+independent security audit is claimed.
+
+Release Candidate 3 packages the completed RC2 review remediation — all 22
+findings `REV-ACC-RC2-001`..`022` (4 P0, 12 P1, 6 P2) — on top of the published
+RC2 feature set, with no feature regressions.
+
+### RC2 review remediation included
+
+- **Security / tenant isolation / separation of duties:** `system_admin`
+  required for company creation, demo create/reset/remove, global user creation
+  and `assignEmail` escalation in auth-active multi-company mode (never derived
+  from demo-company scope or `X-Company-Id`, resolved from live user and
+  non-demo memberships); `assignEmail` roles capped below `company_owner` and
   read-only auditors are not escalated; demo status requires `system_admin` or
   `report:read` membership on `example-company`; auth-active CLI GL reads call
-  `assertCliSession` and RBAC-authorize `--company-id` before `resolveBook()`;
-  draft journal/invoice/bill updates track `last_edited_by` and enforce SoD
-  against both creator and editor; `cleanupDemoRows` verifies `is_demo` inside
-  its transaction (with PostgreSQL `FOR UPDATE`), serializes demo lifecycle
-  mutations and fails safe on createCompany reserved-id races; auth order
-  prevents 403/404 existence oracles; centralized CLI token lookup + MFA
-  policy for `company.list`/`company.create`.
-- **Accounting & reports:** `updateInvoice` preserves existing `dueDate` when
-  only `issueDate` changes; archived companies are not resurrected by
-  `listCompanies`; branded invoice documents run exact BigInt assertions in
-  `renderInvoiceDocumentPayload`, add the generated `taxGuard` sum guard
-  (9 guards), wrap guard evaluation errors as `ReportError`, fix credit-note/
-  bill-credit labels and signs, show voided documents with `0.00` due/VOIDED
-  status, dynamically place the header below right-side company details, render
-  multi-page panels with totals/notes cleanly on the final sheet, preserve
-  footer zones and format fractional quantities exactly.
+  `assertCliSession` and RBAC-authorize `--company-id` before `resolveBook()`
+  (all GL/subledger/branding reads and writes authorize before target/book
+  resolution, preventing 403/404 existence oracles); draft journal/invoice/bill
+  updates track `last_edited_by` and enforce SoD against both creator and
+  editor, with `subledger.invoice.updated` WORM events recording the actor;
+  `cleanupDemoRows` verifies `is_demo` inside its transaction (with PostgreSQL
+  `FOR UPDATE`), only deletes demo-marked rows with accurate `deletedRows`,
+  serializes demo lifecycle mutations and fails safe on `createCompany`
+  reserved-id races; centralized CLI token lookup + MFA policy for
+  `company.list`/`company.create`.
+- **Invoice / report correctness:** `updateInvoice` preserves existing
+  `dueDate` when only `issueDate` changes (validated against `issueDate`);
+  archived companies are not resurrected by `listCompanies`; branded invoice
+  documents run exact BigInt assertions in `renderInvoiceDocumentPayload`, add
+  the generated `taxGuard` sum guard (9 guards total), wrap guard evaluation
+  errors as `ReportError`, fix credit-note/bill-credit labels and signs, show
+  voided documents with `0.00` due/VOIDED status, dynamically place the header
+  below right-side company details, render multi-page panels with totals/notes
+  cleanly on the final sheet, preserve footer zones and format fractional
+  quantities exactly, with regenerated golden snapshots.
 - **Branding/HTTP/CLI hardening:** website URL validation via `URL` (http/https
   only, no credentials), string-only address lines, empty-string clearing,
   `expectedVersion` validation on logo clear, concurrent logo insert 409,
   demo DELETE allowlist/audit cleanup/WS invalidation/accurate `deletedRows`,
   OPTIONS `Allow: PUT`, splitting cap (`<=256`), bounded branding stdin
   (32 KiB), `--file --base64` rejection, archived contact/account edit
-  rejection, demo current-month dates clamped to `--as-of`, and `payment.list
-  --batch-id` value-flag/catalog parity.
-- **Web UI:** exact BigInt half-away-from-zero client rational formatting with
-  guarded wire parsing and 128-digit integer cap; currency-aware decimal
-  formatting (KWD 1.005 displays exactly); live per-line `Amount` updates in
-  invoice/bill editors; split-line editor catches errors with inline
-  `role="alert"` + toast and validates blank/negative/both-sides/missing
-  account lines; load-sequence/disposed guards and dirty-form remount gating
-  across workbenches; account-picker store subscriptions; unique filter field
-  names; `allPayments` vs `visiblePayments` separation and preserved batch
-  payment details; logout/scope/CSRF/pending drill-down cleanup and failed
-  company-switch scope restore; RBAC-gated GL/period/account mutations,
-  read-only auditor variance/consolidation access, preserved non-terminating
-  rational draft values, reachable first-run Open Example Company, mobile
-  header wrap, and ID-stripped SVG logo previews with explicit attribute
-  allowlists + SVG namespace checks.
+  rejection, demo current-month dates clamped to `--as-of`, centralized CLI
+  `--token`/MFA/`batch-id` flags with a schema-flag coverage test, and
+  `payment.list --batch-id` value-flag/catalog parity.
+- **CLI / UI / E2E:** demo status scoping; auth-order fixes; centralized CLI
+  token/MFA/`batch-id` flags; exact BigInt half-away-from-zero client rational
+  formatting with guarded wire parsing and 128-digit integer cap; currency-aware
+  decimal formatting (KWD 1.005 displays exactly, 0-decimal currencies); live
+  per-line `Amount` updates in invoice/bill editors; split-line editor catches
+  errors with inline `role="alert"` + toast and validates blank/negative/
+  both-sides/missing account lines; load-sequence/disposed guards and dirty-form
+  remount gating across workbenches; account-picker store subscriptions; unique
+  filter field names and DOM IDs; `allPayments` vs `visiblePayments` separation
+  and preserved batch payment details; logout/scope/CSRF/pending drill-down
+  cleanup and failed company-switch scope restore; RBAC-gated GL/period/account
+  mutations and read-only auditor variance/consolidation access; preserved
+  non-terminating rational draft values; reachable first-run Open Example
+  Company; mobile header wrap; ID-stripped SVG logo previews with explicit
+  attribute allowlists + SVG namespace checks; demo/branding HTTP hardening;
+  37-flow Playwright matrix with zero console/page errors, including new
+  multi-page/credit-note/voided document flow and expanded live line-amount,
+  KWD, unique DOM ID, split-line validation, demo-reset and auditor RBAC
+  assertions, with vacuous checks removed.
 - **Tests:** new host/CLI/report regressions across SQLite/Turso/PostgreSQL,
-  expanded E2E assertions (live line amounts, KWD rendering, unique DOM IDs,
-  split-line submit/validation, demo reset reverting a mutation, expanded
-  auditor RBAC, multi-page/credit/voided documents) and removal of vacuous
-  E2E checks.
+  expanded E2E assertions, and removal of vacuous E2E checks; full CI (all
+  engines), live LAN S3 WORM, 37/37 Playwright, benches, SEA and
+  tarball/registry installation smokes pass.
+
+### Commit and follow-up notes
+
+- The four remediation commits (`603c55d`, `dd47f9c`, `62477db`, `c30b231`)
+  were rewritten once on unchanged base `59b066b` to purge test-only literals;
+  no published RC2 artifact was affected.
+- Upstream `sure-factor` `horizontal-icon-menu` emitted regex
+  `/^s*(?:javascript|data|vbscript):/i` (missing `\s*`) remains a known
+  upstream follow-up; its generated `menu.ts` is gitignored and never
+  hand-edited in `sure-accounting` (caller SVG icons are not passed through the
+  menu parser here).
+
+### Upstream versions consumed
+
+- `@shing.wong/sure-store` `^0.6.1`
+- `@shing.wong/sure-state` `^0.2.0`
+- `@shing.wong/sure-ui` `^0.5.0`
+- `@shing.wong/sure-factor` `^0.8.2`
+- `@shing.wong/sure-document` `^0.3.1`
+- `@shing.wong/sure-wasm-helper` `^0.2.1`
+- `@shing.wong/sure-worm` `^0.1.3`
+- `@shing.wong/sure-mail-model` `^0.2.1` (optional/lazy)
+- `@shing.wong/sure-gentic` `^0.1.2` (optional/lazy)
+- `@tursodatabase/database` `^0.8.3` and `pg` `^8.23.1` (optional/lazy)
+
+### Known deferred items
+
+- **`v1.0.0` stable release / independent security audit:** still ahead and
+  not claimed; no `v1.0.0` tag exists.
+- **Android APK:** blocked upstream (`sure-android-helper` release evidence and
+  owner signing secrets); only the schema-validated `sure-apk.json` manifest
+  scaffold is present and no APK is produced or claimed.
+- **Windows SEA:** scaffolded through `npm run package:sea:win`; the binary
+  must be built and verified on a Windows host and was not executed on Linux.
+- **Live AI / mail provider backends:** env-gated optional adapters; offline
+  deterministic providers/fakes are the tested default path.
+- **Example Company:** intentionally synthetic and WORM-free (`worm_enabled =
+  false`, no WORM archive writes or S3 calls); use the production switch
+  checklist before real books and never reuse demo data/branding.
 
 ## [0.1.0-rc.2] — 2026-12-16 (Release Candidate 2)
 

@@ -632,8 +632,8 @@ spec-driven UI/documents** pattern established by `sure-mail`,
   detection, reconciled-statement guards and payment-form RBAC gating); the
   committed Playwright matrix includes a Phase 6B UI flow across two users
   with real-TOTP AI approval and a dedicated auditor RBAC denial step (25/25
-  passing at Phase 6B, extended to 36/36 in RC2). See `session-state.md`
-  §13–§15 and §17–§19 for exact gates.
+  passing at Phase 6B, extended to 36/36 in RC2 and 37/37 in RC3). See
+  `session-state.md` §13–§15 and §17–§21 for exact gates.
 
 ## 9. Release Candidate 2 Implementation Notes (2026-12-16)
 
@@ -673,3 +673,28 @@ spec-driven UI/documents** pattern established by `sure-mail`,
   and company create/switch; Playwright E2E covers 36 flows with zero
   console/page errors. Upstream consumed for RC2 adds
   `@shing.wong/sure-document@^0.3.1`; see `session-state.md` §17–§19.
+
+## 10. Release Candidate 3 Implementation Notes (2026-12-17)
+
+- RC3 packages the completed RC2 review remediation
+  (`REV-ACC-RC2-001`..`022`) without changing the model/schema surface or
+  upstream dependency ranges: auth-active global/company/demo/user/assign
+  operations require `system_admin` (never derived from demo scope or
+  `X-Company-Id`) with demo-scope isolation and capped demo roles; draft
+  journal/invoice/bill updates track `last_edited_by` and enforce SoD against
+  creator and editor with WORM actors; auth-active CLI GL/subledger/branding
+  commands authenticate and authorize before book/target resolution and share
+  centralized token/MFA/`batch-id` handling; demo cleanup verifies `is_demo`
+  in-transaction and serializes lifecycle mutations.
+- Branded invoice rendering runs exact BigInt assertions plus the generated
+  `taxGuard` (9 guards), wraps guard evaluation errors as `ReportError`,
+  renders dynamic headers/multi-page final-sheet summaries/notes/footers and
+  correct credit-note/bill-credit/voided presentations with regenerated goldens;
+  `updateInvoice` preserves `dueDate` and `listCompanies` keeps archived
+  companies archived.
+- The server-hosted UI gains exact BigInt half-away-from-zero client formatting,
+  currency-fraction-aware decimals (KWD `1.005`), live line amounts,
+  split-editor validation alerts, load-sequence/disposed/dirty-form guards,
+  ID-stripped allowlisted SVG previews, RBAC/picker/logout cleanup and mobile
+  polish; HTTP branding/demo validation hardening and a 37-flow Playwright
+  E2E matrix cover the updated behavior. See `session-state.md` §20–§21.

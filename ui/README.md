@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: MIT -->
 # Web UI (`ui/`)
 
-**Status:** Release Candidate 2 (`0.1.0-rc.2`, 2026-12-16) — server-hosted zero-hydration UI with RC2 grouped GL/AR/AP/Planning data-entry workbenches, Demo & Training card/banner/company switch, Invoice branding and branded invoice preview/print/download; built `dist/` assets published on npm as `@shing.wong/sure-accounting-ui`.
+**Status:** Release Candidate 3 (`0.1.0-rc.3`, 2026-12-17) — server-hosted zero-hydration UI with grouped GL/AR/AP/Planning data-entry workbenches, Demo & Training card/banner/company switch, Invoice branding and branded invoice preview/print/download, plus RC2 review remediation (exact BigInt client rational/currency-fraction formatting, live line amounts, split-editor validation alerts, load-sequence/disposed/dirty-form guards, ID-stripped allowlisted SVG previews, RBAC/picker/logout cleanup and mobile polish); built `dist/` assets published on npm as `@shing.wong/sure-accounting-ui`.
 
 Published package usage:
 

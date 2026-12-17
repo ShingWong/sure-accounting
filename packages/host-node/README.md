@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: MIT -->
 # @shing.wong/sure-accounting-host-node
 
-**Status:** Release Candidate 2 (`0.1.0-rc.2`, 2026-12-16) — Phase 6B offline flagship implemented plus RC2 company list/create, Example Company demo/training (`./demo`), branding (`./branding`), draft update/filter APIs and 39-table/7-module schema (default still 7-table Core GL). Published on npm with the 7 MIT COA templates bundled under `catalog/coa/`.
+**Status:** Release Candidate 3 (`0.1.0-rc.3`, 2026-12-17) — Phase 6B offline flagship implemented plus company list/create, Example Company demo/training (`./demo`), branding (`./branding`), draft update/filter APIs, 39-table/7-module schema (default still 7-table Core GL), and RC2 review remediation (`system_admin`-only global/demo/company/user/assign operations, demo-scope isolation/lifecycle serialization, creator+`last_edited_by` SoD with WORM actor, auth-active CLI session/MFA/RBAC before book lookup, branding/HTTP hardening). Published on npm with the 7 MIT COA templates bundled under `catalog/coa/`.
 
 Host application layer over the zero-I/O core and the published Sure stack
 (`@shing.wong/sure-store` ^0.6.1, `@shing.wong/sure-state` 0.2.0,

@@ -4,15 +4,16 @@
 Public contract and planning record for `sure-accounting`.
 
 - [README](../README.md) — project overview, goals, and current status.
-- [Changelog](../CHANGELOG.md) — Release Candidate 2 (`0.1.0-rc.2`) capabilities, upstream versions and deferred items (plus RC1 history).
+- [Changelog](../CHANGELOG.md) — Release Candidate 3 (`0.1.0-rc.3`) RC2 review remediation, upstream versions and deferred items (plus historical RC2/RC1 notes).
 - [Stack Strengths & Positioning](STACK-STRENGTHS.md) — why each Sure stack
   package and Positronic episodic memory give `sure-accounting` its edge.
 - [Master Build Plan](PLAN.md) — multi-phase roadmap from Phase 1 (planning)
   through Phase 6B+ (Phase 6B offline flagship modules/AI workflows delivered;
-  Release Candidate 2 `0.1.0-rc.2` with Work Orders A/B/C demo, branding and
-  data-entry workbenches published publicly on npm/GitHub, after first public
-  Release Candidate 1 `0.1.0-rc.1`; live AI/mail, Windows SEA on Windows,
-  Android APK and v1.0.0 stable/audit remain gated).
+  Release Candidate 3 `0.1.0-rc.3` packaging the completed RC2 review
+  remediation on the RC2 Work Orders A/B/C demo, branding, branded documents
+  and data-entry workbenches published publicly on npm/GitHub, after first
+  public Release Candidate 1 `0.1.0-rc.1`; live AI/mail, Windows SEA on
+  Windows, Android APK and v1.0.0 stable/audit remain gated).
 - [Architecture](ARCHITECTURE.md) — layered architecture, zero-I/O WASM core,
   multi-DB `sure-store` layer, auth/RBAC/MFA, locking, `--agent` CLI, mail,
   optional AI/Positronic, and S3 WORM provenance.
@@ -40,6 +41,7 @@ Public contract and planning record for `sure-accounting`.
 - AssemblyScript `^0.28.21` for `packages/core` (`core.wasm`, ABI v1).
 - MIT licensed; all tracked files carry `SPDX-License-Identifier: MIT`.
 - Public MIT GitHub repository (`ShingWong/sure-accounting`) at Release
-  Candidate 2 (`0.1.0-rc.2`; first public under MIT at Release Candidate 1
-  `0.1.0-rc.1`); `v1.0.0` stable and independent security audit remain ahead.
-  Pinned `sure-ci-gate` runs with `history: true` from commit 1.
+  Candidate 3 (`0.1.0-rc.3`; first public under MIT at Release Candidate 1
+  `0.1.0-rc.1`, RC2 `0.1.0-rc.2`); `v1.0.0` stable and independent security
+  audit remain ahead. Pinned `sure-ci-gate` runs with `history: true` from
+  commit 1.

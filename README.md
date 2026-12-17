@@ -7,7 +7,10 @@ An agentic-friendly, multi-platform double-entry accounting system built on the
 `sure-gentic`, and optional Positronic memory; future Android packaging targets
 `sure-android-helper`).
 
-> **Status: Release Candidate 2 (`0.1.0-rc.2`, 2026-12-16) — public MIT repository.**
+> **Status: Release Candidate 3 (`0.1.0-rc.3`, 2026-12-17) — public MIT repository.**
+> RC3 packages the completed RC2 review remediation (all 22
+> `REV-ACC-RC2-001`..`022` security, tenant/SoD, invoice/report, CLI, UI and
+> Playwright fixes) on top of the RC2 feature set.
 
 ## Capabilities
 
@@ -62,9 +65,22 @@ An agentic-friendly, multi-platform double-entry accounting system built on the
   Batches, Aging, 1099, Bank/FX/Budgets/Scheduled/AI workbenches, real record
   pickers, reusable exact line/split editors, draft `PATCH` editing, 409 resync,
   mobile wrapping and server-enforced RBAC/SoD; 116 documented CLI commands and
-  a 36-flow Playwright E2E matrix.
-- **Release Candidate 2 packages:** all six scoped packages are published on
-  npm at `0.1.0-rc.2`:
+  a 37-flow Playwright E2E matrix.
+- **RC2 review remediation (included in RC3):** `system_admin`-only global/
+  demo/company/user/assign operations with demo-scope isolation and capped demo
+  roles, creator + `last_edited_by` SoD and WORM actor recording, auth-active
+  CLI GL session/MFA/RBAC before book lookup, serialized/locked demo lifecycle,
+  exact BigInt invoice assertions + `taxGuard` (9 guards), corrected
+  credit-note/bill-credit/voided and multi-page document rendering with
+  regenerated goldens, centralized CLI token/MFA/`batch-id` flags, exact BigInt
+  client rational and currency-fraction formatting, live line amounts,
+  split-editor validation alerts, load-sequence/disposed/dirty-form guards,
+  SVG preview allowlists/ID stripping, RBAC/picker/logout cleanup, HTTP
+  hardening, and 37-flow Playwright coverage. See
+  [`CHANGELOG.md`](CHANGELOG.md) and the
+  [`docs/`](docs/index.md) index for details.
+- **Release Candidate 3 packages:** all six scoped packages are published on
+  npm at `0.1.0-rc.3`:
   `@shing.wong/sure-accounting-model`,
   `@shing.wong/sure-accounting-core`,
   `@shing.wong/sure-accounting-reports`,
@@ -80,13 +96,13 @@ An agentic-friendly, multi-platform double-entry accounting system built on the
 
 ## Install and Quick Start
 
-### From npm (Release Candidate 2)
+### From npm (Release Candidate 3)
 
-The CLI package depends on the matching `0.1.0-rc.2` workspace packages and
+The CLI package depends on the matching `0.1.0-rc.3` workspace packages and
 resolves the UI and bundled COA catalog from them.
 
 ```sh
-npm install -g @shing.wong/sure-accounting-cli@0.1.0-rc.2
+npm install -g @shing.wong/sure-accounting-cli@0.1.0-rc.3
 sure-accounting --version
 sure-accounting --agent '{"command":"doctor"}'
 ```
@@ -94,8 +110,8 @@ sure-accounting --agent '{"command":"doctor"}'
 Or run without a global install:
 
 ```sh
-npx -p @shing.wong/sure-accounting-cli@0.1.0-rc.2 sure-accounting --version
-npx -p @shing.wong/sure-accounting-cli@0.1.0-rc.2 sure-accounting --agent '{"command":"doctor"}'
+npx -p @shing.wong/sure-accounting-cli@0.1.0-rc.3 sure-accounting --version
+npx -p @shing.wong/sure-accounting-cli@0.1.0-rc.3 sure-accounting --agent '{"command":"doctor"}'
 ```
 
 ### Run locally
@@ -160,7 +176,7 @@ npm run package:sea:win
 
 The root `package.json` is a private workspace aggregator; the six scoped
 packages below are public (`publishConfig.access=public`) and depend on matching
-`0.1.0-rc.2` internal versions.
+`0.1.0-rc.3` internal versions.
 
 | npm package | Path | Purpose |
 | --- | --- | --- |
@@ -217,7 +233,7 @@ packages below are public (`publishConfig.access=public`) and depend on matching
 
 See [`docs/index.md`](docs/index.md) for the complete documentation index:
 
-- [`CHANGELOG.md`](CHANGELOG.md) — Release Candidate 2 (`0.1.0-rc.2`) capabilities, upstream versions and deferred items (plus historical RC1 notes)
+- [`CHANGELOG.md`](CHANGELOG.md) — Release Candidate 3 (`0.1.0-rc.3`) RC2 review remediation, upstream versions and deferred items (plus historical RC2/RC1 notes)
 - [`docs/STACK-STRENGTHS.md`](docs/STACK-STRENGTHS.md) — Stack package strengths, Positronic episodic memory and strategic positioning
 - [`docs/PLAN.md`](docs/PLAN.md) — Multi-phase roadmap (Phase 1 through Phase 6B+)
 - [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — System architecture and ports
@@ -233,6 +249,6 @@ See [`docs/index.md`](docs/index.md) for the complete documentation index:
 ## License
 
 MIT — Copyright (c) 2026 Shing Wong / Project Sure. First released publicly
-under MIT as Release Candidate 1 (`0.1.0-rc.1`) and now at Release Candidate 2
-(`0.1.0-rc.2`); the first stable release (`v1.0.0`) and independent security
+under MIT as Release Candidate 1 (`0.1.0-rc.1`) and now at Release Candidate 3
+(`0.1.0-rc.3`); the first stable release (`v1.0.0`) and independent security
 audit are still ahead.

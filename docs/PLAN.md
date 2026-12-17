@@ -422,6 +422,16 @@ certificates using `@shing.wong/sure-document` (zero headless browser).
 > are published at `0.1.0-rc.2` with annotated tag `v0.1.0-rc.2`, GitHub
 > pre-release, and green CI/Security gates; see `session-state.md` §19.
 >
+> **Release Candidate 3 (`0.1.0-rc.3`, 2026-12-17):** packages the completed
+> RC2 review remediation — all 22 `REV-ACC-RC2-001`..`022` findings (security/
+> tenant/SoD, invoice/report correctness and multi-page layout, CLI/UI/E2E
+> hardening, 37-flow Playwright matrix) — on top of RC2. All six scoped
+> packages are published at `0.1.0-rc.3` with annotated tag `v0.1.0-rc.3` and
+> GitHub pre-release; the four remediation commits were rewritten once on
+> unchanged base `59b066b` to purge test-only literals, and the upstream
+> `sure-factor` menu regex remains a known upstream follow-up; see
+> `session-state.md` §21.
+>
 > **Still deferred / gated:** live Qwen-VL/Positronic/`sure-gentic` provider
 > backends remain env-gated optional adapters (offline deterministic fakes are
 > the tested path); Windows SEA binary is scaffolded through the same
@@ -461,6 +471,6 @@ suite and ship standalone multi-platform binaries.
    - Standalone Android APK via `sure-android-helper` (`sure-apk.json`,
      bundled SQLite, Keystore, `FLAG_SECURE`).
 8. **First Stable Release (`v1.0.0`):** Security audit, full E2E matrix,
-   documentation freeze, and stable release tag. (Release Candidates 1 and 2
-   `0.1.0-rc.1`/`0.1.0-rc.2` already made the GitHub repository public under
-   MIT.)
+   documentation freeze, and stable release tag. (Release Candidates 1, 2 and
+   3 `0.1.0-rc.1`/`0.1.0-rc.2`/`0.1.0-rc.3` already made the GitHub repository
+   public under MIT.)
