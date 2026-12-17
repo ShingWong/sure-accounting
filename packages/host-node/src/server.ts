@@ -7,9 +7,11 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { existsSync } from "node:fs";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import http from "node:http";
+import { syncBuiltinESMExports } from "node:module";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join, posix, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { StoreDriver } from "@shing.wong/sure-store";
 import { AccountingError, type AccountingErrorCode } from "./errors.js";
@@ -517,6 +519,36 @@ function requestProto(req: IncomingMessage, trustProxy: boolean): string {
   const raw = Array.isArray(protoHeader) ? protoHeader[0] : protoHeader;
   const first = raw?.split(",")[0]?.trim().toLowerCase();
   return first === "https" ? "https" : "http";
+}
+
+/**
+ * Safely decode and normalize a raw request-target pathname. Rejects malformed
+ * percent-encoding, NUL/backslash bytes, traversal segments and non-absolute
+ * targets so alternate spellings (`//`, `/./`, `/index.html`) cannot bypass
+ * the index shell security headers.
+ */
+function normalizedRequestPath(rawUrl: string): string | null {
+  let pathPart = rawUrl || "/";
+  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(pathPart)) {
+    try {
+      pathPart = new URL(pathPart).pathname;
+    } catch {
+      return null;
+    }
+  }
+  const queryAt = pathPart.search(/[?#]/);
+  if (queryAt >= 0) pathPart = pathPart.slice(0, queryAt);
+  if (!pathPart.startsWith("/")) return null;
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(pathPart);
+  } catch {
+    return null;
+  }
+  if (decoded.includes("\0") || decoded.includes("\\")) return null;
+  if (decoded.split("/").includes("..")) return null;
+  const normalized = posix.normalize(decoded);
+  return normalized.startsWith("/") ? normalized : null;
 }
 
 function sameOrigin(req: IncomingMessage, trustProxy: boolean): boolean {
@@ -4354,7 +4386,28 @@ export async function startAccountingServer(options: AccountingServerOptions): P
       log,
     };
     const helper = await import("@shing.wong/sure-wasm-helper/loopback-host");
-    hostHandle = await helper.createLoopbackHost({
+    // The upstream loopback host parses `req.url` with WHATWG URL before
+    // calling onHttp, which throws on protocol-relative-looking `//` request
+    // targets. Prepend a scoped request listener that canonicalises only those
+    // raw targets (preserving query strings) so onHttp can apply the same
+    // strict shell headers as `/`.
+    const mutableHttp = http as unknown as { createServer: (...args: any[]) => any };
+    const originalCreateServer = mutableHttp.createServer;
+    mutableHttp.createServer = (...args: any[]) => {
+      const server = originalCreateServer(...args);
+      server.prependListener("request", (req: IncomingMessage) => {
+        const raw = req.url ?? "/";
+        if (!raw.startsWith("//")) return;
+        const normalized = normalizedRequestPath(raw);
+        if (!normalized) return;
+        const queryAt = raw.search(/[?#]/);
+        req.url = normalized + (queryAt >= 0 ? raw.slice(queryAt) : "");
+      });
+      return server;
+    };
+    syncBuiltinESMExports();
+    try {
+      hostHandle = await helper.createLoopbackHost({
       appName: "sure-accounting",
       uiDir,
       ...(options.host ? { host: options.host } : {}),
@@ -4370,8 +4423,13 @@ export async function startAccountingServer(options: AccountingServerOptions): P
           res.end(JSON.stringify({ ok: false, code: "E_AUTH_DENIED", error: hostCheck.error }));
           return true;
         }
-        const url = new URL(req.url ?? "/", `http://${req.headers.host ?? "127.0.0.1"}`);
-        if (url.pathname.startsWith("/api")) {
+        const pathname = normalizedRequestPath(req.url ?? "/");
+        if (pathname === null) {
+          res.writeHead(400, { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" });
+          res.end("bad path");
+          return true;
+        }
+        if (pathname.startsWith("/api")) {
           return handleRequest(state, req, res);
         }
         if (!sameOrigin(req, state.trustProxy)) {
@@ -4379,12 +4437,12 @@ export async function startAccountingServer(options: AccountingServerOptions): P
           res.end(JSON.stringify({ ok: false, code: "E_AUTH_DENIED", error: "cross-origin request refused" }));
           return true;
         }
-        if (req.method === "GET" && url.pathname === "/favicon.ico") {
-          res.writeHead(204, { "cache-control": "public, max-age=3600" });
+        if (req.method === "GET" && pathname === "/favicon.ico") {
+          res.writeHead(204, { "cache-control": "public, max-age=3600", "x-content-type-options": "nosniff", "referrer-policy": "no-referrer" });
           res.end();
           return true;
         }
-        if (req.method === "GET" && url.pathname === "/") {
+        if ((req.method === "GET" || req.method === "HEAD") && (pathname === "/" || pathname === "/index.html")) {
           res.writeHead(200, {
             "content-type": "text/html; charset=utf-8",
             "cache-control": "no-store",
@@ -4395,8 +4453,15 @@ export async function startAccountingServer(options: AccountingServerOptions): P
             "cross-origin-embedder-policy": "require-corp",
             "content-security-policy": "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self' ws: wss:; base-uri 'none'; frame-ancestors 'none'",
           });
-          res.end(indexHtml);
+          if (req.method === "HEAD") res.end();
+          else res.end(indexHtml);
           return true;
+        }
+        // Static shell assets are served by the upstream loopback host; merge
+        // MIME-sniffing and referrer hardening into its response headers.
+        if (req.method === "GET" || req.method === "HEAD") {
+          res.setHeader("x-content-type-options", "nosniff");
+          res.setHeader("referrer-policy", "no-referrer");
         }
         return false;
       },
@@ -4511,7 +4576,11 @@ export async function startAccountingServer(options: AccountingServerOptions): P
           if (client.connectionId === context.connectionId) state.wsClients.delete(client);
         }
       },
-    });
+      });
+    } finally {
+      mutableHttp.createServer = originalCreateServer;
+      syncBuiltinESMExports();
+    }
     const resolvedPort = options.port && options.port > 0 ? options.port : hostHandle.uiPort;
     const urlHost = formatUrlHost(host);
     const uiUrl = `http://${urlHost}:${hostHandle.uiPort}/`;

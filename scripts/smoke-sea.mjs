@@ -5,6 +5,7 @@
 
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -90,6 +91,34 @@ try {
     stdio: ["ignore", "pipe", "pipe"],
   });
   const base = await waitForUrl(child);
+
+  function rawHttp(path, method = "GET") {
+    const target = new URL(base);
+    return new Promise((resolve, reject) => {
+      const req = httpRequest(
+        {
+          hostname: target.hostname,
+          port: Number(target.port),
+          path,
+          method,
+          headers: { host: target.host, origin: base },
+        },
+        (res) => {
+          const chunks = [];
+          res.on("data", (chunk) => chunks.push(chunk));
+          res.on("end", () =>
+            resolve({
+              status: res.statusCode,
+              headers: res.headers,
+              body: Buffer.concat(chunks).toString("utf8"),
+            }),
+          );
+        },
+      );
+      req.on("error", reject);
+      req.end();
+    });
+  }
 
   let cookie = "";
   async function call(path, options = {}) {
@@ -246,18 +275,55 @@ try {
   if (!uiCsp.includes("style-src 'self';") || uiCsp.includes("unsafe-inline")) {
     throw new Error(`app shell CSP is not strict style-src 'self': ${uiCsp}`);
   }
+  for (const shellPath of ["/index.html", "//", "/./", "/./index.html"]) {
+    const shell = await rawHttp(shellPath);
+    const csp = String(shell.headers["content-security-policy"] ?? "");
+    if (
+      shell.status !== 200 ||
+      !csp.includes("style-src 'self';") ||
+      csp.includes("unsafe-inline") ||
+      !csp.includes("frame-ancestors 'none'") ||
+      shell.headers["x-frame-options"] !== "DENY" ||
+      shell.headers["x-content-type-options"] !== "nosniff" ||
+      shell.headers["referrer-policy"] !== "no-referrer" ||
+      !shell.body.includes("sure-accounting")
+    ) {
+      throw new Error(`packaged shell path ${shellPath} bypassed strict security headers (status ${shell.status})`);
+    }
+  }
+  for (const headPath of ["/", "/index.html"]) {
+    const head = await rawHttp(headPath, "HEAD");
+    const csp = String(head.headers["content-security-policy"] ?? "");
+    if (
+      head.status !== 200 ||
+      !csp.includes("style-src 'self';") ||
+      head.headers["x-frame-options"] !== "DENY" ||
+      head.body !== ""
+    ) {
+      throw new Error(`packaged HEAD ${headPath} missing strict security headers or returned a body`);
+    }
+  }
   for (const asset of ["/skins/classic.css", "/skins/macos.css", "/skins/windows.css", "/skins/linux.css"]) {
     const skin = await call(asset);
     const skinText = await skin.text();
     if (!skin.ok || !skinText.includes("SPDX-License-Identifier: MIT") || skinText.includes("@layer")) {
       throw new Error(`packaged skin asset ${asset} missing or layered (status ${skin.status})`);
     }
+    if (skin.headers.get("x-content-type-options") !== "nosniff" || skin.headers.get("referrer-policy") !== "no-referrer") {
+      throw new Error(`packaged skin asset ${asset} missing nosniff/referrer hardening`);
+    }
+  }
+  if (appResponse.headers.get("x-content-type-options") !== "nosniff" || appResponse.headers.get("referrer-policy") !== "no-referrer") {
+    throw new Error("packaged /app.js missing nosniff/referrer hardening");
   }
   for (const themeName of ["nord", "positronic", "forest", "dracula", "dark", "vision-system", "vision-atkinson"]) {
     const theme = await call(`/themes/${themeName}.css`);
     const themeText = await theme.text();
     if (!theme.ok || !themeText.includes("@layer sure.tokens, sure.components, sure.mobile;")) {
       throw new Error(`packaged theme asset /themes/${themeName}.css missing (status ${theme.status})`);
+    }
+    if (theme.headers.get("x-content-type-options") !== "nosniff" || theme.headers.get("referrer-policy") !== "no-referrer") {
+      throw new Error(`packaged theme asset /themes/${themeName}.css missing nosniff/referrer hardening`);
     }
   }
 

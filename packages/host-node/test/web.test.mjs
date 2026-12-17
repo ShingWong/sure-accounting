@@ -6,6 +6,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
+import { request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -27,6 +28,34 @@ function tempDir(t) {
   const dir = mkdtempSync(join(tmpdir(), "sure-accounting-web-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   return dir;
+}
+
+function rawHttp(base, path, method = "GET") {
+  const target = new URL(base);
+  return new Promise((resolve, reject) => {
+    const req = httpRequest(
+      {
+        hostname: target.hostname,
+        port: Number(target.port),
+        path,
+        method,
+        headers: { host: target.host, origin: base },
+      },
+      (res) => {
+        const chunks = [];
+        res.on("data", (chunk) => chunks.push(chunk));
+        res.on("end", () =>
+          resolve({
+            status: res.statusCode,
+            headers: res.headers,
+            body: Buffer.concat(chunks).toString("utf8"),
+          }),
+        );
+      },
+    );
+    req.on("error", reject);
+    req.end();
+  });
 }
 
 function client(base) {
@@ -97,6 +126,43 @@ test("web host: simple mode CSRF/Origin guards, account 409 and UI assets", asyn
   assert.ok(!rootCsp.includes("unsafe-inline"), `app CSP must not allow unsafe-inline: ${rootCsp}`);
   assert.match(await root.text(), /sure-accounting/);
   assert.equal(root.headers.get("access-control-allow-origin"), null);
+
+  // REV-ACC-UI-001: alternate index spellings and HEAD cannot bypass CSP /
+  // clickjacking headers, malformed encodings fail closed, and static assets
+  // carry nosniff + no-referrer hardening.
+  for (const shellPath of ["/index.html", "//", "/./", "/./index.html"]) {
+    const shell = await rawHttp(base, shellPath);
+    assert.equal(shell.status, 200, `${shellPath}: status`);
+    const csp = String(shell.headers["content-security-policy"] ?? "");
+    assert.match(csp, /style-src 'self';/, `${shellPath}: strict style-src`);
+    assert.ok(!csp.includes("unsafe-inline"), `${shellPath}: no unsafe-inline`);
+    assert.match(csp, /frame-ancestors 'none'/, `${shellPath}: frame-ancestors`);
+    assert.equal(shell.headers["x-frame-options"], "DENY", `${shellPath}: x-frame-options`);
+    assert.equal(shell.headers["x-content-type-options"], "nosniff", `${shellPath}: nosniff`);
+    assert.equal(shell.headers["referrer-policy"], "no-referrer", `${shellPath}: referrer-policy`);
+    assert.match(shell.body, /sure-accounting/, `${shellPath}: shell HTML`);
+  }
+  for (const headPath of ["/", "/index.html"]) {
+    const head = await rawHttp(base, headPath, "HEAD");
+    assert.equal(head.status, 200, `HEAD ${headPath}: status`);
+    assert.match(String(head.headers["content-security-policy"] ?? ""), /style-src 'self';/, `HEAD ${headPath}: CSP`);
+    assert.equal(head.headers["x-frame-options"], "DENY", `HEAD ${headPath}: x-frame-options`);
+    assert.equal(head.body, "", `HEAD ${headPath}: empty body`);
+  }
+  const malformed = await rawHttp(base, "/%zz");
+  assert.equal(malformed.status, 400, "malformed path encoding must be rejected");
+  for (const assetPath of [
+    "/skins/classic.css",
+    "/themes/nord.css",
+    "/app.css",
+    "/app.js",
+    "/theme.css",
+  ]) {
+    const asset = await rawHttp(base, assetPath);
+    assert.equal(asset.status, 200, `${assetPath}: status`);
+    assert.equal(asset.headers["x-content-type-options"], "nosniff", `${assetPath}: nosniff`);
+    assert.equal(asset.headers["referrer-policy"], "no-referrer", `${assetPath}: referrer-policy`);
+  }
 
   // Strict-CSP shell assets: layered sure-ui themes + unlayered skin overlays.
   const themeCss = await fetch(`${base}/themes/nord.css`);
