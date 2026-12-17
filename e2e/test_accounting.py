@@ -190,14 +190,19 @@ def _click_nav(page, label: str) -> None:
     )
     target = page.locator(selector).first
     toggle = page.locator("#sa-nav-toggle")
-    if toggle.count() and toggle.first.is_visible() and not target.is_visible():
-        toggle.first.click()
-        _poll(
-            lambda: target.is_visible(),
-            bool,
-            timeout=5,
-            message=f"navigation drawer did not reveal {label!r}",
+    if toggle.count() and toggle.first.is_visible():
+        drawer_open = page.evaluate(
+            "() => document.querySelector('#sa-nav')?.classList.contains('is-open') === true"
         )
+        if not drawer_open:
+            toggle.first.click()
+            _poll(
+                lambda: page.evaluate("() => document.querySelector('#sa-nav')?.classList.contains('is-open') === true"),
+                bool,
+                timeout=5,
+                message=f"navigation drawer did not open for {label!r}",
+            )
+            page.wait_for_timeout(190)
     if not target.is_visible():
         menu = target.locator(
             'xpath=ancestor::div[contains(concat(" ", normalize-space(@class), " "), " sa-menu ")][1]'
@@ -3296,7 +3301,8 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
     step("keyboard menus, toolbar shortcuts and live badge", keyboard_menus_toolbar_shortcuts)
 
     def native_dialog_and_two_pane_settings() -> str:
-        created = _api(page, "/api/customers", "POST", {"name": "E2E Native Dialog Customer", "email": "dialog@example.invalid"})
+        dialog_email = f"dialog-{secrets.token_hex(3)}@example.invalid"
+        created = _api(page, "/api/customers", "POST", {"name": "E2E Native Dialog Customer", "email": dialog_email})
         if created["status"] != 200:
             raise AssertionError(f"dialog test customer create failed: {created}")
         _click_nav(page, "Customers")
