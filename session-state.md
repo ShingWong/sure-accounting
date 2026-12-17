@@ -2495,7 +2495,9 @@ addendum in `sure-master/spec/reviews/sure-accounting-rc2.md`.
 - **Playwright E2E:** `python3 e2e/run_tests.py` **39/39 PASS**, zero
   console/page errors (adds non-terminating rational draft, KWD batch/budget/
   trial-balance decimals and paid-doc aging exclusion; extends auditor WS RBAC
-  guards).
+  guards). Follow-up E2E stabilization dispatches `_submit` through the DOM
+  click handler (avoids `mountForm` synchronous busy re-render detaching the
+  button on slow CI runners) and polls filtered aging row counts after reload.
 - **Stack reuse:** `sure-master/scripts/check-stack-reuse.mjs` reports
   `sure-accounting` conformant with **0 findings** (pre-existing sure-mail /
   positronic-management exceptions only).

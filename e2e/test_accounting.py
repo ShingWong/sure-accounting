@@ -69,7 +69,16 @@ def _submit(page, form_title: str, button_text: str | None = None) -> None:
     button = form.locator('button[type="submit"]').first
     if button_text:
         button = form.locator("button", has_text=button_text).first
-    button.click()
+    _poll(
+        lambda: button.is_visible() and button.is_enabled(),
+        bool,
+        timeout=10,
+        message=f"submit button for {form_title!r} was not enabled",
+    )
+    # Submit via the DOM click handler so the synchronous busy re-render in
+    # mountForm cannot detach the button between Playwright actionability
+    # checks and the click event on slow CI runners.
+    button.evaluate("el => el.click()")
 
 
 def _wait_form_value(page, selector: str, expected: str, timeout: float = 10.0) -> None:
@@ -1760,13 +1769,16 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
         page.select_option('form[aria-label="Invoice filters"] #field-filterAging', "90_plus")
         _submit(page, "Invoice filters", "Load invoices")
         _poll(
-            lambda: page.locator(".sure-table__row", has_text="E2E-INV-3").count(),
-            bool,
-            timeout=8,
-            message="posted invoice missing from aging filter",
+            lambda: (
+                page.locator(".sure-table__row", has_text="E2E-INV-3").count(),
+                page.locator(".sure-table__row", has_text="E2E-INV-1").count(),
+                page.locator(".sure-table__row", has_text="E2E-INV-2").count(),
+                "aging filter 90_plus" in _body(page),
+            ),
+            lambda counts: counts == (1, 0, 0, True),
+            timeout=10,
+            message="aging filter did not show only posted overdue invoice and exclude paid documents",
         )
-        if page.locator(".sure-table__row", has_text="E2E-INV-1").count() != 0 or page.locator(".sure-table__row", has_text="E2E-INV-2").count() != 0:
-            raise AssertionError("paid invoices must be excluded from overdue aging buckets")
         page.select_option('form[aria-label="Invoice filters"] #field-filterAging', "Any aging")
         _submit(page, "Invoice filters", "Load invoices")
         # AR aging filters, buckets, drill-down and exports.
