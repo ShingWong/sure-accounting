@@ -1,7 +1,7 @@
 {
   "$comment": "SPDX-License-Identifier: MIT",
   "name": "@shing.wong/sure-accounting-model",
-  "version": "0.1.0-rc.1",
+  "version": "0.1.0-rc.2",
   "description": "Storage-agnostic accounting domain schemas, SchemaInfo, rational money types, and repository contracts",
   "type": "module",
   "license": "MIT",

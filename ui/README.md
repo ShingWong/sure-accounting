@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: MIT -->
 # Web UI (`ui/`)
 
-**Status:** Release Candidate 1 (`0.1.0-rc.1`, 2026-12-16) — Phase 4B implemented (server-hosted, zero hydration); built `dist/` assets published on npm as `@shing.wong/sure-accounting-ui`.
+**Status:** Release Candidate 2 (`0.1.0-rc.2`, 2026-12-16) — server-hosted zero-hydration UI with RC2 grouped GL/AR/AP/Planning data-entry workbenches, Demo & Training card/banner/company switch, Invoice branding and branded invoice preview/print/download; built `dist/` assets published on npm as `@shing.wong/sure-accounting-ui`.
 
 Published package usage:
 
@@ -23,7 +23,14 @@ Built strictly from the Sure UI stack (`CC-STACK-002`..`004`):
   stores with version fencing + WebSocket push and a 409 conflict resync banner.
 - Hosted by `@shing.wong/sure-wasm-helper@0.2.0` single-port loopback host and
   packaged into the SEA binary.
-- Zero HTML sinks (`.innerHTML`, etc.) and zero local DOM factories. The only
-  product-domain component is `src/gnucash-panel.ts` (GnuCash file semantics).
+- Zero HTML sinks (`.innerHTML`, etc.) and zero local DOM factories. Product-
+  domain modules (`gnucash-panel`, `branding-panel`, `demo-panel`,
+  `document-lines`, `journal-lines`, workbench/screen helpers) are documented
+  in `docs/WEB-UI.md`; generic controls still come from generated sure-factor
+  components and shared `sure-ui` `h()`.
+- RC2 Playwright E2E matrix covers 36 flows including demo lifecycle, company
+  create/switch, branding logo upload/409/`E_SVG`/fallback, branded invoice
+  preview/download/print scope, GL/AR/AP draft editing, payments/batches,
+  aging/1099 exports, bank/budget/scheduled/FX/AI pickers, mobile and RBAC.
 
 See [`docs/WEB-UI.md`](../docs/WEB-UI.md) for the screen/API/WS contract.

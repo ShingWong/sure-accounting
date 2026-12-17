@@ -298,7 +298,7 @@ spec-driven UI/documents** pattern established by `sure-mail`,
   code):** `@shing.wong/sure-store` `^0.6.1`, `@shing.wong/sure-state`
   `^0.2.0`, `@shing.wong/sure-ui` `^0.5.0`, `@shing.wong/sure-factor` `^0.8.2`,
   `@shing.wong/sure-wasm-helper` `^0.2.1`, `@shing.wong/sure-worm` `^0.1.3`,
-  `@shing.wong/sure-document` `^0.2.2`.
+  `@shing.wong/sure-document` `^0.3.1`.
 
 ## 4. Phase 4A Implementation Notes (2026-12-15)
 
@@ -607,13 +607,12 @@ spec-driven UI/documents** pattern established by `sure-mail`,
   checks, `--budget-id`/`--year` CLI options and HTTP query support; exports
   remain deterministic HTML/JSON/CSV and tenant/book scoped.
 - **CLI & UI:** `packages/cli/src/subledgers.ts` adds dual human/`--agent`
-  verbs (98 documented commands in `SKILL.md`) lazily dispatched by command
-  prefix; `packages/cli/test/forbid-optin-hooks.mjs` blocks the new subpaths
-  during default boot. `ui/src/subledgers-screen.ts` composes the generated
-  sure-factor form/data-table controls and uses the shared `sure-ui` `h()` for the
-  Subledgers screen (contacts, invoices/bills, payment, bank import/match, FX,
-  budgets/variance, scheduled journals, AI review/Q&A/checklist) with WS
-  reloads for `subledger`/`ai` events.
+  verbs (98 documented commands at Phase 6B; 116 at RC2 in `SKILL.md`) lazily
+  dispatched by command prefix; `packages/cli/test/forbid-optin-hooks.mjs`
+  blocks the new subpaths during default boot. `ui/src/subledgers-screen.ts`
+  composed the Phase 6B generated sure-factor form/data-table controls and the
+  shared `sure-ui` `h()` for the initial Subledgers screen with WS reloads for
+  `subledger`/`ai` events (replaced by the focused RC2 workbenches in §9).
 - **Server:** `/api/customers`, `/api/vendors`, `/api/invoices`, `/api/bills`,
   `/api/payments`, `/api/payment-batches`, `/api/bank/*`, `/api/fx/*`,
   `/api/dimensions/*`, `/api/budgets`, `/api/scheduled`, `/api/ai/*` routes
@@ -633,4 +632,44 @@ spec-driven UI/documents** pattern established by `sure-mail`,
   detection, reconciled-statement guards and payment-form RBAC gating); the
   committed Playwright matrix includes a Phase 6B UI flow across two users
   with real-TOTP AI approval and a dedicated auditor RBAC denial step (25/25
-  passing). See `session-state.md` §13–§15 for exact gates.
+  passing at Phase 6B, extended to 36/36 in RC2). See `session-state.md`
+  §13–§15 and §17–§19 for exact gates.
+
+## 9. Release Candidate 2 Implementation Notes (2026-12-16)
+
+- **Schema/company foundation:** additive `companies.is_demo` marker (idempotent
+  upgrade on SQLite/Turso/PostgreSQL), `company_branding` table inside
+  `subledgers` (profile-all **39 tables / 7 modules**, default Core GL still 7),
+  production-safe orphaned `books.company_id` backfill, and
+  `listCompanies`/`createCompany` helpers plus `GET/POST /api/companies` and
+  `company list|create`.
+- **Demo/Training module:** lazy `@shing.wong/sure-accounting-host-node/demo`
+  seeds the reserved synthetic `example-company` (`us-small-business-gaap`,
+  `is_demo=true`, `worm_enabled=false`) from a fixed seed relative to `--as-of`
+  with GL/periods, AR/AP, bank, FX, budgets/dimensions/schedules, offline AI
+  and clean-room branding/invoice content. Create/reset/remove are
+  additive/guarded (`confirm`/`--yes`, production conflict checks, FK-safe
+  scoped cleanup, rollback, audit events, auth-active owner/admin checks).
+- **Branding and branded invoice documents:** lazy
+  `@shing.wong/sure-accounting-host-node/branding` stores validated text,
+  numbering/accent fields and a canonical inline SVG logo sanitized by
+  `@shing.wong/sure-document@^0.3.1` (`sanitizeInlineSvg`, 32 KiB, SHA-256,
+  alt/maxHeight/monochrome, wordmark fallback) exposed via `/api/branding*` and
+  `branding.*` CLI. `packages/reports` adds the `invoice` document part/layout
+  for invoices/credit notes/bills/bill credits (flowing tables, exact
+  `E_GUARD` identities, HTML/JSON goldens, CSP-sandboxed `GET
+  /api/invoices/:id/document`, `/api/bills/:id/document`, `/api/reports/invoice`
+  and `report invoice --invoice-id`).
+- **Data-entry and CLI/API updates:** draft `PATCH` updates for journals,
+  contacts and invoices/bills with exact server recomputation and
+  `expectedVersion`; list search/filter/cursor pagination across transactions,
+  contacts, documents, payments/batches and bank statements;
+  `GET /api/bank/sessions`; `journal.update`/`customer.update`/`vendor.update`/
+  `invoice.update`/`bill.update` plus list filters bring `SKILL.md` to **116
+  commands**. The single subledgers UI screen is replaced by grouped GL/AR/AP/
+  Planning & Treasury workbenches with real pickers, reusable exact line/split
+  editors, draft editing, 409 resync, mobile wrapping, RBAC/SoD gating,
+  Settings Demo & Training/branding panels, demo banner/return-to-production
+  and company create/switch; Playwright E2E covers 36 flows with zero
+  console/page errors. Upstream consumed for RC2 adds
+  `@shing.wong/sure-document@^0.3.1`; see `session-state.md` §17–§19.

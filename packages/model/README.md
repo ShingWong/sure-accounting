@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: MIT -->
 # @shing.wong/sure-accounting-model
 
-**Status:** Release Candidate 1 (`0.1.0-rc.1`, 2026-12-16) — Phase 3 implemented; published on npm.
+**Status:** Release Candidate 2 (`0.1.0-rc.2`, 2026-12-16) — Phase 3 implemented plus RC2 `companies.is_demo`/`company_branding` schema additions; published on npm.
 
 Storage-agnostic accounting domain contract modeled after `sure-mail-model`:
 
@@ -17,7 +17,8 @@ Storage-agnostic accounting domain contract modeled after `sure-mail-model`:
 - **Modular table specs:** minimal default **7-table Core GL** profile
   (`books`, `commodities`, `accounts`, `accounting_periods`, `transactions`,
   `splits`, `metadata_slots`) plus opt-in `multi-company`, `auth`, `worm`,
-  `advanced-gl`, and `ai` modules.
+  `advanced-gl`, `ai`, and `subledgers` modules (39 tables / 7 modules with all
+  opt-ins, including `companies.is_demo` and `company_branding`).
 - **Deterministic DDL** rendered through `@shing.wong/sure-store` engine
   contracts (`renderSchemaDdl`, `renderDdl`) for SQLite, Turso, and PostgreSQL;
   engine type maps and identifier quoting are read from the contract, not

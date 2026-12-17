@@ -2,8 +2,8 @@
 # `sure-accounting` — Session State
 
 **Updated:** 2026-12-16
-**Current Phase:** **Release Candidate 1 (`0.1.0-rc.1`) — PUBLISHED (2026-12-16).** All six scoped MIT workspace packages (`@shing.wong/sure-accounting-{model,core,reports,host-node,cli,ui}`) are published on npm at `0.1.0-rc.1`, annotated tag `v0.1.0-rc.1` and GitHub pre-release are created, and `ShingWong/sure-accounting` is public under MIT (see §16). Phase 6B offline flagship is COMPLETE; all 26 Phase 6B review findings `REV-ACC-6B-001`..`026` were remediated with regression coverage and the verification-addendum residual P1s (`REV-ACC-6B-012`/`016`/`017`) plus P2 cleanups closed (see §15); upstream `sure-worm` is consumed at `^0.1.3`. Live AI/mail provider backends remain env-gated, Windows SEA must run on a Windows host, Android APK remains blocked upstream, and the `v1.0.0` stable release + independent security audit remain ahead (not claimed). All 16 Phase 6A review findings `REV-ACC-6A-001..016` are closed with regression coverage: standalone HTML doctype/utf-8/title/style/@page shell + compact print cell padding and regenerated goldens, fail-closed WORM certificate verification/receipts/sanitization, multi-year trial-balance close preservation and current-period adjustment scope, strict archived `tx.posted` status, multi-currency year-end-close closing-ID union, GAAP cash-flow classification with metadata overrides and prior-currency detection, exact BigInt identity assertions + bounded guard scaling + tightened empty-row YAML guards, CSV formula neutralization + plain-decimal `moneyCsv`, Company B print-view query scope, CSP/framing headers, CLI `--out` symlink/sidecar/atomic safety, strict `generatedAt`/title/accounts/row+transaction ceilings and single-format materialization, residual Phase 5 edge cases, report query/view/rational edges, CLI/HTTP/UI scoping/RBAC/hygiene polish, and auth-active CLI/E2E/SEA regression coverage. Phase 4A/4B/5 invariants, live LAN S3 WORM suite, cold/SEA performance gates and all prior gates remain green (see §12.4 and §14).
-**License:** MIT (public GitHub repository `ShingWong/sure-accounting` since Release Candidate 1 `0.1.0-rc.1`; `v1.0.0` stable and independent security audit still ahead)
+**Current Phase:** **Release Candidate 2 (`0.1.0-rc.2`) — RELEASE PREPARED & VERIFIED; PUBLICATION/TAG PENDING (2026-12-16).** Work Orders A/B/C deliver the optional synthetic Example Company (Demo & Training), custom invoice branding and branded invoice/credit-note/bill documents, and dedicated GL/AR/AP/Planning data-entry workbenches (see §17–§18). Root and all six scoped MIT packages are bumped to `0.1.0-rc.2` with aligned lockfile/internal deps and upstream `sure-document@^0.3.1`; local full CI (SQLite/Turso/PostgreSQL), live LAN S3 WORM, Playwright 36/36, benches, SEA smoke and tarball-install smoke are green (see §19). Release Candidate 1 (`0.1.0-rc.1`) was the first public MIT publication (see §16). Phase 6B offline flagship is COMPLETE; all 26 Phase 6B review findings `REV-ACC-6B-001`..`026` plus verification-addendum residual P1s/P2 cleanups (see §15); upstream `sure-worm` is consumed at `^0.1.3`. Live AI/mail provider backends remain env-gated, Windows SEA must run on a Windows host, Android APK remains blocked upstream, and the `v1.0.0` stable release + independent security audit remain ahead (not claimed). All 16 Phase 6A review findings `REV-ACC-6A-001..016` are closed with regression coverage: standalone HTML doctype/utf-8/title/style/@page shell + compact print cell padding and regenerated goldens, fail-closed WORM certificate verification/receipts/sanitization, multi-year trial-balance close preservation and current-period adjustment scope, strict archived `tx.posted` status, multi-currency year-end-close closing-ID union, GAAP cash-flow classification with metadata overrides and prior-currency detection, exact BigInt identity assertions + bounded guard scaling + tightened empty-row YAML guards, CSV formula neutralization + plain-decimal `moneyCsv`, Company B print-view query scope, CSP/framing headers, CLI `--out` symlink/sidecar/atomic safety, strict `generatedAt`/title/accounts/row+transaction ceilings and single-format materialization, residual Phase 5 edge cases, report query/view/rational edges, CLI/HTTP/UI scoping/RBAC/hygiene polish, and auth-active CLI/E2E/SEA regression coverage. Phase 4A/4B/5 invariants, live LAN S3 WORM suite, cold/SEA performance gates and all prior gates remain green (see §12.4 and §14).
+**License:** MIT (public GitHub repository `ShingWong/sure-accounting` since Release Candidate 1 `0.1.0-rc.1`; currently Release Candidate 2 `0.1.0-rc.2`; `v1.0.0` stable and independent security audit still ahead)
 **Project Brain:** `sure-accounting` (`profile: long_term`, `embed: local`, `uuid: 36cb171f-a59d-43a6-b17d-61a72d987fa4`, BGE & Qwen verified `ok`)
 **Control Topology:** `sure-master` controls the hub registry/docs; this dedicated `sure-accounting` session owns product build commits. Phase 4A product implementation lives in `packages/model`, `packages/core`, `packages/host-node` (+ lazy `./gnucash` subpath), `packages/cli`, and `catalog/coa/`.
 
@@ -28,7 +28,9 @@
 | **Phase 6B Review Remediation** | Close all 26 findings `REV-ACC-6B-001`..`026` (P0 MFA/atomicity/reconciliation/FX/RBAC; P1 book scope/headers/parser/report correctness/CLI/UI; P2 HTTP/schema/mail/report/CLI/E2E hardening) with regression tests, re-verify CI/E2E/SEA/live S3 gates | **COMPLETE (2026-12-16)** — all 26 closed; 202/202 unit/integration tests (new host/server/CLI remediation suites), 25/25 Playwright E2E incl. auditor RBAC denial + real-MFA AI approval + mobile, smoke:sea subledger flow, live LAN S3 PASS; see §14 |
 | **Phase 6B Residual Closure** | Close verification-addendum residual P1s (`REV-ACC-6B-012`/`016`/`017`) and P2 cleanups (E2E form locators, CLI compound secret flags, multi-dimension metadata slots, reconciled-statement guards, payment form RBAC gate, variance header) with regression tests, re-verify CI/E2E/SEA/live S3 gates | **COMPLETE (2026-12-16)** — 202/202 tests incl. new regressions, 25/25 E2E, live LAN S3 PASS; see §15 |
 | **Release Candidate 1 (`0.1.0-rc.1`) public release** | Consume `sure-worm@^0.1.3`; bump all packages to `0.1.0-rc.1`; publish metadata/assets for six scoped packages with package-local UI/COA resolution; Windows path-to-URL script fixes; CHANGELOG/docs/status; npm publish, `v0.1.0-rc.1` tag/GitHub pre-release and public MIT repo flip | **COMPLETE (2026-12-16)** — six packages published at `0.1.0-rc.1`, tag/release/public repo live; see §16 |
-| **Release Candidate 2 Work Order B (Web UI workbenches, demo/branding UI, Playwright E2E)** | Grouped GL/AR/AP/Planning workbenches with real pickers + reusable exact document/journal line editors, Settings Demo & Training/empty-state/banner/company create-switch/Invoice branding panel, branded invoice preview/download/print scope, backend document query scope + bank sessions picker API, 36-flow Playwright matrix, docs; no rc.2 bump/tag/publish | **COMPLETE (2026-12-16)** — version remains `0.1.0-rc.1`; 219/219 tests + live LAN S3 1/1, Playwright 36/36, all CI/benches/SEA/Security/stack gates green; see §18 |
+| **Release Candidate 2 Work Order A (Backend/CLI/Docs foundation)** | Schema `/is_demo` + `company_branding`, company list/create, Example Company demo generator/lifecycle, branding module/API/CLI, branded invoice document (`sure-document@^0.3.1`), draft update/filter APIs, 116 CLI commands, demo/branding docs | **COMPLETE (2026-12-16)** — 219/219 tests + live S3 1/1, gates green; see §17 |
+| **Release Candidate 2 Work Order B (Web UI workbenches, demo/branding UI, Playwright E2E)** | Grouped GL/AR/AP/Planning workbenches with real pickers + reusable exact document/journal line editors, Settings Demo & Training/empty-state/banner/company create-switch/Invoice branding panel, branded invoice preview/download/print scope, backend document query scope + bank sessions picker API, 36-flow Playwright matrix, docs; no rc.2 bump/tag/publish | **COMPLETE (2026-12-16)** — 219/219 tests + live LAN S3 1/1, Playwright 36/36, all CI/benches/SEA/Security/stack gates green; see §18 |
+| **Release Candidate 2 Work Order C (`0.1.0-rc.2` release)** | Version bump root + six scoped packages/lock/CLI/server, CHANGELOG/README/docs/package READMEs, pre-release CI/live S3/Playwright/stack/tarball-install smoke, commit/push, publish six packages, tag `v0.1.0-rc.2` + GitHub pre-release, post-publish state | **IN PROGRESS (2026-12-16)** — local verification and tarball smoke green; publication/tag/evidence to follow; see §19 |
 
 ---
 
@@ -2126,3 +2128,70 @@ No `v1.0.0` tag, stable audit claim or Android APK claim is made.
 - **Version/release:** workspace packages and CLI/session version remain
   `0.1.0-rc.1`; no rc.2 bump, tag, npm publish or GitHub release performed
   (Work Order C).
+
+---
+
+## 19. Release Candidate 2 (`0.1.0-rc.2`) — Work Order C Release Preparation & Verification (2026-12-16)
+
+### 19.1 Version and Release Changes
+
+- Bumped the root private workspace aggregator and all six scoped packages
+  (`@shing.wong/sure-accounting-{model,core,reports,host-node,cli,ui}`) from
+  `0.1.0-rc.1` to `0.1.0-rc.2` across every `package.json`, `package-lock.json`
+  (including workspace entries, internal exact dependency pins and the
+  `packages/host-node` `sure-document@^0.3.1` lock entry), `CLI_VERSION` in
+  `packages/cli/src/catalog.ts`, and all four hardcoded server version strings in
+  `packages/host-node/src/server.ts`. `npm install` confirmed lock alignment
+  (`@shing.wong/sure-document@0.3.1`, `@shing.wong/sure-worm@0.1.3`,
+  `sure-store@0.6.1`, etc.).
+- Added `[0.1.0-rc.2]` to `CHANGELOG.md` covering the Example Company demo
+  dataset and safety guards, branding/inline SVG sanitizer and branded invoice
+  documents, dedicated data-entry workbenches/navigation/APIs/116 CLI commands/
+  36-flow Playwright matrix, upstream versions consumed and deferred items
+  (`v1.0.0` stable + independent audit ahead, Android APK blocked upstream,
+  Windows SEA built on Windows, env-gated live AI/mail, demo intentionally
+  WORM-free).
+- Updated current-release status/version wording in `README.md` (including
+  demo/branding/data-entry highlights and **Try the Example Company** quick
+  start), `AGENTS.md`, `docs/index.md`, `docs/PLAN.md` (kept historical RC1
+  note), `docs/FOUNDATION-GAPS.md`, `docs/ARCHITECTURE.md` (current upstream
+  versions + RC2 implementation notes), and all six package READMEs/`ui/README.md`.
+  Historical CHANGELOG/RC1 phase notes remain intact.
+
+### 19.2 Pre-Release Verification Evidence (2026-12-16)
+
+- **Full CI:** `SURE_ACCOUNTING_REQUIRE_ALL_ENGINES=1 npm run ci` **PASS** —
+  build clean (`core.wasm` 3,956 B / 0 imports; 12 document parts; UI 6
+  components / 7 themes / `app.js` 319,492 B); **219/219 tests PASS** across
+  SQLite/Turso/PostgreSQL including RC2 schema/demo/branding/update/API/CLI
+  suites; `verify:docs` OK (267 files); `verify:skill` OK (116 commands);
+  `security:check` OK (241 tracked files); `bench:cold` 5-run median
+  **111.8 ms** (<150 ms); `bench:reports` 100-row Trial Balance **3.761 ms** /
+  GL Detail **2.610 ms** (<10 ms); packed SEA **121.4 MB**
+  (`ui-38da698f81807b14`); `bench:sea` 5-run median **233.3 ms** (<300 ms);
+  `smoke:sea` PASS.
+- **Live LAN S3 WORM:** `packages/host-node/test/worm-live.test.mjs` **PASS
+  (1/1)** via gitignored `.env.local` (no endpoint/credentials printed or
+  committed); with `.env.local` absent the suite reports clean `SKIP` (1
+  skipped, 0 failed) confirming CI outside local env behavior.
+- **Playwright E2E:** `SURE_WEB_TESTING_SRC=.../sure-web-testing/src
+  python3 e2e/run_tests.py` **36/36 PASS**, zero console/page errors.
+- **Stack reuse:** `sure-master/scripts/check-stack-reuse.mjs` reports
+  `sure-accounting` conformant with **0 findings** (only pre-existing
+  `sure-mail`/`positronic-management` exceptions remain).
+- **Tarball/install smoke:** `npm pack` of all six workspace packages at
+  `0.1.0-rc.2` installed together into a clean temp directory outside the repo;
+  passed `--version` (`sure-accounting 0.1.0-rc.2`), `--agent doctor` (meta
+  version, ABI 1, zero-I/O core, all engines), `init` (7-table Core GL), `coa
+  list`/`coa apply us-small-business-gaap` (7 templates bundled), `report
+  trial-balance --format json` (closed guards), `demo create/status` (synthetic
+  dataset, `wormEnabled=false`), `branding show` (inline SVG logo + SHA-256),
+  `report invoice --format html|json` (inline SVG, no `<img>`, `@page`, 8
+  guards), `serve` default UI (`/` 200, `/app.js` 200, `/api/health` UI true,
+  `/api/coa` 7 templates, `/api/session` `version: 0.1.0-rc.2` with
+  `example-company` `isDemo: true`), installed UI dist assets and 7 bundled COA
+  catalog files, and neutral-cwd programmatic imports of model/core/reports/
+  host-node (+ `/demo`, `/branding`) and UI package resolution.
+- **Windows path sanity:** no new path/URL logic was introduced in Work Order C;
+  RC1 `pathToFileURL()` fixes in schema export, golden updates and skill drift
+  remain in place; no Windows host was available for a fresh SEA build.

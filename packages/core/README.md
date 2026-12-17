@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: MIT -->
 # @shing.wong/sure-accounting-core
 
-**Status:** Release Candidate 1 (`0.1.0-rc.1`, 2026-12-16) — Phase 3 implemented; published on npm.
+**Status:** Release Candidate 2 (`0.1.0-rc.2`, 2026-12-16) — Phase 3 implemented; published on npm.
 
 Zero-I/O AssemblyScript core compiled to `dist/core.wasm` (Sure ABI v1). The
 module imports **zero host functions** — enforced at build time by the binary

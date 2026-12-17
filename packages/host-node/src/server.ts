@@ -1082,7 +1082,7 @@ async function sessionPayload(
       registrationOpen: await registrationOpen(state),
       csrfToken: ctx.csrfToken,
       modules: state.modules,
-      version: "0.1.0-rc.1",
+      version: "0.1.0-rc.2",
     };
   }
   if (state.authActive && ctx.session?.mfaVerified === false) {
@@ -1097,7 +1097,7 @@ async function sessionPayload(
       user: user ? { email: user.email, displayName: user.displayName } : null,
       csrfToken: ctx.csrfToken,
       modules: state.modules,
-      version: "0.1.0-rc.1",
+      version: "0.1.0-rc.2",
     };
   }
   const companies = await discoverCompanies(state.driver, state.store);
@@ -1151,7 +1151,7 @@ async function sessionPayload(
     baseCurrency,
     baseCurrencyId,
     modules: state.modules,
-    version: "0.1.0-rc.1",
+    version: "0.1.0-rc.2",
   };
 }
 
@@ -1297,7 +1297,7 @@ async function handleRequest(state: ServerState, req: IncomingMessage, res: Serv
           registrationOpen: await registrationOpen(state),
           csrfToken,
           modules: state.modules,
-          version: "0.1.0-rc.1",
+          version: "0.1.0-rc.2",
         },
       });
       return true;

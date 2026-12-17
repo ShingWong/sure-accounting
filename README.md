@@ -7,7 +7,7 @@ An agentic-friendly, multi-platform double-entry accounting system built on the
 `sure-gentic`, and optional Positronic memory; future Android packaging targets
 `sure-android-helper`).
 
-> **Status: Release Candidate 1 (`0.1.0-rc.1`, 2026-12-16) — public MIT repository.**
+> **Status: Release Candidate 2 (`0.1.0-rc.2`, 2026-12-16) — public MIT repository.**
 
 ## Capabilities
 
@@ -42,8 +42,29 @@ An agentic-friendly, multi-platform double-entry accounting system built on the
   FX/revaluation, budgets/dimensions and scheduled journals; optional lazy
   `ai` workflows use injectable MailPort/BrainPort/`sure-gentic` adapters with
   deterministic offline providers for CI.
-- **Release Candidate 1 packages:** all six scoped packages are published on
-  npm at `0.1.0-rc.1`:
+- **Example Company (Demo & Training, RC2):** optional, deterministic,
+  synthetic `example-company` (`us-small-business-gaap`) dataset with populated
+  GL/periods, AR/AP invoices and payments, bank imports/reconciliations, FX,
+  budgets/dimensions/schedules, offline AI proposals and invoice branding.
+  Always **no WORM** (`worm_enabled=false`, no WORM rows or S3 calls), never
+  automatic/overwriting, non-destructive guarded create/reset/remove, simple-
+  profile company backfill, CLI/API/UI demo card/banner, company list/create/
+  switch and a production switch checklist in
+  [`docs/DEMO-COMPANY.md`](docs/DEMO-COMPANY.md).
+- **Company branding & branded documents (RC2):** safe inline-SVG-only logo
+  upload sanitized by `sure-document@0.3.1` (`sanitizeInlineSvg`, 32 KiB cap,
+  SHA-256, wordmark fallback, monochrome/alt/maxHeight) plus deterministic
+  branded invoice, credit-note, bill and bill-credit documents with flowing
+  tables, exact `E_GUARD` checks, HTML/JSON output and preview/print/download;
+  see [`docs/INVOICE-BRANDING.md`](docs/INVOICE-BRANDING.md).
+- **Dedicated data-entry workbenches (RC2):** grouped GL / AR / AP / Planning &
+  Treasury navigation with Customers, Invoices, Bills, Payments, Payment
+  Batches, Aging, 1099, Bank/FX/Budgets/Scheduled/AI workbenches, real record
+  pickers, reusable exact line/split editors, draft `PATCH` editing, 409 resync,
+  mobile wrapping and server-enforced RBAC/SoD; 116 documented CLI commands and
+  a 36-flow Playwright E2E matrix.
+- **Release Candidate 2 packages:** all six scoped packages are published on
+  npm at `0.1.0-rc.2`:
   `@shing.wong/sure-accounting-model`,
   `@shing.wong/sure-accounting-core`,
   `@shing.wong/sure-accounting-reports`,
@@ -59,13 +80,13 @@ An agentic-friendly, multi-platform double-entry accounting system built on the
 
 ## Install and Quick Start
 
-### From npm (Release Candidate 1)
+### From npm (Release Candidate 2)
 
-The CLI package depends on the matching `0.1.0-rc.1` workspace packages and
+The CLI package depends on the matching `0.1.0-rc.2` workspace packages and
 resolves the UI and bundled COA catalog from them.
 
 ```sh
-npm install -g @shing.wong/sure-accounting-cli@0.1.0-rc.1
+npm install -g @shing.wong/sure-accounting-cli@0.1.0-rc.2
 sure-accounting --version
 sure-accounting --agent '{"command":"doctor"}'
 ```
@@ -73,8 +94,8 @@ sure-accounting --agent '{"command":"doctor"}'
 Or run without a global install:
 
 ```sh
-npx -p @shing.wong/sure-accounting-cli@0.1.0-rc.1 sure-accounting --version
-npx -p @shing.wong/sure-accounting-cli@0.1.0-rc.1 sure-accounting --agent '{"command":"doctor"}'
+npx -p @shing.wong/sure-accounting-cli@0.1.0-rc.2 sure-accounting --version
+npx -p @shing.wong/sure-accounting-cli@0.1.0-rc.2 sure-accounting --agent '{"command":"doctor"}'
 ```
 
 ### Run locally
@@ -100,6 +121,22 @@ sure-accounting serve --db ./data/accounting.db --port 8788 --no-open
 # edits branding/logo; branded invoices preview/download/print from Invoices.
 ```
 
+### Try the Example Company
+
+The optional synthetic **Example Company (Demo & Training)** runs best in its
+own SQLite file. It is never created automatically, never overwrites production
+data, and is always WORM-free (`worm_enabled=false`); see
+[`docs/DEMO-COMPANY.md`](docs/DEMO-COMPANY.md) for the dataset, safety rules and
+production switch checklist.
+
+```sh
+sure-accounting demo create --db ./example-company.db --as-of 2026-12-16
+sure-accounting demo status --db ./example-company.db
+sure-accounting serve --db ./example-company.db --no-open
+# In the UI, open the demo company to see the banner/no-WORM behavior, then
+# try Settings → Invoice branding and the branded DEMO-INV-1001 invoice.
+```
+
 ### From source
 
 ```sh
@@ -123,16 +160,16 @@ npm run package:sea:win
 
 The root `package.json` is a private workspace aggregator; the six scoped
 packages below are public (`publishConfig.access=public`) and depend on matching
-`0.1.0-rc.1` internal versions.
+`0.1.0-rc.2` internal versions.
 
 | npm package | Path | Purpose |
 | --- | --- | --- |
 | `@shing.wong/sure-accounting-model` | `packages/model` | Canonical JSON Schema v1 (15 definitions), `SchemaInfo`, exact rational value objects and modular DDL (7-table Core GL default; 39 tables / 7 modules with all opt-ins). |
 | `@shing.wong/sure-accounting-core` | `packages/core` | Zero-I/O AssemblyScript `core.wasm` (3,956 bytes, zero imports) implementing Sure ABI v1, checked `i64` rational math and exact trial-balance sums. |
-| `@shing.wong/sure-accounting-reports` | `packages/reports` | 11 deterministic `sure-document` reports with closed-grammar `E_GUARD` checks, exact-rational HTML/JSON/CSV output and a `< 10 ms` 100-row projection gate. |
-| `@shing.wong/sure-accounting-host-node` | `packages/host-node` | SQLite/Turso/PostgreSQL `StoreDriver` adapters, `AccountingStore`, lazy auth/MFA/RBAC/locks, WORM/backup engine, REST/WS server and lazy `./subledgers`, `./bank-import`, `./ai-workflows` modules. |
-| `@shing.wong/sure-accounting-cli` | `packages/cli` | Dual human + `--agent` CLI (98 documented commands), bundled `SKILL.md`, `doctor`, `init`, `db`, GL/COA/GnuCash/report/WORM/subledger/AI verbs and `serve`. |
-| `@shing.wong/sure-accounting-ui` | `ui` | Zero-hydration server-hosted UI generated from `sure-factor@0.8.2` and styled by `sure-ui@0.5.0` across 7 themes, with server-first stores/WS sync, grouped GL/AR/AP/treasury workbenches, Demo & Training/banner, Invoice branding and Reports screens. |
+| `@shing.wong/sure-accounting-reports` | `packages/reports` | 11 deterministic `sure-document` reports plus branded invoice/credit-note/bill documents with closed-grammar `E_GUARD` checks, exact-rational HTML/JSON/CSV output and a `< 10 ms` 100-row projection gate. |
+| `@shing.wong/sure-accounting-host-node` | `packages/host-node` | SQLite/Turso/PostgreSQL `StoreDriver` adapters, `AccountingStore`, lazy auth/MFA/RBAC/locks, WORM/backup engine, REST/WS server and lazy `./subledgers`, `./bank-import`, `./ai-workflows`, `./branding`, `./demo` modules. |
+| `@shing.wong/sure-accounting-cli` | `packages/cli` | Dual human + `--agent` CLI (116 documented commands), bundled `SKILL.md`, `doctor`, `init`, `db`, GL/COA/GnuCash/report/WORM/subledger/AI/company/demo/branding verbs and `serve`. |
+| `@shing.wong/sure-accounting-ui` | `ui` | Zero-hydration server-hosted UI generated from `sure-factor@0.8.2` and styled by `sure-ui@0.5.0` across 7 themes, with server-first stores/WS sync, grouped GL/AR/AP/treasury data-entry workbenches, Demo & Training/banner, Invoice branding and Reports screens. |
 
 ## Key Design Goals
 
@@ -180,7 +217,7 @@ packages below are public (`publishConfig.access=public`) and depend on matching
 
 See [`docs/index.md`](docs/index.md) for the complete documentation index:
 
-- [`CHANGELOG.md`](CHANGELOG.md) — Release Candidate 1 (`0.1.0-rc.1`) capabilities, upstream versions and deferred items
+- [`CHANGELOG.md`](CHANGELOG.md) — Release Candidate 2 (`0.1.0-rc.2`) capabilities, upstream versions and deferred items (plus historical RC1 notes)
 - [`docs/STACK-STRENGTHS.md`](docs/STACK-STRENGTHS.md) — Stack package strengths, Positronic episodic memory and strategic positioning
 - [`docs/PLAN.md`](docs/PLAN.md) — Multi-phase roadmap (Phase 1 through Phase 6B+)
 - [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — System architecture and ports
@@ -195,6 +232,7 @@ See [`docs/index.md`](docs/index.md) for the complete documentation index:
 
 ## License
 
-MIT — Copyright (c) 2026 Shing Wong / Project Sure. Released publicly under MIT
-as Release Candidate 1 (`0.1.0-rc.1`); the first stable release (`v1.0.0`) and
-independent security audit are still ahead.
+MIT — Copyright (c) 2026 Shing Wong / Project Sure. First released publicly
+under MIT as Release Candidate 1 (`0.1.0-rc.1`) and now at Release Candidate 2
+(`0.1.0-rc.2`); the first stable release (`v1.0.0`) and independent security
+audit are still ahead.

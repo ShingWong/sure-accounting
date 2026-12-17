@@ -1,7 +1,7 @@
 {
   "$comment": "SPDX-License-Identifier: MIT",
   "name": "@shing.wong/sure-accounting-ui",
-  "version": "0.1.0-rc.1",
+  "version": "0.1.0-rc.2",
   "description": "Server-hosted zero-hydration Web UI generated from sure-factor and styled by sure-ui",
   "type": "module",
   "license": "MIT",
@@ -33,7 +33,7 @@
     "build": "node scripts/build.mjs"
   },
   "dependencies": {
-    "@shing.wong/sure-accounting-model": "0.1.0-rc.1",
+    "@shing.wong/sure-accounting-model": "0.1.0-rc.2",
     "@shing.wong/sure-factor": "^0.8.2",
     "@shing.wong/sure-state": "^0.2.0",
     "@shing.wong/sure-store": "^0.6.1",

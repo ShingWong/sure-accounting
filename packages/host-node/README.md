@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: MIT -->
 # @shing.wong/sure-accounting-host-node
 
-**Status:** Release Candidate 1 (`0.1.0-rc.1`, 2026-12-16) — Phase 6B offline flagship implemented (GL backend + COA + lazy GnuCash bridge + Web host + lazy WORM/epoch backups + lazy subledgers/bank-import/AI workflows). Published on npm with the 7 MIT COA templates bundled under `catalog/coa/`.
+**Status:** Release Candidate 2 (`0.1.0-rc.2`, 2026-12-16) — Phase 6B offline flagship implemented plus RC2 company list/create, Example Company demo/training (`./demo`), branding (`./branding`), draft update/filter APIs and 39-table/7-module schema (default still 7-table Core GL). Published on npm with the 7 MIT COA templates bundled under `catalog/coa/`.
 
 Host application layer over the zero-I/O core and the published Sure stack
 (`@shing.wong/sure-store` ^0.6.1, `@shing.wong/sure-state` 0.2.0,
@@ -67,6 +67,15 @@ Host application layer over the zero-I/O core and the published Sure stack
     (optional bill/invoice creation + GL posting), rejection, invoice email,
     read-only financial Q&A and month-end checklist; lazy
     `@shing.wong/sure-mail-model` adapter and optional `sure-gentic` bridge.
+  - `@shing.wong/sure-accounting-host-node/branding`: company branding text/logo
+    storage with validation, optimistic versions and inline-SVG-only logos
+    sanitized through `@shing.wong/sure-document@^0.3.1` (`sanitizeInlineSvg`,
+    32 KiB cap, SHA-256, wordmark fallback, alt/maxHeight/monochrome).
+  - `@shing.wong/sure-accounting-host-node/demo`: deterministic optional
+    Example Company (`example-company`, `is_demo=true`, `worm_enabled=false`,
+    no WORM rows/S3 calls) with guarded create/status/reset/remove, production
+    conflict checks and scoped rollback-safe cleanup; plus company list/create
+    and draft `PATCH`/filter/pagination APIs.
 - **Pluggable ports + deterministic offline fakes**: `WormArchivePort`
   (`createFakeWormPort`), `MailPort` (`createFakeMailPort`), `BrainPort`
   (`createFakeBrainPort`), `AiProviderPort` (`createFakeAiPort`), plus lazy

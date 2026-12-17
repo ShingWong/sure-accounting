@@ -4,6 +4,103 @@
 All notable changes to `sure-accounting` are documented here. This project
 follows semantic versioning for its scoped packages.
 
+## [0.1.0-rc.2] — 2026-12-16 (Release Candidate 2)
+
+Release Candidate 2 of the six scoped packages:
+
+- `@shing.wong/sure-accounting-model@0.1.0-rc.2`
+- `@shing.wong/sure-accounting-core@0.1.0-rc.2`
+- `@shing.wong/sure-accounting-reports@0.1.0-rc.2`
+- `@shing.wong/sure-accounting-host-node@0.1.0-rc.2`
+- `@shing.wong/sure-accounting-cli@0.1.0-rc.2`
+- `@shing.wong/sure-accounting-ui@0.1.0-rc.2`
+
+The root `sure-accounting` workspace aggregator remains private and is not
+published. This is a release candidate, not the `v1.0.0` stable release, and no
+independent security audit is claimed.
+
+### Highlights
+
+- **Optional Example Company (Demo & Training):** additive `companies.is_demo`
+  marker and `company_branding` table (opt-in profile-all now 39 tables / 7
+  modules; simple default stays 7-table Core GL), production-safe orphaned
+  book-company backfill, and a lazy `host-node/demo` module that seeds the
+  reserved `example-company` (`us-small-business-gaap`) dataset relative to
+  `--as-of` with deterministic synthetic GL/periods, AR/AP invoices/credit
+  notes/payments/batches, bank imports/reconciliations, FX rates and
+  revaluation/consolidation, budgets/dimensions/schedules, offline AI proposals,
+  and clean-room branding/invoice content. The demo always has
+  `worm_enabled=false` (no WORM rows, UI actions or S3 calls), never overwrites
+  a production company, uses non-destructive guarded `create`/`reset`/`remove`
+  (explicit confirmation, scoped FK-safe cleanup, rollback on failure) and
+  leaves existing production tables untouched. CLI (`demo.*`, `company.*`),
+  HTTP API (`/api/demo/*`, `GET/POST /api/companies`), Settings → Demo &
+  Training card, empty-state “Try the Example Company” prompt, persistent demo
+  banner with one-click return to production, demo/production badges and
+  company create/switch are included, with a production-switch checklist in
+  `docs/DEMO-COMPANY.md`.
+- **Custom invoice branding and branded documents:** `company_branding` with
+  validated text/contact/numbering/accent fields and safe **inline SVG only**
+  logos sanitized by `@shing.wong/sure-document@0.3.1`
+  (`sanitizeInlineSvg`/`SVG_LIMITS`, 32 KiB cap, no remote/data URLs, scripts,
+  event handlers, `foreignObject`, `<style>` or external references), canonical
+  re-serialization, SHA-256 storage, `alt`/`maxHeight`/`monochrome` controls,
+  and wordmark fallback after logo removal. New branded `invoice.yaml`
+  sure-document part and `invoice` report render invoices, credit notes, bills
+  and bill credits with flowing multi-page tables, inline SVG logo, exact
+  closed-grammar `E_GUARD` subtotal/tax/total/paid/balance identities before
+  HTML or JSON output, deterministic golden snapshots, CSP-sandboxed previews,
+  and preview/print/download actions in the UI. See `docs/INVOICE-BRANDING.md`.
+- **Dedicated GL/AR/AP data-entry workbenches and navigation groups:** the
+  single subledgers page is replaced by module/RBAC-gated workbenches grouped
+  as General Ledger (Accounts, Journals, Register, Trial Balance, Periods,
+  GnuCash), Receivables (Customers, Invoices, Payments, AR Aging), Payables
+  (Vendors, Bills, Payment Batches, AP Aging, Vendor 1099/Tax), Planning &
+  Treasury (Bank Reconciliation, Budgets & Dimensions, Scheduled Journals,
+  Multi-Currency FX) and Reports/WORM/AI/Settings. Shared UX adds filtered and
+  cursor-paginated master lists, real record pickers, reusable exact-rational
+  line-item/journal editors, draft editing (`PATCH`), 409 conflict resync,
+  dirty-edit preservation, WebSocket live refresh, mobile table/form wrapping
+  and server-enforced RBAC/SoD. New draft update/filter/pagination APIs
+  (journals, contacts, invoices/bills, payments, payment batches, bank
+  statements), `GET /api/bank/sessions`, scoped document print queries,
+  `journal.update`/`contact.update`/`invoice.update`/`bill.update` and related
+  list filters bring the documented CLI/SKILL surface to **116 commands**; the
+  committed Playwright E2E matrix now covers **36 flows** with zero
+  console/page errors.
+- **Shared foundation/API work:** company discovery/creation helpers,
+  `demo.seeded`/`demo.reset`/`demo.removed` audit events, draft invoice/bill server-side
+  exact recomputation, `branding.*` CLI/API, and updated schema/error/API/UI
+  documentation.
+
+### Upstream versions consumed
+
+- `@shing.wong/sure-store` `^0.6.1`
+- `@shing.wong/sure-state` `^0.2.0`
+- `@shing.wong/sure-ui` `^0.5.0`
+- `@shing.wong/sure-factor` `^0.8.2`
+- `@shing.wong/sure-document` `^0.3.1`
+- `@shing.wong/sure-wasm-helper` `^0.2.1`
+- `@shing.wong/sure-worm` `^0.1.3`
+- `@shing.wong/sure-mail-model` `^0.2.1` (optional/lazy)
+- `@shing.wong/sure-gentic` `^0.1.2` (optional/lazy)
+- `@tursodatabase/database` `^0.8.3` and `pg` `^8.23.1` (optional/lazy)
+
+### Known deferred items
+
+- **`v1.0.0` stable release / independent security audit:** still ahead and
+  not claimed; no `v1.0.0` tag exists.
+- **Android APK:** blocked upstream (`sure-android-helper` release evidence and
+  owner signing secrets); only the schema-validated `sure-apk.json` manifest
+  scaffold is present and no APK is produced or claimed.
+- **Windows SEA:** scaffolded through `npm run package:sea:win`; the binary
+  must be built and verified on a Windows host and was not executed on Linux.
+- **Live AI / mail provider backends:** env-gated optional adapters; offline
+  deterministic providers/fakes are the tested default path.
+- **Example Company:** intentionally synthetic and WORM-free (`worm_enabled =
+  false`, no WORM archive writes or S3 calls); use the production switch
+  checklist before real books and never reuse demo data/branding.
+
 ## [0.1.0-rc.1] — 2026-12-16 (Release Candidate 1, first public MIT publication)
 
 The first public MIT release candidate of the six scoped packages:

@@ -1,10 +1,11 @@
 <!-- SPDX-License-Identifier: MIT -->
 # @shing.wong/sure-accounting-reports
 
-**Status:** Release Candidate 1 (`0.1.0-rc.1`, 2026-12-16) — Phase 6B offline flagship implemented and verified; 11 report types (Phase 6A GL/governance + Phase 6B subledger projections); published on npm.
+**Status:** Release Candidate 2 (`0.1.0-rc.2`, 2026-12-16) — Phase 6B reports implemented plus RC2 branded invoice/credit-note/bill document (`invoice.yaml`, exact `E_GUARD` identities, HTML/JSON); 11 report types + invoice document; published on npm.
 
-Deterministic, print-ready financial reports built on
-`@shing.wong/sure-document@^0.2.2` and `sure-factor` document-part definitions.
+Deterministic, print-ready financial reports and branded legal-document
+projections built on `@shing.wong/sure-document@^0.3.1` and `sure-factor`
+document-part definitions.
 There is zero headless browser, zero hand-rolled report HTML, and no floating
 point ledger arithmetic.
 
@@ -23,11 +24,13 @@ point ledger arithmetic.
 | `ap-aging` | Accounts-payable aging projection over posted/paid bills and payments with the same exact bucket/total contract. |
 | `vendor-tax` | 1099/tax vendor summary over a calendar year with bill/payment counts, exact total billed/paid and masked tax-id last 4 (`--year`, `--currency`). |
 | `budget-variance` | Budget vs actual projection for a budget id with exact budget, actual and variance columns/totals plus multi-currency guard (`--budget-id`, optional dates/currency). |
+| `invoice` | Branded invoice / credit-note / bill / bill-credit legal document (RC2): inline SVG logo or wordmark fallback (`sanitizeInlineSvg`, alt/maxHeight/monochrome) from `company_branding`, flowing multi-page line table, exact `E_GUARD` subtotal/tax/total/paid/balance-due checks before HTML/JSON, deterministic golden snapshot (`--invoice-id` or `/api/{invoices,bills}/:id/document`). |
 
 ## Declarative layout + document parts
 
-- `catalog/components/*.yaml` holds the eleven `sure-factor` document parts
-  (`family`, `data.projection`, `print`, `guards`, `fixture`, `sure_ui`).
+- `catalog/components/*.yaml` holds the twelve `sure-factor` document parts
+  (`family`, `data.projection`, `print`, `guards`, `fixture`, `sure_ui`),
+  including RC2 `invoice.yaml`.
 - `scripts/generate-parts.mjs` loads each YAML, runs
   `validateDocumentPart` / `unpublishedBlocks` / `generateReportModule` from
   `@shing.wong/sure-factor`, and writes the generated contract modules to the
