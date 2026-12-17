@@ -93,6 +93,54 @@ are composed with the explicit non-mail component list so `settings`, `tabs`,
   renders Overview behind the modal while the toolbar gear opens it over the
   current screen.
 
+## List-first workbenches & on-demand dialogs (Stage 2)
+
+Every workbench screen opens with the shared one-line `Section / Screen Title`
+header (`screenHeader()` in `ui/src/helpers.ts`): Overview, Chart of Accounts,
+Account Register, Trial Balance, Reports & exports, Periods & Locks, GnuCash,
+WORM & Backups, Customers, Vendors, Invoices, Bills, Customer Payments,
+Payment Batches, AR/AP Aging, Vendor 1099/Tax, Journals, Bank Reconciliation,
+Budgets & Dimensions, Scheduled Journals, Multi-Currency FX and AI Assistant.
+Primary `+ New ...` actions sit on the right of the header, tables are
+full-width inside `.sa-table-wrap`, and monetary columns/cells use `.sure-num`
+tabular-nums spans (`numCell()` or explicit `sure-num` classes) for list
+totals, detail lines/splits, variance, aging/tax, builder totals and dynamic
+report monetary cells.
+
+Short create/utility forms open on demand through `openFormDialog(...)`
+(native `<dialog class="sure-dialog">` with busy state, inline `role="alert"`
+errors, dirty-guard discard confirm, Escape/backdrop close, focus restore and
+single-active-modal enforcement): Accounts `+ New Account` / row edit /
+`Apply COA`, Customers/Vendors `+ New Customer`/`+ New Vendor` and row edit,
+Periods `+ Open Period` (soft/hard/year-end close and year-end actions use
+native confirm dialogs), Settings → Companies `+ New Company`, Settings →
+Users & Roles `+ New User`, Bank Reconciliation `+ Import Bank Statement` and
+`Match & Reconcile`, Customer Payments `+ Record Payment` (auto-open when
+arriving from an invoice Apply payment action), Budgets `+ Add Budget` and
+dimension create forms, and FX `+ Set FX Rate` (set-rate/revalue/consolidate).
+Multi-line composers (Journals, Invoices/Bills, Payment Batches, Scheduled
+Journals) use the shared `openModalDialog(...)` primitive (same header/close,
+inline error, dirty-guard, busy and focus-restore behavior) instead of
+permanent empty composer walls; clicking a draft row opens the editable
+composer while posted/voided documents remain inspectable with lifecycle
+actions and native confirmations. The journal composer retains exact `1/3`
+rational inputs and balanced split validation; invoice/bill composers retain
+real contact/currency/account/dimension pickers and live line totals. Filters
+stay inline; pagination, 409 conflict resync, RBAC/module gating, unique DOM
+IDs, WS cleanup/guards and `requestFormOpen` Quick New routing (toolbar/
+Overview actions navigate and open the destination create dialog) are
+preserved. Read-only roles see no mutation forms/dialogs and retain the
+compact read-only budget-variance/FX-consolidation query forms. Settings
+Invoice Branding logo removal now also routes through `openConfirmDialog`.
+
+Stage 2 tests: `ui/test/ui-stage2.test.mjs` guards header/`.sure-num`/dialog
+trigger/Quick New contracts, zero HTML sinks/`window.confirm` and focus
+restore primitives; Playwright adds list-first dialog coverage across the
+workbenches, native dialog dirty-guard/Escape/focus restore, and a full
+`390×844` mobile + `768×1024` tablet sweep over all screens and open dialogs
+including nested Settings dialogs, horizontal-overflow checks, scrolling table
+wraps and phone sticky first-column behavior.
+
 ## Build and run
 
 ```sh

@@ -36,6 +36,7 @@
 | **RC3 Verification Addendum Remediation (`REV-ACC-RC2-015/020/021` residuals + minor notes)** | Fix 3 minor UI residuals (KWD decimals in payment batches/budgets/trial balance; WS callback RBAC guards; non-terminating rational drafts submittable + paid aging exclusion) plus tx-action auth order, branding clear expectedVersion and demo copy on `main` with regression tests; no version bump/tag/publish | **COMPLETE (2026-12-17 on `main`)** — 231/231 tests (3 engines), 39/39 Playwright zero console/page errors, live LAN S3 1/1, CI/Security/stack gates, benches/SEA; see §22 |
 | **Part B — Upstream `sure-factor` 0.8.3 consumption + journal-lines simplification** | Bump `@shing.wong/sure-factor` to `^0.8.3` (root/ui/reports dev + lock), regenerate gitignored UI components, delegate journal totals to generated `splitTotals(..., { allowRationals: true })` while keeping line-level validation, verify hardened generated `menu.ts`, add regressions/docs/state; no version bump/tag/publish | **COMPLETE (2026-12-17 on `main`)** — 236/236 tests (3 engines), live LAN S3 1/1, 39/39 Playwright zero console/page errors, CI/Security/stack gates, benches/SEA; see §23 |
 | **Stage 1 — Pre-v1.0.0 UI overhaul foundation (shell/skins/dialogs/Overview/Settings modal)** | sure-ui opt-in component blocks; strict CSP `style-src 'self'`; 4 platform skins × auto/desktop/tablet/phone layouts × 7 themes zero reload + persistence; shared native `<dialog>` confirm/form primitives replacing all `window.confirm`; adaptive nav menus/toolbar/shortcuts, Overview landing KPIs/onboarding, two-pane Settings modal; unit/E2E/SEA smoke coverage; no version bump/tag/publish | **COMPLETE (2026-12-17 on `main`)** — 248/248 tests (3 engines + 12 UI tests), live LAN S3 1/1, 44/44 Playwright zero console/page errors, strict-CSP zero violations, CI/Security/stack gates, benches/SEA; see §24 |
+| **Stage 2 — Pre-v1.0.0 UI overhaul completion (list-first workbenches, on-demand dialogs, overflow matrix)** | One-line `Section / Screen Title` headers + `.sure-num` monetary cells on every screen; create/utility forms moved to `openFormDialog` (Accounts/COA, Customers/Vendors, Periods, Companies, Users, Bank import/reconcile, Record Payment, Budgets/dimensions, FX) with multi-line Journals/Invoices/Bills/Payment Batches/Scheduled composers via `openModalDialog`; native confirmations for period close/year-end + logo removal; `ui-stage2.test.mjs`; Playwright 47 flows incl. dirty-guard/focus-restore and full mobile/tablet screen+dialog overflow sweep; no version bump/tag/publish | **COMPLETE (2026-12-17 on `main`)** — 255/255 tests (3 engines + 19 UI tests), live LAN S3 1/1, 47/47 Playwright zero console/page errors, strict-CSP zero violations, CI/Security/stack gates, benches/SEA; see §25 |
 
 ---
 
@@ -2738,3 +2739,113 @@ Security gate runs`): GitHub **CI** run **`50089045132`** **SUCCESS** and
   with runtime-constructed `dialog-<hex>@example.invalid`) and mobile drawer
   transition timing (immediate visibility toggle + explicit drawer-open wait)
   — both locally re-verified (`44/44` E2E, zero console/page errors).
+
+
+---
+
+## 25. Stage 2 — Pre-`v1.0.0` UI Overhaul Completion (List-First Workbenches & On-Demand Dialogs) — 2026-12-17
+
+**Status:** COMPLETE on `main` (Stage 2 checkpoint; version remains `0.1.0-rc.3`;
+no version bump, tag, npm publication, GitHub release, or `sure-master` edit).
+
+### 25.1 Changes
+
+- **List-first headers & monetary cells:** `ui/src/helpers.ts` adds
+  `screenHeader()` (one-line `Section / Screen Title` header with right-side
+  actions), `numCell()` (`.sure-num` tabular-nums span) and `actionButton()`;
+  `ui/src/app.css` styles `.sa-screen-header`, full-width `.sa-table-wrap`
+  tables, `.sure-num` cells, wide composer dialogs and raises drawer-mode
+  header stacking above the phone/tablet bottom action bar. Every screen now
+  opens with the shared header: Overview, Chart of Accounts, Account Register,
+  Trial Balance, Reports & exports, Periods & Locks, GnuCash Import/Export,
+  WORM & Backups, Customers, Vendors, Invoices, Bills, Customer Payments,
+  Payment Batches, AR/AP Aging, Vendor 1099/Tax, Journals, Bank
+  Reconciliation, Budgets & Dimensions, Scheduled Journals, Multi-Currency FX
+  and AI Assistant. Monetary table cells across register, trial balance,
+  report previews, aging/tax, invoices/bills/entries, payments, batches,
+  journals/splits, bank statements/lines/sessions, budgets/variance, FX
+  results and composers use `.sure-num` (amounts/totals/debit/credit/balance/
+  variance/tax/paid/billed/unit price).
+- **Shared dialog primitives:** `ui/src/dialogs.ts` adds `openModalDialog()`
+  and `ModalDialogControls` (single active modal registry with
+  `closeOpenFormDialogs()`, busy state, inline `role="alert"`, dirty-guard
+  discard confirmation via `openConfirmDialog`, Escape/backdrop/close with
+  focus restoration; `openFormDialog` uses the same single-active-modal guard
+  and focus restoration). `main.ts` closes active form/composer dialogs on
+  screen dispose/navigation and logout.
+- **Forms converted to on-demand dialogs:** Accounts `+ New Account`, row edit
+  and `Apply COA` (tree stays list-first; selected-account banner/archive
+  confirmation usable; dirty edit preserved across WS store refresh; duplicate
+  or stale conflict resolves through 409 resync); Customers/Vendors
+  `+ New Customer`/`+ New Vendor` create and row edit; Periods `+ Open Period`
+  with native confirmations for soft/hard close and year-end close; Settings
+  → Companies `+ New Company`; Settings → Users & Roles `+ New User` (role/
+  status forms remain compact for selected user); Bank Reconciliation
+  `+ Import Bank Statement` and `Match & Reconcile`; Customer Payments
+  `+ Record Payment` (auto-opens when arriving from an invoice Apply payment
+  action); Budgets `+ Add Budget` and cost center/job create dialogs;
+  Multi-Currency FX `+ Set FX Rate` (set-rate/revalue/consolidate). Read-only
+  roles retain compact budget-variance/FX-consolidation query forms and see no
+  mutation dialogs; Settings logo removal now routes through
+  `openConfirmDialog`. Filters remain inline; live form actions enable only
+  after required picker data loads.
+- **Multi-line composers on demand:** `ui/src/journals-screen.ts`,
+  `ui/src/document-workbench.ts`, `ui/src/treasury-screens.ts` and
+  `ui/src/contacts-payments-screens.ts` remove permanent composer/editor
+  sections. Journals/Invoices/Bills/Payment Batches/Scheduled Journals open
+  their generated meta form + reusable exact split/line editor inside
+  `openModalDialog`; draft row selection opens the editable composer, while
+  posted/voided documents stay inspectable with banner actions and native
+  confirmations. Exact `1/3` drafts still load/edit preserving rationals;
+  invoice/bill pickers, live line totals, multi-page/credit/voided documents,
+  journal filters/pagination/attachments/closed-period handling and
+  `requestFormOpen` Quick New routing (navigating to the destination screen and
+  opening the matching create dialog) are preserved. Disabled-until-loaded
+  triggers avoid picker races; existing WS guards/cleanup, RBAC/module gating,
+  409 resync and unique DOM IDs remain enforced.
+- **Tests/docs:** added `ui/test/ui-stage2.test.mjs` (7 tests: header contract,
+  `.sure-num` monetary cells, dialog triggers/required forms, no permanent
+  stacked composers, Quick New consumption, zero HTML sinks/`window.confirm`/
+  local DOM factories, single-modal/dirty-guard/focus-restore primitives) and
+  updated host `rc3-addendum.test.mjs` Stage-2 WS RBAC source guards.
+  `e2e/test_accounting.py` adds dialog helpers, adapts every flow to the new
+  entry points and adds 3 new flows: (1) list-first headers, `+ New` dialog
+  triggers across all workbenches incl. Settings/Quick New, single-modal,
+  Escape/focus restore and unique IDs; (2) native dialog dirty-guard discard
+  confirm/Cancel focus/Escape/clean Escape/focus restore; (3) full 390×844
+  mobile + 768×1024 tablet sweep across 23 screens and 12 workbench dialogs +
+  Settings/nested dialogs with scrolling `.sa-table-wrap`, phone sticky first
+  column and zero `window.confirm`/overflow. Updated `CHANGELOG.md`,
+  `README.md`, `docs/WEB-UI.md`, `ui/README.md`, `e2e/README.md`.
+
+### 25.2 Verification Evidence (local, 2026-12-17)
+
+- **Full CI (`SURE_ACCOUNTING_WORM_LIVE=1 SURE_ACCOUNTING_REQUIRE_ALL_ENGINES=1 npm run ci`):**
+  **PASS** — build clean (`core.wasm` 3,956 B / 0 imports; 12 document parts;
+  UI 6 generated components / 7 themes / 4 skins / `app.js` 299,191 B);
+  **255/255 tests PASS** across SQLite/Turso/PostgreSQL + 19 UI tests (0 fail,
+  0 skipped, includes live LAN S3 WORM **1/1** test 182); `verify:docs` OK
+  (287 files); `verify:skill` OK (116 commands); `security:check` OK (260
+  tracked files); `bench:cold` 5-run median **116.1 ms** (<150 ms; runs
+  117.6 / 113.5 / 116.1 / 108.6 / 117.1 ms); `bench:reports` 100-row Trial
+  Balance **3.851 ms** / GL Detail **2.559 ms** (<10 ms); packaged SEA
+  **121.4 MB** (`ui-c1c3b7f1d14da7a1`); `bench:sea` 5-run median **223.0 ms**
+  (<300 ms; runs 359.6 / 263.4 / 194.4 / 223.0 / 205.5 ms); isolated
+  `smoke:sea` PASS (strict CSP + all skins/themes assets).
+  Note: CI is run with only the two gate env vars (not sourcing `.env.local`
+  into the process env) because `worm-live.test.mjs` reads `.env.local`
+  itself and phase5 fail-closed tests require the WORM endpoint env unset.
+- **Playwright E2E:** `SURE_WEB_TESTING_SRC=.../sure-web-testing/src python3 e2e/run_tests.py`
+  **47/47 PASS**, zero page/console errors incl CSP (44 existing adapted flows
+  + 3 new Stage 2 flows). New flows verify list-first headers and triggers,
+  dirty-guard/focus restore, and full mobile+tablet screen/dialog zero-overflow
+  sweep.
+- **Stack reuse:** `sure-master/scripts/check-stack-reuse.mjs` reports
+  `sure-accounting` conformant with **0 findings** (only pre-existing sure-mail
+  and positronic-management exceptions reported).
+- **Caveats / remaining items:** local WORM strict-flush signing latency can
+  be slow under host load; E2E dialog-close waits were raised to tolerate this
+  without weakening assertions. No version bump/tag/npm publish/GitHub release;
+  generated `ui/src/generated/` remains gitignored; `sure-master` was not
+  edited. Dedicated `v1.0.0` UI/Security/Skin review remains with Master
+  Control.

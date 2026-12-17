@@ -40,4 +40,5 @@ The matrix uses `sure-web-testing`'s `BrowserManager` (the same package used by
 | WORM | status (strict mode), sync, full DB-vs-S3 verify, transaction proof export, encrypted epoch backup and restore via generated Sure catalog forms/tables |
 | MFA | real TOTP enroll/confirm, pending-MFA state surviving reload, TOTP verification, recovery-code disable |
 | Settings | theme switcher across all 7 sure-ui themes, user/role administration, MFA controls |
-| Mobile | 390x844 viewport primary GL screens, Reports screen, split-line editor `.sa-table-wrap` scroll container and no horizontal overflow |
+| Mobile / tablet | 390x844 and 768x1024 sweeps over all screens and open workbench/Settings dialogs, scrolling `.sa-table-wrap` tables, phone sticky first column and zero horizontal overflow |
+| Stage 2 dialogs | list-first `Section / Title` headers, `.sure-num` monetary cells, `+ New` dialog triggers across every workbench (including Settings/Quick New), single active modal, Escape/focus restore, dirty-guard discard confirm and zero `window.confirm` |

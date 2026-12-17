@@ -31,6 +31,18 @@ Built strictly from the Sure UI stack (`CC-STACK-002`..`004`):
   two-pane Settings modal (`Appearance`, `Companies`, `Invoice Branding`,
   `Example Company`, `Security & MFA`, `Users & Roles`, `Modules &
   integrations`).
+- Stage 2 list-first workbenches: shared one-line `Section / Screen Title`
+  headers with `+ New ...` header triggers, `.sure-num` tabular monetary cells
+  and full-width tables on every screen; create/utility forms (`+ New
+  Account`/`Apply COA`, customers/vendors, `+ Open Period`, `+ New Company`,
+  `+ New User`, bank import/match-reconcile, `+ Record Payment`, budgets/
+  dimensions, `+ Set FX Rate`) plus multi-line Journals/Invoices/Bills/Payment
+  Batches/Scheduled Journals composers open on demand through the shared
+  native `<dialog>` primitives (`openFormDialog` / `openModalDialog`) with
+  dirty-guard confirmations and focus restore, while draft row selection
+  reopens editable composers and posted/voided documents keep lifecycle
+  actions. Quick New routes open the matching create dialog and read-only roles
+  retain compact variance/consolidation queries.
 - Real-time multi-user sync via `@shing.wong/sure-state@0.2.0` server-first
   stores with version fencing + WebSocket push and a 409 conflict resync banner.
 - Hosted by `@shing.wong/sure-wasm-helper@0.2.0` single-port loopback host and

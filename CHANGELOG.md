@@ -4,6 +4,45 @@
 All notable changes to `sure-accounting` are documented here. This project
 follows semantic versioning for its scoped packages.
 
+## [Unreleased] — 2026-12-17 (Stage 2 pre-v1.0.0 UI overhaul: list-first workbenches, on-demand form/composer dialogs, mobile/tablet overflow sweep)
+
+No version bump, tag, npm publication or GitHub release is part of this change.
+
+- **List-first workbenches:** every screen (Overview, Chart of Accounts, Account
+  Register, Trial Balance, Reports/exports, Periods & Locks, GnuCash, WORM,
+  Customers, Vendors, Invoices, Bills, Customer Payments, Payment Batches,
+  AR/AP Aging, Vendor 1099/Tax, Journals, Bank Reconciliation, Budgets &
+  Dimensions, Scheduled Journals, Multi-Currency FX, AI Assistant) now opens
+  with the shared one-line `Section / Screen Title` header (`screenHeader()`)
+  plus primary `+ New ...` action buttons on the right. Tables are full-width
+  inside `.sa-table-wrap` and every monetary column/cell renders through
+  `.sure-num` tabular-nums spans (`numCell()` / `sure-num` classes), including
+  list totals, detail split/line cells, variance columns, aging/tax amounts,
+  builder totals and generated date/report cells where monetary.
+- **On-demand dialogs:** short create/utility forms moved out of permanent
+  stacked sections into the shared native `<dialog>` `openFormDialog(...)`
+  modal (with busy state, inline `role="alert"` errors, dirty-guard discard
+  confirm, focus restore and single-active-modal enforcement): Accounts
+  `+ New Account`/row edit + `Apply COA`, Customers/Vendors create/edit,
+  Periods `+ Open Period` (with native confirm for soft/hard/year-end close),
+  Settings Companies `+ New Company`, Settings Users `+ New User`, Bank
+  `+ Import Bank Statement` + `Match & Reconcile`, AR Payments
+  `+ Record Payment` (auto-opened for invoice Apply payment), Budgets
+  `+ Add Budget` + cost center/job, FX `+ Set FX Rate`, and multi-line
+  composers for Journals, Invoices/Bills, Payment Batches and Scheduled
+  Journals via `openModalDialog(...)`. Draft row selection reopens editable
+  composers; posted/voided documents stay inspectable with lifecycle
+  actions/confirmations. Filters, pagination, 409 resync, RBAC/module gating,
+  unique DOM IDs, WS guards/cleanup and `requestFormOpen` Quick New routing
+  (including opening the destination create dialog) are preserved.
+- **New tests/docs:** added `ui/test/ui-stage2.test.mjs` (header/num contracts,
+  dialog triggers, Quick New consumption, zero HTML sinks/window.confirm, dirty
+  guard/focus primitives) and extended the Playwright matrix with list-first
+  `+ New` dialog coverage across representative workbenches, Escape/dirty
+  guard/focus restore, full 390×844 + 768×1024 screen/dialog zero-overflow
+  sweep (incl. scrolling table wrap and phone sticky first column) and zero
+  `window.confirm`; docs updated for the Stage 2 UI contract.
+
 ## [Unreleased] — 2026-12-17 (Stage 1 pre-v1.0.0 UI overhaul: shell, skins, dialogs, Overview, Settings modal)
 
 No version bump, tag, npm publication or GitHub release is part of this change.
