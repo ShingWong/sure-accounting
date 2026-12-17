@@ -42,6 +42,7 @@ test("branded invoice document: deterministic golden HTML/JSON with inline SVG l
   assert.equal(firstJson.guardStatus, "passed");
   assert.equal(first.sheetCount, golden.sheetCount);
   assert.deepEqual(first.guards, golden.guards);
+  assert.ok(first.guards.includes("totals.tax_guard == sum(rows.taxGuard)"));
   assert.match(first.html, /^<!doctype html>/);
   assert.match(first.html, /@page \{ size: 612pt 792pt; margin: 36pt 36pt 36pt 36pt; \}/);
   assert.match(first.html, /<svg xmlns="http:\/\/www\.w3\.org\/2000\/svg"/);
@@ -115,4 +116,106 @@ test("invoice document: malicious layouts/logos and tampered totals fail closed 
     () => renderInvoiceDocumentPayload(clone(), { format: "csv" }),
     (error) => error.code === "E_CLI_ARGS",
   );
+});
+
+test("invoice document: tax guards, exact BigInt checks, coprime denominators and empty lines fail closed as ReportError", () => {
+  assert.ok(REPORT_PARTS.invoice.GUARDS.includes("totals.tax_guard == sum(rows.taxGuard)"));
+  const tamperedTax = clone();
+  tamperedTax.lines[0].taxAmount = { num: "999", denom: "1" };
+  for (const format of ["html", "json"]) {
+    assert.throws(
+      () => renderInvoiceDocumentPayload(tamperedTax, { format }),
+      (error) => error.name === "ReportError" && error.code === "E_REPORT_GUARD",
+    );
+  }
+  const coprime = clone();
+  coprime.lines = [{
+    lineNo: 0,
+    description: "Coprime line",
+    quantity: { num: "1", denom: "1" },
+    unitPrice: { num: "1", denom: "1000000007" },
+    amount: { num: "1", denom: "1000000007" },
+    taxCode: null,
+    taxAmount: { num: "0", denom: "1" },
+  }];
+  coprime.totals = {
+    subtotal: { num: "1", denom: "1000000007" },
+    tax: { num: "0", denom: "1" },
+    total: { num: "1", denom: "1000000007" },
+    paid: { num: "0", denom: "1" },
+    balanceDue: { num: "1", denom: "1000000007" },
+  };
+  assert.equal(renderInvoiceDocumentPayload(coprime, { format: "html" }).guardStatus, "passed");
+  const coprimeTampered = structuredClone(coprime);
+  coprimeTampered.totals.total = { num: "1", denom: "1000000009" };
+  coprimeTampered.totals.balanceDue = { num: "1", denom: "1000000009" };
+  assert.throws(
+    () => renderInvoiceDocumentPayload(coprimeTampered, { format: "html" }),
+    (error) => error.name === "ReportError" && error.code === "E_REPORT_GUARD",
+  );
+  const empty = clone();
+  empty.lines = [];
+  empty.totals = {
+    subtotal: { num: "0", denom: "1" },
+    tax: { num: "0", denom: "1" },
+    total: { num: "0", denom: "1" },
+    paid: { num: "0", denom: "1" },
+    balanceDue: { num: "0", denom: "1" },
+  };
+  assert.throws(
+    () => renderInvoiceDocumentPayload(empty, { format: "html" }),
+    (error) => error.name === "ReportError" && error.code === "E_REPORT_GUARD",
+  );
+});
+
+test("invoice document: credit notes and voided documents use correct labels/signs and multi-page summaries stay clean", () => {
+  const credit = clone();
+  credit.documentType = "credit_note";
+  credit.documentTitle = "Credit Note";
+  const creditDoc = renderInvoiceDocumentPayload(credit, { format: "html" });
+  assert.match(creditDoc.html, /Credit Total/);
+  assert.match(creditDoc.html, /Credit Remaining/);
+  assert.doesNotMatch(creditDoc.html, /Balance Due/);
+  assert.match(creditDoc.html, /-1,737\.00/);
+  const voided = clone();
+  voided.status = "voided";
+  const voidedDoc = renderInvoiceDocumentPayload(voided, { format: "html" });
+  assert.match(voidedDoc.html, /voided/i);
+  assert.match(voidedDoc.html, /0\.00/);
+  assert.match(voidedDoc.html, /VOIDED/);
+
+  const doc = clone();
+  doc.lines = Array.from({ length: 40 }, (_, index) => ({
+    lineNo: index,
+    description: `Line ${index + 1}`,
+    quantity: { num: "3", denom: "2" },
+    unitPrice: { num: "25", denom: "1" },
+    amount: { num: "75", denom: "2" },
+    taxCode: null,
+    taxAmount: { num: "0", denom: "1" },
+  }));
+  doc.totals = {
+    subtotal: { num: "1500", denom: "1" },
+    tax: { num: "0", denom: "1" },
+    total: { num: "1500", denom: "1" },
+    paid: { num: "0", denom: "1" },
+    balanceDue: { num: "1500", denom: "1" },
+  };
+  const multi = renderInvoiceDocumentPayload(doc, { format: "html" });
+  assert.ok(multi.sheetCount >= 2, `expected multi-page invoice, got ${multi.sheetCount}`);
+  const sheets = multi.html.split('<section class="sure-document__sheet"').slice(1);
+  assert.equal(sheets.length, multi.sheetCount);
+  const first = sheets[0];
+  const last = sheets[sheets.length - 1];
+  assert.doesNotMatch(first, /Balance Due/);
+  assert.match(last, /Balance Due/);
+  assert.match(last, /1,500\.00/);
+  assert.match(last, />1\.50</);
+  // No element is positioned beyond the printable body before the footer area.
+  for (const sheet of sheets) {
+    for (const match of sheet.matchAll(/top:([0-9.]+)pt/g)) {
+      assert.ok(Number(match[1]) <= 690, `element top ${match[1]} overlaps footer area`);
+    }
+  }
+  assert.match(last, /Synthetic demo data — no real transactions or PII\./);
 });

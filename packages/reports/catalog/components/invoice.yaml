@@ -19,7 +19,7 @@ behavior:
 family: data
 data:
   entity: invoices
-  projection: [lineDescription, quantity, unitPrice, tax, amountGuard]
+  projection: [lineDescription, quantity, unitPrice, tax, amountGuard, taxGuard]
   shape: rows
 print:
   keepTogether: false
@@ -29,6 +29,7 @@ print:
   paper: letter
 guards:
   - totals.subtotal_guard == sum(rows.amountGuard)
+  - totals.tax_guard == sum(rows.taxGuard)
   - totals.total_guard == totals.subtotal_guard + totals.tax_guard
   - totals.balance_due_guard == totals.total_guard - totals.paid_guard
   - totals.subtotal_guard >= 0
@@ -48,6 +49,7 @@ fixture:
         unitPrice: '100.00'
         tax: '10.00'
         amountGuard: 100
+        taxGuard: 10
     totals: { subtotal_guard: 100, tax_guard: 10, total_guard: 110, paid_guard: 0, balance_due_guard: 110 }
   expect:
     html_contains: ['Invoice', 'Balance Due']

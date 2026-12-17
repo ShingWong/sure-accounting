@@ -11,7 +11,7 @@ import type { StoreDriver } from "@shing.wong/sure-store";
 import { ReportError, reportGuardError } from "./errors.js";
 import { attachReportStylesheet, createGuardScaler, currencyDecimals, moneyDisplay } from "./format.js";
 import { REPORT_PARTS } from "./generated/index.js";
-import { add, compare, ratFromWire, sub, ZERO, type Rat, type RationalWire } from "./rational.js";
+import { add, compare, formatAmount, neg, ratFromWire, sub, ZERO, type Rat, type RationalWire } from "./rational.js";
 import type { ReportCurrencyInfo, ReportScope, ReportScopeInfo } from "./types.js";
 
 export interface InvoiceDocumentBranding {
@@ -355,19 +355,108 @@ export async function buildInvoiceDocumentPayload(
   };
 }
 
-function buildInvoiceLayoutAndData(payload: InvoiceDocumentPayload): {
-  layout: Record<string, unknown>;
-  data: { params: Record<string, unknown>; rows: Array<Record<string, unknown>> };
-  guards: string[];
-  displayRows: Array<Record<string, string>>;
+function assertInvoicePayloadExact(payload: InvoiceDocumentPayload): {
+  subtotal: Rat;
+  tax: Rat;
+  total: Rat;
+  paid: Rat;
+  balanceDue: Rat;
 } {
-  const decimals = payload.currency.decimals;
   const money = (value: RationalWire): Rat => ratFromWire(value);
   const subtotal = money(payload.totals.subtotal);
   const tax = money(payload.totals.tax);
   const total = money(payload.totals.total);
   const paid = money(payload.totals.paid);
   const balanceDue = money(payload.totals.balanceDue);
+  let lineSum = ZERO;
+  let lineTax = ZERO;
+  for (let index = 0; index < payload.lines.length; index += 1) {
+    const line = payload.lines[index]!;
+    const amount = money(line.amount);
+    const lineTaxAmount = money(line.taxAmount);
+    money(line.quantity);
+    money(line.unitPrice);
+    if (compare(amount, ZERO) < 0) {
+      throw reportGuardError(`rows[${index}].amount >= 0`, "invoice line amount must not be negative");
+    }
+    if (compare(lineTaxAmount, ZERO) < 0) {
+      throw reportGuardError(`rows[${index}].taxAmount >= 0`, "invoice line tax must not be negative");
+    }
+    lineSum = add(lineSum, amount);
+    lineTax = add(lineTax, lineTaxAmount);
+  }
+  if (compare(lineSum, subtotal) !== 0) {
+    throw reportGuardError("totals.subtotal == sum(rows.amount)", "invoice line amounts do not sum to subtotal", {
+      subtotal,
+      lineSum,
+    });
+  }
+  if (compare(lineTax, tax) !== 0) {
+    throw reportGuardError("totals.tax == sum(rows.taxAmount)", "invoice line taxes do not sum to tax total", {
+      tax,
+      lineTax,
+    });
+  }
+  if (compare(add(subtotal, tax), total) !== 0) {
+    throw reportGuardError("totals.total == totals.subtotal + totals.tax", "invoice subtotal + tax does not equal total", {
+      subtotal,
+      tax,
+      total,
+    });
+  }
+  if (compare(paid, ZERO) < 0) {
+    throw reportGuardError("totals.paid >= 0", "invoice paid total must not be negative", { paid });
+  }
+  if (compare(paid, total) > 0) {
+    throw reportGuardError("totals.paid <= totals.total", "invoice payments exceed total", { paid, total });
+  }
+  if (compare(balanceDue, ZERO) < 0) {
+    throw reportGuardError("totals.balance_due >= 0", "invoice balance due must not be negative", { balanceDue });
+  }
+  if (compare(balanceDue, sub(total, paid)) !== 0) {
+    throw reportGuardError("totals.balance_due == totals.total - totals.paid", "balance due mismatch", {
+      balanceDue,
+      expected: sub(total, paid),
+    });
+  }
+  return { subtotal, tax, total, paid, balanceDue };
+}
+
+function formatQuantityExact(value: Rat): string {
+  const normalized = { num: value.num, denom: value.denom };
+  let denominator = normalized.denom;
+  let twos = 0;
+  let fives = 0;
+  while (denominator % 2n === 0n) {
+    denominator /= 2n;
+    twos += 1;
+  }
+  while (denominator % 5n === 0n) {
+    denominator /= 5n;
+    fives += 1;
+  }
+  if (denominator !== 1n) return `${normalized.num}/${normalized.denom}`;
+  const decimals = Math.max(2, Math.max(twos, fives));
+  if (decimals > 18) return `${normalized.num}/${normalized.denom}`;
+  return formatAmount(normalized, decimals, { grouping: false });
+}
+
+function buildInvoiceLayoutAndData(payload: InvoiceDocumentPayload): {
+  layout: Record<string, unknown>;
+  data: { params: Record<string, unknown>; rows: Array<Record<string, unknown>> };
+  guards: string[];
+  displayRows: Array<Record<string, string>>;
+} {
+  const exact = assertInvoicePayloadExact(payload);
+  const { subtotal, tax, total, paid, balanceDue } = exact;
+  const decimals = payload.currency.decimals;
+  const isCredit = payload.documentType === "credit_note" || payload.documentType === "bill_credit";
+  const isVoided = payload.status === "voided";
+  const displaySign = isCredit ? -1n : 1n;
+  const signed = (value: Rat): Rat => (displaySign < 0n ? neg(value) : value);
+  const displayMoney = (value: Rat, accounting = !isCredit): string =>
+    formatAmount(signed(value), decimals, { grouping: true, accounting });
+  const money = (value: RationalWire): Rat => ratFromWire(value);
   const scaler = createGuardScaler([
     ...payload.lines.flatMap((line) => [money(line.amount), money(line.taxAmount)]),
     subtotal,
@@ -379,14 +468,15 @@ function buildInvoiceLayoutAndData(payload: InvoiceDocumentPayload): {
   const displayRows = payload.lines.map((line) => ({
     lineNo: String(line.lineNo + 1),
     description: line.description,
-    quantity: moneyDisplay(money(line.quantity), 2),
-    unitPrice: moneyDisplay(money(line.unitPrice), decimals),
-    tax: moneyDisplay(money(line.taxAmount), decimals),
-    amount: moneyDisplay(money(line.amount), decimals),
+    quantity: formatQuantityExact(money(line.quantity)),
+    unitPrice: displayMoney(money(line.unitPrice)),
+    tax: displayMoney(money(line.taxAmount)),
+    amount: displayMoney(money(line.amount)),
   }));
   const renderRows = payload.lines.map((line, index) => ({
     ...displayRows[index],
     amountGuard: scaler.scaleOf(money(line.amount)),
+    taxGuard: scaler.scaleOf(money(line.taxAmount)),
   }));
   const guards = [...REPORT_PARTS.invoice.GUARDS];
   const totalsParams = {
@@ -399,7 +489,10 @@ function buildInvoiceLayoutAndData(payload: InvoiceDocumentPayload): {
   const x = 36;
   const sheetWidth = 612;
   const width = sheetWidth - x * 2;
-  const elements: Array<Record<string, unknown>> = [
+  const bodyTop = 72;
+  const bodyBottom = 792 - 36 - 34;
+
+  const furnitureElements: Array<Record<string, unknown>> = [
     {
       kind: "header",
       id: "invoice-header",
@@ -423,13 +516,9 @@ function buildInvoiceLayoutAndData(payload: InvoiceDocumentPayload): {
       origin: "first",
       total: true,
     },
-    {
-      kind: "date",
-      id: "invoice-date",
-      repeat: "all",
-      expr: "@generated_at",
-      format: "yyyy-MM-dd",
-    },
+  ];
+
+  const firstElements: Array<Record<string, unknown>> = [
     {
       kind: "image",
       id: "invoice-logo",
@@ -466,7 +555,7 @@ function buildInvoiceLayoutAndData(payload: InvoiceDocumentPayload): {
     ...(payload.branding.taxId ? [`Tax ID: ${payload.branding.taxId}`] : []),
   ];
   for (let index = 0; index < Math.min(rightLines.length, 8); index += 1) {
-    elements.push({
+    firstElements.push({
       kind: "text",
       id: `invoice-company-line-${index + 1}`,
       x: 240,
@@ -479,12 +568,17 @@ function buildInvoiceLayoutAndData(payload: InvoiceDocumentPayload): {
     });
     rightY += 10;
   }
-  elements.push(
+  const headerBottom = Math.max(88, rightY + 6);
+  const titleY = headerBottom;
+  const metaY = titleY + 22;
+  const billtoLabelY = metaY + 14;
+  const billtoNameY = billtoLabelY + 10;
+  firstElements.push(
     {
       kind: "text",
       id: "invoice-title",
       x,
-      y: 100,
+      y: titleY,
       w: 280,
       h: 22,
       text: payload.documentTitle,
@@ -495,7 +589,7 @@ function buildInvoiceLayoutAndData(payload: InvoiceDocumentPayload): {
       kind: "text",
       id: "invoice-number",
       x: 330,
-      y: 100,
+      y: titleY,
       w: width - 294,
       h: 12,
       text: `${payload.documentTitle} ${payload.number}`,
@@ -507,7 +601,7 @@ function buildInvoiceLayoutAndData(payload: InvoiceDocumentPayload): {
       kind: "text",
       id: "invoice-meta",
       x: 330,
-      y: 112,
+      y: metaY,
       w: width - 294,
       h: 10,
       text: `Issued ${payload.issueDate} · Due ${payload.dueDate} · ${payload.currency.mnemonic} · ${payload.status}`,
@@ -518,7 +612,7 @@ function buildInvoiceLayoutAndData(payload: InvoiceDocumentPayload): {
       kind: "text",
       id: "invoice-billto-label",
       x,
-      y: 132,
+      y: billtoLabelY,
       w: 260,
       h: 10,
       text: payload.billTo.kind === "vendor" ? "Bill From" : "Bill To",
@@ -529,16 +623,16 @@ function buildInvoiceLayoutAndData(payload: InvoiceDocumentPayload): {
       kind: "text",
       id: "invoice-billto-name",
       x,
-      y: 142,
+      y: billtoNameY,
       w: 260,
       h: 11,
       text: payload.billTo.name,
       size: 9,
     },
   );
-  let billY = 153;
+  let billY = billtoNameY + 11;
   if (payload.billTo.address) {
-    elements.push({
+    firstElements.push({
       kind: "text",
       id: "invoice-billto-address",
       x,
@@ -551,7 +645,7 @@ function buildInvoiceLayoutAndData(payload: InvoiceDocumentPayload): {
     billY += 10;
   }
   if (payload.billTo.email) {
-    elements.push({
+    firstElements.push({
       kind: "text",
       id: "invoice-billto-email",
       x,
@@ -564,93 +658,136 @@ function buildInvoiceLayoutAndData(payload: InvoiceDocumentPayload): {
     billY += 10;
   }
   if (payload.memo) {
-    elements.push({
+    firstElements.push({
       kind: "text",
       id: "invoice-memo",
       x: 320,
-      y: 142,
+      y: billtoNameY,
       w: width - 284,
       h: 20,
       text: `Memo: ${payload.memo}`,
       size: 7.5,
     });
   }
-  const tableY = Math.max(billY + 8, 172);
-  elements.push({
-    kind: "table",
-    id: "invoice-lines",
-    x,
-    y: tableY,
-    w: width,
-    h: 100,
-    columns: [
-      { label: "Description", field: "description", align: "left" },
-      { label: "Qty", field: "quantity", align: "right" },
-      { label: "Unit Price", field: "unitPrice", align: "right" },
-      { label: "Tax", field: "tax", align: "right" },
-      { label: "Amount", field: "amount", align: "right" },
+  const tableY = Math.max(billY + 8, billtoNameY + 22);
+
+  const totalLines: Array<[string, string]> = [
+    ["Subtotal", displayMoney(subtotal)],
+    ["Tax", displayMoney(tax)],
+    [isCredit ? "Credit Total" : "Total", displayMoney(total)],
+    [isCredit ? "Credit Applied" : "Paid", displayMoney(paid)],
+    [
+      isCredit ? "Credit Remaining" : "Balance Due",
+      displayMoney(isVoided ? ZERO : balanceDue),
     ],
-    rows: [],
-    repeatHeader: true,
-    rowHeight: 12,
-  });
-  let totalsY = tableY + 14 + payload.lines.length * 12;
-  if (totalsY > 620) totalsY = 620;
-  const totalLines = [
-    ["Subtotal", moneyDisplay(subtotal, decimals)],
-    ["Tax", moneyDisplay(tax, decimals)],
-    ["Total", moneyDisplay(total, decimals)],
-    ["Paid", moneyDisplay(paid, decimals)],
-    ["Balance Due", moneyDisplay(balanceDue, decimals)],
   ];
-  for (let index = 0; index < totalLines.length; index += 1) {
-    elements.push({
-      kind: "text",
-      id: `invoice-total-label-${index + 1}`,
-      x: 350,
-      y: totalsY + index * 12,
-      w: 110,
-      h: 11,
-      text: totalLines[index]![0]!,
-      bold: index >= 2,
-      size: 8.5,
-      align: "right",
-    });
-    elements.push({
-      kind: "text",
-      id: `invoice-total-value-${index + 1}`,
-      x: 462,
-      y: totalsY + index * 12,
-      w: width - 426,
-      h: 11,
-      text: totalLines[index]![1]!,
-      bold: index >= 2,
-      size: 8.5,
-      align: "right",
-    });
+  const noteBlocks: Array<[string, string]> = (
+    [
+      ["invoice-payment-instructions", payload.branding.paymentInstructions],
+      ["invoice-terms", payload.branding.invoiceTerms],
+      ["invoice-footer-note", payload.branding.invoiceFooter],
+    ] as Array<[string, string | null]>
+  ).filter((entry): entry is [string, string] => Boolean(entry[1]));
+  if (isVoided) noteBlocks.unshift(["invoice-void-notice", "VOIDED — this document is void and no amount is due."]);
+  const summaryBlockHeight = totalLines.length * 12 + 8 + noteBlocks.length * 22;
+  const summaryReserve = 10 + summaryBlockHeight;
+  const tableHeaderHeight = 12;
+  const tableRowHeight = 12;
+
+  interface PageChunk {
+    startY: number;
+    rows: Array<Record<string, unknown>>;
   }
-  let notesY = totalsY + totalLines.length * 12 + 8;
-  const noteBlocks: Array<[string, string | null]> = [
-    ["invoice-payment-instructions", payload.branding.paymentInstructions],
-    ["invoice-terms", payload.branding.invoiceTerms],
-    ["invoice-footer-note", payload.branding.invoiceFooter],
+  const pageChunks: PageChunk[] = [];
+  let rowIndex = 0;
+  let firstPage = true;
+  while (rowIndex < renderRows.length) {
+    const startY = firstPage ? tableY : bodyTop;
+    const capacity = Math.floor(
+      (bodyBottom - (startY + tableHeaderHeight) - summaryReserve) / tableRowHeight,
+    );
+    if (capacity <= 0) {
+      throw new ReportError("E_REPORT_GUARD", "invoice layout cannot fit line items and totals on a page");
+    }
+    const take = Math.min(capacity, renderRows.length - rowIndex);
+    pageChunks.push({ startY, rows: renderRows.slice(rowIndex, rowIndex + take) });
+    rowIndex += take;
+    firstPage = false;
+  }
+  if (pageChunks.length === 0) pageChunks.push({ startY: tableY, rows: [] });
+
+  const tableColumns = [
+    { label: "Description", field: "description", align: "left" },
+    { label: "Qty", field: "quantity", align: "right" },
+    { label: "Unit Price", field: "unitPrice", align: "right" },
+    { label: "Tax", field: "tax", align: "right" },
+    { label: "Amount", field: "amount", align: "right" },
   ];
-  for (const [id, text] of noteBlocks) {
-    if (!text) continue;
+  const panels = pageChunks.map((chunk, pageIndex) => {
+    const isFirst = pageIndex === 0;
+    const isLast = pageIndex === pageChunks.length - 1;
+    const elements: Array<Record<string, unknown>> = isFirst ? [...firstElements] : [];
+    const tableHeight = tableHeaderHeight + chunk.rows.length * tableRowHeight;
     elements.push({
-      kind: "text",
-      id,
+      kind: "table",
+      id: isFirst ? "invoice-lines" : `invoice-lines-continued-${pageIndex}`,
       x,
-      y: notesY,
+      y: chunk.startY,
       w: width,
-      h: 22,
-      text: text.replace(/\s+/g, " ").slice(0, 300),
-      size: 7.5,
+      h: tableHeight,
+      columns: tableColumns,
+      rows: chunk.rows,
+      repeatHeader: true,
+      rowHeight: tableRowHeight,
     });
-    notesY += 22;
-  }
+    if (isLast) {
+      const totalsY = chunk.startY + tableHeight + 10;
+      for (let index = 0; index < totalLines.length; index += 1) {
+        elements.push({
+          kind: "text",
+          id: `invoice-total-label-${index + 1}`,
+          x: 350,
+          y: totalsY + index * 12,
+          w: 110,
+          h: 11,
+          text: totalLines[index]![0],
+          bold: index >= 2,
+          size: 8.5,
+          align: "right",
+        });
+        elements.push({
+          kind: "text",
+          id: `invoice-total-value-${index + 1}`,
+          x: 462,
+          y: totalsY + index * 12,
+          w: width - 426,
+          h: 11,
+          text: totalLines[index]![1],
+          bold: index >= 2,
+          size: 8.5,
+          align: "right",
+        });
+      }
+      let notesY = totalsY + totalLines.length * 12 + 8;
+      for (const [id, text] of noteBlocks) {
+        elements.push({
+          kind: "text",
+          id,
+          x,
+          y: notesY,
+          w: width,
+          h: 22,
+          text: text.replace(/\s+/g, " ").slice(0, 300),
+          size: 7.5,
+        });
+        notesY += 22;
+      }
+    }
+    return [{ id: `invoice-sheet-${pageIndex + 1}`, elements }];
+  });
+
   const layout: Record<string, unknown> = {
-    mode: "flow",
+    mode: "fixed",
     sheet: {
       size: "letter",
       orientation: "portrait",
@@ -658,13 +795,9 @@ function buildInvoiceLayoutAndData(payload: InvoiceDocumentPayload): {
       header: { height: 36 },
       footer: { height: 34 },
     },
-    guards: guards.map((rule) =>
-      rule
-        .replaceAll("totals.subtotal == sum(rows.amount)", "totals.subtotal_guard == sum(rows.amountGuard)")
-        .replaceAll("totals.total == totals.subtotal + totals.tax", "totals.total_guard == totals.subtotal_guard + totals.tax_guard")
-        .replaceAll("totals.balance_due == totals.total - totals.paid", "totals.balance_due_guard == totals.total_guard - totals.paid_guard"),
-    ),
-    bands: [{ id: "invoice-body", elements }],
+    guards: [],
+    bands: [{ id: "invoice-furniture", elements: furnitureElements }],
+    panels,
   };
   return {
     layout,
@@ -687,7 +820,24 @@ export function renderInvoiceDocumentPayload(
   }
   const { layout, data, guards, displayRows } = buildInvoiceLayoutAndData(payload);
   for (const guard of guards) {
-    if (!evaluateGuard(guard, { rows: data.rows, params: data.params })) {
+    let passed = false;
+    try {
+      passed = evaluateGuard(guard, { rows: data.rows, params: data.params });
+    } catch (error) {
+      if (error instanceof DocumentError) {
+        throw reportGuardError(
+          guard,
+          `invoice document guard evaluation failed (${error.code}): ${error.message}`,
+          { documentCode: error.code, ...(error.details ?? {}) },
+        );
+      }
+      throw new ReportError(
+        "E_REPORT_GUARD",
+        `invoice document guard evaluation failed: ${error instanceof Error ? error.message : String(error)}`,
+        { rule: guard },
+      );
+    }
+    if (!passed) {
       throw reportGuardError(guard, `invoice document guard failed: ${guard}`);
     }
   }
@@ -695,7 +845,10 @@ export function renderInvoiceDocumentPayload(
   if (format === "html") {
     let rendered: ReturnType<typeof renderDocument>;
     try {
-      rendered = renderDocument({ layout, data });
+      // Fixed panels carry their own pre-sliced rows; guards were evaluated
+      // above against the full exact rows, so renderDocument receives no rows
+      // that would override the per-panel slices.
+      rendered = renderDocument({ layout, data: { params: data.params, rows: [] } });
     } catch (error) {
       if (error instanceof DocumentError) {
         if (error.code === "E_GUARD") {
