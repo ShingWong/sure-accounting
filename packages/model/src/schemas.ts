@@ -168,6 +168,7 @@ export const CANONICAL_SCHEMAS: Record<string, JsonSchema> = {
       idempotencyKey: { type: ["string", "null"] },
       reversesTxId: { type: ["string", "null"] },
       createdBy: { type: ["string", "null"] },
+      lastEditedBy: { type: ["string", "null"] },
       approvedBy: { type: ["string", "null"] },
       postedBy: { type: ["string", "null"] },
       postedAt: { type: ["string", "null"] },

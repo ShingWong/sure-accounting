@@ -79,6 +79,8 @@ const AS_OF = "2026-12-16";
 const OWNER_PASSWORD = ["Owner", "Pass", "123"].join("");
 const AUDITOR_PASSWORD = ["Auditor", "Pass", "123"].join("");
 const OWNER_EMAIL = "owner@example.example";
+const ADMIN_EMAIL = "admin@example.example";
+const ADMIN_PASSWORD = ["Admin", "Pass", "123"].join("");
 const AUDITOR_EMAIL = "auditor@example.example";
 const VALID_SVG = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 80 40"><rect x="0" y="0" width="10" height="10" fill="#123456"/><text x="12" y="20" font-size="12">API Co</text></svg>';
 
@@ -89,6 +91,10 @@ test("RC2 simple API: demo lifecycle, companies, branding/invoice, update/filter
   let base = handle.uiUrl.replace(/\/$/, "");
   t.after(() => handle.close());
   const c = client(base);
+
+  const options = await fetch(base + "/api/branding", { method: "OPTIONS" });
+  assert.equal(options.status, 204);
+  assert.match(options.headers.get("allow") ?? "", /\bPUT\b/);
 
   let session = await c.request("/api/session");
   assert.equal(session.status, 200);
@@ -165,6 +171,32 @@ test("RC2 simple API: demo lifecycle, companies, branding/invoice, update/filter
   });
   assert.equal(putStale.status, 409);
   assert.equal(putStale.body.code, "E_CONFLICT");
+  const putEmpty = await c.request("/api/branding", {
+    method: "PUT",
+    headers: exampleHeaders,
+    body: { displayName: "", website: "", expectedVersion: putGood.body.data.branding.version },
+  });
+  assert.equal(putEmpty.status, 200, JSON.stringify(putEmpty.body));
+  assert.equal(putEmpty.body.data.branding.website, null);
+  assert.equal(putEmpty.body.data.branding.displayName, "Example Company (Demo & Training)");
+  const putRestore = await c.request("/api/branding", {
+    method: "PUT",
+    headers: exampleHeaders,
+    body: { displayName: "Example Company API", expectedVersion: putEmpty.body.data.branding.version },
+  });
+  assert.equal(putRestore.status, 200, JSON.stringify(putRestore.body));
+  const putBadAddress = await c.request("/api/branding", {
+    method: "PUT",
+    headers: exampleHeaders,
+    body: { addressLines: ["ok", 42] },
+  });
+  assert.equal(putBadAddress.status, 400);
+  const putBadWebsite = await c.request("/api/branding", {
+    method: "PUT",
+    headers: exampleHeaders,
+    body: { website: `https://user:${"secret"}${String.fromCharCode(64)}example.test` },
+  });
+  assert.equal(putBadWebsite.status, 422);
 
   const badLogo = await c.request("/api/branding/logo", {
     method: "POST",
@@ -360,6 +392,9 @@ test("RC2 simple API: demo lifecycle, companies, branding/invoice, update/filter
   assert.equal(reset.body.data.status.seeded, true);
   const removeNoConfirm = await c.request("/api/demo", { method: "DELETE", body: {} });
   assert.equal(removeNoConfirm.status, 400);
+  const removeExtraField = await c.request("/api/demo", { method: "DELETE", body: { confirm: true, bogus: true } });
+  assert.equal(removeExtraField.status, 400);
+  assert.equal(removeExtraField.body.code, "E_CLI_ARGS");
   const removed = await c.request("/api/demo", { method: "DELETE", body: { confirm: true } });
   assert.equal(removed.status, 200);
   assert.equal(removed.body.data.removed, true);
@@ -380,12 +415,14 @@ async function prepareAuthDb(path) {
   });
   const auth = await createAccountingAuth({ driver });
   await auth.bootstrapOwner({ email: OWNER_EMAIL, password: OWNER_PASSWORD, companyId: init.companyId });
+  const admin = await auth.createUser(ADMIN_EMAIL, ADMIN_PASSWORD, "Admin");
+  await driver.execute("UPDATE users SET is_system_admin = 1 WHERE id = ?", [admin.id]);
   const auditor = await auth.createUser(AUDITOR_EMAIL, AUDITOR_PASSWORD, "Auditor");
   await auth.assignRole({ companyId: init.companyId, userId: auditor.id, role: "auditor" });
   await driver.close();
 }
 
-test("RC2 auth-active API: system_admin/company_owner demo and company RBAC, branding/invoice scoping, audit", async (t) => {
+test("RC2 auth-active API: system_admin demo/company RBAC, limited assignEmail, branding/invoice scoping, audit", async (t) => {
   const dir = tempDir(t);
   const path = join(dir, "auth.db");
   await prepareAuthDb(path);
@@ -400,6 +437,7 @@ test("RC2 auth-active API: system_admin/company_owner demo and company RBAC, bra
   };
   t.after(close);
   const owner = client(base);
+  const admin = client(base);
   const auditor = client(base);
   // Bootstrap CSRF cookie then login.
   await owner.request("/api/session");
@@ -408,6 +446,12 @@ test("RC2 auth-active API: system_admin/company_owner demo and company RBAC, bra
     body: { email: OWNER_EMAIL, password: OWNER_PASSWORD },
   });
   assert.equal(ownerLogin.status, 200, JSON.stringify(ownerLogin.body));
+  await admin.request("/api/session");
+  const adminLogin = await admin.request("/api/auth/login", {
+    method: "POST",
+    body: { email: ADMIN_EMAIL, password: ADMIN_PASSWORD },
+  });
+  assert.equal(adminLogin.status, 200, JSON.stringify(adminLogin.body));
   await auditor.request("/api/session");
   const auditorLogin = await auditor.request("/api/auth/login", {
     method: "POST",
@@ -419,15 +463,29 @@ test("RC2 auth-active API: system_admin/company_owner demo and company RBAC, bra
   assert.equal(ownerSession.status, 200);
   assert.ok(ownerSession.body.data.companies[0].roles.includes("company_owner"));
 
-  // Owner creates demo company; creator gets membership and isDemo flag in session.
-  const created = await owner.request("/api/demo/create", { method: "POST", body: { asOf: AS_OF } });
+  // Single-tenant company_owner cannot create global companies or demo company.
+  const ownerDemoDenied = await owner.request("/api/demo/create", { method: "POST", body: { asOf: AS_OF } });
+  assert.equal(ownerDemoDenied.status, 403, JSON.stringify(ownerDemoDenied.body));
+  assert.equal(ownerDemoDenied.body.code, "E_AUTH_DENIED");
+  const ownerCompanyDenied = await owner.request("/api/companies", {
+    method: "POST",
+    body: { id: "owner-owned", slug: "owner-owned", legalName: "Owner Owned" },
+  });
+  assert.equal(ownerCompanyDenied.status, 403);
+  assert.equal(ownerCompanyDenied.body.code, "E_AUTH_DENIED");
+  const ownerDemoStatusDenied = await owner.request("/api/demo/status");
+  assert.equal(ownerDemoStatusDenied.status, 403);
+  assert.equal(ownerDemoStatusDenied.body.code, "E_AUTH_DENIED");
+
+  // system_admin creates the demo company; creator gets membership and isDemo flag.
+  const created = await admin.request("/api/demo/create", { method: "POST", body: { asOf: AS_OF } });
   assert.equal(created.status, 200, JSON.stringify(created.body));
   assert.equal(created.body.data.status.isDemo, true);
-  const ownerAfter = await owner.request("/api/session");
-  const ownerExample = ownerAfter.body.data.companies.find((entry) => entry.id === "example-company");
-  assert.ok(ownerExample);
-  assert.equal(ownerExample.isDemo, true);
-  assert.ok(ownerExample.roles.includes("company_owner"));
+  const adminAfter = await admin.request("/api/session");
+  const adminExample = adminAfter.body.data.companies.find((entry) => entry.id === "example-company");
+  assert.ok(adminExample);
+  assert.equal(adminExample.isDemo, true);
+  assert.ok(adminExample.roles.includes("company_owner"));
 
   // Auditor cannot mutate demo, companies or branding.
   const auditorDemoCreate = await auditor.request("/api/demo/create", { method: "POST", body: { asOf: AS_OF } });
@@ -445,20 +503,26 @@ test("RC2 auth-active API: system_admin/company_owner demo and company RBAC, bra
   assert.equal(auditorBrandingLogo.status, 403);
   const auditorBrandingGet = await auditor.request("/api/branding");
   assert.equal(auditorBrandingGet.status, 200);
+  const auditorTxPatch = await auditor.request("/api/transactions/missing-tx", {
+    method: "PATCH",
+    body: { description: "Nope" },
+  });
+  assert.equal(auditorTxPatch.status, 403);
+  assert.equal(auditorTxPatch.body.code, "E_AUTH_DENIED");
   const auditorForeignDoc = await auditor.request("/api/invoices/demo-inv-01/document", {
     headers: { "x-company-id": "example-company" },
   });
   assert.equal(auditorForeignDoc.status, 404);
   assert.equal(auditorForeignDoc.body.code, "E_COMPANY_NOT_FOUND");
 
-  // Owner company creation + RBAC/membership + branding audit.
-  const ownerCompany = await owner.request("/api/companies", {
+  // system_admin company creation + RBAC/membership + owner branding audit.
+  const ownerCompany = await admin.request("/api/companies", {
     method: "POST",
     body: { id: "owner-co", slug: "owner-co", legalName: "Owner Company", baseCurrency: "USD", fiscalYearStartMonth: 3 },
   });
   assert.equal(ownerCompany.status, 200, JSON.stringify(ownerCompany.body));
-  const ownerSession2 = await owner.request("/api/session");
-  assert.ok(ownerSession2.body.data.companies.some((entry) => entry.id === "owner-co" && entry.roles.includes("company_owner")));
+  const adminSession2 = await admin.request("/api/session");
+  assert.ok(adminSession2.body.data.companies.some((entry) => entry.id === "owner-co" && entry.roles.includes("company_owner")));
   const ownerBrandingPut = await owner.request("/api/branding", { method: "PUT", body: { displayName: "Default Company Branded", expectedVersion: 0 } });
   assert.equal(ownerBrandingPut.status, 200, JSON.stringify(ownerBrandingPut.body));
   const ownerBadLogo = await owner.request("/api/branding/logo", { method: "POST", body: { svg: '<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>' } });
@@ -470,10 +534,10 @@ test("RC2 auth-active API: system_admin/company_owner demo and company RBAC, bra
   });
   assert.equal(ownerGoodLogo.status, 200, JSON.stringify(ownerGoodLogo.body));
 
-  // Owner reset with --assign email grants that existing user membership (no users/passwords created).
-  const resetNoConfirm = await owner.request("/api/demo/reset", { method: "POST", body: { asOf: AS_OF } });
+  // Admin reset with --assign email grants limited membership (never company_owner for an auditor).
+  const resetNoConfirm = await admin.request("/api/demo/reset", { method: "POST", body: { asOf: AS_OF } });
   assert.equal(resetNoConfirm.status, 400);
-  const reset = await owner.request("/api/demo/reset", {
+  const reset = await admin.request("/api/demo/reset", {
     method: "POST",
     body: { asOf: AS_OF, confirm: true, assignEmail: AUDITOR_EMAIL },
   });
@@ -481,15 +545,34 @@ test("RC2 auth-active API: system_admin/company_owner demo and company RBAC, bra
   const auditorAfter = await auditor.request("/api/session");
   const auditorExample = auditorAfter.body.data.companies.find((entry) => entry.id === "example-company");
   assert.ok(auditorExample);
-  assert.ok(auditorExample.roles.includes("company_owner"));
+  assert.equal(auditorExample.roles.includes("company_owner"), false);
+  assert.ok(auditorExample.roles.includes("auditor"));
   const auditorExampleBranding = await auditor.request("/api/branding", { headers: { "x-company-id": "example-company" } });
   assert.equal(auditorExampleBranding.status, 200);
+  const auditorExampleBrandingPut = await auditor.request("/api/branding", {
+    method: "PUT",
+    headers: { "x-company-id": "example-company" },
+    body: { displayName: "Auditor cannot edit" },
+  });
+  assert.equal(auditorExampleBrandingPut.status, 403);
+  const auditorDemoStatus = await auditor.request("/api/demo/status", { headers: { "x-company-id": "example-company" } });
+  assert.equal(auditorDemoStatus.status, 200);
+  const auditorExampleCompanyCreate = await auditor.request("/api/companies", {
+    method: "POST",
+    headers: { "x-company-id": "example-company" },
+    body: { id: "auditor-evil", slug: "auditor-evil", legalName: "Auditor Evil" },
+  });
+  assert.equal(auditorExampleCompanyCreate.status, 403);
+  assert.equal(auditorExampleCompanyCreate.body.code, "E_AUTH_DENIED");
 
-  const removed = await owner.request("/api/demo", { method: "DELETE", body: { confirm: true } });
+  const removedExtra = await admin.request("/api/demo", { method: "DELETE", body: { confirm: true, extra: 1 } });
+  assert.equal(removedExtra.status, 400);
+  assert.equal(removedExtra.body.code, "E_CLI_ARGS");
+  const removed = await admin.request("/api/demo", { method: "DELETE", headers: { "x-company-id": "example-company" }, body: { confirm: true } });
   assert.equal(removed.status, 200, JSON.stringify(removed.body));
   assert.equal(removed.body.data.removed, true);
-  const ownerSession3 = await owner.request("/api/session");
-  assert.equal(ownerSession3.body.data.companies.some((entry) => entry.id === "example-company"), false);
+  const adminSession3 = await admin.request("/api/session");
+  assert.equal(adminSession3.body.data.companies.some((entry) => entry.id === "example-company"), false);
   await close();
 
   // Audit events were persisted for demo seeding/reset/removal and branding changes.
@@ -497,6 +580,7 @@ test("RC2 auth-active API: system_admin/company_owner demo and company RBAC, bra
   try {
     const events = await driver.query("SELECT company_id, event_type FROM audit_events ORDER BY created_at, id");
     const types = events.map((row) => String(row.event_type));
+    assert.equal(events.some((row) => String(row.company_id) === "example-company"), false);
     assert.ok(events.length >= 4);
     assert.ok(types.includes("demo.seeded"));
     assert.ok(types.includes("demo.reset"));

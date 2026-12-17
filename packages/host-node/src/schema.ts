@@ -59,6 +59,7 @@ export interface InitResult {
 }
 
 const ZERO_HASH = "0".repeat(64);
+export const RESERVED_DEMO_COMPANY_ID = "example-company";
 
 export function newId(): string {
   return randomBytes(16).toString("hex");
@@ -144,6 +145,13 @@ export async function applySchema(driver: StoreDriver, options: SchemaOptions = 
           ? `ALTER TABLE "companies" ADD COLUMN "is_demo" BOOLEAN NOT NULL DEFAULT FALSE`
           : `ALTER TABLE "companies" ADD COLUMN "is_demo" BOOLEAN NOT NULL DEFAULT 0`,
       );
+    }
+    // Separation-of-duties editor tracking added after RC2.
+    for (const table of ["transactions", "invoices"]) {
+      const tableColumns = await columnsOf(table);
+      if (tableColumns.length > 0 && !tableColumns.includes("last_edited_by")) {
+        await tx.execute(`ALTER TABLE "${table}" ADD COLUMN "last_edited_by" TEXT`);
+      }
     }
     for (const statement of indexStatements) {
       await tx.execute(statement);
@@ -424,13 +432,16 @@ export async function listCompanies(driver: StoreDriver, _store?: unknown): Prom
   const result: CompanySummary[] = [];
   const seen = new Set<string>();
   try {
+    const allRows = await driver.query("SELECT id FROM companies");
+    for (const row of allRows) seen.add(String(row.id));
     const rows = await driver.query(
       "SELECT id, slug, legal_name, base_currency_code, fiscal_year_start_month, is_demo FROM companies WHERE status = 'active' ORDER BY legal_name, id",
     );
+    const active = new Set<string>();
     for (const row of rows) {
       const company = companyFromRow(row);
-      if (seen.has(company.id)) continue;
-      seen.add(company.id);
+      if (active.has(company.id)) continue;
+      active.add(company.id);
       result.push(company);
     }
   } catch {
@@ -507,6 +518,12 @@ export async function createCompany(driver: StoreDriver, input: CreateCompanyInp
   }
   if (!rawSlug || !COMPANY_ID_RE.test(rawSlug)) {
     throw new AccountingError("E_CLI_ARGS", "company slug must match ^[a-z0-9][a-z0-9-]{0,62}$");
+  }
+  if (rawId === RESERVED_DEMO_COMPANY_ID || rawSlug === RESERVED_DEMO_COMPANY_ID) {
+    throw new AccountingError(
+      "E_CONFLICT",
+      `company id/slug "${RESERVED_DEMO_COMPANY_ID}" is reserved for the synthetic Example Company demo`,
+    );
   }
   const legalNameRaw = (input.legalName ?? input.name ?? "").trim();
   if (!legalNameRaw || legalNameRaw.length > 200 || /[\u0000-\u001f\u007f]/.test(legalNameRaw)) {

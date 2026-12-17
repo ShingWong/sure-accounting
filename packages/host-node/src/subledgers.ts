@@ -675,6 +675,9 @@ export async function updateContact(
   const record = kind === "customer"
     ? await getCustomer(driver, { ...scope, id: input.id })
     : await getVendor(driver, { ...scope, id: input.id });
+  if (record.status === "archived") {
+    throw new AccountingError("E_SUBLEDGER_IMMUTABLE", `${kind} "${input.id}" is archived and cannot be edited`);
+  }
   if (input.expectedVersion !== undefined && input.expectedVersion !== record.version) {
     throw new AccountingError("E_CONFLICT", `${kind} version mismatch; re-fetch and retry`, {
       expectedVersion: input.expectedVersion,
@@ -985,6 +988,7 @@ export interface InvoiceRecord {
   status: string;
   glTxId: string | null;
   createdBy: string | null;
+  lastEditedBy: string | null;
   approvedBy: string | null;
   postedBy: string | null;
   postedAt: string | null;
@@ -1038,6 +1042,7 @@ function mapInvoice(row: Record<string, unknown>, entries: readonly InvoiceEntry
     status: String(row.status),
     glTxId: row.gl_tx_id == null ? null : String(row.gl_tx_id),
     createdBy: row.created_by == null ? null : String(row.created_by),
+    lastEditedBy: row.last_edited_by == null ? null : String(row.last_edited_by),
     approvedBy: row.approved_by == null ? null : String(row.approved_by),
     postedBy: row.posted_by == null ? null : String(row.posted_by),
     postedAt: row.posted_at == null ? null : String(row.posted_at),
@@ -1335,6 +1340,7 @@ export interface UpdateInvoiceInput {
   currencyId?: string;
   memo?: string | null;
   lines?: readonly InvoiceLineInput[];
+  actor?: string | null;
 }
 
 export async function updateInvoice(
@@ -1355,7 +1361,7 @@ export async function updateInvoice(
   }
   const number = input.number !== undefined ? requiredText(input.number, "number", 120) : invoice.number;
   const issueDate = input.issueDate !== undefined ? assertIsoDate(input.issueDate, "issueDate") : invoice.issueDate;
-  const dueDate = input.dueDate !== undefined ? assertIsoDate(input.dueDate, "dueDate") : input.issueDate !== undefined ? issueDate : invoice.dueDate;
+  const dueDate = input.dueDate !== undefined ? assertIsoDate(input.dueDate, "dueDate") : invoice.dueDate;
   if (dueDate < issueDate) throw new AccountingError("E_CLI_ARGS", "dueDate must not precede issueDate");
   const contactId = input.contactId !== undefined ? requiredText(input.contactId, "contactId", 64) : invoice.contactId;
   if (invoice.contactType === "customer") await getCustomer(driver, { ...scope, id: contactId });
@@ -1414,13 +1420,14 @@ export async function updateInvoice(
     total = invoice.total;
   }
   const memo = input.memo !== undefined ? optionalText(input.memo, "memo", 2000) : invoice.memo;
+  const lastEditedBy = input.actor !== undefined ? input.actor : invoice.lastEditedBy;
   const now = new Date().toISOString();
   const hasWorm = await store.hasWormSchema();
   let strict = false;
   try {
     await driver.withTransaction(async (tx) => {
       const result = await tx.execute(
-        `UPDATE invoices SET number = ${ph(tx, 1)}, contact_id = ${ph(tx, 2)}, issue_date = ${ph(tx, 3)}, due_date = ${ph(tx, 4)}, currency_id = ${ph(tx, 5)}, memo = ${ph(tx, 6)}, subtotal_num = ${ph(tx, 7)}, subtotal_denom = ${ph(tx, 8)}, tax_num = ${ph(tx, 9)}, tax_denom = ${ph(tx, 10)}, total_num = ${ph(tx, 11)}, total_denom = ${ph(tx, 12)}, updated_at = ${ph(tx, 13)}, version = version + 1 WHERE id = ${ph(tx, 14)} AND company_id = ${ph(tx, 15)} AND book_id = ${ph(tx, 16)} AND status = 'draft' AND version = ${ph(tx, 17)}`,
+        `UPDATE invoices SET number = ${ph(tx, 1)}, contact_id = ${ph(tx, 2)}, issue_date = ${ph(tx, 3)}, due_date = ${ph(tx, 4)}, currency_id = ${ph(tx, 5)}, memo = ${ph(tx, 6)}, subtotal_num = ${ph(tx, 7)}, subtotal_denom = ${ph(tx, 8)}, tax_num = ${ph(tx, 9)}, tax_denom = ${ph(tx, 10)}, total_num = ${ph(tx, 11)}, total_denom = ${ph(tx, 12)}, last_edited_by = ${ph(tx, 13)}, updated_at = ${ph(tx, 14)}, version = version + 1 WHERE id = ${ph(tx, 15)} AND company_id = ${ph(tx, 16)} AND book_id = ${ph(tx, 17)} AND status = 'draft' AND version = ${ph(tx, 18)}`,
         [
           number,
           contactId,
@@ -1434,6 +1441,7 @@ export async function updateInvoice(
           tax.denom,
           total.num,
           total.denom,
+          lastEditedBy,
           now,
           invoice.id,
           scope.companyId,
@@ -1491,7 +1499,7 @@ export async function updateInvoice(
           total: wireRational(total),
           lines: prepared.length,
         },
-        actor: null,
+        actor: input.actor ?? null,
         occurredAt: now,
       }, hasWorm);
       if (ev?.strict) strict = true;
@@ -1713,8 +1721,14 @@ export async function approveInvoice(
   const approvedBy = requiredText(input.approvedBy, "approvedBy", 128);
   const invoice = await getInvoice(driver, { ...scope, id: input.id });
   assertInvoiceStatusForMutation(invoice, ["draft", "pending_approval"]);
-  if (invoice.createdBy && invoice.createdBy === approvedBy) {
-    throw new AccountingError("E_AUTH_DENIED", "separation of duties: creator cannot approve the same invoice/bill");
+  if (
+    (invoice.createdBy && invoice.createdBy === approvedBy) ||
+    (invoice.lastEditedBy && invoice.lastEditedBy === approvedBy)
+  ) {
+    throw new AccountingError(
+      "E_AUTH_DENIED",
+      "separation of duties: creator or last editor cannot approve the same invoice/bill",
+    );
   }
   const now = new Date().toISOString();
   const hasWorm = await store.hasWormSchema();
@@ -1906,8 +1920,14 @@ export async function postInvoice(
     throw new AccountingError("E_CLI_ARGS", `${invoice.docType} "${invoice.number}" must be approved before posting (current: ${invoice.status})`);
   }
   const postedBy = requiredText(input.postedBy ?? invoice.approvedBy ?? invoice.createdBy, "postedBy", 128);
-  if (invoice.createdBy && postedBy === invoice.createdBy) {
-    throw new AccountingError("E_AUTH_DENIED", "separation of duties: creator cannot post the same invoice/bill");
+  if (
+    (invoice.createdBy && postedBy === invoice.createdBy) ||
+    (invoice.lastEditedBy && postedBy === invoice.lastEditedBy)
+  ) {
+    throw new AccountingError(
+      "E_AUTH_DENIED",
+      "separation of duties: creator or last editor cannot post the same invoice/bill",
+    );
   }
   if (input.actorRoles && input.actorRoles.length > 0 && !input.actorRoles.some((role) => ["controller", "company_owner", "system_admin"].includes(role))) {
     throw new AccountingError("E_AUTH_DENIED", "posting an invoice/bill requires controller, company_owner or system_admin role");

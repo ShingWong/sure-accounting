@@ -141,6 +141,7 @@ test("web host: auth sessions, MFA, RBAC/SoD and company isolation", async (t) =
   // Pre-seed a two-company database and a user scoped only to company-a.
   const setupDriver = await openDriver({ engine: "sqlite", path: dbPath });
   const password = `Web-${Math.random().toString(36).slice(2)}A1`;
+  const bookPw = `Book-${Math.random().toString(36).slice(2)}A1`;
   let existingUserId;
   try {
     await initCoreBook(setupDriver, {
@@ -156,6 +157,8 @@ test("web host: auth sessions, MFA, RBAC/SoD and company isolation", async (t) =
     const registered = await auth.register("scoped@example.com", password);
     existingUserId = registered.identity.id;
     await auth.assignRole({ companyId: "company-a", userId: existingUserId, role: "company_owner" });
+    const bookUser = await auth.createUser("book@example.com", bookPw, "Bookkeeper");
+    await auth.assignRole({ companyId: "company-a", userId: bookUser.id, role: "bookkeeper" });
   } finally {
     await setupDriver.close();
   }
@@ -214,13 +217,13 @@ test("web host: auth sessions, MFA, RBAC/SoD and company isolation", async (t) =
   assert.equal(mfaLogin.status, 200);
   assert.equal(mfaLogin.body.data.authenticated, true);
 
-  // Owner (controller) creates a bookkeeper user; bookkeeper cannot manage accounts.
-  const bookPw = `Book-${Math.random().toString(36).slice(2)}A1`;
+  // Multi-company global user creation requires system_admin; company_owner is denied.
   const createUser = await owner2.request("/api/roster", {
     method: "POST",
-    body: { email: "book@example.com", password: bookPw, role: "bookkeeper", companyId: "company-a" },
+    body: { email: "late-book@example.com", password: bookPw, role: "bookkeeper", companyId: "company-a" },
   });
-  assert.equal(createUser.status, 200, JSON.stringify(createUser.body));
+  assert.equal(createUser.status, 403, JSON.stringify(createUser.body));
+  assert.equal(createUser.body.code, "E_AUTH_DENIED");
   const book = client(base);
   await book.request("/api/session");
   const bookLogin = await book.request("/api/auth/login", {

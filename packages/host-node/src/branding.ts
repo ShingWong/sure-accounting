@@ -202,7 +202,12 @@ export async function setBranding(
     if (!Array.isArray(lines) || lines.length > 10) {
       throw new AccountingError("E_BRANDING_INVALID", "addressLines must be an array of at most 10 lines");
     }
-    const cleaned = lines.map((line, index) => controlFree(String(line), `addressLines[${index}]`, 200));
+    const cleaned = lines.map((line, index) => {
+      if (typeof line !== "string") {
+        throw new AccountingError("E_BRANDING_INVALID", `addressLines[${index}] must be a string`);
+      }
+      return controlFree(line, `addressLines[${index}]`, 200);
+    });
     fields.address_lines = JSON.stringify(cleaned);
   }
   if (input.email !== undefined) {
@@ -215,8 +220,22 @@ export async function setBranding(
   if (input.phone !== undefined) fields.phone = optionalText(input.phone, "phone", 64);
   if (input.website !== undefined) {
     const value = optionalText(input.website, "website", 500);
-    if (value !== null && !/^https?:\/\/[^\s/$.?#].[^\s]*$/i.test(value)) {
-      throw new AccountingError("E_BRANDING_INVALID", "website must be an http(s) URL");
+    if (value !== null) {
+      let parsed: URL;
+      try {
+        parsed = new URL(value);
+      } catch {
+        throw new AccountingError("E_BRANDING_INVALID", "website must be a valid http(s) URL");
+      }
+      if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+        throw new AccountingError("E_BRANDING_INVALID", "website must be an http(s) URL");
+      }
+      if (parsed.username || parsed.password) {
+        throw new AccountingError("E_BRANDING_INVALID", "website URL must not contain credentials");
+      }
+      if (!parsed.hostname) {
+        throw new AccountingError("E_BRANDING_INVALID", "website URL must include a hostname");
+      }
     }
     fields.website = value;
   }
@@ -399,10 +418,17 @@ export async function setBrandingLogo(
       sanitized, sha256, alt, maxHeight, boolParam(driver, Boolean(monochrome)), 1, now, now,
     ];
     const marks = values.map((_, index) => p(index + 1)).join(", ");
-    await driver.execute(
-      `INSERT INTO company_branding (id, company_id, display_name, legal_name, address_lines, email, phone, website, tax_id, invoice_footer, invoice_terms, payment_instructions, invoice_prefix, invoice_number_pattern, accent_color, logo_svg, logo_sha256, logo_alt, logo_max_height_pt, logo_monochrome, version, created_at, updated_at) VALUES (${marks})`,
-      values,
-    );
+    try {
+      await driver.execute(
+        `INSERT INTO company_branding (id, company_id, display_name, legal_name, address_lines, email, phone, website, tax_id, invoice_footer, invoice_terms, payment_instructions, invoice_prefix, invoice_number_pattern, accent_color, logo_svg, logo_sha256, logo_alt, logo_max_height_pt, logo_monochrome, version, created_at, updated_at) VALUES (${marks})`,
+        values,
+      );
+    } catch (error) {
+      if (/unique constraint|duplicate key|UNIQUE constraint/i.test(error instanceof Error ? error.message : String(error))) {
+        throw new AccountingError("E_CONFLICT", "branding row changed concurrently; re-fetch and retry");
+      }
+      throw error;
+    }
   } else {
     const values: StoreValue[] = [sanitized, sha256, alt, maxHeight, boolParam(driver, Boolean(monochrome)), now, companyId, Number(existing.version ?? 1)];
     const result = await driver.execute(
@@ -422,6 +448,11 @@ export async function clearBrandingLogo(
   await requireBrandingTable(driver);
   const companyId = input.companyId ?? "default";
   const companyLegalName = await loadCompanyLegalName(driver, companyId);
+  if (input.expectedVersion !== undefined) {
+    if (!Number.isInteger(input.expectedVersion) || input.expectedVersion < 0) {
+      throw new AccountingError("E_BRANDING_INVALID", "expectedVersion must be a non-negative integer");
+    }
+  }
   const existing = await readBrandingRow(driver, companyId);
   if (!existing) return getBranding(driver, { companyId });
   const current = mapBranding(existing, companyId, companyLegalName);

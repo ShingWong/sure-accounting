@@ -153,6 +153,7 @@ export interface TransactionRecord {
   idempotencyKey: string | null;
   reversesTxId: string | null;
   createdBy: string | null;
+  lastEditedBy: string | null;
   approvedBy: string | null;
   postedBy: string | null;
   postedAt: string | null;
@@ -238,6 +239,7 @@ export interface UpdateDraftInput {
   attachments?: readonly string[];
   splits?: readonly SplitRecordInput[];
   expectedVersion?: number;
+  actor?: string | null;
   actorRoles?: readonly string[];
   actorRole?: string | null;
   now?: () => Date;
@@ -985,6 +987,7 @@ export class AccountingStore {
       idempotencyKey: row.idempotency_key == null ? null : String(row.idempotency_key),
       reversesTxId: row.reverses_tx_id == null ? null : String(row.reverses_tx_id),
       createdBy: row.created_by == null ? null : String(row.created_by),
+      lastEditedBy: row.last_edited_by == null ? null : String(row.last_edited_by),
       approvedBy: row.approved_by == null ? null : String(row.approved_by),
       postedBy: row.posted_by == null ? null : String(row.posted_by),
       postedAt: row.posted_at == null ? null : String(row.posted_at),
@@ -1342,6 +1345,9 @@ export class AccountingStore {
     });
     if (!existing) {
       throw new AccountingError("E_ACCOUNT_NOT_FOUND", `account "${input.id}" does not exist in the active book`);
+    }
+    if (existing.archived) {
+      throw new AccountingError("E_ACCOUNT_ARCHIVED", `account "${existing.id}" is archived and cannot be edited`);
     }
     if (input.expectedVersion !== undefined && existing.version !== input.expectedVersion) {
       throw new AccountingError("E_CONFLICT", "account version mismatch; re-fetch and retry", {
@@ -2094,6 +2100,7 @@ export class AccountingStore {
       idempotencyKey: context.idempotencyKey,
       reversesTxId: input.reversesTxId ?? null,
       createdBy: input.createdBy ?? null,
+      lastEditedBy: null,
       approvedBy: input.approvedBy ?? null,
       postedBy,
       postedAt,
@@ -2524,19 +2531,21 @@ export class AccountingStore {
             );
           }
         }
+        const nextLastEditedBy = updates.actor !== undefined ? updates.actor : existing.lastEditedBy;
         const values: Array<string | number | null> = [
           updates.description !== undefined ? updates.description : existing.description,
           updates.num !== undefined ? updates.num : existing.num,
           nextPostDate,
           nextCurrencyId,
           updates.idempotencyKey !== undefined ? updates.idempotencyKey : existing.idempotencyKey,
+          nextLastEditedBy,
           timestamp,
           updates.expectedVersion ?? existing.version,
           existing.id,
         ];
         const marks = values.map((_, index) => ph(index + 1));
         const result = await tx.execute(
-          `UPDATE transactions SET description = ${marks[0]}, num = ${marks[1]}, post_date = ${marks[2]}, currency_id = ${marks[3]}, idempotency_key = ${marks[4]}, updated_at = ${marks[5]}, version = version + 1 WHERE version = ${marks[6]} AND id = ${marks[7]} AND status = 'draft'`,
+          `UPDATE transactions SET description = ${marks[0]}, num = ${marks[1]}, post_date = ${marks[2]}, currency_id = ${marks[3]}, idempotency_key = ${marks[4]}, last_edited_by = ${marks[5]}, updated_at = ${marks[6]}, version = version + 1 WHERE version = ${marks[7]} AND id = ${marks[8]} AND status = 'draft'`,
           values as never[],
         );
         if (result.affectedRows === 0) {
@@ -2593,13 +2602,13 @@ export class AccountingStore {
     if (
       roles.length > 0 &&
       approvedBy !== null &&
-      existing.createdBy !== null &&
-      approvedBy === existing.createdBy
+      ((existing.createdBy !== null && approvedBy === existing.createdBy) ||
+        (existing.lastEditedBy !== null && approvedBy === existing.lastEditedBy))
     ) {
       throw new AccountingError(
         "E_AUTH_DENIED",
-        "separation of duties: creator cannot approve the same transaction",
-        { createdBy: existing.createdBy, approvedBy },
+        "separation of duties: creator or last editor cannot approve the same transaction",
+        { createdBy: existing.createdBy, lastEditedBy: existing.lastEditedBy, approvedBy },
       );
     }
     if (existing.status === "pending_approval" && approvedBy === existing.approvedBy) {
@@ -2659,19 +2668,23 @@ export class AccountingStore {
       requireApprovalRole(roles, "posting journal");
       const postedBy = options.postedBy ?? existing.postedBy ?? existing.createdBy ?? null;
       const approvedBy = options.approvedBy ?? existing.approvedBy ?? null;
-      if (roles.length > 0 && existing.createdBy !== null) {
-        if (approvedBy !== null && approvedBy === existing.createdBy) {
+      if (roles.length > 0 && (existing.createdBy !== null || existing.lastEditedBy !== null)) {
+        const isMaker = (actor: string | null): boolean =>
+          actor !== null &&
+          ((existing.createdBy !== null && actor === existing.createdBy) ||
+            (existing.lastEditedBy !== null && actor === existing.lastEditedBy));
+        if (approvedBy !== null && isMaker(approvedBy)) {
           throw new AccountingError(
             "E_AUTH_DENIED",
-            "separation of duties: creator cannot approve the same transaction",
-            { createdBy: existing.createdBy, approvedBy },
+            "separation of duties: creator or last editor cannot approve the same transaction",
+            { createdBy: existing.createdBy, lastEditedBy: existing.lastEditedBy, approvedBy },
           );
         }
-        if (postedBy !== null && postedBy === existing.createdBy) {
+        if (postedBy !== null && isMaker(postedBy)) {
           throw new AccountingError(
             "E_AUTH_DENIED",
-            "separation of duties: creator cannot post the same transaction",
-            { createdBy: existing.createdBy, postedBy },
+            "separation of duties: creator or last editor cannot post the same transaction",
+            { createdBy: existing.createdBy, lastEditedBy: existing.lastEditedBy, postedBy },
           );
         }
       }

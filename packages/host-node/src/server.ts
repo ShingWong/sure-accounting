@@ -15,7 +15,7 @@ import type { StoreDriver } from "@shing.wong/sure-store";
 import { AccountingError, type AccountingErrorCode } from "./errors.js";
 import { createAccountingAuth, type AccountingAuth, type RoleIdentity } from "./auth.js";
 import { placeholderFor } from "./driver.js";
-import { applySchema, createCompany, initCoreBook, listCompanies as discoverCompanies, readSchemaVersionSafe, SCHEMA_VERSION, type CompanySummary } from "./schema.js";
+import { applySchema, createCompany, initCoreBook, listCompanies as discoverCompanies, readBool, readSchemaVersionSafe, SCHEMA_VERSION, type CompanySummary } from "./schema.js";
 import { createAccountingStore, type AccountRecord, type PeriodRecord, type TransactionRecord, type SplitRecordInput } from "./store.js";
 import { openDriver, type OpenDriverOptions } from "./driver.js";
 import { listCoaTemplates, applyCoaTemplate } from "./coa.js";
@@ -848,6 +848,69 @@ function requireGlobalWormAdmin(
   }
 }
 
+function isMultiCompanyState(state: ServerState): boolean {
+  return Boolean(state.modules["multi-company"]) || state.companies.length > 1;
+}
+
+async function isDemoCompanyId(state: ServerState, companyId: string | undefined): Promise<boolean> {
+  if (!companyId) return false;
+  try {
+    const rows = await state.driver.query(
+      `SELECT is_demo FROM companies WHERE id = ${placeholderFor(state.driver, 1)} LIMIT 1`,
+      [companyId],
+    );
+    return rows[0] ? readBool(rows[0].is_demo) : false;
+  } catch {
+    return false;
+  }
+}
+
+async function sessionGlobalSystemAdmin(state: ServerState, ctx: RequestContext): Promise<boolean> {
+  if (!state.authActive) return true;
+  if (!state.auth || !ctx.session) return false;
+  const user = await state.auth.getUser(ctx.session.identity.id);
+  if (!user || user.status !== "active") return false;
+  if (user.isSystemAdmin) return true;
+  const memberships = await state.auth.membershipsForUser(user.id);
+  for (const membership of memberships) {
+    if (!membership.roles.includes("system_admin")) continue;
+    // Never derive global administration from a demo company membership or
+    // from the caller-selected X-Company-Id scope.
+    if (await isDemoCompanyId(state, membership.companyId)) continue;
+    return true;
+  }
+  return false;
+}
+
+async function requireSystemAdmin(state: ServerState, ctx: RequestContext, action: string): Promise<void> {
+  if (!state.authActive) return;
+  if (!state.auth || !ctx.session) {
+    throw new AccountingError("E_AUTH_UNAUTHENTICATED", "login is required");
+  }
+  if (ctx.session.mfaVerified === false) {
+    throw new AccountingError("E_MFA_REQUIRED", "MFA verification is required before this action");
+  }
+  const user = await state.auth.getUser(ctx.session.identity.id);
+  if (!user || user.status !== "active") {
+    throw new AccountingError("E_AUTH_UNAUTHENTICATED", "invalid or expired session");
+  }
+  if (!state.auth.isMfaEnabled(user.id)) {
+    const requirement = await state.auth.mfaRequirement(user.id);
+    if (requirement.required) {
+      throw new AccountingError("E_MFA_REQUIRED", requirement.reason ?? "MFA enrollment is required by company policy");
+    }
+  }
+  if (!(await sessionGlobalSystemAdmin(state, ctx))) {
+    throw new AccountingError("E_AUTH_DENIED", `${action} requires system_admin`);
+  }
+}
+
+async function nonDemoAuditCompany(state: ServerState, preferred: string): Promise<string> {
+  if (preferred && preferred !== "example-company" && !(await isDemoCompanyId(state, preferred))) return preferred;
+  const companies = state.companies.length > 0 ? state.companies : await discoverCompanies(state.driver, state.store);
+  return companies.find((entry) => !entry.isDemo && entry.id !== "example-company")?.id ?? companies.find((entry) => !entry.isDemo)?.id ?? "default";
+}
+
 async function resolveScope(state: ServerState, ctx: RequestContext): Promise<{ companyId: string; bookId: string; roles: string[] }> {
   if (ctx.scope) return ctx.scope;
   const allowsQueryScope =
@@ -1025,6 +1088,7 @@ async function parseUiSplits(
   input: unknown,
 ): Promise<SplitRecordInput[]> {
   if (!Array.isArray(input)) throw new AccountingError("E_CLI_ARGS", "splits/lines must be an array");
+  if (input.length > 256) throw new AccountingError("E_CLI_ARGS", "splits/lines exceeds the 256-line limit");
   const splits: SplitRecordInput[] = [];
   for (let index = 0; index < input.length; index += 1) {
     const raw = input[index];
@@ -1233,7 +1297,7 @@ async function handleRequest(state: ServerState, req: IncomingMessage, res: Serv
     return true;
   }
   if (req.method === "OPTIONS") {
-    res.writeHead(204, { allow: "GET, HEAD, POST, PATCH, DELETE, OPTIONS" });
+    res.writeHead(204, { allow: "GET, HEAD, POST, PATCH, PUT, DELETE, OPTIONS" });
     res.end();
     return true;
   }
@@ -1499,8 +1563,8 @@ async function handleRequest(state: ServerState, req: IncomingMessage, res: Serv
     }
     if (method === "POST" && path === "/api/companies") {
       await requireAuthorized(state, ctx, "company:manage", scope.companyId);
-      if (state.authActive && !scope.roles.some((role) => role === "system_admin" || role === "company_owner")) {
-        throw new AccountingError("E_AUTH_DENIED", "creating a company requires system_admin or company_owner");
+      if (state.authActive) {
+        await requireSystemAdmin(state, ctx, "creating a company");
       }
       const body = await readJsonBody(req);
       const created = await createCompany(state.driver, {
@@ -1546,30 +1610,34 @@ async function handleRequest(state: ServerState, req: IncomingMessage, res: Serv
           if (!allowed.has(key)) throw new AccountingError("E_CLI_ARGS", `unknown branding field "${key}"`);
         }
         const expectedVersion = parsePositiveInt(body.expectedVersion, "expectedVersion");
+        const brandingText = (value: unknown, label: string): string | null => {
+          if (value === null) return null;
+          if (typeof value !== "string") throw new AccountingError("E_CLI_ARGS", `${label} must be a string`);
+          return value;
+        };
+        let addressLines: string[] | null | undefined;
+        if (body.addressLines !== undefined) {
+          if (body.addressLines === null) addressLines = null;
+          else if (!Array.isArray(body.addressLines) || body.addressLines.some((item) => typeof item !== "string")) {
+            throw new AccountingError("E_CLI_ARGS", "addressLines must be an array of strings");
+          } else addressLines = body.addressLines as string[];
+        }
         const record = await branding.setBranding(state.driver, {
           companyId: scope.companyId,
           ...(expectedVersion !== undefined ? { expectedVersion } : {}),
-          ...(body.displayName !== undefined ? { displayName: body.displayName === null ? null : asString(body.displayName, "displayName")! } : {}),
-          ...(body.legalName !== undefined ? { legalName: body.legalName === null ? null : asString(body.legalName, "legalName")! } : {}),
-          ...(body.addressLines !== undefined
-            ? {
-                addressLines: body.addressLines === null
-                  ? null
-                  : Array.isArray(body.addressLines)
-                    ? body.addressLines.map((item) => String(item))
-                    : (() => { throw new AccountingError("E_CLI_ARGS", "addressLines must be an array of strings"); })(),
-              }
-            : {}),
-          ...(body.email !== undefined ? { email: body.email === null ? null : asString(body.email, "email")! } : {}),
-          ...(body.phone !== undefined ? { phone: body.phone === null ? null : asString(body.phone, "phone")! } : {}),
-          ...(body.website !== undefined ? { website: body.website === null ? null : asString(body.website, "website")! } : {}),
-          ...(body.taxId !== undefined ? { taxId: body.taxId === null ? null : asString(body.taxId, "taxId")! } : {}),
-          ...(body.invoiceFooter !== undefined ? { invoiceFooter: body.invoiceFooter === null ? null : asString(body.invoiceFooter, "invoiceFooter")! } : {}),
-          ...(body.invoiceTerms !== undefined ? { invoiceTerms: body.invoiceTerms === null ? null : asString(body.invoiceTerms, "invoiceTerms")! } : {}),
-          ...(body.paymentInstructions !== undefined ? { paymentInstructions: body.paymentInstructions === null ? null : asString(body.paymentInstructions, "paymentInstructions")! } : {}),
-          ...(body.invoicePrefix !== undefined ? { invoicePrefix: body.invoicePrefix === null ? null : asString(body.invoicePrefix, "invoicePrefix")! } : {}),
-          ...(body.invoiceNumberPattern !== undefined ? { invoiceNumberPattern: body.invoiceNumberPattern === null ? null : asString(body.invoiceNumberPattern, "invoiceNumberPattern")! } : {}),
-          ...(body.accentColor !== undefined ? { accentColor: body.accentColor === null ? null : asString(body.accentColor, "accentColor")! } : {}),
+          ...(body.displayName !== undefined ? { displayName: brandingText(body.displayName, "displayName") } : {}),
+          ...(body.legalName !== undefined ? { legalName: brandingText(body.legalName, "legalName") } : {}),
+          ...(addressLines !== undefined ? { addressLines } : {}),
+          ...(body.email !== undefined ? { email: brandingText(body.email, "email") } : {}),
+          ...(body.phone !== undefined ? { phone: brandingText(body.phone, "phone") } : {}),
+          ...(body.website !== undefined ? { website: brandingText(body.website, "website") } : {}),
+          ...(body.taxId !== undefined ? { taxId: brandingText(body.taxId, "taxId") } : {}),
+          ...(body.invoiceFooter !== undefined ? { invoiceFooter: brandingText(body.invoiceFooter, "invoiceFooter") } : {}),
+          ...(body.invoiceTerms !== undefined ? { invoiceTerms: brandingText(body.invoiceTerms, "invoiceTerms") } : {}),
+          ...(body.paymentInstructions !== undefined ? { paymentInstructions: brandingText(body.paymentInstructions, "paymentInstructions") } : {}),
+          ...(body.invoicePrefix !== undefined ? { invoicePrefix: brandingText(body.invoicePrefix, "invoicePrefix") } : {}),
+          ...(body.invoiceNumberPattern !== undefined ? { invoiceNumberPattern: brandingText(body.invoiceNumberPattern, "invoiceNumberPattern") } : {}),
+          ...(body.accentColor !== undefined ? { accentColor: brandingText(body.accentColor, "accentColor") } : {}),
         });
         await recordAuditEvent(state, ctx, scope.companyId, "branding.updated", "company_branding", scope.companyId, {
           version: record.version,
@@ -1631,13 +1699,21 @@ async function handleRequest(state: ServerState, req: IncomingMessage, res: Serv
     if (path === "/api/demo" || path === "/api/demo/status" || path === "/api/demo/create" || path === "/api/demo/reset") {
       const demo = await import("./demo-company.js");
       const requireDemoAdmin = async (): Promise<void> => {
-        await requireAuthorized(state, ctx, "company:manage", scope.companyId);
-        if (state.authActive && !scope.roles.some((role) => role === "system_admin" || role === "company_owner")) {
-          throw new AccountingError("E_AUTH_DENIED", "demo create/reset/remove requires system_admin or company_owner");
+        if (state.authActive) {
+          await requireSystemAdmin(state, ctx, "demo administration");
+        } else {
+          await requireAuthorized(state, ctx, "company:manage", scope.companyId);
         }
       };
+      const demoActor = state.authActive && ctx.session
+        ? { actorId: ctx.session.identity.id, actorRoles: ["system_admin"] }
+        : {};
       if (method === "GET" && path === "/api/demo/status") {
-        await requireAuthorized(state, ctx, "report:read", scope.companyId);
+        if (state.authActive) {
+          if (!(await sessionGlobalSystemAdmin(state, ctx))) {
+            await requireAuthorized(state, ctx, "report:read", demo.EXAMPLE_COMPANY_ID);
+          }
+        }
         const status = await demo.demoStatus(state.driver, state.store, { companyId: demo.EXAMPLE_COMPANY_ID });
         sendJson(res, 200, { ok: true, data: { status, isDemo: status.isDemo && status.seeded } });
         return true;
@@ -1655,7 +1731,7 @@ async function handleRequest(state: ServerState, req: IncomingMessage, res: Serv
           companyId: demo.EXAMPLE_COMPANY_ID,
           ...(asOf ? { asOf } : {}),
           ...(assignEmail ? { assignEmail } : {}),
-          ...(state.authActive && ctx.session ? { actorId: ctx.session.identity.id, actorRoles: scope.roles } : {}),
+          ...demoActor,
           ...(body.confirm !== undefined ? { confirm: booleanValue(body.confirm) } : {}),
         });
         state.modules["multi-company"] = true;
@@ -1663,7 +1739,7 @@ async function handleRequest(state: ServerState, req: IncomingMessage, res: Serv
         state.modules["advanced-gl"] = true;
         state.modules.ai = true;
         await refreshCompanies(state);
-        const demoAuditCompany = scope.companyId === demo.EXAMPLE_COMPANY_ID ? "default" : scope.companyId;
+        const demoAuditCompany = await nonDemoAuditCompany(state, scope.companyId);
         await recordAuditEvent(state, ctx, demoAuditCompany, "demo.seeded", "company", demo.EXAMPLE_COMPANY_ID, {
           created: result.created,
           asOf: result.status.asOf,
@@ -1691,10 +1767,10 @@ async function handleRequest(state: ServerState, req: IncomingMessage, res: Serv
           ...(asOf ? { asOf } : {}),
           confirm: true,
           ...(assignEmail ? { assignEmail } : {}),
-          ...(state.authActive && ctx.session ? { actorId: ctx.session.identity.id, actorRoles: scope.roles } : {}),
+          ...demoActor,
         });
         await refreshCompanies(state);
-        const demoAuditCompany = scope.companyId === demo.EXAMPLE_COMPANY_ID ? "default" : scope.companyId;
+        const demoAuditCompany = await nonDemoAuditCompany(state, scope.companyId);
         await recordAuditEvent(state, ctx, demoAuditCompany, "demo.reset", "company", demo.EXAMPLE_COMPANY_ID, {
           asOf: result.status.asOf,
           counts: result.status.counts,
@@ -1706,19 +1782,25 @@ async function handleRequest(state: ServerState, req: IncomingMessage, res: Serv
       if (method === "DELETE" && path === "/api/demo") {
         await requireDemoAdmin();
         const body = await readJsonBody(req);
+        const allowed = new Set(["confirm"]);
+        for (const key of Object.keys(body)) {
+          if (!allowed.has(key)) throw new AccountingError("E_CLI_ARGS", `unknown demo field "${key}"`);
+        }
         if (body.confirm !== true) {
           throw new AccountingError("E_CLI_ARGS", "demo remove requires confirm:true");
         }
         const result = await demo.removeDemoCompany(state.driver, state.store, {
           companyId: demo.EXAMPLE_COMPANY_ID,
           confirm: true,
-          ...(state.authActive && ctx.session ? { actorId: ctx.session.identity.id, actorRoles: scope.roles } : {}),
+          ...demoActor,
         });
         await refreshCompanies(state);
-        await recordAuditEvent(state, ctx, scope.companyId, "demo.removed", "company", demo.EXAMPLE_COMPANY_ID, {
+        const demoAuditCompany = await nonDemoAuditCompany(state, scope.companyId);
+        await recordAuditEvent(state, ctx, demoAuditCompany, "demo.removed", "company", demo.EXAMPLE_COMPANY_ID, {
           removed: result.removed,
           deletedRows: result.deletedRows,
         });
+        await broadcast(state, { entityType: "company", type: "reload", companyId: demo.EXAMPLE_COMPANY_ID });
         await broadcast(state, { entityType: "company", type: "reload", companyId: scope.companyId, bookId: scope.bookId });
         sendJson(res, 200, { ok: true, data: { ...result, isDemo: false } });
         return true;
@@ -1927,10 +2009,10 @@ async function handleRequest(state: ServerState, req: IncomingMessage, res: Serv
         return true;
       }
       if (method === "PATCH" && !action) {
+        await requireAuthorized(state, ctx, "journal:draft", scope.companyId);
         const body = await readJsonBody(req);
         const existing = await state.store.getTransaction(txId, { companyId: scope.companyId, bookId: scope.bookId });
         if (!existing) throw new AccountingError("E_TX_NOT_FOUND", `transaction "${txId}" does not exist`);
-        await requireAuthorized(state, ctx, "journal:draft", scope.companyId, { creatorId: existing.createdBy });
         const expectedVersion = parsePositiveInt(body.expectedVersion, "expectedVersion");
         const splits = body.splits !== undefined || body.lines !== undefined
           ? await parseUiSplits(state, scope.bookId, scope.companyId, body.splits ?? body.lines)
@@ -1962,6 +2044,7 @@ async function handleRequest(state: ServerState, req: IncomingMessage, res: Serv
             ...(attachmentList ? { attachments: attachmentList } : {}),
             ...(splits ? { splits } : {}),
             ...(expectedVersion !== undefined ? { expectedVersion } : {}),
+            actor: ctx.session?.identity.id ?? null,
             ...roleOptions(state.authActive, scope.roles),
           },
           { companyId: scope.companyId, bookId: scope.bookId },
@@ -2527,6 +2610,9 @@ async function handleRequest(state: ServerState, req: IncomingMessage, res: Serv
           if (!companies.some((entry) => entry.id === targetCompanyId)) {
             throw new AccountingError("E_COMPANY_NOT_FOUND", `company "${targetCompanyId}" does not exist`);
           }
+        }
+        if (state.authActive && (isMultiCompanyState(state) || (await isDemoCompanyId(state, scope.companyId)))) {
+          await requireSystemAdmin(state, ctx, "creating global users");
         }
         const email = asString(body.email, "email");
         const password = asString(body.password, "password");
@@ -3281,6 +3367,7 @@ async function handleRequest(state: ServerState, req: IncomingMessage, res: Serv
             ...(currencyId !== undefined ? { currencyId } : {}),
             ...(body.memo !== undefined ? { memo: body.memo === null ? null : String(body.memo) } : {}),
             ...(lines !== undefined ? { lines: lines as never } : {}),
+            actor: actorId,
           });
           await notify();
           sendJson(res, 200, { ok: true, data: { invoice } });

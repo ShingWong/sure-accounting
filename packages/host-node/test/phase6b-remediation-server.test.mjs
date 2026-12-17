@@ -208,6 +208,12 @@ test("REV-ACC-6B-001/007/008/011/015: auth-active HTTP real-MFA AI approval, RBA
   });
   t.after(() => handle.close());
   const base = handle.uiUrl.replace(/\/$/, "");
+  const seedDriver = await openDriver({ engine: "sqlite", path: dbPath });
+  try {
+    await seedDriver.execute("UPDATE users SET is_system_admin = 1 WHERE email = ?", [ownerEmail]);
+  } finally {
+    await seedDriver.close();
+  }
   const owner = client(base);
   await owner.request("/api/session");
   const ownerLogin = await owner.request("/api/auth/login", { method: "POST", body: { email: ownerEmail, password: ownerPw } });

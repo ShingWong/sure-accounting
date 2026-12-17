@@ -209,7 +209,7 @@ async function runDemoScenario(engine, t) {
     // Production data is byte-for-byte untouched.
     assert.equal(await productionChecksum(driver), before);
     const prodCompany = await driver.query(`SELECT is_demo, legal_name FROM companies WHERE id = ${mark(driver, 1)}`, ["prod-co"]);
-    assert.equal(prodCompany[0].is_demo === true || Number(prodCompany[0].is_demo) === 0, true);
+    assert.equal(Number(prodCompany[0].is_demo), 0);
     assert.equal(prodCompany[0].legal_name, "Production Books");
     // Both the existing production/default company and the demo company discover.
     const statusAll = await import("../dist/schema.js").then((mod) => mod.listCompanies(driver));
@@ -522,7 +522,7 @@ test("RC2 demo refuses reserved identity without is_demo and creates no WORM row
       asOf: AS_OF,
       validateReports: false,
       actorId: "demo-tester",
-      actorRoles: ["company_owner"],
+      actorRoles: ["system_admin"],
     });
     assert.equal(result.created, true);
     assert.equal(result.status.modules.auth, true);
@@ -597,6 +597,15 @@ test("RC2 demo create rolls back failed auth-active seeding and retries cleanly"
         validateReports: false,
         actorId: owner.identity.id,
         actorRoles: ["company_owner"],
+      }),
+      (error) => error instanceof AccountingError && error.code === "E_AUTH_DENIED",
+    );
+    await assert.rejects(
+      () => createDemoCompany(driver, store, {
+        asOf: AS_OF,
+        validateReports: false,
+        actorId: owner.identity.id,
+        actorRoles: ["system_admin"],
         assignEmail: MISSING_EMAIL,
       }),
       (error) => error instanceof AccountingError && error.code === "E_CLI_ARGS",
@@ -619,7 +628,7 @@ test("RC2 demo create rolls back failed auth-active seeding and retries cleanly"
       asOf: AS_OF,
       validateReports: false,
       actorId: owner.identity.id,
-      actorRoles: ["company_owner"],
+      actorRoles: ["system_admin"],
     });
     assert.equal(retry.created, true);
     assert.equal(retry.status.seeded, true);

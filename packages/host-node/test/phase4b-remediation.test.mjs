@@ -1076,7 +1076,9 @@ test("REV-ACC-4B-017: indexed auth getUser/membershipsForUser replace O(C x U) s
 
 test("REV-ACC-4B-025: UI helper source guards (formatRational negative denom, no duplicate IDs)", () => {
   const helpers = readFileSync(resolve(here, "..", "..", "..", "ui", "src", "helpers.ts"), "utf8");
-  assert.match(helpers, /if \(den < 0n\)/);
+  const rational = readFileSync(resolve(here, "..", "..", "..", "ui", "src", "rational.ts"), "utf8");
+  assert.match(rational, /if \(den < 0n\)/);
+  assert.match(helpers, /formatRat\(value, decimals\)/);
   const screens = readFileSync(resolve(here, "..", "..", "..", "ui", "src", "screens.ts"), "utf8");
   const settings = readFileSync(resolve(here, "..", "..", "..", "ui", "src", "settings-screen.ts"), "utf8");
   assert.match(settings, /confirmCode/);

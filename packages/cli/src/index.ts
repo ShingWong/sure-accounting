@@ -54,7 +54,7 @@ const SECRET_FIELDS = new Set(
   ].map(canonicalSecretKey),
 );
 
-const VALUE_FLAGS = new Set([
+export const VALUE_FLAGS = new Set([
   "data-dir",
   "db",
   "engine",
@@ -219,9 +219,10 @@ const VALUE_FLAGS = new Set([
   "assign",
   "invoice-prefix",
   "invoice-number-pattern",
+  "batch-id",
 ]);
 
-const BOOL_FLAGS = new Set([
+export const BOOL_FLAGS = new Set([
   "subledgers",
   "is-1099",
   "only-1099",

@@ -128,6 +128,12 @@
         "null"
       ]
     },
+    "lastEditedBy": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
     "approvedBy": {
       "type": [
         "string",

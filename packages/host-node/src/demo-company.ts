@@ -230,10 +230,10 @@ async function assertDemoAuthorization(driver: StoreDriver, options: DemoOptions
   const active = await authIsActive(driver);
   if (!active) return false;
   const roles = options.actorRoles ?? [];
-  if (!roles.some((role) => role === "system_admin" || role === "company_owner")) {
+  if (!roles.some((role) => role === "system_admin")) {
     throw new AccountingError(
       "E_AUTH_DENIED",
-      "auth-active demo operations require a system_admin or company_owner actor",
+      "auth-active demo operations require a system_admin actor",
     );
   }
   if (!options.actorId && !options.assignEmail) {
@@ -285,8 +285,9 @@ async function demoMarker(driver: StoreDriver): Promise<{ asOf: string; version:
 async function grantDemoMemberships(driver: StoreDriver, options: DemoOptions): Promise<void> {
   if (!(await tableExists(driver, "company_memberships"))) return;
   if (!(await tableExists(driver, "users"))) return;
-  const userIds = new Set<string>();
-  if (options.actorId) userIds.add(options.actorId);
+  const actorIds = new Set<string>();
+  if (options.actorId) actorIds.add(options.actorId);
+  let assignedUserId: string | null = null;
   if (options.assignEmail) {
     const email = options.assignEmail.trim().toLowerCase();
     if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
@@ -299,23 +300,32 @@ async function grantDemoMemberships(driver: StoreDriver, options: DemoOptions): 
     if (!rows[0]) {
       throw new AccountingError("E_CLI_ARGS", `assigned user "${email}" does not exist; demo never creates users or shared passwords`);
     }
-    userIds.add(String(rows[0].id));
+    assignedUserId = String(rows[0].id);
   }
-  if (userIds.size === 0) return;
   const now = new Date().toISOString();
-  for (const userId of userIds) {
-    const existing = await driver.query(
-      `SELECT id FROM company_memberships WHERE company_id = ${ph(driver, 1)} AND user_id = ${ph(driver, 2)} LIMIT 1`,
+  const membershipRows = async (userId: string): Promise<Array<Record<string, unknown>>> =>
+    driver.query(
+      `SELECT id, role FROM company_memberships WHERE company_id = ${ph(driver, 1)} AND user_id = ${ph(driver, 2)} LIMIT 1`,
       [EXAMPLE_COMPANY_ID, userId],
     );
-    if (existing[0]) continue;
+  const upsertMembership = async (userId: string, role: string, downgradeExisting: boolean): Promise<void> => {
+    const existing = await membershipRows(userId);
+    if (existing[0]) {
+      if (downgradeExisting && (String(existing[0].role) === "company_owner" || String(existing[0].role) === "system_admin")) {
+        await driver.execute(
+          `UPDATE company_memberships SET role = ${ph(driver, 1)} WHERE id = ${ph(driver, 2)} AND company_id = ${ph(driver, 3)}`,
+          [role, String(existing[0].id), EXAMPLE_COMPANY_ID],
+        );
+      }
+      return;
+    }
     const suffix = createHash("sha256").update(userId, "utf8").digest("hex").slice(0, 16);
     const id = `demo-membership-${EXAMPLE_COMPANY_ID}-${suffix}`;
     const values: StoreValue[] = [
       id,
       EXAMPLE_COMPANY_ID,
       userId,
-      "company_owner",
+      role,
       null,
       1,
       now,
@@ -325,6 +335,24 @@ async function grantDemoMemberships(driver: StoreDriver, options: DemoOptions): 
       `INSERT INTO company_memberships (id, company_id, user_id, role, policy_json, version, created_at) VALUES (${marks})`,
       values,
     );
+  };
+  for (const userId of actorIds) {
+    await upsertMembership(userId, "company_owner", false);
+  }
+  if (assignedUserId && !actorIds.has(assignedUserId)) {
+    // Never grant company_owner/system_admin through --assign/assignEmail, and
+    // never escalate a read-only production user beyond their least privilege.
+    const existingRoles = await driver.query(
+      `SELECT company_id, role FROM company_memberships WHERE user_id = ${ph(driver, 1)} AND company_id <> ${ph(driver, 2)}`,
+      [assignedUserId, EXAMPLE_COMPANY_ID],
+    );
+    const roles = new Set(existingRoles.map((row) => String(row.role)));
+    let assignedRole = "auditor";
+    if (roles.has("controller") || roles.has("company_owner") || roles.has("system_admin")) assignedRole = "controller";
+    else if (roles.has("bookkeeper")) assignedRole = "bookkeeper";
+    else if (roles.has("ap_ar_clerk")) assignedRole = "ap_ar_clerk";
+    else if (roles.has("auditor") || roles.has("agent_scoped")) assignedRole = "auditor";
+    await upsertMembership(assignedUserId, assignedRole, true);
   }
 }
 
@@ -380,12 +408,34 @@ async function cleanupDemoRows(driver: StoreDriver, companyId: string): Promise<
       const result = await tx.execute(sql, params as never[]);
       deleted += result.affectedRows ?? 0;
     };
+    const update = async (sql: string, params: StoreValue[]): Promise<void> => {
+      await tx.execute(sql, params as never[]);
+    };
     const byCompany = async (table: string): Promise<void> => {
       if (!existing.has(table)) return;
       const cols = columnsByTable.get(table) ?? [];
       if (!cols.includes("company_id")) return;
       await del(`DELETE FROM ${table} WHERE company_id = ${p(1)}`, [companyId]);
     };
+    // Verify inside the same transaction (and lock the row on PostgreSQL)
+    // that this really is the demo company before deleting anything.
+    if (existing.has("companies")) {
+      const lockClause = driver.engineName === "postgres" ? " FOR UPDATE" : "";
+      const companyRows = await tx.query(
+        `SELECT id, is_demo FROM companies WHERE id = ${p(1)}${lockClause}`,
+        [companyId],
+      );
+      if (!companyRows[0]) {
+        deleted = 0;
+        return;
+      }
+      if (!readBool(companyRows[0].is_demo)) {
+        throw new AccountingError(
+          "E_CONFLICT",
+          `reserved company "${EXAMPLE_COMPANY_ID}" exists without is_demo=true; refusing to delete production data`,
+        );
+      }
+    }
     // FK-safe order: children first.
     for (const table of [
       "invoice_payments",
@@ -419,18 +469,18 @@ async function cleanupDemoRows(driver: StoreDriver, companyId: string): Promise<
       await byCompany(table);
     }
     if (existing.has("transactions")) {
-      await del(`UPDATE transactions SET reverses_tx_id = NULL WHERE company_id = ${p(1)}`, [companyId]);
+      await update(`UPDATE transactions SET reverses_tx_id = NULL WHERE company_id = ${p(1)}`, [companyId]);
       await del(`DELETE FROM transactions WHERE company_id = ${p(1)}`, [companyId]);
     }
     for (const table of ["accounting_periods", "jobs", "customers", "vendors", "lots"]) {
       await byCompany(table);
     }
     if (existing.has("cost_centers")) {
-      await del(`UPDATE cost_centers SET parent_id = NULL WHERE company_id = ${p(1)}`, [companyId]);
+      await update(`UPDATE cost_centers SET parent_id = NULL WHERE company_id = ${p(1)}`, [companyId]);
       await del(`DELETE FROM cost_centers WHERE company_id = ${p(1)}`, [companyId]);
     }
     if (existing.has("accounts")) {
-      await del(`UPDATE accounts SET parent_id = NULL WHERE company_id = ${p(1)}`, [companyId]);
+      await update(`UPDATE accounts SET parent_id = NULL WHERE company_id = ${p(1)}`, [companyId]);
       await del(`DELETE FROM accounts WHERE company_id = ${p(1)}`, [companyId]);
     }
     for (const table of ["prices", "commodities", "company_branding", "company_memberships", "metadata_slots"]) {
@@ -624,14 +674,15 @@ function buildMonths(asOf: string): MonthRecord[] {
     const y = Math.floor(index / 12);
     const m = (index % 12) + 1;
     const isCurrent = index === currentIndex;
-    const midDay = isCurrent ? Math.min(15, Number(asOf.slice(8, 10))) : 15;
+    const asOfDay = Number(asOf.slice(8, 10));
+    const midDay = isCurrent ? Math.min(15, asOfDay) : 15;
     records.push({
       year: y,
       month: m,
       key: `${String(y).padStart(4, "0")}-${pad2(m)}`,
       midDate: dateAt(y, m, midDay),
       firstDate: dateAt(y, m, 1),
-      lastDate: dateAt(y, m, daysInMonth(y, m)),
+      lastDate: isCurrent ? dateAt(y, m, Math.min(asOfDay, daysInMonth(y, m))) : dateAt(y, m, daysInMonth(y, m)),
       isCurrentMonth: isCurrent,
     });
   }
@@ -715,6 +766,7 @@ async function postGlJournalTx(
 ): Promise<void> {
   const { store, companyId, bookId } = ctx;
   const status = input.status ?? "posted";
+  const postDate = input.date > ctx.asOf ? ctx.asOf : input.date;
   await store.createTransactionInTransaction(
     tx,
     {
@@ -722,7 +774,7 @@ async function postGlJournalTx(
       companyId,
       bookId,
       currencyId: input.currencyId ?? ctx.usd.id,
-      postDate: input.date,
+      postDate,
       description: input.description,
       num: input.num ?? null,
       status,
@@ -2264,7 +2316,7 @@ async function assertNoReservedCollisionBeforeSchema(driver: StoreDriver): Promi
   return { existingDemo: Boolean(row) };
 }
 
-async function createReservedRows(driver: StoreDriver, asOf: string, now: () => Date): Promise<{ companyId: string; bookId: string; usd: { id: string; mnemonic: string }; eur: { id: string; mnemonic: string } }> {
+async function createReservedRows(driver: StoreDriver, asOf: string, now: () => Date): Promise<{ companyId: string; bookId: string; usd: { id: string; mnemonic: string }; eur: { id: string; mnemonic: string }; createdAt: string }> {
   const companyId = EXAMPLE_COMPANY_ID;
   const timestamp = now().toISOString();
   const boolFalse = boolParam(driver, false);
@@ -2338,6 +2390,7 @@ async function createReservedRows(driver: StoreDriver, asOf: string, now: () => 
     bookId: DEMO_BOOK_ID,
     usd: { id: "demo-commodity-USD", mnemonic: "USD" },
     eur: { id: "demo-commodity-EUR", mnemonic: "EUR" },
+    createdAt: timestamp,
   };
 }
 
@@ -2550,7 +2603,28 @@ async function refreshCompanyCountsStatus(driver: StoreDriver, companyId: string
   return buildStatus(driver, companyId);
 }
 
+const demoMutexChains = new Map<string, Promise<unknown>>();
+
+function withDemoMutex<T>(driver: StoreDriver, fn: () => Promise<T>): Promise<T> {
+  // Serialize demo lifecycle operations across requests/connections within this
+  // process. Cross-process safety still relies on the in-transaction is_demo
+  // check and FOR UPDATE row lock in cleanupDemoRows.
+  const key = `demo:${driver.engineName}`;
+  const previous = demoMutexChains.get(key) ?? Promise.resolve();
+  const run = previous.then(fn, fn);
+  demoMutexChains.set(key, run.then(() => undefined, () => undefined));
+  return run;
+}
+
 export async function createDemoCompany(
+  driver: StoreDriver,
+  store: AccountingStore,
+  options: DemoOptions = {},
+): Promise<DemoCreateResult> {
+  return withDemoMutex(driver, () => createDemoCompanyUnlocked(driver, store, options));
+}
+
+async function createDemoCompanyUnlocked(
   driver: StoreDriver,
   store: AccountingStore,
   options: DemoOptions = {},
@@ -2593,8 +2667,10 @@ export async function createDemoCompany(
     reportsValidated: 0,
     invoiceDocument: null,
   };
+  let createdAt: string | null = null;
   try {
     const rows = await createReservedRows(driver, asOf, options.now ?? (() => new Date()));
+    createdAt = rows.createdAt;
     validation = await seedDemoCompany(driver, store, rows, asOf, options);
     await grantDemoMemberships(driver, options);
     const status = await refreshCompanyCountsStatus(driver, companyId);
@@ -2609,7 +2685,10 @@ export async function createDemoCompany(
     };
   } catch (error) {
     try {
-      await cleanupDemoRows(driver, companyId);
+      const current = await resolveCompanyRow(driver);
+      if (createdAt && current.row && String(current.row.created_at ?? "") === createdAt) {
+        await cleanupDemoRows(driver, companyId);
+      }
     } catch {
       // preserve the original failure
     }
@@ -2618,6 +2697,14 @@ export async function createDemoCompany(
 }
 
 export async function resetDemoCompany(
+  driver: StoreDriver,
+  store: AccountingStore,
+  options: DemoOptions = {},
+): Promise<DemoCreateResult> {
+  return withDemoMutex(driver, () => resetDemoCompanyUnlocked(driver, store, options));
+}
+
+async function resetDemoCompanyUnlocked(
   driver: StoreDriver,
   store: AccountingStore,
   options: DemoOptions = {},
@@ -2644,8 +2731,10 @@ export async function resetDemoCompany(
     reportsValidated: 0,
     invoiceDocument: null,
   };
+  let createdAt: string | null = null;
   try {
     const rows = await createReservedRows(driver, asOf, options.now ?? (() => new Date()));
+    createdAt = rows.createdAt;
     validation = await seedDemoCompany(driver, store, rows, asOf, options);
     await grantDemoMemberships(driver, options);
     const status = await refreshCompanyCountsStatus(driver, companyId);
@@ -2660,7 +2749,10 @@ export async function resetDemoCompany(
     };
   } catch (error) {
     try {
-      await cleanupDemoRows(driver, companyId);
+      const current = await resolveCompanyRow(driver);
+      if (createdAt && current.row && String(current.row.created_at ?? "") === createdAt) {
+        await cleanupDemoRows(driver, companyId);
+      }
     } catch {
       // preserve original error
     }
@@ -2669,6 +2761,14 @@ export async function resetDemoCompany(
 }
 
 export async function removeDemoCompany(
+  driver: StoreDriver,
+  store: AccountingStore,
+  options: DemoOptions = {},
+): Promise<DemoRemoveResult> {
+  return withDemoMutex(driver, () => removeDemoCompanyUnlocked(driver, store, options));
+}
+
+async function removeDemoCompanyUnlocked(
   driver: StoreDriver,
   _store: AccountingStore,
   options: DemoOptions = {},

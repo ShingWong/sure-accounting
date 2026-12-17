@@ -19,7 +19,7 @@ import {
   authorizeGl,
   openHost,
   resolveAccountOrThrow,
-  resolveBook,
+  resolveAuthorizedBook,
 } from "./gl.js";
 
 function parseJsonFlag(flags: Flags, name: string): unknown {
@@ -142,6 +142,45 @@ function readRegularFileBounded(path: string, maxBytes: number, label: string): 
   return readFileSync(path);
 }
 
+function preAuthChecks(name: string): Array<{ action: string; extra?: { creatorId?: string | null } }> {
+  const manageFor = (doc: "invoice" | "bill") => (doc === "bill" ? "bill:manage" : "invoice:manage");
+  if (name === "customer.add" || name === "customer.update" || name === "customer.archive") return [{ action: "customer:manage" }];
+  if (name === "vendor.add" || name === "vendor.update" || name === "vendor.archive") return [{ action: "vendor:manage" }];
+  if (name === "customer.list" || name === "vendor.list") return [{ action: "report:read" }];
+  if (name === "invoice.create" || name === "invoice.update" || name === "invoice.void" || name === "invoice.email") return [{ action: "invoice:manage" }];
+  if (name === "bill.create" || name === "bill.update" || name === "bill.void") return [{ action: "bill:manage" }];
+  if (name === "invoice.list" || name === "bill.list" || name === "invoice.get") return [{ action: "report:read" }];
+  if (name === "invoice.approve" || name === "bill.approve") return [{ action: "journal:approve", extra: { creatorId: "__pending_creator__" } }];
+  if (name === "invoice.post" || name === "bill.post") return [{ action: "journal:post", extra: { creatorId: "__pending_creator__" } }];
+  if (name === "payment.list" || name === "payment-batch.list" || name === "payment-batch.get") return [{ action: "report:read" }];
+  if (name === "payment.apply") return [{ action: "journal:post", extra: { creatorId: "__pending_creator__" } }, { action: "payment:manage" }];
+  if (name === "payment-batch.create") return [{ action: "payment:manage" }];
+  if (name === "payment-batch.approve") return [{ action: "journal:approve", extra: { creatorId: "__pending_creator__" } }];
+  if (name === "payment-batch.post") return [{ action: "journal:post", extra: { creatorId: "__pending_creator__" } }];
+  if (name === "bank.import") return [{ action: "bank:import" }];
+  if (name === "bank.statement.list" || name === "bank.statement.get" || name === "bank.rule.list") return [{ action: "report:read" }];
+  if (name === "bank.rule.add" || name === "bank.match" || name === "bank.reconcile" || name === "bank.session.start" || name === "bank.session.complete") {
+    return [{ action: "reconciliation:manage" }];
+  }
+  if (name === "fx.rate.set") return [{ action: "fx:manage" }];
+  if (name === "fx.rate.get" || name === "fx.consolidation") return [{ action: "report:read" }];
+  if (name === "fx.revalue" || name === "fx.realized") {
+    return [{ action: "journal:post", extra: { creatorId: "__pending_creator__" } }, { action: "fx:manage" }];
+  }
+  if (name === "dimension.cost-center.add" || name === "dimension.job.add" || name === "dimension.tag") return [{ action: "dimension:manage" }];
+  if (name === "dimension.cost-center.list" || name === "dimension.job.list") return [{ action: "report:read" }];
+  if (name === "budget.create" || name === "budget.amount.set") return [{ action: "budget:manage" }];
+  if (name === "budget.list" || name === "budget.variance") return [{ action: "report:read" }];
+  if (name === "scheduled.create" || name === "scheduled.pause" || name === "scheduled.resume") return [{ action: "scheduled:manage" }];
+  if (name === "scheduled.run") return [{ action: "journal:post", extra: { creatorId: "__pending_creator__" } }, { action: "scheduled:manage" }];
+  if (name === "scheduled.list" || name === "scheduled.runs") return [{ action: "report:read" }];
+  if (name === "ai.ingest" || name === "ai.mail.ingest" || name === "ai.categorize" || name === "ai.anomalies") return [{ action: "ai:manage" }];
+  if (name === "ai.proposals" || name === "ai.qa" || name === "ai.checklist") return [{ action: "ai:read" }];
+  if (name === "ai.approve" || name === "ai.reject") return [{ action: "ai:approve" }];
+  void manageFor;
+  return [{ action: "report:read" }];
+}
+
 export async function runSubledgerCommand(name: string, flags: Flags, ctx: Context): Promise<Record<string, unknown>> {
   const opened = await openHost(flags, ctx);
   const { host, driver, store } = opened;
@@ -153,7 +192,26 @@ export async function runSubledgerCommand(name: string, flags: Flags, ctx: Conte
       ? await import("@shing.wong/sure-accounting-host-node/ai-workflows")
       : null;
 
-    const { book, companyId } = await resolveBook(store, flags);
+    const requestedCompany = flagString(flags, "company-id");
+    const checks = preAuthChecks(name);
+    if (requestedCompany) {
+      for (const check of checks) {
+        await authorizeGl(host, driver, flags, ctx, check.action, requestedCompany, check.extra ?? {});
+      }
+    }
+    const { book, companyId } = await resolveAuthorizedBook(
+      host,
+      opened,
+      flags,
+      ctx,
+      checks[0]!.action,
+      checks[0]!.extra ?? {},
+    );
+    if (requestedCompany && requestedCompany !== companyId) {
+      for (const check of checks) {
+        await authorizeGl(host, driver, flags, ctx, check.action, companyId, check.extra ?? {});
+      }
+    }
     const scope = { companyId, bookId: book.id };
     const authorize = async (
       action: string,
@@ -372,7 +430,7 @@ export async function runSubledgerCommand(name: string, flags: Flags, ctx: Conte
     }
     if (name === "invoice.update" || name === "bill.update") {
       const isBill = name === "bill.update";
-      await authorize(isBill ? "bill:manage" : "invoice:manage");
+      const auth = await authorize(isBill ? "bill:manage" : "invoice:manage");
       const id = requiredFlag(flags, "id", "--id");
       const existing = await sub.getInvoice(driver, { ...scope, id });
       const validTypes = isBill ? ["bill", "bill_credit"] : ["invoice", "credit_note"];
@@ -396,6 +454,7 @@ export async function runSubledgerCommand(name: string, flags: Flags, ctx: Conte
         ...(flags.values.has("memo") ? { memo: flagString(flags, "memo") ?? null } : {}),
         ...(lines ? { lines: lines as never } : {}),
         ...(expectedVersion !== undefined ? { expectedVersion } : {}),
+        actor: auth ? auth.identity.id : flagString(flags, "actor") ?? null,
       });
       return { invoice };
     }

@@ -6,7 +6,7 @@
 import { lstatSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { CliError, flagBool, flagString, type Context, type Flags } from "./framework.js";
-import { assertCliSession, authorizeGl, openHost, resolveBook } from "./gl.js";
+import { assertCliGlobalAdmin, assertCliSession, authorizeGl, openHost, readCliSessionToken, resolveAuthorizedBook } from "./gl.js";
 
 function readRegularFileBounded(path: string, maxBytes: number, label: string): Buffer {
   const info = lstatSync(path);
@@ -19,10 +19,18 @@ function readRegularFileBounded(path: string, maxBytes: number, label: string): 
   return readFileSync(path);
 }
 
-async function readStdinAll(): Promise<string> {
+async function readStdinAll(maxBytes: number): Promise<string> {
   const chunks: Buffer[] = [];
+  let total = 0;
   process.stdin.setEncoding("utf8");
-  for await (const chunk of process.stdin) chunks.push(Buffer.from(chunk as string, "utf8"));
+  for await (const chunk of process.stdin) {
+    const buffer = Buffer.from(chunk as string, "utf8");
+    total += buffer.byteLength;
+    if (total > maxBytes) {
+      throw new CliError("E_SVG", `stdin input exceeds ${maxBytes} bytes`, 1);
+    }
+    chunks.push(buffer);
+  }
   return Buffer.concat(chunks).toString("utf8");
 }
 
@@ -43,19 +51,23 @@ export async function runOperationsCommand(name: string, flags: Flags, ctx: Cont
     if (name.startsWith("demo.")) {
       const demo = await import("@shing.wong/sure-accounting-host-node/demo");
       const requestedCompany = flagString(flags, "company-id");
-      const companies = await host.listCompanies(driver);
-      const authCompany = requestedCompany && requestedCompany !== demo.EXAMPLE_COMPANY_ID
-        ? requestedCompany
-        : (companies.find((entry) => entry.id !== demo.EXAMPLE_COMPANY_ID)?.id ?? companies[0]?.id ?? "default");
       let auth: Awaited<ReturnType<typeof authorizeGl>> = null;
       if (name === "demo.create" || name === "demo.reset" || name === "demo.remove") {
-        auth = await authorizeGl(host, driver, flags, ctx, "company:manage", authCompany);
-        if (auth && !auth.roles.some((role) => role === "system_admin" || role === "company_owner")) {
-          throw new CliError("E_AUTH_DENIED", "demo create/reset/remove requires system_admin or company_owner", 3);
+        auth = await assertCliGlobalAdmin(host, driver, flags, ctx, "demo administration");
+      } else if (name === "demo.status") {
+        try {
+          auth = await authorizeGl(host, driver, flags, ctx, "report:read", demo.EXAMPLE_COMPANY_ID);
+        } catch (error) {
+          if (error instanceof CliError && error.code === "E_AUTH_DENIED") {
+            auth = await assertCliGlobalAdmin(host, driver, flags, ctx, "demo status");
+          } else {
+            throw error;
+          }
         }
       } else {
-        await authorizeGl(host, driver, flags, ctx, "report:read", authCompany);
+        throw new CliError("E_CLI_UNSUPPORTED", `unknown command '${name}'`, 2);
       }
+      void readCliSessionToken;
       const common = {
         companyId: requestedCompany ?? demo.EXAMPLE_COMPANY_ID,
         ...(flagString(flags, "as-of") ? { asOf: flagString(flags, "as-of")! } : {}),
@@ -77,16 +89,16 @@ export async function runOperationsCommand(name: string, flags: Flags, ctx: Cont
         return (await demo.removeDemoCompany(driver, store, { ...common, confirm: true })) as unknown as Record<string, unknown>;
       }
     }
-    const { book, companyId } = await resolveBook(store, flags);
+
     if (name.startsWith("branding.")) {
       const branding = await import("@shing.wong/sure-accounting-host-node/branding");
       if (name === "branding.show") {
-        await authorizeGl(host, driver, flags, ctx, "report:read", companyId);
+        const { companyId } = await resolveAuthorizedBook(host, opened, flags, ctx, "report:read");
         const record = await branding.getBranding(driver, { companyId });
         return { branding: record };
       }
       if (name === "branding.set") {
-        await authorizeGl(host, driver, flags, ctx, "company:manage", companyId);
+        const { companyId } = await resolveAuthorizedBook(host, opened, flags, ctx, "company:manage");
         const input: Record<string, unknown> = { companyId };
         if (flags.values.has("display-name")) input.displayName = flagString(flags, "display-name") ?? null;
         if (flags.values.has("legal-name")) input.legalName = flagString(flags, "legal-name") ?? null;
@@ -112,16 +124,19 @@ export async function runOperationsCommand(name: string, flags: Flags, ctx: Cont
         return { branding: record };
       }
       if (name === "branding.logo") {
-        await authorizeGl(host, driver, flags, ctx, "company:manage", companyId);
+        const { companyId } = await resolveAuthorizedBook(host, opened, flags, ctx, "company:manage");
         const input: Record<string, unknown> = { companyId };
         const fileRaw = flagString(flags, "file");
         const content = flagString(flags, "content");
         if (fileRaw !== undefined && content !== undefined) {
           throw new CliError("E_CLI_ARGS", "branding logo accepts --file or --content, not both", 2);
         }
+        if (fileRaw !== undefined && flagBool(flags, "base64")) {
+          throw new CliError("E_CLI_ARGS", "branding logo --file accepts raw SVG; use --content <base64> --base64 for base64 input", 2);
+        }
         const maxBytes = 32768;
         if (fileRaw !== undefined) {
-          const text = fileRaw === "-" ? await readStdinAll() : readRegularFileBounded(resolve(fileRaw), maxBytes, "logo file").toString("utf8");
+          const text = fileRaw === "-" ? await readStdinAll(maxBytes) : readRegularFileBounded(resolve(fileRaw), maxBytes, "logo file").toString("utf8");
           if (Buffer.byteLength(text, "utf8") > maxBytes) throw new CliError("E_SVG", `logo exceeds ${maxBytes} bytes`, 1);
           input.svg = text;
         } else if (content !== undefined) {
@@ -140,7 +155,7 @@ export async function runOperationsCommand(name: string, flags: Flags, ctx: Cont
         return { branding: record };
       }
       if (name === "branding.clear-logo") {
-        await authorizeGl(host, driver, flags, ctx, "company:manage", companyId);
+        const { companyId } = await resolveAuthorizedBook(host, opened, flags, ctx, "company:manage");
         const expectedVersion = optionalPositiveIntFlag(flags, "expected-version");
         const record = await branding.clearBrandingLogo(driver, {
           companyId,

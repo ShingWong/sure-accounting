@@ -50,6 +50,22 @@ interface AuthzResult {
   mfaMethod?: string;
 }
 
+/** Centralized CLI session token lookup (env + --agent secret inputs). */
+export function readCliSessionToken(ctx: Context): string | undefined {
+  const fromEnv =
+    ctx.env.SURE_ACCOUNTING_SESSION_TOKEN && ctx.env.SURE_ACCOUNTING_SESSION_TOKEN.length > 0
+      ? ctx.env.SURE_ACCOUNTING_SESSION_TOKEN
+      : ctx.env.SURE_ACCOUNTING_TOKEN && ctx.env.SURE_ACCOUNTING_TOKEN.length > 0
+        ? ctx.env.SURE_ACCOUNTING_TOKEN
+        : undefined;
+  if (fromEnv) return fromEnv;
+  for (const key of ["token", "sessiontoken", "session_token"]) {
+    const value = ctx.inputs[key];
+    if (typeof value === "string" && value.length > 0) return value;
+  }
+  return undefined;
+}
+
 /** Authenticate an active-auth CLI session before any book/target lookup. */
 export async function assertCliSession(
   host: HostModule,
@@ -71,12 +87,7 @@ export async function assertCliSession(
       );
     }
   }
-  const token =
-    ctx.env.SURE_ACCOUNTING_SESSION_TOKEN ??
-    ctx.env.SURE_ACCOUNTING_TOKEN ??
-    (typeof ctx.inputs["token"] === "string" ? ctx.inputs["token"] : undefined) ??
-    (typeof ctx.inputs["sessiontoken"] === "string" ? ctx.inputs["sessiontoken"] : undefined) ??
-    (typeof ctx.inputs["session_token"] === "string" ? ctx.inputs["session_token"] : undefined);
+  const token = readCliSessionToken(ctx);
   if (!token) {
     throw new CliError(
       "E_AUTH_UNAUTHENTICATED",
@@ -123,12 +134,7 @@ export async function authorizeGl(
       );
     }
   }
-  const token =
-    ctx.env.SURE_ACCOUNTING_SESSION_TOKEN ??
-    ctx.env.SURE_ACCOUNTING_TOKEN ??
-    (typeof ctx.inputs["token"] === "string" ? ctx.inputs["token"] : undefined) ??
-    (typeof ctx.inputs["sessiontoken"] === "string" ? ctx.inputs["sessiontoken"] : undefined) ??
-    (typeof ctx.inputs["session_token"] === "string" ? ctx.inputs["session_token"] : undefined);
+  const token = readCliSessionToken(ctx);
   if (!token) {
     throw new CliError(
       "E_AUTH_UNAUTHENTICATED",
@@ -179,6 +185,78 @@ export async function authorizeGl(
     mfaEnabled,
     ...(session.mfaMethod ? { mfaMethod: session.mfaMethod } : {}),
   };
+}
+
+export async function assertCliGlobalAdmin(
+  host: HostModule,
+  driver: import("@shing.wong/sure-store").StoreDriver,
+  flags: Flags,
+  ctx: Context,
+  action: string,
+): Promise<AuthzResult | null> {
+  await assertCliSession(host, driver, flags, ctx);
+  const status = await host.schemaStatus(driver, { profile: "all" });
+  const active = status.actualTables.includes("users") && status.actualTables.includes("sure_state_sessions");
+  if (!active) return null;
+  const token = readCliSessionToken(ctx);
+  if (!token) {
+    throw new CliError("E_AUTH_UNAUTHENTICATED", "auth module is active; provide a session token via SURE_ACCOUNTING_SESSION_TOKEN or stdin", 3);
+  }
+  const auth = await host.createAccountingAuth({ driver });
+  const session = await auth.getSession(token);
+  if (!session) throw new CliError("E_AUTH_UNAUTHENTICATED", "invalid or expired session token", 3);
+  if (session.mfaVerified === false) {
+    throw new CliError("E_MFA_REQUIRED", "MFA verification is required before this action", 3);
+  }
+  const user = await auth.getUser(session.identity.id);
+  if (!user || user.status !== "active") {
+    throw new CliError("E_AUTH_UNAUTHENTICATED", "invalid or expired session token", 3);
+  }
+  if (!auth.isMfaEnabled(user.id)) {
+    const requirement = await auth.mfaRequirement(user.id);
+    if (requirement.required) {
+      throw new CliError("E_MFA_REQUIRED", requirement.reason ?? "MFA enrollment is required by company policy", 3);
+    }
+  }
+  let isAdmin = user.isSystemAdmin;
+  if (!isAdmin) {
+    const memberships = await auth.membershipsForUser(user.id);
+    const companies = await host.listCompanies(driver);
+    const demoIds = new Set(companies.filter((entry) => entry.isDemo).map((entry) => entry.id));
+    isAdmin = memberships.some((entry) => entry.roles.includes("system_admin") && !demoIds.has(entry.companyId));
+  }
+  if (!isAdmin) throw new CliError("E_AUTH_DENIED", `${action} requires system_admin`, 3);
+  return {
+    identity: session.identity,
+    roles: ["system_admin"],
+    mfaAuthenticated: session.mfaAuthenticated === true,
+    mfaEnabled: auth.isMfaEnabled(user.id),
+    ...(session.mfaMethod ? { mfaMethod: session.mfaMethod } : {}),
+  };
+}
+
+export async function resolveAuthorizedBook(
+  host: HostModule,
+  opened: { host: HostModule; driver: import("@shing.wong/sure-store").StoreDriver; store: Store },
+  flags: Flags,
+  ctx: Context,
+  action: string,
+  extra: { creatorId?: string | null } = {},
+): Promise<{
+  book: NonNullable<Awaited<ReturnType<Store["getBook"]>>>;
+  companyId: string;
+  auth: AuthzResult | null;
+}> {
+  const requested = flagString(flags, "company-id");
+  let auth: AuthzResult | null = null;
+  if (requested) {
+    auth = await authorizeGl(host, opened.driver, flags, ctx, action, requested, extra);
+  }
+  const resolved = await resolveBook(opened.store, flags);
+  if (!auth || resolved.companyId !== requested) {
+    auth = await authorizeGl(host, opened.driver, flags, ctx, action, resolved.companyId, extra);
+  }
+  return { ...resolved, auth };
 }
 
 function authRoleOptions(auth: AuthzResult | null, flags: Flags): {
@@ -304,6 +382,7 @@ function wireTransaction(tx: import("@shing.wong/sure-accounting-host-node").Tra
     idempotencyKey: tx.idempotencyKey,
     reversesTxId: tx.reversesTxId,
     createdBy: tx.createdBy,
+    lastEditedBy: tx.lastEditedBy,
     approvedBy: tx.approvedBy,
     postedBy: tx.postedBy,
     postedAt: tx.postedAt,
@@ -692,6 +771,7 @@ export async function runGlCommand(
   const opened = await openHost(flags, ctx);
   try {
     const { host, store } = opened;
+    await assertCliSession(host, opened.driver, flags, ctx);
 
     if (name === "company.list") {
       await assertCliSession(host, opened.driver, flags, ctx);
@@ -700,10 +780,17 @@ export async function runGlCommand(
       const status = await host.schemaStatus(opened.driver, { profile: "all" });
       const authActive = status.actualTables.includes("users") && status.actualTables.includes("sure_state_sessions");
       if (authActive) {
-        const token = ctx.env.SURE_ACCOUNTING_SESSION_TOKEN ?? (typeof ctx.inputs["token"] === "string" ? ctx.inputs["token"] : undefined);
+        const token = readCliSessionToken(ctx);
+        if (!token) throw new CliError("E_AUTH_UNAUTHENTICATED", "auth module is active; provide a session token", 3);
         const auth = await host.createAccountingAuth({ driver: opened.driver });
-        const session = token ? await auth.getSession(token) : null;
+        const session = await auth.getSession(token);
         if (!session) throw new CliError("E_AUTH_UNAUTHENTICATED", "invalid or expired session token", 3);
+        if (!auth.isMfaEnabled(session.identity.id)) {
+          const requirement = await auth.mfaRequirement(session.identity.id);
+          if (requirement.required) {
+            throw new CliError("E_MFA_REQUIRED", requirement.reason ?? "MFA enrollment is required by company policy", 3);
+          }
+        }
         const memberships = await auth.membershipsForUser(session.identity.id);
         const user = await auth.getUser(session.identity.id);
         const memberSet = new Set(memberships.map((entry) => entry.companyId));
@@ -712,15 +799,7 @@ export async function runGlCommand(
       return { count: visible.length, companies: visible };
     }
     if (name === "company.create") {
-      await assertCliSession(host, opened.driver, flags, ctx);
-      const existing = await host.listCompanies(opened.driver);
-      const requestedCompany = flagString(flags, "company-id");
-      const targetCompany = requestedCompany ?? existing[0]?.id;
-      if (!targetCompany) throw new CliError("E_COMPANY_NOT_FOUND", "no company available for authorization", 1);
-      const auth = await authorizeGl(host, opened.driver, flags, ctx, "company:manage", targetCompany);
-      if (auth && !auth.roles.some((role) => role === "system_admin" || role === "company_owner")) {
-        throw new CliError("E_AUTH_DENIED", "creating a company requires system_admin or company_owner", 3);
-      }
+      const auth = await assertCliGlobalAdmin(host, opened.driver, flags, ctx, "creating a company");
       const created = await host.createCompany(opened.driver, {
         ...(flagString(flags, "id") ? { id: flagString(flags, "id")! } : {}),
         ...(flagString(flags, "slug") ? { slug: flagString(flags, "slug")! } : {}),
@@ -735,15 +814,11 @@ export async function runGlCommand(
       });
       if (auth) {
         const authService = await host.createAccountingAuth({ driver: opened.driver });
-        const token = ctx.env.SURE_ACCOUNTING_SESSION_TOKEN ?? (typeof ctx.inputs["token"] === "string" ? ctx.inputs["token"] : undefined);
-        const session = token ? await authService.getSession(token) : null;
-        if (session) {
-          await authService.assignRole({
-            companyId: created.company.id,
-            userId: session.identity.id,
-            role: "company_owner",
-          }).catch(() => undefined);
-        }
+        await authService.assignRole({
+          companyId: created.company.id,
+          userId: auth.identity.id,
+          role: "company_owner",
+        }).catch(() => undefined);
       }
       return created as unknown as Record<string, unknown>;
     }
@@ -1000,9 +1075,13 @@ export async function runGlCommand(
         });
         return result;
       }
-      const { book, companyId } = await resolveBook(store, flags);
+      const wormAction = name === "worm.status" || name === "worm.verify" || name === "worm.export-proof"
+        ? "worm:verify"
+        : name === "worm.backup"
+          ? "backup:run"
+          : "worm:configure";
+      const { book, companyId } = await resolveAuthorizedBook(host, opened, flags, ctx, wormAction);
       if (name === "worm.status") {
-        await authorizeGl(host, opened.driver, flags, ctx, "worm:verify", companyId);
         return await store.wormStatus({ companyId, bookId: book.id });
       }
       if (name === "worm.sync") {
@@ -1112,8 +1191,7 @@ export async function runGlCommand(
       }
       const templateId = flagString(flags, "template") ?? flags.positional[0];
       if (!templateId) throw new CliError("E_CLI_ARGS", "coa apply requires a template id", 2);
-      const { book, companyId } = await resolveBook(store, flags);
-      await authorizeGl(host, opened.driver, flags, ctx, "coa:apply", companyId);
+      const { book, companyId } = await resolveAuthorizedBook(host, opened, flags, ctx, "coa:apply");
       const result = await host.applyCoaTemplate(store, templateId, {
         bookId: book.id,
         companyId,
@@ -1122,8 +1200,7 @@ export async function runGlCommand(
     }
 
     if (name === "account.add") {
-      const { book, companyId } = await resolveBook(store, flags);
-      await authorizeGl(host, opened.driver, flags, ctx, "account:manage", companyId);
+      const { book, companyId } = await resolveAuthorizedBook(host, opened, flags, ctx, "account:manage");
       const accountName = flagString(flags, "name");
       const accountType = flagString(flags, "type");
       if (!accountName) throw new CliError("E_CLI_ARGS", "account add requires --name", 2);
@@ -1155,7 +1232,7 @@ export async function runGlCommand(
     }
 
     if (name === "account.list") {
-      const { book, companyId } = await resolveBook(store, flags);
+      const { book, companyId } = await resolveAuthorizedBook(host, opened, flags, ctx, "account:read");
       const accounts = await store.listAccounts(book.id, {
         companyId,
         includeArchived: flagBool(flags, "include-archived"),
@@ -1170,7 +1247,7 @@ export async function runGlCommand(
     }
 
     if (name === "account.tree") {
-      const { book, companyId } = await resolveBook(store, flags);
+      const { book, companyId } = await resolveAuthorizedBook(host, opened, flags, ctx, "account:read");
       const accounts = await store.listAccounts(book.id, {
         companyId,
         includeArchived: flagBool(flags, "include-archived"),
@@ -1180,8 +1257,7 @@ export async function runGlCommand(
     }
 
     if (name === "account.update") {
-      const { book, companyId } = await resolveBook(store, flags);
-      await authorizeGl(host, opened.driver, flags, ctx, "account:manage", companyId);
+      const { book, companyId } = await resolveAuthorizedBook(host, opened, flags, ctx, "account:manage");
       const selector = flagString(flags, "account") ?? flagString(flags, "id");
       if (!selector) throw new CliError("E_CLI_ARGS", "account update requires --id or --account", 2);
       const existing = await resolveAccountOrThrow(store, book.id, selector, companyId);
@@ -1219,8 +1295,7 @@ export async function runGlCommand(
     }
 
     if (name === "account.archive") {
-      const { book, companyId } = await resolveBook(store, flags);
-      await authorizeGl(host, opened.driver, flags, ctx, "account:manage", companyId);
+      const { book, companyId } = await resolveAuthorizedBook(host, opened, flags, ctx, "account:manage");
       const selector = flagString(flags, "account") ?? flagString(flags, "id");
       if (!selector) throw new CliError("E_CLI_ARGS", "account archive requires --id or --account", 2);
       const existing = await resolveAccountOrThrow(store, book.id, selector, companyId);
@@ -1237,8 +1312,7 @@ export async function runGlCommand(
     }
 
     if (name === "journal.draft") {
-      const { book, companyId } = await resolveBook(store, flags);
-      const auth = await authorizeGl(host, opened.driver, flags, ctx, "journal:draft", companyId);
+      const { book, companyId, auth } = await resolveAuthorizedBook(host, opened, flags, ctx, "journal:draft");
       const currency = await resolveCurrency(store, flags, companyId);
       const splits = await parseSplits(store, flags, book.id, companyId);
       const attachments = parseAttachments(flags);
@@ -1263,14 +1337,13 @@ export async function runGlCommand(
     }
 
     if (name === "journal.update") {
-      const { book, companyId } = await resolveBook(store, flags);
+      const { book, companyId, auth } = await resolveAuthorizedBook(host, opened, flags, ctx, "journal:draft");
       const id = flagString(flags, "id");
       if (!id) throw new CliError("E_CLI_ARGS", "journal update requires --id", 2);
       const tx = await store.getTransaction(id, { companyId, bookId: book.id });
       if (!tx || tx.bookId !== book.id) {
         throw new CliError("E_TX_NOT_FOUND", `transaction "${id}" does not exist in the active book`, 1);
       }
-      const auth = await authorizeGl(host, opened.driver, flags, ctx, "journal:draft", companyId, { creatorId: tx.createdBy });
       const updates: import("@shing.wong/sure-accounting-host-node").UpdateDraftInput = {};
       if (flagString(flags, "description") !== undefined) updates.description = flagString(flags, "description") ?? null;
       if (flagString(flags, "num") !== undefined) updates.num = flagString(flags, "num") ?? null;
@@ -1290,13 +1363,14 @@ export async function runGlCommand(
       }
       const expectedVersion = parsePositiveInt(flagString(flags, "expected-version"), "--expected-version");
       if (expectedVersion !== undefined) updates.expectedVersion = expectedVersion;
+      updates.actor = auth ? auth.identity.id : flagString(flags, "actor") ?? null;
       Object.assign(updates, authRoleOptions(auth, flags));
       const updated = await store.updateDraft(tx.id, updates, { companyId, bookId: book.id });
       return { transaction: wireTransaction(updated) };
     }
 
     if (name === "journal.approve") {
-      const { book, companyId } = await resolveBook(store, flags);
+      const { book, companyId } = await resolveAuthorizedBook(host, opened, flags, ctx, "journal:approve", { creatorId: "__pending_creator__" });
       const id = flagString(flags, "id");
       if (!id) throw new CliError("E_CLI_ARGS", "journal approve requires --id", 2);
       const tx = await store.getTransaction(id, { companyId, bookId: book.id });
@@ -1327,8 +1401,16 @@ export async function runGlCommand(
     }
 
     if (name === "journal.post") {
-      const { book, companyId } = await resolveBook(store, flags);
-      const id = flagString(flags, "id");
+      const postIdFlag = flagString(flags, "id");
+      const { book, companyId } = await resolveAuthorizedBook(
+        host,
+        opened,
+        flags,
+        ctx,
+        "journal:post",
+        postIdFlag ? { creatorId: "__pending_creator__" } : {},
+      );
+      const id = postIdFlag;
       const hasSplits =
         flags.structured.has("splits") || flagString(flags, "splits") !== undefined;
       if (id && hasSplits) {
@@ -1391,7 +1473,7 @@ export async function runGlCommand(
     }
 
     if (name === "journal.reverse") {
-      const { book, companyId } = await resolveBook(store, flags);
+      const { book, companyId } = await resolveAuthorizedBook(host, opened, flags, ctx, "journal:post", { creatorId: "__pending_creator__" });
       const id = flagString(flags, "id");
       if (!id) throw new CliError("E_CLI_ARGS", "journal reverse requires --id", 2);
       const original = await store.getTransaction(id, { companyId, bookId: book.id });
@@ -1425,22 +1507,13 @@ export async function runGlCommand(
     }
 
     if (name === "journal.void") {
-      const { book, companyId } = await resolveBook(store, flags);
+      const { book, companyId, auth } = await resolveAuthorizedBook(host, opened, flags, ctx, "journal:draft");
       const id = flagString(flags, "id");
       if (!id) throw new CliError("E_CLI_ARGS", "journal void requires --id", 2);
       const tx = await store.getTransaction(id, { companyId, bookId: book.id });
       if (!tx || tx.bookId !== book.id) {
         throw new CliError("E_TX_NOT_FOUND", `transaction "${id}" does not exist in the active book`, 1);
       }
-      const auth = await authorizeGl(
-        host,
-        opened.driver,
-        flags,
-        ctx,
-        "journal:draft",
-        companyId,
-        { creatorId: tx.createdBy },
-      );
       const expectedVersion = parsePositiveInt(
         flagString(flags, "expected-version"),
         "--expected-version",
@@ -1456,10 +1529,10 @@ export async function runGlCommand(
     }
 
     if (name === "journal.get") {
-      const { book } = await resolveBook(store, flags);
+      const { book, companyId } = await resolveAuthorizedBook(host, opened, flags, ctx, "journal:read");
       const id = flagString(flags, "id");
       if (!id) throw new CliError("E_CLI_ARGS", "journal get requires --id", 2);
-      const tx = await store.getTransaction(id);
+      const tx = await store.getTransaction(id, { companyId, bookId: book.id });
       if (!tx || tx.bookId !== book.id) {
         throw new CliError("E_TX_NOT_FOUND", `transaction "${id}" does not exist in the active book`, 1);
       }
@@ -1467,7 +1540,7 @@ export async function runGlCommand(
     }
 
     if (name === "journal.list") {
-      const { book, companyId } = await resolveBook(store, flags);
+      const { book, companyId } = await resolveAuthorizedBook(host, opened, flags, ctx, "journal:read");
       const statusRaw = flagString(flags, "status");
       const limit = parsePositiveInt(flagString(flags, "limit"), "--limit");
       const accountRef = flagString(flags, "account");
@@ -1512,7 +1585,7 @@ export async function runGlCommand(
     }
 
     if (name === "register") {
-      const { book, companyId } = await resolveBook(store, flags);
+      const { book, companyId } = await resolveAuthorizedBook(host, opened, flags, ctx, "report:read");
       if (flags.positional.length > 1) {
         throw new CliError("E_CLI_ARGS", "register accepts at most one account positional", 2);
       }
@@ -1557,7 +1630,7 @@ export async function runGlCommand(
     }
 
     if (name === "trial-balance") {
-      const { book, companyId } = await resolveBook(store, flags);
+      const { book, companyId } = await resolveAuthorizedBook(host, opened, flags, ctx, "report:read");
       const statusRaw = flagString(flags, "statuses");
       const statuses = statusRaw
         ? statusRaw.split(",").map((item) => item.trim()).filter(Boolean)
@@ -1610,13 +1683,12 @@ export async function runGlCommand(
     }
 
     if (name === "period.list") {
-      const { book } = await resolveBook(store, flags);
+      const { book } = await resolveAuthorizedBook(host, opened, flags, ctx, "period:read");
       const periods = await store.listPeriods(book.id);
       return { bookId: book.id, count: periods.length, periods: periods.map(wirePeriod) };
     }
 
     if (name === "period.open") {
-      const { book, companyId } = await resolveBook(store, flags);
       const periodName = flagString(flags, "name");
       const startDate = flagString(flags, "start");
       const endDate = flagString(flags, "end");
@@ -1625,13 +1697,12 @@ export async function runGlCommand(
       if (!endDate) throw new CliError("E_CLI_ARGS", "period open requires --end", 2);
       const id = flagString(flags, "id");
       const reopen = flagBool(flags, "reopen");
-      const auth = await authorizeGl(
+      const { book, companyId, auth } = await resolveAuthorizedBook(
         host,
-        opened.driver,
+        opened,
         flags,
         ctx,
         reopen ? "period:reopen" : "period:open",
-        companyId,
       );
       const expectedVersion = parsePositiveInt(
         flagString(flags, "expected-version"),
@@ -1654,7 +1725,6 @@ export async function runGlCommand(
     }
 
     if (name === "period.close" || name === "period.soft-close" || name === "period.hard-close") {
-      const { book, companyId } = await resolveBook(store, flags);
       const status =
         name === "period.soft-close"
           ? "soft_closed"
@@ -1670,13 +1740,12 @@ export async function runGlCommand(
       if (!periodId && !nameArg && !date) {
         throw new CliError("E_CLI_ARGS", "period close requires --id, --name, --date or a period positional", 2);
       }
-      const auth = await authorizeGl(
+      const { book, companyId, auth } = await resolveAuthorizedBook(
         host,
-        opened.driver,
+        opened,
         flags,
         ctx,
         status === "soft_closed" ? "period:soft-close" : "period:hard-close",
-        companyId,
       );
       const expectedVersion = parsePositiveInt(
         flagString(flags, "expected-version"),
@@ -1697,7 +1766,6 @@ export async function runGlCommand(
     }
 
     if (name === "period.year-end-close") {
-      const { book, companyId } = await resolveBook(store, flags);
       if (flags.positional.length > 1) {
         throw new CliError("E_CLI_ARGS", "period year-end-close accepts at most one period name positional", 2);
       }
@@ -1707,7 +1775,7 @@ export async function runGlCommand(
       if (!periodId && !nameArg && !date) {
         throw new CliError("E_CLI_ARGS", "period year-end-close requires --id, --name, --date or a period positional", 2);
       }
-      const auth = await authorizeGl(host, opened.driver, flags, ctx, "period:year-end-close", companyId);
+      const { book, companyId, auth } = await resolveAuthorizedBook(host, opened, flags, ctx, "period:year-end-close");
       const expectedVersion = parsePositiveInt(
         flagString(flags, "expected-version"),
         "--expected-version",
@@ -1745,13 +1813,11 @@ export async function runGlCommand(
         );
       }
       if (target.path) mkdirSync(dirname(target.path), { recursive: true });
-      const resolvedBook = await resolveBook(store, flags);
-      const bookId = resolvedBook.book.id;
-      const companyId = resolvedBook.companyId;
       const gnc = await import("@shing.wong/sure-accounting-host-node/gnucash");
       if (name === "gnucash.import") {
         const dryRun = flagBool(flags, "dry-run");
-        const auth = await authorizeGl(host, opened.driver, flags, ctx, "account:manage", companyId);
+        const { book: resolvedBookBook, companyId, auth } = await resolveAuthorizedBook(host, opened, flags, ctx, "account:manage");
+        const bookId = resolvedBookBook.id;
         await authorizeGl(host, opened.driver, flags, ctx, "journal:post", companyId, {
           creatorId: "external-gnucash-import",
         });
@@ -1770,11 +1836,12 @@ export async function runGlCommand(
         });
         return result as unknown as Record<string, unknown>;
       }
+      const exported = await resolveAuthorizedBook(host, opened, flags, ctx, "report:read");
       const result = await gnc.exportGnuCashFile(store, {
         path: resolve(file),
         format: formatRaw as "xml" | "sqlite" | "auto",
-        bookId,
-        companyId,
+        bookId: exported.book.id,
+        companyId: exported.companyId,
         includeNonPosted: flagBool(flags, "include-non-posted"),
       });
       return result as unknown as Record<string, unknown>;
