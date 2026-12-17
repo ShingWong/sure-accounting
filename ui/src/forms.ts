@@ -101,8 +101,8 @@ export function periodOpenSpec(): Record<string, unknown> {
   };
 }
 
-export function registerQuerySpec(accounts: Array<{ code: string | null; id: string }>): Record<string, unknown> {
-  const accountOptions = accounts.map((account) => account.code || account.id);
+export function registerQuerySpec(accounts: Array<{ code: string | null; id: string; name?: string }>): Record<string, unknown> {
+  const accountOptions = accounts.map((account) => `${account.code ? `${account.code} ` : ""}${account.name ?? ""}`.trim() || account.id);
   return {
     id: "register-query",
     title: "Account register",
@@ -112,6 +112,7 @@ export function registerQuerySpec(accounts: Array<{ code: string | null; id: str
         : field("account", "Account code or id", { required: true, type: "account-code" }),
       field("from", "From date", { inputType: "date", type: "date-iso" }),
       field("to", "To date", { inputType: "date", type: "date-iso" }),
+      field("statuses", "Status filter", { control: "select", options: ["All posted", "Including pending", "Drafts and posted"] }),
     ],
   };
 }
@@ -228,7 +229,7 @@ export function gnucashExportSpec(): Record<string, unknown> {
   };
 }
 
-export function companySwitchSpec(companies: Array<{ id: string; name: string }>): Record<string, unknown> {
+export function companySwitchSpec(companies: Array<{ id: string; name: string; isDemo?: boolean }>): Record<string, unknown> {
   return {
     id: "company-switch",
     title: "Active company",
@@ -236,7 +237,38 @@ export function companySwitchSpec(companies: Array<{ id: string; name: string }>
       field("companyId", "Company", {
         required: true,
         control: "select",
-        options: companies.map((company) => company.id),
+        options: companies.map((company) => `${company.name}${company.isDemo ? " [DEMO]" : ""} (${company.id})`),
+      }),
+    ],
+  };
+}
+
+export function companyCreateSpec(): Record<string, unknown> {
+  return {
+    id: "company-create",
+    title: "Create company",
+    fields: [
+      field("newCompanyId", "Company id", {
+        required: true,
+        type: "text",
+        maxLength: 63,
+        placeholder: "my-company",
+        help: "Lowercase letters, digits and hyphens; cannot reuse example-company.",
+      }),
+      field("newCompanySlug", "Company slug", { required: true, type: "text", maxLength: 63, placeholder: "my-company" }),
+      field("newCompanyLegalName", "Legal name", { required: true, type: "text", maxLength: 200 }),
+      field("newCompanyBaseCurrency", "Base currency", {
+        required: true,
+        type: "iso-currency",
+        maxLength: 3,
+        placeholder: "USD",
+        regex: "^[A-Z]{3}$",
+        sanitize: ["trim", "uppercase"],
+      }),
+      field("newCompanyFiscalYearStartMonth", "Fiscal year start month", {
+        required: true,
+        control: "select",
+        options: ["1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12"],
       }),
     ],
   };

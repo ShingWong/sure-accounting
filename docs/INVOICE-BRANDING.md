@@ -81,6 +81,37 @@ reserved `@example.invalid` address). `branding.logo` also accepts `--content '<
 (`company-id`, `display-name`, `address`, `file`, etc.). Secrets are rejected in
 argv by the normal CLI envelope rules.
 
+## Web UI
+
+**Settings → Invoice branding** (requires `subledgers`, `report:read` to view
+and `company:manage`/`company_owner` to edit) renders:
+
+- a read-only branding summary table (display/legal name, address, contact,
+  tax id, numbering, accent, terms/payment instructions/footer, logo metadata
+  + SHA-256, version) and a generated edit form for all text fields
+  (`GET/PUT /api/branding` with optimistic `expectedVersion`; stale writes show
+  the 409 conflict banner and resync to the latest server values; validation
+  errors `E_BRANDING_INVALID` are displayed inline/toast);
+- logo controls accepting a bounded `.svg` file (`input type=file` via
+  `sure-ui h()`, client cap 32 KiB) or pasted SVG text, plus `alt`,
+  `maxHeight` (pt) and `monochrome` controls, **Upload/Replace logo** and
+  **Remove logo** buttons (`POST/DELETE /api/branding/logo`). The server does
+  authoritative sanitization; `E_SVG` rejections are shown without mutating
+  the stored logo. Sanitized previews render the canonical inline SVG on a
+  light/print surface and a monochrome `currentColor` preview with `role="img"`
+  and the configured `alt` text (`DOMParser` import, no HTML sink), and
+  removing the logo verifies the wordmark fallback preview/text.
+
+Invoices and Bills detail actions expose **Preview / print view** (a scoped
+new-tab request to `/api/invoices/:id/document` or `/api/bills/:id/document`
+carrying validated `companyId`/`bookId` query parameters), **Download HTML**
+and **Download JSON** (`format=html|json&download=1`; preserves the sandbox
+CSP and `X-Frame-Options: DENY`). AR invoice email actions are enabled only
+when the lazy MailPort/`mail` module is configured and the role has
+`invoice:manage`; otherwise the detail shows a clear disabled hint. Production
+invoice/bill print views never silently switch companies (scope query matches
+the active company/book; header/query conflicts return 400).
+
 ## Branded invoice document
 
 `@shing.wong/sure-accounting-reports` adds a generated sure-factor document
@@ -130,6 +161,8 @@ sure-accounting --agent '{"command":"report","args":{"db":"./data/accounting.db"
 - `GET /api/invoices/:id/document?format=html|json&download=true|false&generatedAt=YYYY-MM-DD`
   (and `/api/bills/:id/document` for AP documents) — requires `report:read`;
   `format=json` returns the JSON preview envelope unless `download=1`; HTML
-  returns the CSP-sandboxed document.
+  returns the CSP-sandboxed document. Accepts membership/book-validated
+  `companyId`/`bookId` query scope for header-less print/new-tab views;
+  header/query scope conflicts return 400 `E_CLI_ARGS`.
 - `GET /api/reports/invoice?invoiceId=<id>&format=html|json` — same artifact
-  through the reports endpoint.
+  through the reports endpoint (also accepts validated query scope).

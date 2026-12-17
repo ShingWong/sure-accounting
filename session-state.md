@@ -28,6 +28,7 @@
 | **Phase 6B Review Remediation** | Close all 26 findings `REV-ACC-6B-001`..`026` (P0 MFA/atomicity/reconciliation/FX/RBAC; P1 book scope/headers/parser/report correctness/CLI/UI; P2 HTTP/schema/mail/report/CLI/E2E hardening) with regression tests, re-verify CI/E2E/SEA/live S3 gates | **COMPLETE (2026-12-16)** — all 26 closed; 202/202 unit/integration tests (new host/server/CLI remediation suites), 25/25 Playwright E2E incl. auditor RBAC denial + real-MFA AI approval + mobile, smoke:sea subledger flow, live LAN S3 PASS; see §14 |
 | **Phase 6B Residual Closure** | Close verification-addendum residual P1s (`REV-ACC-6B-012`/`016`/`017`) and P2 cleanups (E2E form locators, CLI compound secret flags, multi-dimension metadata slots, reconciled-statement guards, payment form RBAC gate, variance header) with regression tests, re-verify CI/E2E/SEA/live S3 gates | **COMPLETE (2026-12-16)** — 202/202 tests incl. new regressions, 25/25 E2E, live LAN S3 PASS; see §15 |
 | **Release Candidate 1 (`0.1.0-rc.1`) public release** | Consume `sure-worm@^0.1.3`; bump all packages to `0.1.0-rc.1`; publish metadata/assets for six scoped packages with package-local UI/COA resolution; Windows path-to-URL script fixes; CHANGELOG/docs/status; npm publish, `v0.1.0-rc.1` tag/GitHub pre-release and public MIT repo flip | **COMPLETE (2026-12-16)** — six packages published at `0.1.0-rc.1`, tag/release/public repo live; see §16 |
+| **Release Candidate 2 Work Order B (Web UI workbenches, demo/branding UI, Playwright E2E)** | Grouped GL/AR/AP/Planning workbenches with real pickers + reusable exact document/journal line editors, Settings Demo & Training/empty-state/banner/company create-switch/Invoice branding panel, branded invoice preview/download/print scope, backend document query scope + bank sessions picker API, 36-flow Playwright matrix, docs; no rc.2 bump/tag/publish | **COMPLETE (2026-12-16)** — version remains `0.1.0-rc.1`; 219/219 tests + live LAN S3 1/1, Playwright 36/36, all CI/benches/SEA/Security/stack gates green; see §18 |
 
 ---
 
@@ -1979,3 +1980,143 @@ No `v1.0.0` tag, stable audit claim or Android APK claim is made.
   `packages/reports/test/invoice-document.test.mjs`,
   `packages/cli/test/rc2-cli.test.mjs` (all engines + auth-active RBAC/API +
   CLI + golden invoice).
+
+
+---
+
+## 18. Release Candidate 2 — Work Order B Web UI Workbenches, Demo/Branding UI & Playwright E2E (2026-12-16)
+
+> Status: Work Order B implemented and verified locally; version remains
+> `0.1.0-rc.1` (no rc.2 bump, tag, publish or release in this work order).
+> Work Order C (rc.2 version/release) follows.
+
+### 18.1 Delivered Surface
+
+- **Navigation & route guards:** `ui/src/main.ts` restructures navigation into
+  **General Ledger** (Accounts, Journals, Register, Trial Balance, Periods,
+  GnuCash), **Receivables (AR)** (Customers, Invoices, Payments, AR Aging),
+  **Payables (AP)** (Vendors, Bills, Payment Batches, AP Aging, Vendor
+  1099/Tax), **Planning & Treasury** (Bank Reconciliation, Budgets &
+  Dimensions, Scheduled Journals, Multi-Currency FX) and **Reports, WORM, AI &
+  Settings** groups. `canAccessScreen()`/`navigate()`/`refreshSession()` guard
+  by module + active-company RBAC, hide/redirect unauthorized routes safely and
+  preserve the current screen when allowed; mobile nav groups wrap in place.
+- **Demo & company UI:** Settings → Demo & Training card (`ui/src/demo-panel.ts`)
+  shows `/api/demo/status`, dataset counts, synthetic warning, NO WORM note and
+  Create/Open Example Company/Reset/Remove buttons with confirmations and
+  RBAC disabled reasons; Accounts shows a non-blocking first-run **Try the
+  Example Company** card only when no accounts/transactions and no demo company
+  exists (never automatic); active demo company shows a persistent
+  “Example Company — synthetic training data” banner with one-click **Return to
+  production company** + Demo & training settings link/button, WORM nav is
+  hidden and the header chip shows a demo badge. Settings Company section adds
+  production/demo company table, demo-labelled switch form and Create company
+  (`POST /api/companies` id/slug/legalName/baseCurrency/fiscalYearStartMonth)
+  with validation, session/store/WS refresh and auto-switch; creating the demo
+  leaves the production company active; reset/remove refresh workspace stores
+  and session with no stale lists.
+- **Invoice branding panel:** `ui/src/branding-panel.ts` adds Settings →
+  Invoice branding read-only summary + generated edit form (all WO A branding
+  fields, `expectedVersion`, inline/toast `E_BRANDING_INVALID`, 409 resync),
+  logo `.svg` file/paste upload with 32 KiB client bound, alt/maxHeight/
+  monochrome controls, Replace/Remove logo via `POST/DELETE /api/branding/logo`,
+  sanitized light/print + monochrome/currentColor previews (DOMParser import,
+  `role="img"`/alt, no HTML sink), `E_SVG` inline display without mutating the
+  stored logo, and wordmark fallback preview/verification after clear.
+- **Branded invoice UI:** Invoices/Bills detail exposes **Preview / print
+  view** (scoped new tab), **Download HTML** and **Download JSON**; AR invoice
+  email action is disabled with a clear hint unless `modules.mail` is configured
+  and role has `invoice:manage`; invoice edit/details show immutable read-only
+  state once posted/voided.
+- **Dedicated workbenches & shared UX:** Replaced `ui/src/subledgers-screen.ts`
+  with `ui/src/contacts-payments-screens.ts`, `ui/src/document-workbench.ts`,
+  `ui/src/journals-screen.ts`, `ui/src/treasury-screens.ts`,
+  `ui/src/settings-screen.ts`, `ui/src/demo-panel.ts`,
+  `ui/src/branding-panel.ts`, `ui/src/document-lines.ts`,
+  `ui/src/journal-lines.ts`, `ui/src/workbench.ts` and `ui/src/rational.ts`.
+  All use generated sure-factor `form`/`data-table`/`approval-banner` renderers
+  or shared sure-ui `h()` (zero HTML sinks/local DOM factories). Shared UX:
+  filtered/paginated master list + status badges/totals → selected detail +
+  state/RBAC/SoD action bar → generated edit form, real record pickers
+  (accounts, contacts, currencies, open invoices, statements, budgets,
+  schedules, dimensions, proposals), no raw ID/JSON inputs in normal flows,
+  exact BigInt line-item/split math, 409 `E_CONFLICT` resync, dirty-edit
+  preservation, single error toast, accessible labels, `.sa-table-wrap`
+  responsive tables/forms and WS reload subscriptions.
+- **GL screens:** Accounts adds search/status/type filters, register shortcut,
+  inline validation and empty-state demo promo; Journals adds filtered list,
+  account pickers + balanced exact split composer, draft PATCH edit, attachment
+  metadata count/digest display, closed-period warning/`E_PERIOD_CLOSED`
+  handling, copy, approve/post/reverse/void and sure-document journal-register
+  voucher print/download; Register/Trial Balance add picker/filter improvements
+  and export/print actions; Periods and GnuCash retained.
+- **AR screens:** Customers create/edit/archive (email/billing address/
+  currency/terms/tax id); Invoices list filters/search/aging/totals + detail +
+  draft lifecycle (create/edit PATCH/approve/post/void/copy/credit note from
+  invoice) + line editor with dimensions + branded document actions + email
+  hint; Payments standalone and pre-selected-from-invoice (open invoice picker
+  with exact outstanding, blank=full, overpayment guard, idempotency) + list/
+  detail; AR Aging bucket summary/table/drill-down/export/print/Reports link.
+- **AP screens:** Vendors create/edit/archive incl `is_1099`, tax id, terms,
+  default expense account picker; Bills shared line-item editor + bill-credit
+  workflow + draft PATCH/approve/post/void + duplicate/immutability server
+  mapping; Payment Batches currency/side picker, multi-select eligible posted
+  bills/invoices with live exact totals, duplicate/overpayment guards,
+  approve/post SoD disabled reasons, detail/print; AP Aging and Vendor
+  1099/Tax year/currency filters, table, drill-down, exports/print.
+- **Bank/FX/Budget/Scheduled/AI screens:** focused screens with statement/
+  account/session pickers for bank import/match/reconcile (rules/sessions
+  tables), budget/account pickers + variance + cost centers/jobs with customer
+  picker, recurring journal composer using the balanced split editor (no JSON
+  template textarea) + run/pause/resume/runs, FX currency pickers for rate/
+  revalue/consolidation, AI proposal picker approve/reject + ingest/Q&A/
+  checklist, module/RBAC gated.
+- **Minimal backend/API adjustments:** `resolveScope` now accepts
+  membership/book-validated `companyId`/`bookId` query scope on
+  `/api/invoices/:id/document` and `/api/bills/:id/document` (like report
+  views) for header-less new-tab prints, preserving header/query conflict 400s;
+  `GET /api/bank/sessions` lists company/book-scoped reconciliation sessions
+  for UI pickers; both covered in `packages/host-node/test/rc2-api.test.mjs`.
+  CLI/SKILL unchanged (no CLI surface change).
+- **Playwright E2E:** `e2e/test_accounting.py` extended to 36 committed flows
+  covering the 25 prior flows updated for new navigation/screens plus
+  empty-state demo prompt, GL edit/filter/closed-period/voucher, AR/AP CRUD,
+  invoice/bill line editor + draft PATCH + SoD/immutability/email disabled,
+  payments/credit notes/blank full payment/overpayment, credit-note and
+  bill-credit flows, payment batch overpayment guard/SoD approve/post, AR/AP
+  aging + vendor 1099 exports, bank/budget/scheduled/FX/AI pickers,
+  company create/switch, demo create/open/banner/no-WORM/return-production,
+  branding edit/409/logo replace/`E_SVG`/previews/clear wordmark fallback/paste
+  upload, branded invoice preview+HTML+JSON scope/CSP/no cross-company leak,
+  mobile workbench + demo-banner/form overflow checks, demo reset/remove
+  confirmations, auditor RBAC denial and zero console/page errors.
+- **Docs:** updated `docs/WEB-UI.md` (navigation groups, screens/workbench
+  workflows, product-domain paths, demo banner/company switching, API scope and
+  bank sessions), `README.md`, `docs/DEMO-COMPANY.md`,
+  `docs/INVOICE-BRANDING.md` and this `session-state.md`; `verify:docs` and
+  `verify:skill` green. No CLI change, so `packages/cli/SKILL.md` unchanged.
+
+### 18.2 Local Verification Evidence (2026-12-16)
+
+- **Full CI:** `SURE_ACCOUNTING_REQUIRE_ALL_ENGINES=1 npm run ci` **PASS** —
+  build clean (`core.wasm` 3,956 B / 0 imports; 12 document parts; UI 6
+  components); **219/219 tests PASS** (SQLite/Turso/PostgreSQL incl. updated
+  `rc2-api.test.mjs` scoped document/bank-session assertions and updated
+  UI-source guard); `verify:docs` OK (267 files); `verify:skill` OK (116
+  commands); `security:check` OK (241 tracked files); `bench:cold` median
+  **110.1 ms** (<150 ms); `bench:reports` 100-row Trial Balance **2.747 ms** /
+  GL Detail **2.808 ms** (<10 ms); packed SEA **121.4 MB**
+  (`ui-fbd9fdc9b86a0fdc`); `bench:sea` median **259.1 ms** (<300 ms);
+  `smoke:sea` PASS.
+- **Live LAN S3 WORM:** `packages/host-node/test/worm-live.test.mjs` **PASS
+  (1/1)** with gitignored `.env.local` sourced (no endpoint/credentials
+  printed or committed); clean-env CI skips live cleanly.
+- **Playwright E2E:** `SURE_WEB_TESTING_SRC=.../sure-web-testing/src
+  python3 e2e/run_tests.py` **36/36 PASS**, zero console/page errors.
+- **Stack reuse:** `sure-master/scripts/check-stack-reuse.mjs` 0 findings for
+  `sure-accounting`; only pre-existing `sure-mail`/`positronic-management`
+  exceptions remain. Product-domain UI paths listed in §18.1/`docs/WEB-UI.md`
+  are reported for hub stack policy; no generated files edited by hand.
+- **Version/release:** workspace packages and CLI/session version remain
+  `0.1.0-rc.1`; no rc.2 bump, tag, npm publish or GitHub release performed
+  (Work Order C).

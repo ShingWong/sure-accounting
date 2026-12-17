@@ -850,10 +850,12 @@ function requireGlobalWormAdmin(
 
 async function resolveScope(state: ServerState, ctx: RequestContext): Promise<{ companyId: string; bookId: string; roles: string[] }> {
   if (ctx.scope) return ctx.scope;
-  const isReportRoute =
-    ctx.url.pathname === "/api/reports" || ctx.url.pathname.startsWith("/api/reports/");
-  const queryCompany = isReportRoute ? ctx.url.searchParams.get("companyId")?.trim() || undefined : undefined;
-  const queryBook = isReportRoute ? ctx.url.searchParams.get("bookId")?.trim() || undefined : undefined;
+  const allowsQueryScope =
+    ctx.url.pathname === "/api/reports" ||
+    ctx.url.pathname.startsWith("/api/reports/") ||
+    /^\/api\/(?:invoices|bills)\/[^/]+\/document$/.test(ctx.url.pathname);
+  const queryCompany = allowsQueryScope ? ctx.url.searchParams.get("companyId")?.trim() || undefined : undefined;
+  const queryBook = allowsQueryScope ? ctx.url.searchParams.get("bookId")?.trim() || undefined : undefined;
   const headerCompany = (ctx.req.headers["x-company-id"] as string | undefined)?.trim();
   const headerBook = (ctx.req.headers["x-book-id"] as string | undefined)?.trim();
   if (headerCompany && queryCompany && headerCompany !== queryCompany) {
@@ -3606,6 +3608,12 @@ async function handleRequest(state: ServerState, req: IncomingMessage, res: Serv
         });
         await notify();
         sendJson(res, 200, { ok: true, data: { line } });
+        return true;
+      }
+      if (path === "/api/bank/sessions" && method === "GET") {
+        await requireAuthorized(state, ctx, "report:read", scope.companyId);
+        const sessions = await sub.listReconciliationSessions(state.driver, scopeOpts);
+        sendJson(res, 200, { ok: true, data: { sessions, count: sessions.length } });
         return true;
       }
       if (path === "/api/bank/sessions" && method === "POST") {

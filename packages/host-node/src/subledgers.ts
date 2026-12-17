@@ -3749,6 +3749,32 @@ export async function getReconciliationSession(
   };
 }
 
+export async function listReconciliationSessions(
+  driver: StoreDriver,
+  input: { companyId?: string; bookId: string },
+): Promise<Array<Record<string, unknown>>> {
+  const scope = scopeOf(input);
+  await requireBankSchema(driver);
+  const rows = await driver.query(
+    `SELECT * FROM reconciliation_sessions WHERE company_id = ${ph(driver, 1)} AND book_id = ${ph(driver, 2)} ORDER BY started_at DESC, id DESC`,
+    [scope.companyId, scope.bookId],
+  );
+  return rows.map((row) => ({
+    id: String(row.id),
+    companyId: String(row.company_id),
+    bookId: String(row.book_id),
+    accountId: String(row.account_id),
+    statementId: row.statement_id == null ? null : String(row.statement_id),
+    status: String(row.status),
+    startedBy: row.started_by == null ? null : String(row.started_by),
+    startedAt: String(row.started_at),
+    closedBy: row.closed_by == null ? null : String(row.closed_by),
+    closedAt: row.closed_at == null ? null : String(row.closed_at),
+    difference: wireRational(rowRational(row.difference_num, row.difference_denom, "difference")),
+    version: Number(row.version ?? 1),
+  }));
+}
+
 export async function completeReconciliationSession(
   driver: StoreDriver,
   store: AccountingStore,

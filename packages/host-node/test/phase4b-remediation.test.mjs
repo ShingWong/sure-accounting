@@ -1078,8 +1078,9 @@ test("REV-ACC-4B-025: UI helper source guards (formatRational negative denom, no
   const helpers = readFileSync(resolve(here, "..", "..", "..", "ui", "src", "helpers.ts"), "utf8");
   assert.match(helpers, /if \(den < 0n\)/);
   const screens = readFileSync(resolve(here, "..", "..", "..", "ui", "src", "screens.ts"), "utf8");
-  assert.match(screens, /confirmCode/);
-  assert.match(screens, /disableCode/);
-  assert.match(screens, /newRole/);
+  const settings = readFileSync(resolve(here, "..", "..", "..", "ui", "src", "settings-screen.ts"), "utf8");
+  assert.match(settings, /confirmCode/);
+  assert.match(settings, /disableCode/);
+  assert.match(settings, /newRole/);
   assert.match(screens, /sa-table-wrap/);
 });

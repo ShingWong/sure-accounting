@@ -166,15 +166,197 @@ def _login(page, email: str, password: str) -> None:
     _poll(lambda: page.locator("#sa-nav").count(), bool, timeout=20, message="app shell did not open")
 
 
+def _api(page, path: str, method: str = "GET", body=None) -> dict:
+    return page.evaluate(
+        """async ({ path, method, body }) => {
+          const headers = {};
+          const activeEl = document.querySelector('#sa-active-company');
+          const activeCompany = activeEl && activeEl.getAttribute('data-company-id');
+          if (activeCompany) headers['x-company-id'] = activeCompany;
+          if (method !== 'GET') {
+            const session = await (await fetch('/api/session')).json();
+            headers['content-type'] = 'application/json';
+            headers['x-csrf-token'] = session.data.csrfToken;
+          }
+          const response = await fetch(path, {
+            method,
+            headers,
+            ...(body !== null && body !== undefined ? { body: JSON.stringify(body) } : {}),
+          });
+          let payload = null;
+          try { payload = await response.json(); } catch { payload = null; }
+          return { status: response.status, body: payload };
+        }""",
+        {"path": path, "method": method, "body": body},
+    )
+
+
+def _accounts(page) -> list[dict]:
+    result = _api(page, "/api/accounts?includeArchived=true")
+    return result["body"]["data"]["accounts"]
+
+
+def _account_label(accounts: list[dict], code: str) -> str:
+    for account in accounts:
+        if str(account.get("code")) == str(code) and not account.get("archived"):
+            return f"{account.get('code')} {account.get('name')}".strip()
+    for account in accounts:
+        if str(account.get("code")) == str(code):
+            return f"{account.get('code')} {account.get('name')}".strip()
+    raise AssertionError(f"account code {code!r} not found")
+
+
+def _account_id(page, code: str) -> str:
+    for account in _accounts(page):
+        if str(account.get("code")) == str(code):
+            return str(account["id"])
+    raise AssertionError(f"account code {code!r} not found")
+
+
+def _fill_journal_lines(page, rows: list[tuple[str, str, str, str]], editor_label: str = "Journal lines") -> None:
+    accounts = _accounts(page)
+    editor = page.locator(f'form[aria-label="{editor_label}"]').first
+    editor.wait_for(state="visible", timeout=10000)
+    while editor.locator("tbody tr").count() < len(rows):
+        editor.locator("button", has_text="Add line").first.click()
+        page.wait_for_timeout(50)
+    for index, (code, memo, debit, credit) in enumerate(rows, start=1):
+        if code:
+            editor.locator(f'select[aria-label="Line {index} account"]').select_option(label=_account_label(accounts, code))
+        if memo:
+            editor.locator(f'input[aria-label="Line {index} memo"]').fill(memo)
+        editor.locator(f'input[aria-label="Line {index} debit"]').fill(str(debit))
+        editor.locator(f'input[aria-label="Line {index} credit"]').fill(str(credit))
+
+
+def _fill_document_lines(page, form_label: str, rows: list[dict]) -> None:
+    accounts = _accounts(page)
+    editor = page.locator(f'form[aria-label="{form_label}"]').first
+    editor.wait_for(state="visible", timeout=10000)
+    while editor.locator("tbody tr").count() < len(rows):
+        editor.locator("button", has_text="Add line").first.click()
+        page.wait_for_timeout(50)
+    for index, row in enumerate(rows, start=1):
+        if row.get("description") is not None:
+            editor.locator(f'input[aria-label="Line {index} description"]').fill(str(row["description"]))
+        editor.locator(f'select[aria-label="Line {index} account"]').select_option(
+            label=_account_label(accounts, str(row["account"]))
+        )
+        if row.get("quantity") is not None:
+            editor.locator(f'input[aria-label="Line {index} quantity"]').fill(str(row["quantity"]))
+        if row.get("unitPrice") is not None:
+            editor.locator(f'input[aria-label="Line {index} unit price"]').fill(str(row["unitPrice"]))
+        if row.get("taxCode") is not None:
+            editor.locator(f'input[aria-label="Line {index} tax code"]').fill(str(row["taxCode"]))
+        if row.get("taxAmount") is not None:
+            editor.locator(f'input[aria-label="Line {index} tax amount"]').fill(str(row["taxAmount"]))
+        if row.get("costCenter"):
+            editor.locator(f'select[aria-label="Line {index} cost center"]').select_option(label=str(row["costCenter"]))
+        if row.get("job"):
+            editor.locator(f'select[aria-label="Line {index} job"]').select_option(label=str(row["job"]))
+
+
+def _company_label(page, company_id: str) -> str:
+    data = page.evaluate(
+        "async () => (await (await fetch('/api/session')).json()).data.companies"
+    )
+    for company in data:
+        if company.get("id") == company_id:
+            return f"{company.get('name')}{' [DEMO]' if company.get('isDemo') else ''} ({company.get('id')})"
+    raise AssertionError(f"company {company_id!r} not visible in session")
+
+
+def _contact_label(page, endpoint: str, key: str, name: str) -> str:
+    data = _api(page, f"{endpoint}?includeArchived=true&limit=1000")["body"]["data"]
+    records = data.get(key, [])
+    for record in records:
+        if record.get("name") == name:
+            email = record.get("email")
+            return f"{record.get('name')} — {email}" if email else str(record.get("name"))
+    raise AssertionError(f"contact {name!r} not found in {endpoint}")
+
+
+def _wait_select_has_options(page, selector: str, minimum: int = 2, timeout: float = 12.0) -> None:
+    _poll(
+        lambda: page.locator(selector).first.locator("option").count(),
+        lambda count: count >= minimum,
+        timeout=timeout,
+        message=f"select {selector} never populated {minimum} options",
+    )
+
+
+def _assert_invoice_document(target, expected_text: str, expect_logo: bool) -> None:
+    body = target.inner_text("body")
+    if "@layer" in body or "--sure-" in body:
+        raise AssertionError(f"raw CSS text rendered in invoice document: {body[:160]!r}")
+    if expected_text not in body:
+        raise AssertionError(f"invoice document missing {expected_text!r}")
+    info = target.evaluate(
+        """() => {
+          const style = document.querySelector("head style");
+          const meta = document.querySelector('meta[charset="utf-8"]');
+          const clippedRows = [];
+          for (const sheet of document.querySelectorAll(".sure-document__sheet")) {
+            const sr = sheet.getBoundingClientRect();
+            for (const tr of sheet.querySelectorAll("tbody tr")) {
+              const r = tr.getBoundingClientRect();
+              if (r.height > 0 && (r.bottom > sr.bottom + 1 || r.top < sr.top - 1)) {
+                clippedRows.push({ rowBottom: r.bottom, sheetBottom: sr.bottom });
+              }
+            }
+          }
+          const overflowSheets = [...document.querySelectorAll(".sure-document__sheet")]
+            .filter((sheet) => sheet.scrollHeight > sheet.clientHeight + 1).length;
+          return {
+            style: Boolean(style && style.textContent.includes("@page")),
+            lang: document.documentElement.lang,
+            charset: Boolean(meta),
+            clippedRows,
+            overflowSheets,
+            svgCount: document.querySelectorAll("svg").length,
+            imgCount: document.querySelectorAll("img").length,
+            scriptCount: document.querySelectorAll("script").length,
+          };
+        }"""
+    )
+    if not info["style"] or info["lang"] != "en" or not info["charset"]:
+        raise AssertionError(f"invoice document HTML shell/style framing invalid: {info}")
+    if info["clippedRows"] or info["overflowSheets"]:
+        raise AssertionError(f"invoice document rows clipped inside sheets: {info}")
+    if info["imgCount"] or info["scriptCount"]:
+        raise AssertionError(f"invoice document contains forbidden external/script elements: {info}")
+    if expect_logo and info["svgCount"] < 1:
+        raise AssertionError("invoice document missing inline SVG logo")
+    if not expect_logo and info["svgCount"] != 0:
+        raise AssertionError("invoice document should use wordmark fallback with no SVG")
+
+
+def _assert_demo_popup_scope(target, company_id: str, book_id: str, expected_text: str, expect_logo: bool) -> None:
+    target.wait_for_load_state("load")
+    if f"companyId={company_id}" not in target.url or f"bookId={book_id}" not in target.url:
+        raise AssertionError(f"document print view URL missing scope query: {target.url}")
+    _assert_invoice_document(target, expected_text, expect_logo)
+    response = target.context.request.get(target.url)
+    headers = response.headers
+    if response.status != 200 or "default-src 'none'" not in headers.get("content-security-policy", "") or headers.get("x-frame-options") != "DENY" or headers.get("x-content-type-options") != "nosniff":
+        raise AssertionError(f"document print view headers not hardened: status={response.status} headers={headers}")
+
+
 def run_all_tests(mgr) -> list[tuple[str, str, str]]:
     results: list[tuple[str, str, str]] = []
     errors: list[str] = []
 
     def track(page, name: str, ignore: tuple[str, ...] = ()) -> None:
         page.on("pageerror", lambda err: errors.append(f"{name}: {err}"))
+        page.on("dialog", lambda dialog: dialog.accept())
         def on_console(msg) -> None:
             if msg.type == "error" and not any(needle in msg.text for needle in ignore):
-                errors.append(f"{name} console: {msg.text}")
+                loc = ""
+                try:
+                    loc = msg.location.get("url", "")
+                except Exception:
+                    loc = ""
+                errors.append(f"{name} console: {msg.text} {loc}")
         page.on("console", on_console)
 
     def step(name: str, fn) -> None:
@@ -189,10 +371,22 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
 
     _ok(mgr.launch(headless=True, viewport={"width": 1280, "height": 900}), "launch")
     page = mgr.get_page()
-    track(page, "owner")
+    track(page, "owner", ignore=("status of 409", "status of 503", "status of 422"))
     browser = page.context.browser
     extra_contexts = []
     page_b = None
+    page_ctrl = None
+    shared = {}
+
+    def controller_page():
+        nonlocal page_ctrl
+        if page_ctrl is None:
+            context_ctrl = new_context()
+            page_ctrl = context_ctrl.new_page()
+            track(page_ctrl, "controller-workbench")
+            _login(page_ctrl, CONTROLLER_EMAIL, CONTROLLER_PASSWORD)
+            _wait_body(page_ctrl, "E2E Conflict Recovered")
+        return page_ctrl
 
     def new_context(viewport: dict | None = None, block_ws: bool = False):
         context = browser.new_context(viewport=viewport or {"width": 1280, "height": 900})
@@ -234,6 +428,21 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
         return "first-run owner registered (system_admin for gated backup/restore); session cookie + WS connected"
 
     step("register first-run owner", register_owner)
+
+    def empty_state_demo_prompt() -> str:
+        _wait_body(page, "Try the Example Company")
+        _poll(lambda: page.locator("#sa-try-demo-create").is_enabled(), bool, timeout=8, message="empty-state demo create button")
+        if page.locator("#sa-try-demo-open").is_enabled():
+            raise AssertionError("empty-state Open Example Company should stay disabled until created")
+        session = _api(page, "/api/session")["body"]["data"]
+        if any(company.get("isDemo") for company in session["companies"]):
+            raise AssertionError("demo company should not be created automatically")
+        demo = _api(page, "/api/demo/status")["body"]["data"]["status"]
+        if demo["companyStatus"] != "absent":
+            raise AssertionError(f"demo unexpectedly exists: {demo['companyStatus']}")
+        return "empty-state Try the Example Company card is non-blocking, explicit and never auto-creates demo data"
+
+    step("empty-state demo prompt", empty_state_demo_prompt)
 
     def apply_coa() -> str:
         _poll(lambda: page.locator('form[aria-label="Apply sample chart of accounts"]').count(), bool, timeout=12, message="coa form")
@@ -381,13 +590,8 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
         page_b.fill('form[aria-label="Journal entry"] #field-description', "E2E Service Sale")
         page_b.fill('form[aria-label="Journal entry"] #field-num', "JE-E2E-1")
         page_b.fill('form[aria-label="Journal entry"] #field-postDate', today)
-        editor = page_b.locator('form[aria-label="Journal lines"]')
-        editor.wait_for(state="visible", timeout=10000)
-        rows = editor.locator("tbody tr")
-        rows.nth(0).locator("input").nth(0).fill("1010")
-        rows.nth(0).locator("input").nth(2).fill("250.50")
-        rows.nth(1).locator("input").nth(0).fill("4020")
-        rows.nth(1).locator("input").nth(3).fill("250.50")
+        page_b.select_option('form[aria-label="Journal entry"] #field-currency', "USD")
+        _fill_journal_lines(page_b, [("1010", "", "250.50", ""), ("4020", "", "", "250.50")])
         _poll(lambda: _body(page_b), lambda text: "Balanced" in text, timeout=5, message="split editor never balanced")
         submit_label = page_b.locator('form[aria-label="Journal lines"] button[type="submit"]').first.inner_text().strip()
         if submit_label != "Save draft":
@@ -411,12 +615,8 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
         page_b.fill('form[aria-label="Journal entry"] #field-description', "E2E Void Me")
         page_b.fill('form[aria-label="Journal entry"] #field-num', "JE-E2E-2")
         page_b.fill('form[aria-label="Journal entry"] #field-postDate', today)
-        editor_b = page_b.locator('form[aria-label="Journal lines"]')
-        rows_b = editor_b.locator("tbody tr")
-        rows_b.nth(0).locator("input").nth(0).fill("1010")
-        rows_b.nth(0).locator("input").nth(2).fill("10.00")
-        rows_b.nth(1).locator("input").nth(0).fill("4020")
-        rows_b.nth(1).locator("input").nth(3).fill("10.00")
+        page_b.select_option('form[aria-label="Journal entry"] #field-currency', "USD")
+        _fill_journal_lines(page_b, [("1010", "", "10.00", ""), ("4020", "", "", "10.00")])
         _poll(lambda: _body(page_b), lambda text: "Balanced" in text, timeout=5, message="second split editor balanced")
         _submit(page_b, "Journal entry", "Save draft")
         _wait_body(page_b, "E2E Void Me")
@@ -424,7 +624,7 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
         _poll(lambda: page_b.locator('section[role="region"] button', has_text="Void").count(), bool, timeout=8, message="void action")
         page_b.locator('section[role="region"] button', has_text="Void").first.click()
         _wait_body(page_b, "voided")
-        # Owner reverses the posted entry.
+        # Owner reverses the posted entry (confirmation auto-accepted).
         _click_nav(page, "Journals")
         page.locator(".sure-table__row", has_text="E2E Service Sale").first.click()
         _poll(lambda: page.locator('section[role="region"] button', has_text="Reverse").count(), bool, timeout=8, message="reverse action")
@@ -441,14 +641,8 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
         page_b.fill('form[aria-label="Journal entry"] #field-description', "E2E KWD Exact")
         page_b.fill('form[aria-label="Journal entry"] #field-num', "JE-KWD-1")
         page_b.fill('form[aria-label="Journal entry"] #field-postDate', today)
-        page_b.fill('form[aria-label="Journal entry"] #field-currency', "USD")
-        editor = page_b.locator('form[aria-label="Journal lines"]')
-        editor.wait_for(state="visible", timeout=10000)
-        rows = editor.locator("tbody tr")
-        rows.nth(0).locator("input").nth(0).fill("1010")
-        rows.nth(0).locator("input").nth(2).fill("1.005")
-        rows.nth(1).locator("input").nth(0).fill("4020")
-        rows.nth(1).locator("input").nth(3).fill("1.005")
+        page_b.select_option('form[aria-label="Journal entry"] #field-currency', "USD")
+        _fill_journal_lines(page_b, [("1010", "", "1.005", ""), ("4020", "", "", "1.005")])
         _poll(
             lambda: page_b.locator('form[aria-label="Journal lines"] button[type="submit"]').is_disabled(),
             bool,
@@ -458,10 +652,8 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
         _wait_body(page_b, "Invalid amount")
         # Switching to a 3-decimal currency re-renders the exact BigInt editor
         # and accepts 1.005 + 1.005 = 2.010.
-        page_b.fill('form[aria-label="Journal entry"] #field-currency', "KWD")
+        page_b.select_option('form[aria-label="Journal entry"] #field-currency', "KWD")
         _poll(lambda: _body(page_b), lambda text: "Balanced" in text, timeout=6, message="KWD split editor never balanced")
-        rows_kwd = page_b.locator('form[aria-label="Journal lines"] tbody tr')
-        rows_kwd.nth(0).locator("input").nth(2).wait_for(state="visible")
         _submit(page_b, "Journal entry", "Save draft")
         _wait_body(page_b, "E2E KWD Exact")
         _poll(
@@ -477,7 +669,7 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
     def reports() -> str:
         _click_nav(page, "Register")
         _wait_body(page, "Account register")
-        page.select_option('form[aria-label="Account register"] #field-account', "1010")
+        page.select_option('form[aria-label="Account register"] #field-account', label=_account_label(_accounts(page), "1010"))
         _submit(page, "Account register")
         _wait_body(page, "E2E Service Sale")
         _wait_body(page, "closing")
@@ -583,10 +775,10 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
             timeout=10,
             message="company switch form did not render",
         )
-        page.select_option('form[aria-label="Active company"] #field-companyId', ids["companyBId"])
+        page.select_option('form[aria-label="Active company"] #field-companyId', label=_company_label(page, ids["companyBId"]))
         _submit(page, "Active company", "Switch company")
         _poll(
-            lambda: page.locator('form[aria-label="Active company"] #field-companyId').input_value(),
+            lambda: _api(page, "/api/session")["body"]["data"]["activeCompanyId"],
             lambda value: value == ids["companyBId"],
             timeout=12,
             message="active company did not switch to company-b",
@@ -623,10 +815,10 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
             timeout=10,
             message="company switch form after company B",
         )
-        page.select_option('form[aria-label="Active company"] #field-companyId', ids["companyAId"])
+        page.select_option('form[aria-label="Active company"] #field-companyId', label=_company_label(page, ids["companyAId"]))
         _submit(page, "Active company", "Switch company")
         _poll(
-            lambda: page.locator('form[aria-label="Active company"] #field-companyId').input_value(),
+            lambda: _api(page, "/api/session")["body"]["data"]["activeCompanyId"],
             lambda value: value == ids["companyAId"],
             timeout=12,
             message="active company did not switch back",
@@ -903,12 +1095,12 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
         _click_nav(page_m, "Journals")
         _wait_body(page_m, "Journal composer")
         if page_m.locator('form[aria-label="Journal lines"]').locator('xpath=ancestor::div[contains(@class,"sa-table-wrap")]').count() == 0:
-            raise AssertionError("split-line editor is not wrapped in .sa-table-wrap")
+            raise AssertionError("journal line editor is not wrapped in .sa-table-wrap")
         if not _no_horizontal_overflow(page_m):
             raise AssertionError("journals screen overflows horizontally on mobile")
         _click_nav(page_m, "Register")
         _wait_body(page_m, "Account register")
-        page_m.select_option('form[aria-label="Account register"] #field-account', "1010")
+        page_m.select_option('form[aria-label="Account register"] #field-account', label=_account_label(_accounts(page_m), "1010"))
         _submit(page_m, "Account register")
         _wait_body(page_m, "E2E Service Sale")
         _click_nav(page_m, "Trial Balance")
@@ -925,348 +1117,897 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
         _wait_body(page_m, "Reports & exports")
         if not _no_horizontal_overflow(page_m):
             raise AssertionError("reports screen overflows horizontally on mobile")
-        _poll(lambda: page_m.locator('form[aria-label="Generate report"]').count(), bool, timeout=10, message="mobile report form")
-        page_m.select_option('form[aria-label="Generate report"] #field-reportType', "trial-balance")
-        page_m.select_option('form[aria-label="Generate report"] #field-comparative', "true")
-        page_m.fill('form[aria-label="Generate report"] #field-asOf', "2026-12-31")
-        _submit(page_m, "Generate report")
-        _wait_body(page_m, "PRIOR")
-        _wait_body(page_m, "4,321.00")
-        _poll(lambda: page_m.locator(".sure-table__row").count(), lambda count: count > 0, timeout=10, message="mobile comparative report rows")
+        _click_nav(page_m, "Customers")
+        _wait_body(page_m, "Customer filters")
         if not _no_horizontal_overflow(page_m):
-            raise AssertionError("mobile comparative report overflows horizontally")
-        _click_nav(page_m, "Subledgers")
-        _wait_body(page_m, "Customers and vendors")
+            raise AssertionError("customers screen overflows horizontally on mobile")
+        _click_nav(page_m, "Invoices")
+        _wait_body(page_m, "Invoice details")
         if not _no_horizontal_overflow(page_m):
-            raise AssertionError("subledgers screen overflows horizontally on mobile")
+            raise AssertionError("invoices screen overflows horizontally on mobile")
+        _click_nav(page_m, "AR Aging")
+        _wait_body(page_m, "AR Aging filters")
+        if not _no_horizontal_overflow(page_m):
+            raise AssertionError("AR Aging screen overflows horizontally on mobile")
+        _click_nav(page_m, "Payment Batches")
+        _wait_body(page_m, "Create payment batch")
+        if not _no_horizontal_overflow(page_m):
+            raise AssertionError("payment batches screen overflows horizontally on mobile")
+        _click_nav(page_m, "Bank Reconciliation")
+        _wait_body(page_m, "Import bank statement")
+        if not _no_horizontal_overflow(page_m):
+            raise AssertionError("bank screen overflows horizontally on mobile")
+        _click_nav(page_m, "Budgets & Dimensions")
+        _wait_body(page_m, "Budget setup")
+        if not _no_horizontal_overflow(page_m):
+            raise AssertionError("budgets screen overflows horizontally on mobile")
+        _click_nav(page_m, "Scheduled Journals")
+        _wait_body(page_m, "Recurring journal")
+        if not _no_horizontal_overflow(page_m):
+            raise AssertionError("scheduled screen overflows horizontally on mobile")
+        _click_nav(page_m, "Multi-Currency FX")
+        _wait_body(page_m, "Exchange rate / FX actions")
+        if not _no_horizontal_overflow(page_m):
+            raise AssertionError("FX screen overflows horizontally on mobile")
         _click_nav(page_m, "Settings")
         _wait_body(page_m, "Appearance")
         if not _no_horizontal_overflow(page_m):
             raise AssertionError("settings screen overflows horizontally on mobile")
         page_m.close()
-        return "390x844 mobile: accounts, journals, register, trial balance, periods, reports, subledgers, settings"
+        return "390x844 mobile: GL/AR/AP/treasury workbenches, forms and settings have no horizontal overflow"
 
-    step("mobile viewport GL screens", mobile_matrix)
+    step("mobile viewport GL/AR/AP workbenches", mobile_matrix)
 
-    def subledger_rbac_denial() -> str:
-        auditor_email = "auditor-e2e@example.test"
-        auditor_password = f"Aud-{secrets.token_hex(4)}A1"
-        _click_nav(page, "Settings")
-        _wait_body(page, "Users & roles")
-        page.fill('form[aria-label="Create user"] #field-email', auditor_email)
-        page.fill('form[aria-label="Create user"] #field-password', auditor_password)
-        page.fill('form[aria-label="Create user"] #field-displayName', "Auditor")
-        page.select_option('form[aria-label="Create user"] #field-newRole', "auditor")
-        _submit(page, "Create user")
-        _wait_body(page, auditor_email)
-        context_aud = new_context()
-        page_aud = context_aud.new_page()
-        track(page_aud, "auditor", ignore=("403 (Forbidden)",))
-        _login(page_aud, auditor_email, auditor_password)
-        _click_nav(page_aud, "Subledgers")
-        _wait_body(page_aud, "Customers and vendors")
-        mutation_forms = [
-            "New customer", "New vendor", "New invoice or bill", "Invoice/bill workflow",
-            "Apply invoice or bill payment", "Import bank statement", "Match and reconcile",
-            "Exchange rate / FX actions", "Budget setup", "Recurring journal",
-            "AI document ingestion", "Review AI proposal",
-        ]
-        for form_title in mutation_forms:
-            if page_aud.locator(f'form[aria-label="{form_title}"]').count() != 0:
-                raise AssertionError(f"read-only auditor unexpectedly sees mutation form {form_title}")
-        denied = page_aud.evaluate(
-            """async () => {
-              const session = await (await fetch('/api/session')).json();
-              const response = await fetch('/api/customers', {
-                method: 'POST',
-                headers: { 'content-type': 'application/json', 'x-csrf-token': session.data.csrfToken },
-                body: JSON.stringify({ name: 'Forbidden Auditor Customer' }),
-              });
-              return { status: response.status, body: await response.json() };
-            }"""
+    def gl_editor_filters_and_errors() -> str:
+        ctrl = controller_page()
+        _click_nav(ctrl, "Journals")
+        _wait_body(ctrl, "Journal composer")
+        today = datetime.date.today().isoformat()
+        ctrl.fill('form[aria-label="Journal entry"] #field-description', "E2E Editable Draft")
+        ctrl.fill('form[aria-label="Journal entry"] #field-num', "JE-EDIT-1")
+        ctrl.fill('form[aria-label="Journal entry"] #field-postDate', today)
+        ctrl.select_option('form[aria-label="Journal entry"] #field-currency', "USD")
+        _fill_journal_lines(ctrl, [("1010", "", "33.33", ""), ("4020", "", "", "33.33")])
+        _poll(lambda: _body(ctrl), lambda text: "Balanced" in text, timeout=5, message="editable draft balanced")
+        _submit(ctrl, "Journal entry", "Save draft")
+        _wait_body(ctrl, "E2E Editable Draft")
+        _poll(
+            lambda: _api(ctrl, "/api/transactions?q=E2E%20Editable%20Draft")["body"]["data"]["transactions"],
+            lambda rows: any(row.get("description") == "E2E Editable Draft" and row.get("status") == "draft" for row in rows),
+            timeout=8,
+            message="editable draft created",
         )
-        if denied["status"] != 403 or denied["body"].get("code") != "E_AUTH_DENIED":
-            raise AssertionError(f"auditor mutation was not denied: {denied}")
-        page_aud.close()
-        return "auditor sees subledger read lists but zero mutation forms; POST /api/customers -> 403 E_AUTH_DENIED"
+        # Edit existing draft via PATCH + expectedVersion.
+        ctrl.locator(".sure-table__row", has_text="E2E Editable Draft").first.click()
+        _wait_form_value(ctrl, 'form[aria-label="Journal entry"] #field-description', "E2E Editable Draft")
+        ctrl.fill('form[aria-label="Journal entry"] #field-description', "E2E Edited Draft")
+        _fill_journal_lines(ctrl, [("1010", "", "44.44", ""), ("4020", "", "", "44.44")])
+        _poll(lambda: _body(ctrl), lambda text: "Balanced" in text, timeout=5, message="edited draft balanced")
+        _submit(ctrl, "Journal entry", "Update draft")
+        _wait_body(ctrl, "E2E Edited Draft")
+        edited = _poll(
+            lambda: _api(ctrl, "/api/transactions?q=E2E%20Edited%20Draft")["body"]["data"]["transactions"],
+            lambda rows: any(row.get("description") == "E2E Edited Draft" and row.get("version", 0) >= 2 for row in rows),
+            timeout=8,
+            message="edited draft persisted",
+        )
+        edited_tx = next(row for row in edited if row.get("description") == "E2E Edited Draft")
+        total_num = sum(int(split["value"]["num"]) * 100 // int(split["value"]["denom"]) for split in edited_tx["splits"] if int(split["value"]["num"]) > 0)
+        if total_num != 4444:
+            raise AssertionError(f"edited draft debit total not 44.44: {total_num}")
+        # Filters (status + q) then reset.
+        filter_form = 'form[aria-label="Journal filters"]'
+        ctrl.select_option(f'{filter_form} #field-status', "draft")
+        ctrl.fill(f'{filter_form} #field-q', "E2E Edited")
+        _submit(ctrl, "Journal filters", "Filter journals")
+        _wait_body(ctrl, "E2E Edited Draft")
+        ctrl.select_option(f'{filter_form} #field-status', "All statuses")
+        ctrl.fill(f'{filter_form} #field-q', "")
+        _submit(ctrl, "Journal filters", "Filter journals")
+        # Attachment metadata count/display.
+        digest = "a" * 64
+        patched = _api(
+            ctrl,
+            f"/api/transactions/{edited_tx['id']}",
+            "PATCH",
+            {"attachments": [digest], "expectedVersion": edited_tx["version"]},
+        )
+        if patched["status"] != 200:
+            raise AssertionError(f"attachment metadata patch failed: {patched}")
+        _click_nav(ctrl, "Journals")
+        _wait_body(ctrl, "E2E Edited Draft")
+        ctrl.locator(".sure-table__row", has_text="E2E Edited Draft").first.click()
+        _wait_body(ctrl, "Attachments: 1")
+        _wait_body(ctrl, digest)
+        # Copy to new draft preserves header and split lines.
+        ctrl.locator('section[role="region"] button', has_text="Copy to new draft").first.click()
+        _wait_form_value(ctrl, 'form[aria-label="Journal entry"] #field-description', "Copy of E2E Edited Draft")
+        ctrl.locator("#sa-journal-new").first.click()
+        # Closed-period draft: draft allowed, posting rejected with E_PERIOD_CLOSED.
+        ctrl.fill('form[aria-label="Journal entry"] #field-description', "E2E Closed Draft")
+        ctrl.fill('form[aria-label="Journal entry"] #field-num', "JE-CLOSED-1")
+        ctrl.fill('form[aria-label="Journal entry"] #field-postDate', "2026-01-15")
+        ctrl.select_option('form[aria-label="Journal entry"] #field-currency', "USD")
+        _fill_journal_lines(ctrl, [("1010", "", "5.00", ""), ("4020", "", "", "5.00")])
+        _poll(lambda: _body(ctrl), lambda text: "Balanced" in text, timeout=5, message="closed-period draft balanced")
+        _submit(ctrl, "Journal entry", "Save draft")
+        _wait_body(ctrl, "E2E Closed Draft")
+        _click_nav(page, "Journals")
+        _wait_body(page, "E2E Closed Draft")
+        page.locator(".sure-table__row", has_text="E2E Closed Draft").first.click()
+        page.locator('section[role="region"] button', has_text="Approve").first.click()
+        _wait_body(page, "pending_approval")
+        page.locator('section[role="region"] button', has_text="Post").first.click()
+        _wait_body(page, "E_PERIOD_CLOSED")
+        closed_rows = _api(page, "/api/transactions?q=E2E%20Closed%20Draft")["body"]["data"]["transactions"]
+        if not any(row.get("status") == "pending_approval" for row in closed_rows):
+            raise AssertionError("closed-period journal unexpectedly posted")
+        # Voucher export via deterministic sure-document report.
+        page.locator(".sure-table__row", has_text="E2E Service Sale").first.click()
+        with page.expect_download() as voucher_info:
+            page.locator('section[role="region"] button', has_text="Download voucher HTML").first.click()
+        voucher = voucher_info.value
+        voucher_path = Path(WORK) / "voucher.html"
+        voucher.save_as(str(voucher_path))
+        voucher_text = voucher_path.read_text(encoding="utf-8")
+        if "Journal Entry Register" not in voucher_text or "@page" not in voucher_text:
+            raise AssertionError("voucher export is not a sure-document journal register")
+        return "journal draft edit PATCH/version, filters, attachment metadata, copy, closed-period E_PERIOD_CLOSED and voucher download"
 
-    step("Subledger RBAC denial in UI", subledger_rbac_denial)
+    step("GL journal edit/filter/closed-period/voucher", gl_editor_filters_and_errors)
 
-    def subledgers_ui() -> str:
-        context_sub = new_context()
-        page_ctrl = context_sub.new_page()
-        track(page_ctrl, "subledger-controller", ignore=("403 (Forbidden)",))
-        _login(page_ctrl, CONTROLLER_EMAIL, CONTROLLER_PASSWORD)
-        # Real MFA is required for auth-active AI approval; enroll + confirm TOTP now.
-        _click_nav(page_ctrl, "Settings")
-        _wait_body(page_ctrl, "Users & roles")
-        if page_ctrl.locator('section[role="region"] button', has_text="Enroll MFA").count() == 0:
+    def contacts_and_vendors() -> str:
+        _click_nav(page, "Customers")
+        _wait_body(page, "Customer filters")
+        _wait_body(page, "Customer name")
+        customer_email = f"sub-{secrets.token_hex(3)}{chr(64)}example.invalid"
+        page.fill('form[aria-label="Customer"] #field-name', "E2E Sub Customer")
+        page.fill('form[aria-label="Customer"] #field-email', customer_email)
+        page.fill('form[aria-label="Customer"] #field-phone', "555-0100")
+        page.fill('form[aria-label="Customer"] #field-billingAddress', "100 Synthetic Way\nDemo City, ST 00000")
+        page.select_option('form[aria-label="Customer"] #field-currency', "USD")
+        page.fill('form[aria-label="Customer"] #field-termsDays', "30")
+        page.fill('form[aria-label="Customer"] #field-taxId', "00-0000101")
+        _submit(page, "Customer", "Add customer")
+        _wait_body(page, "E2E Sub Customer")
+        _poll(
+            lambda: _api(page, "/api/customers?includeArchived=true")["body"]["data"]["customers"],
+            lambda rows: any(row.get("name") == "E2E Sub Customer" for row in rows),
+            timeout=8,
+            message="customer created",
+        )
+        page.locator(".sure-table__row", has_text="E2E Sub Customer").first.click()
+        _wait_form_value(page, 'form[aria-label="Customer"] #field-name', "E2E Sub Customer")
+        page.fill('form[aria-label="Customer"] #field-phone', "555-0101")
+        page.fill('form[aria-label="Customer"] #field-termsDays', "45")
+        _submit(page, "Customer", "Update customer")
+        _poll(
+            lambda: _api(page, "/api/customers?includeArchived=true")["body"]["data"]["customers"],
+            lambda rows: any(row.get("name") == "E2E Sub Customer" and row.get("termsDays") == 45 and row.get("phone") == "555-0101" for row in rows),
+            timeout=8,
+            message="customer updated",
+        )
+        # Create + archive a temporary customer with confirmation.
+        page.locator("#sa-contact-new").first.click()
+        _wait_form_value(page, 'form[aria-label="Customer"] #field-name', "")
+        page.fill('form[aria-label="Customer"] #field-name', "E2E Archive Customer")
+        _submit(page, "Customer", "Add customer")
+        _wait_body(page, "E2E Archive Customer")
+        page.locator(".sure-table__row", has_text="E2E Archive Customer").first.click()
+        page.locator('section[role="region"] button', has_text="Archive customer").first.click()
+        _poll(
+            lambda: _api(page, "/api/customers?includeArchived=true")["body"]["data"]["customers"],
+            lambda rows: any(row.get("name") == "E2E Archive Customer" and row.get("status") == "archived" for row in rows),
+            timeout=8,
+            message="customer archived",
+        )
+        # Customer filters/search.
+        page.fill('form[aria-label="Customer filters"] #field-q', "E2E Sub")
+        _submit(page, "Customer filters", "Load customers")
+        _wait_body(page, "E2E Sub Customer")
+
+        # Vendors incl 1099 + default expense account.
+        _click_nav(page, "Vendors")
+        _wait_body(page, "Vendor filters")
+        _wait_body(page, "Vendor name")
+        vendor_email = f"vendor-{secrets.token_hex(3)}{chr(64)}example.invalid"
+        accounts = _accounts(page)
+        page.fill('form[aria-label="Vendor"] #field-name', "E2E Sub Vendor")
+        page.fill('form[aria-label="Vendor"] #field-email', vendor_email)
+        page.fill('form[aria-label="Vendor"] #field-phone', "555-0200")
+        page.fill('form[aria-label="Vendor"] #field-address', "200 Synthetic Ave")
+        page.select_option('form[aria-label="Vendor"] #field-currency', "USD")
+        page.fill('form[aria-label="Vendor"] #field-termsDays', "30")
+        page.fill('form[aria-label="Vendor"] #field-taxId', "00-0000102")
+        page.select_option('form[aria-label="Vendor"] #field-is1099', "true")
+        page.select_option('form[aria-label="Vendor"] #field-defaultExpenseAccount', label=_account_label(accounts, "5100"))
+        _submit(page, "Vendor", "Add vendor")
+        _wait_body(page, "E2E Sub Vendor")
+        vendors = _poll(
+            lambda: _api(page, "/api/vendors?includeArchived=true")["body"]["data"]["vendors"],
+            lambda rows: any(row.get("name") == "E2E Sub Vendor" and row.get("is1099") for row in rows),
+            timeout=8,
+            message="vendor created with 1099 flag",
+        )
+        vendor = next(row for row in vendors if row.get("name") == "E2E Sub Vendor")
+        if vendor.get("taxId") != "00-0000102" or not vendor.get("defaultExpenseAccountId"):
+            raise AssertionError(f"vendor fields not persisted: {vendor}")
+        page.locator(".sure-table__row", has_text="E2E Sub Vendor").first.click()
+        _wait_form_value(page, 'form[aria-label="Vendor"] #field-name', "E2E Sub Vendor")
+        page.fill('form[aria-label="Vendor"] #field-phone', "555-0299")
+        page.select_option('form[aria-label="Vendor"] #field-is1099', "true")
+        _submit(page, "Vendor", "Update vendor")
+        _poll(
+            lambda: _api(page, "/api/vendors?includeArchived=true")["body"]["data"]["vendors"],
+            lambda rows: any(row.get("name") == "E2E Sub Vendor" and row.get("phone") == "555-0299" for row in rows),
+            timeout=8,
+            message="vendor updated",
+        )
+        return "customer/vendor list-search-create-edit-archive with currency/terms/tax/1099/expense-account pickers"
+
+    step("AR customers and AP vendors CRUD", contacts_and_vendors)
+
+    def ar_invoice_flow() -> str:
+        ctrl = controller_page()
+        _click_nav(ctrl, "Invoices")
+        _wait_body(ctrl, "Invoices")
+        _click_nav(page, "Invoices")
+        _wait_body(page, "Invoice details")
+        _wait_select_has_options(page, 'form[aria-label="Invoice details"] #field-contact')
+        customer_id = next(
+            row["id"]
+            for row in _api(page, "/api/customers")["body"]["data"]["customers"]
+            if row.get("name") == "E2E Sub Customer"
+        )
+        customer_label = _contact_label(page, "/api/customers", "customers", "E2E Sub Customer")
+        page.fill('form[aria-label="Invoice details"] #field-number', "E2E-INV-1")
+        page.select_option('form[aria-label="Invoice details"] #field-contact', label=customer_label)
+        page.fill('form[aria-label="Invoice details"] #field-issueDate', "2026-03-01")
+        page.fill('form[aria-label="Invoice details"] #field-dueDate', "2026-04-01")
+        page.select_option('form[aria-label="Invoice details"] #field-currency', "USD")
+        page.fill('form[aria-label="Invoice details"] #field-memo', "E2E invoice memo")
+        _fill_document_lines(
+            page,
+            "Invoice lines",
+            [
+                {"description": "UI services", "account": "4020", "quantity": "1", "unitPrice": "100.00", "taxAmount": "0.00"},
+                {"description": "Support", "account": "4020", "quantity": "2", "unitPrice": "25.00", "taxCode": "TAX", "taxAmount": "5.00"},
+            ],
+        )
+        _wait_body(page, "Subtotal 150.00")
+        _wait_body(page, "Total 155.00")
+        _submit(page, "Invoice details", "Create draft")
+        _wait_body(page, "E2E-INV-1")
+        _poll(
+            lambda: _api(page, "/api/invoices?docType=invoice")["body"]["data"]["invoices"],
+            lambda rows: any(row.get("number") == "E2E-INV-1" and row.get("status") == "draft" for row in rows),
+            timeout=8,
+            message="invoice draft created",
+        )
+        _poll(lambda: _body(ctrl), lambda text: "E2E-INV-1" in text, timeout=8, message="controller live invoice push")
+        # Update draft via PATCH + expectedVersion.
+        page.locator(".sure-table__row", has_text="E2E-INV-1").first.click()
+        _wait_form_value(page, 'form[aria-label="Invoice details"] #field-number', "E2E-INV-1")
+        page.fill('form[aria-label="Invoice details"] #field-memo', "E2E invoice memo updated")
+        page.locator('form[aria-label="Invoice lines"] input[aria-label="Line 2 unit price"]').fill("30.00")
+        _wait_body(page, "Total 165.00")
+        _submit(page, "Invoice details", "Update draft")
+        _poll(
+            lambda: _api(page, "/api/invoices?docType=invoice")["body"]["data"]["invoices"],
+            lambda rows: any(
+                row.get("number") == "E2E-INV-1"
+                and row.get("version", 0) >= 2
+                and row.get("total", {}).get("num") == "165"
+                and row.get("total", {}).get("denom") == "1"
+                for row in rows
+            ),
+            timeout=8,
+            message="invoice draft updated",
+        )
+        # Owner created the draft: SoD disables owner approval with a reason.
+        approve_button = page.locator('section[role="region"] button', has_text="Approve").first
+        if not approve_button.is_disabled() or "separation of duties" not in approve_button.inner_text().lower():
+            raise AssertionError(f"owner approve not disabled by SoD: {approve_button.inner_text()!r}")
+        # Controller approves/posts (cross-user SoD).
+        _wait_body(ctrl, "E2E-INV-1")
+        ctrl.locator(".sure-table__row", has_text="E2E-INV-1").first.click()
+        ctrl.locator('section[role="region"] button', has_text="Approve").first.click()
+        _poll(
+            lambda: _api(ctrl, "/api/invoices?docType=invoice")["body"]["data"]["invoices"],
+            lambda rows: any(row.get("number") == "E2E-INV-1" and row.get("status") == "approved" for row in rows),
+            timeout=10,
+            message="invoice approved",
+        )
+        ctrl.locator('section[role="region"] button', has_text="Post").first.click()
+        _poll(
+            lambda: _api(ctrl, "/api/invoices?docType=invoice")["body"]["data"]["invoices"],
+            lambda rows: any(row.get("number") == "E2E-INV-1" and row.get("status") == "posted" and row.get("glTxId") for row in rows),
+            timeout=10,
+            message="invoice posted",
+        )
+        # Posted invoice is immutable in UI; email action is disabled with hint.
+        _poll(lambda: _body(page), lambda text: "is posted and immutable" in text, timeout=8, message="immutable posted invoice editor")
+        _wait_body(page, "Email disabled")
+        if page.locator('form[aria-label="Email invoice"]').count() != 0:
+            raise AssertionError("email form rendered while MailPort is disabled")
+        email_api = _api(
+            page,
+            f"/api/invoices/{next(row['id'] for row in _api(page, '/api/invoices?docType=invoice')['body']['data']['invoices'] if row.get('number') == 'E2E-INV-1')}/email",
+            "POST",
+            {"from": f"billing{chr(64)}example.invalid", "to": customer_label.split(" — ")[1] if " — " in customer_label else f"x{chr(64)}example.invalid"},
+        )
+        if email_api["status"] != 503 or email_api["body"].get("code") != "E_MAIL_DISABLED":
+            raise AssertionError(f"email API not disabled cleanly: {email_api}")
+        shared["customer_id"] = customer_id
+        shared["customer_label"] = customer_label
+        shared["invoice1_id"] = next(row["id"] for row in _api(page, "/api/invoices?docType=invoice")["body"]["data"]["invoices"] if row.get("number") == "E2E-INV-1")
+        return "multi-line invoice via real pickers/line editor, draft PATCH, SoD disabled reasons, approve/post, immutable read-only, email disabled hint"
+
+    step("AR invoice draft lifecycle, pickers and line editor", ar_invoice_flow)
+
+    def ar_payments_credit_aging() -> str:
+        ctrl = controller_page()
+        customer_id = shared["customer_id"]
+        customer_label = shared["customer_label"]
+        # Apply payment from the posted invoice (pre-selected open invoice).
+        _click_nav(page, "Invoices")
+        _wait_body(page, "E2E-INV-1")
+        page.locator(".sure-table__row", has_text="E2E-INV-1").first.click()
+        page.locator('section[role="region"] button', has_text="Apply payment").first.click()
+        _wait_body(page, "AR payments")
+        _wait_body(page, "Apply payment")
+        _wait_select_has_options(page, 'form[aria-label="Apply payment"] #field-invoice')
+        _poll(
+            lambda: page.locator('form[aria-label="Apply payment"] #field-invoice').input_value(),
+            lambda value: "E2E-INV-1" in value and "165.00" in value,
+            timeout=12,
+            message="payment form did not preselect invoice with outstanding balance",
+        )
+        # Overpayment guard.
+        page.fill('form[aria-label="Apply payment"] #field-amount', "999.00")
+        _submit(page, "Apply payment", "Apply payment")
+        _wait_body(page, "exceeds outstanding balance")
+        # Pay full amount with idempotency key.
+        page.fill('form[aria-label="Apply payment"] #field-amount', "165.00")
+        page.fill('form[aria-label="Apply payment"] #field-paymentDate', "2026-03-15")
+        page.select_option('form[aria-label="Apply payment"] #field-method', "bank")
+        page.fill('form[aria-label="Apply payment"] #field-reference', "PAY-UI-1")
+        page.fill('form[aria-label="Apply payment"] #field-idempotencyKey', "pay-ui-1")
+        _submit(page, "Apply payment", "Apply payment")
+        _poll(
+            lambda: _api(page, "/api/invoices?docType=invoice")["body"]["data"]["invoices"],
+            lambda rows: any(row.get("number") == "E2E-INV-1" and row.get("status") == "paid" for row in rows),
+            timeout=10,
+            message="invoice paid via payment form",
+        )
+        _wait_body(page, "PAY-UI-1")
+        page.locator(".sure-table__row", has_text="PAY-UI-1").first.click()
+        _wait_body(page, "Payment 2026-03-15")
+        # Credit note from the paid invoice.
+        _click_nav(page, "Invoices")
+        _wait_body(page, "E2E-INV-1")
+        page.locator(".sure-table__row", has_text="E2E-INV-1").first.click()
+        page.locator('section[role="region"] button', has_text="Create credit note").first.click()
+        _wait_form_value(page, 'form[aria-label="Invoice details"] #field-memo', "Credit for E2E-INV-1")
+        page.fill('form[aria-label="Invoice details"] #field-number', "E2E-CN-1")
+        _wait_body(page, "Total 165.00")
+        _submit(page, "Invoice details", "Create draft")
+        _wait_body(page, "E2E-CN-1")
+        credit = _poll(
+            lambda: _api(page, "/api/invoices?docType=credit_note")["body"]["data"]["invoices"],
+            lambda rows: any(row.get("number") == "E2E-CN-1" and row.get("status") == "draft" for row in rows),
+            timeout=8,
+            message="credit note draft created",
+        )
+        _click_nav(ctrl, "Invoices")
+        _wait_body(ctrl, "Invoice filters")
+        ctrl.select_option('form[aria-label="Invoice filters"] #field-docType', label="Credit notes")
+        _submit(ctrl, "Invoice filters", "Load invoices")
+        _wait_body(ctrl, "E2E-CN-1")
+        ctrl.locator(".sure-table__row", has_text="E2E-CN-1").first.click()
+        ctrl.locator('section[role="region"] button', has_text="Approve").first.click()
+        _poll(
+            lambda: _api(ctrl, "/api/invoices?docType=credit_note")["body"]["data"]["invoices"],
+            lambda rows: any(row.get("number") == "E2E-CN-1" and row.get("status") == "approved" for row in rows),
+            timeout=10,
+            message="credit note approved",
+        )
+        ctrl.locator('section[role="region"] button', has_text="Post").first.click()
+        _poll(
+            lambda: _api(ctrl, "/api/invoices?docType=credit_note")["body"]["data"]["invoices"],
+            lambda rows: any(row.get("number") == "E2E-CN-1" and row.get("status") == "posted" for row in rows),
+            timeout=10,
+            message="credit note posted",
+        )
+        # Credit note docType filter.
+        _click_nav(page, "Invoices")
+        page.select_option('form[aria-label="Invoice filters"] #field-docType', label="Credit notes")
+        _submit(page, "Invoice filters", "Load invoices")
+        _wait_body(page, "E2E-CN-1")
+        page.select_option('form[aria-label="Invoice filters"] #field-docType', label="Invoices")
+        _submit(page, "Invoice filters", "Load invoices")
+        _wait_body(page, "E2E-INV-1")
+        # Standalone invoice + blank amount full payment.
+        _click_nav(page, "Invoices")
+        new_button = page.locator("#sa-doc-new").first
+        if new_button.count() > 0:
+            new_button.click()
+        else:
+            page.locator(".sure-table__row", has_text="E2E-INV-1").first.click()
+            page.locator("#sa-doc-new").first.click()
+        _poll(
+            lambda: page.locator('form[aria-label="Invoice details"] #field-number').input_value(),
+            lambda value: value.startswith("INV-"),
+            timeout=8,
+            message="new invoice number was not suggested",
+        )
+        page.fill('form[aria-label="Invoice details"] #field-number', "E2E-INV-2")
+        page.select_option('form[aria-label="Invoice details"] #field-contact', label=customer_label)
+        page.fill('form[aria-label="Invoice details"] #field-issueDate', "2026-03-10")
+        page.fill('form[aria-label="Invoice details"] #field-dueDate', "2026-04-10")
+        page.select_option('form[aria-label="Invoice details"] #field-currency', "USD")
+        _fill_document_lines(
+            page,
+            "Invoice lines",
+            [{"description": "Standalone", "account": "4020", "quantity": "1", "unitPrice": "50.00", "taxAmount": "0.00"}],
+        )
+        _wait_body(page, "Total 50.00")
+        _submit(page, "Invoice details", "Create draft")
+        _wait_body(page, "E2E-INV-2")
+        invoice2 = _poll(
+            lambda: _api(page, "/api/invoices?docType=invoice")["body"]["data"]["invoices"],
+            lambda rows: any(row.get("number") == "E2E-INV-2" and row.get("status") == "draft" for row in rows),
+            timeout=8,
+            message="second invoice draft",
+        )
+        invoice2 = next(row for row in invoice2 if row.get("number") == "E2E-INV-2")
+        _click_nav(ctrl, "Invoices")
+        _wait_body(ctrl, "E2E-INV-2")
+        ctrl.locator(".sure-table__row", has_text="E2E-INV-2").first.click()
+        ctrl.locator('section[role="region"] button', has_text="Approve").first.click()
+        _poll(
+            lambda: _api(ctrl, "/api/invoices?docType=invoice")["body"]["data"]["invoices"],
+            lambda rows: any(row.get("number") == "E2E-INV-2" and row.get("status") == "approved" for row in rows),
+            timeout=10,
+            message="second invoice approved",
+        )
+        ctrl.locator('section[role="region"] button', has_text="Post").first.click()
+        _poll(
+            lambda: _api(ctrl, "/api/invoices?docType=invoice")["body"]["data"]["invoices"],
+            lambda rows: any(row.get("number") == "E2E-INV-2" and row.get("status") == "posted" for row in rows),
+            timeout=10,
+            message="second invoice posted",
+        )
+        _click_nav(page, "Payments")
+        _wait_body(page, "Apply payment")
+        _wait_select_has_options(page, 'form[aria-label="Apply payment"] #field-invoice')
+        invoice2_label = None
+        for option in page.locator('form[aria-label="Apply payment"] #field-invoice option').all_inner_texts():
+            if "E2E-INV-2" in option:
+                invoice2_label = option
+                break
+        if not invoice2_label:
+            raise AssertionError("open invoice picker missing E2E-INV-2")
+        page.select_option('form[aria-label="Apply payment"] #field-invoice', label=invoice2_label)
+        page.fill('form[aria-label="Apply payment"] #field-paymentDate', "2026-03-20")
+        page.select_option('form[aria-label="Apply payment"] #field-method', "cash")
+        page.fill('form[aria-label="Apply payment"] #field-reference', "PAY-UI-2")
+        _submit(page, "Apply payment", "Apply payment")
+        _poll(
+            lambda: _api(page, "/api/invoices?docType=invoice")["body"]["data"]["invoices"],
+            lambda rows: any(row.get("number") == "E2E-INV-2" and row.get("status") == "paid" for row in rows),
+            timeout=10,
+            message="blank-amount payment paid full outstanding",
+        )
+        # Seed an open invoice for positive AR aging via API (UI creation already covered).
+        inv3 = _api(
+            page,
+            "/api/invoices",
+            "POST",
+            {
+                "docType": "invoice",
+                "number": "E2E-INV-3",
+                "contactId": customer_id,
+                "issueDate": "2026-03-15",
+                "dueDate": "2026-04-15",
+                "currencyId": "USD",
+                "memo": "Aging invoice",
+                "lines": [
+                    {
+                        "accountId": _account_id(page, "4020"),
+                        "description": "Aging service",
+                        "quantity": "1",
+                        "unitPrice": "75.00",
+                        "taxAmount": "0.00",
+                    }
+                ],
+            },
+        )
+        if inv3["status"] != 200:
+            raise AssertionError(f"seed aging invoice failed: {inv3}")
+        inv3_id = inv3["body"]["data"]["invoice"]["id"]
+        approved3 = _api(ctrl, f"/api/invoices/{inv3_id}/approve", "POST", {"expectedVersion": 1})
+        if approved3["status"] != 200:
+            raise AssertionError(f"approve aging invoice failed: {approved3}")
+        posted3 = _api(ctrl, f"/api/invoices/{inv3_id}/post", "POST", {})
+        if posted3["status"] != 200:
+            raise AssertionError(f"post aging invoice failed: {posted3}")
+        # AR aging filters, buckets, drill-down and exports.
+        _click_nav(page, "AR Aging")
+        _wait_body(page, "AR Aging filters")
+        page.fill('form[aria-label="AR Aging filters"] #field-asOf', "2026-12-31")
+        page.select_option('form[aria-label="AR Aging filters"] #field-currency', "USD")
+        _submit(page, "AR Aging filters", "Run AR Aging")
+        _wait_body(page, "Total outstanding")
+        _wait_body(page, "E2E-INV-3")
+        page.locator(".sure-table__row", has_text="E2E-INV-3").first.click()
+        _wait_body(page, "Selected E2E-INV-3")
+        with page.expect_download() as aging_download_info:
+            page.locator('section[role="region"] button', has_text="Download HTML").first.click()
+        aging_download = aging_download_info.value
+        aging_path = Path(WORK) / "ar-aging.html"
+        aging_download.save_as(str(aging_path))
+        aging_html = aging_path.read_text(encoding="utf-8")
+        if "Accounts Receivable Aging" not in aging_html or "@page" not in aging_html:
+            raise AssertionError("AR aging HTML export is not a sure-document report")
+        with page.expect_popup() as aging_popup_info:
+            page.locator('section[role="region"] button', has_text="Open print view").first.click()
+        aging_popup = aging_popup_info.value
+        aging_popup.wait_for_load_state("load")
+        if "companyId=" not in aging_popup.url or "bookId=" not in aging_popup.url:
+            raise AssertionError(f"AR aging print view missing scope query: {aging_popup.url}")
+        if "Accounts Receivable Aging" not in aging_popup.inner_text("body") or "E2E Service Sale" in aging_popup.inner_text("body"):
+            raise AssertionError("AR aging print view content/scope mismatch")
+        aging_popup.close()
+        page.locator('section[role="region"] button', has_text="Open selected invoice").first.click()
+        _wait_body(page, "E2E-INV-3")
+        return "apply payment (pre-select, overpayment guard, idempotency), credit note flow/filter, blank full payment, AR aging buckets/drill-down/export/print scope"
+
+    step("AR payments, credit notes and AR aging", ar_payments_credit_aging)
+
+    def ap_bills_batches_tax() -> str:
+        ctrl = controller_page()
+        vendor_label = _contact_label(page, "/api/vendors", "vendors", "E2E Sub Vendor")
+        vendor_id = next(
+            row["id"]
+            for row in _api(page, "/api/vendors")["body"]["data"]["vendors"]
+            if row.get("name") == "E2E Sub Vendor"
+        )
+        _click_nav(page, "Bills")
+        _wait_body(page, "Bill details")
+        _wait_select_has_options(page, 'form[aria-label="Bill details"] #field-contact')
+        page.fill('form[aria-label="Bill details"] #field-number', "E2E-BILL-1")
+        page.select_option('form[aria-label="Bill details"] #field-contact', label=vendor_label)
+        page.fill('form[aria-label="Bill details"] #field-issueDate', "2026-03-05")
+        page.fill('form[aria-label="Bill details"] #field-dueDate', "2026-04-05")
+        page.select_option('form[aria-label="Bill details"] #field-currency', "USD")
+        page.fill('form[aria-label="Bill details"] #field-memo', "UI supplies")
+        _fill_document_lines(
+            page,
+            "Bill lines",
+            [{"description": "UI supplies", "account": "5100", "quantity": "1", "unitPrice": "40.00", "taxAmount": "0.00"}],
+        )
+        _wait_body(page, "Total 40.00")
+        _submit(page, "Bill details", "Create draft")
+        _wait_body(page, "E2E-BILL-1")
+        bill = _poll(
+            lambda: _api(page, "/api/bills?docType=bill")["body"]["data"]["invoices"],
+            lambda rows: any(row.get("number") == "E2E-BILL-1" and row.get("status") == "draft" for row in rows),
+            timeout=8,
+            message="bill draft created",
+        )
+        bill_id = next(row["id"] for row in bill if row.get("number") == "E2E-BILL-1")
+        _click_nav(ctrl, "Bills")
+        _wait_body(ctrl, "E2E-BILL-1")
+        ctrl.locator(".sure-table__row", has_text="E2E-BILL-1").first.click()
+        ctrl.locator('section[role="region"] button', has_text="Approve").first.click()
+        _poll(
+            lambda: _api(ctrl, "/api/bills?docType=bill")["body"]["data"]["invoices"],
+            lambda rows: any(row.get("number") == "E2E-BILL-1" and row.get("status") == "approved" for row in rows),
+            timeout=10,
+            message="bill approved",
+        )
+        ctrl.locator('section[role="region"] button', has_text="Post").first.click()
+        _poll(
+            lambda: _api(ctrl, "/api/bills?docType=bill")["body"]["data"]["invoices"],
+            lambda rows: any(row.get("number") == "E2E-BILL-1" and row.get("status") == "posted" for row in rows),
+            timeout=10,
+            message="bill posted",
+        )
+        # Bill credit from bill.
+        _click_nav(page, "Bills")
+        _wait_body(page, "E2E-BILL-1")
+        page.locator(".sure-table__row", has_text="E2E-BILL-1").first.click()
+        page.locator('section[role="region"] button', has_text="Create bill credit").first.click()
+        _wait_form_value(page, 'form[aria-label="Bill details"] #field-memo', "Credit for E2E-BILL-1")
+        page.fill('form[aria-label="Bill details"] #field-number', "E2E-BC-1")
+        _wait_body(page, "Total 40.00")
+        _submit(page, "Bill details", "Create draft")
+        _wait_body(page, "E2E-BC-1")
+        _click_nav(ctrl, "Bills")
+        _wait_body(ctrl, "E2E-BILL-1")
+        ctrl.select_option('form[aria-label="Bill filters"] #field-docType', label="Bill credits")
+        _submit(ctrl, "Bill filters", "Load bills")
+        _wait_body(ctrl, "E2E-BC-1")
+        ctrl.locator(".sure-table__row", has_text="E2E-BC-1").first.click()
+        ctrl.locator('section[role="region"] button', has_text="Approve").first.click()
+        _poll(
+            lambda: _api(ctrl, "/api/bills?docType=bill_credit")["body"]["data"]["invoices"],
+            lambda rows: any(row.get("number") == "E2E-BC-1" and row.get("status") == "approved" for row in rows),
+            timeout=10,
+            message="bill credit approved",
+        )
+        ctrl.locator('section[role="region"] button', has_text="Post").first.click()
+        _poll(
+            lambda: _api(ctrl, "/api/bills?docType=bill_credit")["body"]["data"]["invoices"],
+            lambda rows: any(row.get("number") == "E2E-BC-1" and row.get("status") == "posted" for row in rows),
+            timeout=10,
+            message="bill credit posted",
+        )
+        # AP aging.
+        _click_nav(page, "AP Aging")
+        _wait_body(page, "AP Aging filters")
+        page.fill('form[aria-label="AP Aging filters"] #field-asOf', "2026-12-31")
+        page.select_option('form[aria-label="AP Aging filters"] #field-currency', "USD")
+        _submit(page, "AP Aging filters", "Run AP Aging")
+        _wait_body(page, "Total outstanding")
+        _wait_body(page, "E2E-BILL-1")
+        page.locator(".sure-table__row", has_text="E2E-BILL-1").first.click()
+        _wait_body(page, "Selected E2E-BILL-1")
+        # Vendor 1099/tax summary.
+        _click_nav(page, "Vendor 1099/Tax")
+        _wait_body(page, "Vendor 1099 filters")
+        page.fill('form[aria-label="Vendor 1099 filters"] #field-year', "2026")
+        page.select_option('form[aria-label="Vendor 1099 filters"] #field-currency', "USD")
+        _submit(page, "Vendor 1099 filters", "Run vendor 1099 report")
+        _wait_body(page, "Vendor 1099 / Tax Summary")
+        _wait_body(page, "E2E Sub Vendor")
+        page.locator(".sure-table__row", has_text="E2E Sub Vendor").first.click()
+        _wait_body(page, "Vendor E2E Sub Vendor")
+        with page.expect_download() as tax_download_info:
+            page.locator('section[role="region"] button', has_text="Download CSV").first.click()
+        tax_download = tax_download_info.value
+        tax_path = Path(WORK) / "vendor-tax.csv"
+        tax_download.save_as(str(tax_path))
+        if not tax_path.read_text(encoding="utf-8").startswith("Vendor,Tax ID last 4"):
+            raise AssertionError("vendor 1099 CSV export header mismatch")
+        # Payment batch create/validate/approve/post with SoD.
+        _click_nav(page, "Payment Batches")
+        _wait_body(page, "Create payment batch")
+        _wait_body(page, "E2E-BILL-1")
+        page.locator('input[aria-label="Include E2E-BILL-1"]').first.check()
+        page.locator('input[aria-label="Amount E2E-BILL-1"]').first.fill("999.00")
+        _poll(lambda: _body(page), lambda text: "exceeds outstanding balance" in text, timeout=5, message="overpayment guard in batch builder")
+        if not page.locator("#sa-batch-create").is_disabled():
+            raise AssertionError("payment batch create should be disabled while amount exceeds outstanding")
+        page.locator('input[aria-label="Amount E2E-BILL-1"]').first.fill("")
+        _poll(lambda: _body(page), lambda text: "40.00 USD" in text, timeout=5, message="batch live total not updated")
+        page.click("#sa-batch-create")
+        _poll(
+            lambda: _api(page, "/api/payment-batches")["body"]["data"]["batches"],
+            lambda batches: any(batch.get("status") == "draft" for batch in batches),
+            timeout=10,
+            message="payment batch draft created",
+        )
+        batches = _api(page, "/api/payment-batches")["body"]["data"]["batches"]
+        batch = next(batch for batch in batches if batch.get("status") == "draft")
+        batch_id = batch["id"]
+        _wait_body(page, "Payment batch")
+        owner_approve = page.locator('section[role="region"] button', has_text="Approve batch").first
+        if not owner_approve.is_disabled() or "separation of duties" not in owner_approve.inner_text().lower():
+            raise AssertionError(f"owner batch approval not disabled by SoD: {owner_approve.inner_text()!r}")
+        _click_nav(ctrl, "Payment Batches")
+        _wait_body(ctrl, "Create payment batch")
+        _wait_body(ctrl, "draft")
+        ctrl.locator(".sure-table__row", has_text="draft").first.click()
+        ctrl.locator('section[role="region"] button', has_text="Approve batch").first.click()
+        _poll(
+            lambda: _api(ctrl, f"/api/payment-batches/{batch_id}")["body"]["data"]["batch"]["status"],
+            lambda status: status == "approved",
+            timeout=10,
+            message="payment batch approved",
+        )
+        ctrl.locator('section[role="region"] button', has_text="Post batch").first.click()
+        _poll(
+            lambda: _api(ctrl, f"/api/payment-batches/{batch_id}")["body"]["data"]["batch"]["status"],
+            lambda status: status == "posted",
+            timeout=10,
+            message="payment batch posted",
+        )
+        _poll(
+            lambda: _api(ctrl, "/api/bills?docType=bill")["body"]["data"]["invoices"],
+            lambda rows: any(row.get("number") == "E2E-BILL-1" and row.get("status") == "paid" for row in rows),
+            timeout=10,
+            message="bill paid by payment batch",
+        )
+        shared["vendor_id"] = vendor_id
+        shared["bill_id"] = bill_id
+        return "vendor bill/credit approve/post, AP aging, vendor 1099/tax export, payment batch overpayment guard + SoD approve/post"
+
+    step("AP bills, bill credits, payment batches, aging and 1099", ap_bills_batches_tax)
+
+    def treasury_bank_budget_schedule_fx() -> str:
+        accounts = _accounts(page)
+        # Bank import + match with account/statement pickers.
+        _click_nav(page, "Bank Reconciliation")
+        _wait_body(page, "Import bank statement")
+        page.select_option('form[aria-label="Import bank statement"] #field-bankAccount', label=_account_label(accounts, "1010"))
+        page.fill('form[aria-label="Import bank statement"] #field-bankFilename', "e2e-statement.csv")
+        page.select_option('form[aria-label="Import bank statement"] #field-bankFormat', "csv")
+        page.fill(
+            'form[aria-label="Import bank statement"] #field-bankContent',
+            "Date,Description,Amount,Reference\n2026-03-15,CUSTOMER PAYMENT E2E-INV-1,165.00,PAY-UI-1",
+        )
+        _submit(page, "Import bank statement", "Import statement")
+        _wait_body(page, "e2e-statement.csv")
+        statements = _poll(
+            lambda: _api(page, "/api/bank/statements")["body"]["data"]["statements"],
+            lambda rows: any(item.get("filename") == "e2e-statement.csv" for item in rows),
+            timeout=10,
+            message="bank statement listed",
+        )
+        statement = next(item for item in statements if item.get("filename") == "e2e-statement.csv")
+        _wait_body(page, "Match and reconcile")
+        statement_label = f"{statement['filename']} — {statement['sourceFormat']} — {statement['status']}"
+        page.select_option('form[aria-label="Match and reconcile"] #field-matchStatement', label=statement_label)
+        page.select_option('form[aria-label="Match and reconcile"] #field-matchAction', "match")
+        page.select_option('form[aria-label="Match and reconcile"] #field-matchAccount', label=_account_label(accounts, "1010"))
+        _submit(page, "Match and reconcile", "Run reconciliation action")
+        _poll(
+            lambda: _api(page, "/api/bank/statements")["body"]["data"]["statements"],
+            lambda rows: any(
+                item.get("id") == statement["id"]
+                and any(line.get("reconcileState") == "matched" for line in item.get("lines", []))
+                for item in rows
+            ),
+            timeout=10,
+            message="statement line matched",
+        )
+        # Budget setup + variance + dimensions.
+        _click_nav(page, "Budgets & Dimensions")
+        _wait_body(page, "Budget setup")
+        page.select_option('form[aria-label="Budget setup"] #field-budgetAction', "create")
+        page.fill('form[aria-label="Budget setup"] #field-budgetName', "E2E Budget")
+        page.fill('form[aria-label="Budget setup"] #field-budgetYear', "2026")
+        _submit(page, "Budget setup", "Save budget")
+        _wait_body(page, "E2E Budget")
+        budgets = _poll(
+            lambda: _api(page, "/api/budgets")["body"]["data"]["budgets"],
+            lambda rows: any(row.get("name") == "E2E Budget" for row in rows),
+            timeout=8,
+            message="budget not created",
+        )
+        budget_id = next(row["id"] for row in budgets if row.get("name") == "E2E Budget")
+        _poll(
+            lambda: page.locator('form[aria-label="Budget setup"] #field-budgetId option').all_inner_texts(),
+            lambda texts: any("E2E Budget" in text for text in texts),
+            timeout=8,
+            message="budget picker not populated",
+        )
+        budget_label = next(text for text in page.locator('form[aria-label="Budget setup"] #field-budgetId option').all_inner_texts() if "E2E Budget" in text)
+        page.select_option('form[aria-label="Budget setup"] #field-budgetAction', "set-amount")
+        page.select_option('form[aria-label="Budget setup"] #field-budgetId', label=budget_label)
+        page.select_option('form[aria-label="Budget setup"] #field-budgetAccount', label=_account_label(accounts, "5100"))
+        page.fill('form[aria-label="Budget setup"] #field-budgetPeriod', "2026-03")
+        page.fill('form[aria-label="Budget setup"] #field-budgetAmount', "500.00")
+        _submit(page, "Budget setup", "Save budget")
+        _poll(
+            lambda: _api(page, "/api/budgets")["body"]["data"]["budgets"],
+            lambda rows: any(row.get("id") == budget_id and len(row.get("amounts", [])) >= 1 for row in rows),
+            timeout=8,
+            message="budget amount not saved",
+        )
+        page.select_option('form[aria-label="Budget setup"] #field-budgetAction', "variance")
+        page.select_option('form[aria-label="Budget setup"] #field-budgetId', label=budget_label)
+        _submit(page, "Budget setup", "Save budget")
+        _poll(lambda: _body(page), lambda text: "2026-03" in text and "500.00" in text, timeout=10, message="budget variance not rendered")
+        _wait_body(page, "Cost center")
+        page.fill('form[aria-label="Cost center"] #field-ccCode', "CC-E2E")
+        page.fill('form[aria-label="Cost center"] #field-ccName', "E2E Cost Center")
+        _submit(page, "Cost center", "Add cost center")
+        _wait_body(page, "CC-E2E")
+        page.fill('form[aria-label="Job"] #field-jobCode', "JOB-E2E")
+        page.fill('form[aria-label="Job"] #field-jobName', "E2E Job")
+        _submit(page, "Job", "Add job")
+        _wait_body(page, "JOB-E2E")
+        # Scheduled journal create + idempotent run (balanced line editor, no JSON).
+        _click_nav(page, "Scheduled Journals")
+        _wait_body(page, "Recurring journal")
+        page.fill('form[aria-label="Recurring journal"] #field-scheduleName', "E2E Monthly Rent")
+        page.select_option('form[aria-label="Recurring journal"] #field-scheduleFrequency', "monthly")
+        page.fill('form[aria-label="Recurring journal"] #field-scheduleStart', "2026-03-01")
+        page.fill('form[aria-label="Recurring journal"] #field-scheduleDescription', "E2E monthly rent template")
+        page.select_option('form[aria-label="Recurring journal"] #field-scheduleAction', "create")
+        _fill_journal_lines(page, [("5100", "Rent", "50.00", ""), ("1010", "", "", "50.00")])
+        _poll(lambda: _body(page), lambda text: "Balanced" in text, timeout=5, message="schedule template lines balanced")
+        _submit(page, "Recurring journal", "Run schedule action")
+        _wait_body(page, "E2E Monthly Rent")
+        page.fill('form[aria-label="Recurring journal"] #field-scheduleRunAsOf', "2026-03-20")
+        page.select_option('form[aria-label="Recurring journal"] #field-scheduleAction', "run")
+        _submit(page, "Recurring journal", "Run schedule action")
+        _poll(
+            lambda: _api(page, "/api/scheduled/runs")["body"]["data"].get("runs", []),
+            lambda runs: len(runs) >= 1,
+            timeout=10,
+            message="scheduled run not recorded",
+        )
+        # FX rate feed + consolidation using currency pickers.
+        _click_nav(page, "Multi-Currency FX")
+        _wait_body(page, "Exchange rate / FX actions")
+        page.select_option('form[aria-label="Exchange rate / FX actions"] #field-fxFrom', "KWD")
+        page.select_option('form[aria-label="Exchange rate / FX actions"] #field-fxTo', "USD")
+        page.fill('form[aria-label="Exchange rate / FX actions"] #field-fxRate', "3.25")
+        page.fill('form[aria-label="Exchange rate / FX actions"] #field-fxDate', "2026-03-31")
+        page.select_option('form[aria-label="Exchange rate / FX actions"] #field-fxAction', "set-rate")
+        _submit(page, "Exchange rate / FX actions", "Run FX action")
+        _wait_body(page, "Rate KWD/USD stored for 2026-03-31.")
+        page.select_option('form[aria-label="Exchange rate / FX actions"] #field-fxAction', "consolidate")
+        _submit(page, "Exchange rate / FX actions", "Run FX action")
+        _wait_body(page, "Consolidation USD")
+        return "bank import+match pickers, budget setup/variance/dimensions, scheduled journal balanced template+run, FX rate/consolidation"
+
+    step("bank, budgets/dimensions, scheduled journals and FX screens", treasury_bank_budget_schedule_fx)
+
+    def ai_workflow() -> str:
+        ctrl = controller_page()
+        # Real TOTP enrollment for controller so AI approval satisfies MFA policy.
+        _click_nav(ctrl, "Settings")
+        _wait_body(ctrl, "TOTP MFA enrollment")
+        if ctrl.locator('section[role="region"] button', has_text="Enroll MFA").count() == 0:
             raise AssertionError("controller MFA enrollment action missing")
-        page_ctrl.locator('section[role="region"] button', has_text="Enroll MFA").first.click()
+        ctrl.locator('section[role="region"] button', has_text="Enroll MFA").first.click()
         enrollment_text = _poll(
-            lambda: page_ctrl.locator("pre.sa-pre").first.inner_text(),
+            lambda: ctrl.locator("pre.sa-pre").first.inner_text(),
             lambda text: "otpauthUri" in text,
             timeout=11,
             message="controller MFA enrollment secret never rendered",
         )
         controller_secret = json.loads(enrollment_text)["secret"]
-        page_ctrl.fill('form[aria-label="Confirm MFA enrollment"] #field-confirmCode', _safe_totp(controller_secret))
-        _submit(page_ctrl, "Confirm MFA enrollment")
-        _wait_body(page_ctrl, "MFA enabled.")
-        _click_nav(page, "Subledgers")
-        _wait_body(page, "Customers and vendors")
-        _click_nav(page_ctrl, "Subledgers")
-        _wait_body(page_ctrl, "Customers and vendors")
-
-        def fetch_json(page_obj, path: str):
-            return page_obj.evaluate(
-                "async (path) => { const response = await fetch(path); return await response.json(); }",
-                path,
-            )
-
-        # Contacts + live cross-session push.
-        page.fill('form[aria-label="New customer"] #field-customerName', "E2E Sub Customer")
-        page.fill('form[aria-label="New customer"] #field-customerEmail', "sub@example.test")
-        _submit(page, "New customer", "Add customer")
-        _wait_body(page, "E2E Sub Customer")
-        _poll(
-            lambda: _body(page_ctrl),
-            lambda text: "E2E Sub Customer" in text,
-            timeout=8,
-            message="controller did not receive live customer push",
-        )
-        page.fill('form[aria-label="New vendor"] #field-vendorName', "E2E Sub Vendor")
-        page.fill('form[aria-label="New vendor"] #field-vendorTaxId', "12-3456789")
-        page.select_option('form[aria-label="New vendor"] #field-vendorIs1099', "true")
-        _submit(page, "New vendor", "Add vendor")
-        _wait_body(page, "E2E Sub Vendor")
-
-        customers = fetch_json(page, "/api/customers")["data"]["customers"]
-        vendors = fetch_json(page, "/api/vendors")["data"]["vendors"]
-        customer_id = next(item["id"] for item in customers if item["name"] == "E2E Sub Customer")
-        vendor_id = next(item["id"] for item in vendors if item["name"] == "E2E Sub Vendor")
-
-        # Invoice + bill draft creation through generated forms.
-        inv_form = 'form[aria-label="New invoice or bill"]'
-        page.select_option(f"{inv_form} #field-invoiceDocType", "invoice")
-        page.fill(f"{inv_form} #field-invoiceNumber", "E2E-INV-1")
-        page.fill(f"{inv_form} #field-invoiceContactId", customer_id)
-        page.fill(f"{inv_form} #field-invoiceIssueDate", "2026-03-01")
-        page.fill(f"{inv_form} #field-invoiceDueDate", "2026-04-01")
-        page.fill(f"{inv_form} #field-invoiceCurrency", "USD")
+        ctrl.fill('form[aria-label="Confirm MFA enrollment"] #field-confirmCode', _safe_totp(controller_secret))
+        _submit(ctrl, "Confirm MFA enrollment")
+        _wait_body(ctrl, "MFA enabled.")
+        _click_nav(page, "AI")
+        _wait_body(page, "AI document ingestion")
+        ingest = 'form[aria-label="AI document ingestion"]'
+        page.fill(f"{ingest} #field-aiFilename", "ui-receipt.txt")
+        page.fill(f"{ingest} #field-aiMimeType", "text/plain")
         page.fill(
-            f"{inv_form} #field-invoiceLines",
-            '[{"account":"4020","description":"UI services","amount":"100.00"}]',
-        )
-        _submit(page, "New invoice or bill", "Create draft")
-        _wait_body(page, "E2E-INV-1")
-        _poll(
-            lambda: _body(page_ctrl),
-            lambda text: "E2E-INV-1" in text,
-            timeout=8,
-            message="controller did not receive live invoice push",
-        )
-        page.select_option(f"{inv_form} #field-invoiceDocType", "bill")
-        page.fill(f"{inv_form} #field-invoiceNumber", "E2E-BILL-1")
-        page.fill(f"{inv_form} #field-invoiceContactId", vendor_id)
-        page.fill(f"{inv_form} #field-invoiceIssueDate", "2026-03-05")
-        page.fill(f"{inv_form} #field-invoiceDueDate", "2026-04-05")
-        page.fill(f"{inv_form} #field-invoiceCurrency", "USD")
-        page.fill(
-            f"{inv_form} #field-invoiceLines",
-            '[{"account":"5100","description":"UI supplies","amount":"40.00"}]',
-        )
-        _submit(page, "New invoice or bill", "Create draft")
-        _wait_body(page, "E2E-BILL-1")
-
-        invoices = fetch_json(page, "/api/invoices?docType=invoice")["data"]["invoices"]
-        bills = fetch_json(page, "/api/bills?docType=bill")["data"]["invoices"]
-        invoice_id = next(item["id"] for item in invoices if item["number"] == "E2E-INV-1")
-        bill_id = next(item["id"] for item in bills if item["number"] == "E2E-BILL-1")
-
-        # Controller approves/posts owner-created documents (SoD across users).
-        wf = 'form[aria-label="Invoice/bill workflow"]'
-        page_ctrl.fill(f"{wf} #field-workflowInvoiceId", invoice_id)
-        page_ctrl.select_option(f"{wf} #field-workflowKind", "invoice")
-        page_ctrl.select_option(f"{wf} #field-workflowAction", "approve")
-        _submit(page_ctrl, "Invoice/bill workflow", "Run workflow action")
-        _poll(
-            lambda: page.locator(".sure-table__row", has_text="E2E-INV-1").first.inner_text(),
-            lambda text: "approved" in text,
-            timeout=10,
-            message="invoice approved row",
-        )
-        page_ctrl.select_option(f"{wf} #field-workflowAction", "post")
-        _submit(page_ctrl, "Invoice/bill workflow", "Run workflow action")
-        _poll(
-            lambda: page.locator(".sure-table__row", has_text="E2E-INV-1").first.inner_text(),
-            lambda text: "posted" in text,
-            timeout=10,
-            message="invoice posted row",
-        )
-        page_ctrl.fill(f"{wf} #field-workflowInvoiceId", bill_id)
-        page_ctrl.select_option(f"{wf} #field-workflowKind", "bill")
-        page_ctrl.select_option(f"{wf} #field-workflowAction", "approve")
-        _submit(page_ctrl, "Invoice/bill workflow", "Run workflow action")
-        _poll(
-            lambda: page.locator(".sure-table__row", has_text="E2E-BILL-1").first.inner_text(),
-            lambda text: "approved" in text,
-            timeout=10,
-            message="bill approved row",
-        )
-        page_ctrl.select_option(f"{wf} #field-workflowAction", "post")
-        _submit(page_ctrl, "Invoice/bill workflow", "Run workflow action")
-        _poll(
-            lambda: page.locator(".sure-table__row", has_text="E2E-BILL-1").first.inner_text(),
-            lambda text: "posted" in text,
-            timeout=10,
-            message="bill posted row",
-        )
-
-        # Payment application closes the invoice and posts the bank receipt.
-        pay_form = 'form[aria-label="Apply invoice or bill payment"]'
-        page.fill(f"{pay_form} #field-paymentInvoiceId", invoice_id)
-        page.fill(f"{pay_form} #field-paymentDate", "2026-03-15")
-        page.fill(f"{pay_form} #field-paymentAmount", "100.00")
-        page.fill(f"{pay_form} #field-paymentMethod", "bank")
-        page.fill(f"{pay_form} #field-paymentReference", "PAY-UI-1")
-        _submit(page, "Apply invoice or bill payment", "Apply payment")
-        _poll(
-            lambda: page.locator(".sure-table__row", has_text="E2E-INV-1").first.inner_text(),
-            lambda text: "paid" in text,
-            timeout=10,
-            message="invoice paid row",
-        )
-
-        # Bank statement import + rule/candidate matching through UI.
-        bank = 'form[aria-label="Import bank statement"]'
-        page.select_option(f"{bank} #field-bankAccount", "1010")
-        page.fill(f"{bank} #field-bankFilename", "e2e-statement.csv")
-        page.select_option(f"{bank} #field-bankFormat", "csv")
-        page.fill(
-            f"{bank} #field-bankContent",
-            "Date,Description,Amount,Reference\n2026-03-15,CUSTOMER PAYMENT E2E-INV-1,100.00,PAY-UI-1",
-        )
-        _submit(page, "Import bank statement", "Import statement")
-        _wait_body(page, "e2e-statement.csv")
-        statements = fetch_json(page, "/api/bank/statements")["data"]["statements"]
-        statement_id = next(item["id"] for item in statements if item["filename"] == "e2e-statement.csv")
-        rec = 'form[aria-label="Match and reconcile"]'
-        page.fill(f"{rec} #field-matchStatementId", statement_id)
-        page.select_option(f"{rec} #field-matchAction", "match")
-        _submit(page, "Match and reconcile", "Run reconciliation action")
-        _poll(
-            lambda: page.evaluate(
-                "async (id) => { const r = await (await fetch('/api/bank/statements')).json(); "
-                "const s = r.data.statements.find((x) => x.id === id); "
-                "return s && s.lines ? s.lines.filter((l) => l.reconcileState === 'matched').length : 0; }",
-                statement_id,
-            ),
-            lambda count: count >= 1,
-            timeout=10,
-            message="bank statement line did not match",
-        )
-
-        # FX rate feed (seeded 3-decimal KWD currency).
-        fx = 'form[aria-label="Exchange rate / FX actions"]'
-        page.fill(f"{fx} #field-fxFrom", "KWD")
-        page.fill(f"{fx} #field-fxTo", "USD")
-        page.fill(f"{fx} #field-fxRate", "3.25")
-        page.fill(f"{fx} #field-fxDate", "2026-03-31")
-        page.select_option(f"{fx} #field-fxAction", "set-rate")
-        _submit(page, "Exchange rate / FX actions", "Run FX action")
-        _wait_body(page, "Rate KWD/USD stored for 2026-03-31.")
-
-        # Budget setup + variance against posted bill actuals.
-        bud = 'form[aria-label="Budget setup"]'
-        page.select_option(f"{bud} #field-budgetAction", "create")
-        page.fill(f"{bud} #field-budgetName", "E2E Budget")
-        page.fill(f"{bud} #field-budgetYear", "2026")
-        _submit(page, "Budget setup", "Save budget")
-        _wait_body(page, "E2E Budget")
-        budgets = fetch_json(page, "/api/budgets")["data"]["budgets"]
-        budget_id = next(item["id"] for item in budgets if item["name"] == "E2E Budget")
-        page.select_option(f"{bud} #field-budgetAction", "set-amount")
-        page.fill(f"{bud} #field-budgetId", budget_id)
-        page.select_option(f"{bud} #field-budgetAccount", "5100")
-        page.fill(f"{bud} #field-budgetPeriod", "2026-03")
-        page.fill(f"{bud} #field-budgetAmount", "500.00")
-        _submit(page, "Budget setup", "Save budget")
-        _poll(
-            lambda: page.evaluate(
-                "async (id) => { const r = await (await fetch('/api/budgets')).json(); "
-                "const b = r.data.budgets.find((x) => x.id === id); return b && b.amounts ? b.amounts.length : 0; }",
-                budget_id,
-            ),
-            lambda count: count >= 1,
-            timeout=10,
-            message="budget amount not saved",
-        )
-        page.select_option(f"{bud} #field-budgetAction", "variance")
-        page.fill(f"{bud} #field-budgetId", budget_id)
-        _submit(page, "Budget setup", "Save budget")
-        _wait_body(page, "460.00")
-
-        # Recurring journal create + idempotent run through UI.
-        sch = 'form[aria-label="Recurring journal"]'
-        page.fill(f"{sch} #field-scheduleName", "E2E Monthly Rent")
-        page.select_option(f"{sch} #field-scheduleFrequency", "monthly")
-        page.fill(f"{sch} #field-scheduleStart", "2026-03-01")
-        page.select_option(f"{sch} #field-scheduleAction", "create")
-        _submit(page, "Recurring journal", "Run schedule action")
-        _wait_body(page, "E2E Monthly Rent")
-        page.fill(f"{sch} #field-scheduleRunAsOf", "2026-03-20")
-        page.select_option(f"{sch} #field-scheduleAction", "run")
-        _submit(page, "Recurring journal", "Run schedule action")
-        _poll(
-            lambda: fetch_json(page, "/api/scheduled/runs")["data"].get("runs", []),
-            lambda runs: len(runs) >= 1,
-            timeout=10,
-            message="scheduled run not recorded",
-        )
-
-        # AI document ingestion -> controller MFA/RBAC approval with post -> posted bill.
-        ai = 'form[aria-label="AI document ingestion"]'
-        page.fill(f"{ai} #field-aiFilename", "ui-receipt.txt")
-        page.fill(f"{ai} #field-aiMimeType", "text/plain")
-        page.fill(
-            f"{ai} #field-aiContent",
+            f"{ingest} #field-aiContent",
             "Vendor: E2E Sub Vendor\nDate: 2026-03-20\nTotal: 30.00\nAccount: 5100\n",
         )
         _submit(page, "AI document ingestion", "Create AI proposal")
-        _poll(
-            lambda: page.locator(".sure-table__row", has_text="document-ingestion").count(),
-            bool,
+        proposals = _poll(
+            lambda: _api(page, "/api/ai/proposals")["body"]["data"]["proposals"],
+            lambda rows: any(item.get("skillName") == "document-ingestion" and item.get("status") == "pending" for item in rows),
             timeout=10,
-            message="AI proposal row not rendered",
+            message="AI proposal not queued",
         )
-        proposals = fetch_json(page, "/api/ai/proposals")["data"]["proposals"]
-        proposal = next(item for item in proposals if item["skillName"] == "document-ingestion" and item["status"] == "pending")
+        proposal = next(item for item in proposals if item.get("skillName") == "document-ingestion" and item.get("status") == "pending")
+        _click_nav(ctrl, "AI")
+        _wait_body(ctrl, "pending")
+        payload = proposal.get("proposedPayload") or {}
+        summary = payload.get("contactName") or payload.get("description") or payload.get("kind") or "proposal"
+        proposal_label = f"{proposal['skillName']} — {proposal['status']} — {summary}"
         _poll(
-            lambda: _body(page_ctrl),
-            lambda text: "document-ingestion" in text,
-            timeout=8,
-            message="controller did not receive AI proposal push",
+            lambda: ctrl.locator('form[aria-label="Review AI proposal"] #field-aiProposal option').all_inner_texts(),
+            lambda texts: proposal_label in texts,
+            timeout=10,
+            message="AI proposal picker not populated",
         )
-        review = 'form[aria-label="Review AI proposal"]'
-        page_ctrl.fill(f"{review} #field-aiProposalId", proposal["id"])
-        page_ctrl.select_option(f"{review} #field-aiDecision", "approve")
-        page_ctrl.select_option(f"{review} #field-aiPost", "true")
-        _submit(page_ctrl, "Review AI proposal", "Submit review")
+        ctrl.select_option('form[aria-label="Review AI proposal"] #field-aiProposal', label=proposal_label)
+        ctrl.select_option('form[aria-label="Review AI proposal"] #field-aiDecision', "approve")
+        ctrl.select_option('form[aria-label="Review AI proposal"] #field-aiPost', "true")
+        _submit(ctrl, "Review AI proposal", "Submit review")
         _poll(
-            lambda: page.evaluate(
-                "async (id) => { const r = await (await fetch('/api/ai/proposals')).json(); "
-                "const p = r.data.proposals.find((x) => x.id === id); return p ? p.status : ''; }",
-                proposal["id"],
-            ),
-            lambda status: status == "applied",
+            lambda: _api(page, "/api/ai/proposals")["body"]["data"]["proposals"],
+            lambda rows: any(item.get("id") == proposal["id"] and item.get("status") == "applied" for item in rows),
             timeout=15,
             message="AI proposal not applied",
         )
         ai_bill_number = f"AI-{proposal['id'][:8]}"
-        _wait_body(page, ai_bill_number)
-
-        # Read-only financial Q&A + month-end checklist.
+        ai_bills = _api(page, f"/api/bills?docType=bill&q={ai_bill_number}")["body"]["data"]["invoices"]
+        if not any(row.get("number") == ai_bill_number for row in ai_bills):
+            raise AssertionError(f"AI approved/posted bill {ai_bill_number} missing")
         qa = 'form[aria-label="Financial Q&A / month-end checklist"]'
         page.fill(f"{qa} #field-aiQuestion", "What is the cash balance?")
         page.select_option(f"{qa} #field-aiQaAction", "ask")
@@ -1288,12 +2029,409 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
             timeout=10,
             message="month-end checklist not rendered",
         )
-        return (
-            "subledgers UI: customers/vendors, invoice+bill create/approve/post across users, payment, "
-            "bank import+match, FX rate, budget variance, scheduled run, AI ingest/approve/GL post, Q&A/checklist"
-        )
+        return "real-TOTP controller AI approval with GL post, proposal picker, Q&A and month-end checklist"
 
-    step("Phase 6B subledgers, bank, FX, budget, schedule and AI UI flows", subledgers_ui)
+    step("AI proposal approval, Q&A and checklist", ai_workflow)
+
+    def company_create_and_switch() -> str:
+        session = _api(page, "/api/session")["body"]["data"]
+        primary_id = session["activeCompanyId"]
+        shared["primary_company_id"] = primary_id
+        _click_nav(page, "Settings")
+        _wait_body(page, "Create company")
+        page.fill('form[aria-label="Create company"] #field-newCompanyId', "ui-prod-co")
+        page.fill('form[aria-label="Create company"] #field-newCompanySlug', "ui-prod-co")
+        page.fill('form[aria-label="Create company"] #field-newCompanyLegalName', "UI Production Co")
+        page.fill('form[aria-label="Create company"] #field-newCompanyBaseCurrency', "USD")
+        page.select_option('form[aria-label="Create company"] #field-newCompanyFiscalYearStartMonth', "1")
+        _submit(page, "Create company", "Create company")
+        _poll(
+            lambda: _api(page, "/api/session")["body"]["data"]["activeCompanyId"],
+            lambda value: value == "ui-prod-co",
+            timeout=12,
+            message="new company was not created/switched active",
+        )
+        _wait_body(page, "UI Production Co")
+        if page.locator("#sa-demo-banner").count() != 0:
+            raise AssertionError("demo banner unexpectedly shown for production company")
+        companies = _api(page, "/api/companies")["body"]["data"]["companies"]
+        if not any(company.get("id") == primary_id for company in companies) or not any(company.get("id") == "ui-prod-co" for company in companies):
+            raise AssertionError(f"company create lost existing production company: {companies}")
+        page.select_option('form[aria-label="Active company"] #field-companyId', label=_company_label(page, primary_id))
+        _submit(page, "Active company", "Switch company")
+        _poll(
+            lambda: _api(page, "/api/session")["body"]["data"]["activeCompanyId"],
+            lambda value: value == primary_id,
+            timeout=12,
+            message="could not switch back to primary production company",
+        )
+        return "create company via Settings POST /api/companies, auto-switch active scope, existing production company retained and switchable"
+
+    step("company create and switch via Settings", company_create_and_switch)
+
+    def demo_create_open_banner() -> str:
+        primary_id = shared["primary_company_id"]
+        _click_nav(page, "Settings")
+        _wait_body(page, "Demo & Training")
+        _wait_body(page, "NO WORM")
+        page.locator("#sa-demo-create").first.click()
+        _poll(
+            lambda: _api(page, "/api/demo/status")["body"]["data"]["status"]["companyStatus"],
+            lambda value: value == "demo",
+            timeout=30,
+            message="demo company not created",
+        )
+        session = _api(page, "/api/session")["body"]["data"]
+        example = next((company for company in session["companies"] if company.get("id") == "example-company"), None)
+        if not example or not example.get("isDemo"):
+            raise AssertionError(f"demo company missing isDemo flag in session: {session['companies']}")
+        if session["activeCompanyId"] != primary_id:
+            raise AssertionError("creating demo company must not switch active production company")
+        page.locator("#sa-demo-open").first.click()
+        _poll(
+            lambda: _api(page, "/api/session")["body"]["data"]["activeCompanyId"],
+            lambda value: value == "example-company",
+            timeout=15,
+            message="Open Example Company did not switch active company",
+        )
+        _wait_body(page, "Example Company — synthetic training data")
+        _poll(lambda: page.locator("#sa-demo-banner").count(), bool, timeout=8, message="persistent demo banner missing")
+        if page.locator("#sa-nav button", has_text="WORM").count() != 0:
+            raise AssertionError("demo company must not expose WORM navigation/actions")
+        _wait_body(page, "DEMO-INV-1001")
+        _click_nav(page, "AR Aging")
+        _wait_body(page, "AR Aging filters")
+        page.select_option('form[aria-label="AR Aging filters"] #field-currency', "USD")
+        _submit(page, "AR Aging filters", "Run AR Aging")
+        _wait_body(page, "Total outstanding")
+        _poll(lambda: page.locator(".sure-table__row").count(), lambda count: count > 0, timeout=10, message="demo AR aging rows missing")
+        demo_status = _api(page, "/api/demo/status")["body"]["data"]["status"]
+        if demo_status.get("wormEnabled") is not False or demo_status.get("companyStatus") != "demo":
+            raise AssertionError(f"demo status not WORM-free: {demo_status}")
+        if not any(count > 0 for count in (demo_status.get("counts") or {}).values()):
+            raise AssertionError("demo status has no synthetic counts")
+        if page.locator('form[aria-label="Invoice branding"], form[aria-label="Journal entry"]').count() < 0:
+            raise AssertionError("unreachable")
+        # Return to production with one click; production data unaffected.
+        page.locator("#sa-demo-return").first.click()
+        _poll(
+            lambda: _api(page, "/api/session")["body"]["data"]["activeCompanyId"],
+            lambda value: value == primary_id,
+            timeout=15,
+            message="Return to production company did not switch back",
+        )
+        _poll(lambda: page.locator("#sa-demo-banner").count(), lambda count: count == 0, timeout=8, message="demo banner remained after returning to production")
+        production_txs = _api(page, "/api/transactions?q=E2E%20Service%20Sale")["body"]["data"]["transactions"]
+        if not any(row.get("description") == "E2E Service Sale" for row in production_txs):
+            raise AssertionError("production company data was affected by demo creation/switch")
+        return "Settings demo create/open, persistent banner, demo badge, populated AR aging/invoices, no WORM UI, one-click production return and production isolation"
+
+    step("demo create/open, banner and production isolation", demo_create_open_banner)
+
+    def demo_branding_invoice() -> str:
+        # Open Example Company again for branding + branded invoice tests.
+        _click_nav(page, "Settings")
+        _wait_body(page, "Demo & Training")
+        page.locator("#sa-demo-open").first.click()
+        _poll(
+            lambda: _api(page, "/api/session")["body"]["data"]["activeCompanyId"],
+            lambda value: value == "example-company",
+            timeout=15,
+            message="could not reopen Example Company",
+        )
+        _wait_body(page, "Example Company — synthetic training data")
+        _click_nav(page, "Settings")
+        _wait_body(page, "Invoice branding")
+        _wait_body(page, "Example Company (Demo & Training)")
+        if page.locator("#sa-branding-wordmark").count() == 0 or page.locator('[data-preview="light"] svg').count() == 0:
+            raise AssertionError("demo branding preview/logo not rendered")
+        # Text edit.
+        page.fill('form[aria-label="Invoice branding"] #field-brandingDisplayName', "Example Company UI")
+        page.fill('form[aria-label="Invoice branding"] #field-brandingInvoiceFooter', "Thank you from Demo UI")
+        _submit(page, "Invoice branding", "Save branding")
+        _poll(
+            lambda: _api(page, "/api/branding")["body"]["data"]["branding"]["displayName"],
+            lambda value: value == "Example Company UI",
+            timeout=10,
+            message="branding text update failed",
+        )
+        # Dirty/409 resync.
+        page.fill('form[aria-label="Invoice branding"] #field-brandingDisplayName', "Stale Branding Attempt")
+        current = _api(page, "/api/branding")["body"]["data"]["branding"]
+        concurrent = _api(
+            page,
+            "/api/branding",
+            "PUT",
+            {"displayName": "Concurrent Branding", "expectedVersion": current["version"]},
+        )
+        if concurrent["status"] != 200:
+            raise AssertionError(f"concurrent branding update failed: {concurrent}")
+        _submit(page, "Invoice branding", "Save branding")
+        _wait_body(page, "Conflict detected (409)")
+        _poll(
+            lambda: page.locator('form[aria-label="Invoice branding"] #field-brandingDisplayName').input_value(),
+            lambda value: value == "Concurrent Branding",
+            timeout=10,
+            message="branding 409 resync did not reload latest values",
+        )
+        page.fill('form[aria-label="Invoice branding"] #field-brandingDisplayName', "Example Company UI")
+        _submit(page, "Invoice branding", "Save branding")
+        _poll(
+            lambda: _api(page, "/api/branding")["body"]["data"]["branding"]["displayName"],
+            lambda value: value == "Example Company UI",
+            timeout=10,
+            message="branding displayName restore failed",
+        )
+        # Logo replace via .svg file with alt/maxHeight/monochrome.
+        safe_svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 80 40"><rect x="0" y="0" width="20" height="20" fill="#1f5f8b"/><text x="24" y="24" font-size="12">UI</text></svg>'
+        svg_path = Path(WORK) / "logo-ui.svg"
+        svg_path.write_text(safe_svg, encoding="utf-8")
+        page.locator("#sa-branding-file").set_input_files(str(svg_path))
+        page.fill("#sa-branding-alt", "Demo UI logo")
+        page.fill("#sa-branding-max-height", "40")
+        if not page.locator("#sa-branding-monochrome").is_checked():
+            page.locator("#sa-branding-monochrome").check()
+        before_logo = _api(page, "/api/branding")["body"]["data"]["branding"]
+        page.locator("#sa-branding-logo-upload").first.click()
+        updated_branding = _poll(
+            lambda: _api(page, "/api/branding")["body"]["data"]["branding"],
+            lambda branding: branding.get("logoAlt") == "Demo UI logo" and branding.get("version", 0) > before_logo.get("version", 0),
+            timeout=12,
+            message="logo replace failed",
+        )
+        if updated_branding.get("logoMonochrome") is not True or "currentColor" not in (updated_branding.get("logoSvg") or ""):
+            raise AssertionError(f"logo monochrome/currentColor not stored: {updated_branding}")
+        _poll(lambda: page.locator('[data-preview="light"] svg[role="img"]').count(), bool, timeout=8, message="light logo preview missing")
+        _poll(lambda: page.locator('[data-preview="monochrome"] svg[data-logo-preview="monochrome"]').count(), bool, timeout=8, message="monochrome logo preview missing")
+        if page.locator('[data-preview="light"] svg[role="img"]').first.get_attribute("aria-label") != "Demo UI logo":
+            raise AssertionError("logo preview missing alt aria-label")
+        _wait_body(page, "max height 40pt")
+        # Malicious SVG is rejected by server and does not replace the logo.
+        logo_hash = updated_branding.get("logoSha256")
+        page.fill("#sa-branding-svg", '<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>')
+        page.locator("#sa-branding-logo-upload").first.click()
+        _wait_body(page, "E_SVG")
+        after_bad = _api(page, "/api/branding")["body"]["data"]["branding"]
+        if after_bad.get("logoSha256") != logo_hash:
+            raise AssertionError("rejected SVG mutated stored logo")
+        page.fill("#sa-branding-svg", "")
+        # Branded invoice preview/download/print with query scope and no cross-company leak.
+        _click_nav(page, "Invoices")
+        _wait_body(page, "DEMO-INV-1001")
+        page.locator(".sure-table__row", has_text="DEMO-INV-1001").first.click()
+        _wait_body(page, "Invoice DEMO-INV-1001")
+        demo_status = _api(page, "/api/demo/status")["body"]["data"]["status"]
+        demo_book_id = demo_status["bookId"]
+        with page.expect_popup() as popup_info:
+            page.locator('section[role="region"] button', has_text="Preview / print view").first.click()
+        popup = popup_info.value
+        _assert_demo_popup_scope(popup, "example-company", demo_book_id, "DEMO-INV-1001", True)
+        popup_body = popup.inner_text("body")
+        if "Example Company UI" not in popup_body or "E2E Service Sale" in popup_body or "E2E-INV-1" in popup_body:
+            raise AssertionError("branded demo invoice preview missing branding or leaked production data")
+        popup.close()
+        with page.expect_download() as html_info:
+            page.locator('section[role="region"] button', has_text="Download HTML").first.click()
+        html_download = html_info.value
+        doc_html_path = Path(WORK) / "demo-invoice.html"
+        html_download.save_as(str(doc_html_path))
+        doc_html = doc_html_path.read_text(encoding="utf-8")
+        if "DEMO-INV-1001" not in doc_html or "Example Company UI" not in doc_html or "<svg" not in doc_html:
+            raise AssertionError("downloaded branded invoice HTML missing expected content/logo")
+        if any(needle in doc_html.lower() for needle in ("<img", "<script", "<link", "@import")):
+            raise AssertionError("branded invoice HTML contains external/script elements")
+        file_page = page.context.new_page()
+        file_page.goto(doc_html_path.as_uri(), wait_until="load")
+        _assert_invoice_document(file_page, "DEMO-INV-1001", True)
+        file_page.close()
+        with page.expect_download() as json_info:
+            page.locator('section[role="region"] button', has_text="Download JSON").first.click()
+        json_download = json_info.value
+        doc_json_path = Path(WORK) / "demo-invoice.json"
+        json_download.save_as(str(doc_json_path))
+        doc_json = json.loads(doc_json_path.read_text(encoding="utf-8"))
+        if doc_json.get("schema") != "sure-accounting-invoice-document/1" or doc_json.get("number") != "DEMO-INV-1001":
+            raise AssertionError("branded invoice JSON envelope invalid")
+        if doc_json.get("scope", {}).get("companyId") != "example-company":
+            raise AssertionError("branded invoice JSON scope mismatch")
+        if doc_json.get("branding", {}).get("logoSha256") != logo_hash:
+            raise AssertionError("branded invoice JSON missing sanitized logo hash")
+        # Clear logo -> wordmark fallback preview + invoice document fallback.
+        _click_nav(page, "Settings")
+        _wait_body(page, "Invoice branding")
+        page.locator("#sa-branding-logo-remove").first.click()
+        _poll(
+            lambda: _api(page, "/api/branding")["body"]["data"]["branding"].get("logoSvg"),
+            lambda value: value is None,
+            timeout=10,
+            message="logo clear failed",
+        )
+        _wait_body(page, "No logo uploaded — wordmark fallback active: Example Company UI")
+        if page.locator('[data-preview="light"] svg').count() != 0:
+            raise AssertionError("logo preview still rendered after clear")
+        _click_nav(page, "Invoices")
+        _wait_body(page, "DEMO-INV-1001")
+        page.locator(".sure-table__row", has_text="DEMO-INV-1001").first.click()
+        _wait_body(page, "Invoice DEMO-INV-1001")
+        with page.expect_popup() as fallback_popup_info:
+            page.locator('section[role="region"] button', has_text="Preview / print view").first.click()
+        fallback_popup = fallback_popup_info.value
+        _assert_demo_popup_scope(fallback_popup, "example-company", demo_book_id, "DEMO-INV-1001", False)
+        if "Example Company UI" not in fallback_popup.inner_text("body"):
+            raise AssertionError("wordmark fallback document missing display name")
+        fallback_popup.close()
+        # Paste SVG upload flow (no file input).
+        _click_nav(page, "Settings")
+        _wait_body(page, "Invoice branding")
+        page.fill("#sa-branding-svg", safe_svg.replace("#1f5f8b", "#005577"))
+        page.fill("#sa-branding-alt", "Demo UI paste logo")
+        page.locator("#sa-branding-logo-upload").first.click()
+        _poll(
+            lambda: _api(page, "/api/branding")["body"]["data"]["branding"].get("logoAlt"),
+            lambda value: value == "Demo UI paste logo",
+            timeout=10,
+            message="pasted SVG logo upload failed",
+        )
+        _poll(lambda: page.locator('[data-preview="light"] svg').count(), bool, timeout=8, message="pasted SVG preview missing")
+        return "branding text edit, 409 resync, logo replace/validation E_SVG, light/monochrome previews, clear wordmark fallback, paste upload, branded invoice preview/HTML/JSON with scope and no cross-company leak"
+
+    step("branding panel and branded invoice documents", demo_branding_invoice)
+
+    def mobile_demo_banner_and_forms() -> str:
+        context_m = new_context(viewport={"width": 390, "height": 844})
+        page_m = context_m.new_page()
+        track(page_m, "mobile-demo")
+        _login(page_m, OWNER_EMAIL, OWNER_PASSWORD)
+        _wait_body(page_m, "E2E Conflict Recovered")
+        _click_nav(page_m, "Settings")
+        _wait_body(page_m, "Demo & Training")
+        page_m.locator("#sa-demo-open").first.click()
+        _poll(
+            lambda: _api(page_m, "/api/session")["body"]["data"]["activeCompanyId"],
+            lambda value: value == "example-company",
+            timeout=15,
+            message="mobile could not open demo company",
+        )
+        _wait_body(page_m, "Example Company — synthetic training data")
+        _poll(lambda: page_m.locator("#sa-demo-banner").count(), bool, timeout=8, message="mobile demo banner missing")
+        if not _no_horizontal_overflow(page_m):
+            raise AssertionError("mobile demo banner/settings overflow horizontally")
+        _click_nav(page_m, "Invoices")
+        _wait_body(page_m, "DEMO-INV-1001")
+        if not _no_horizontal_overflow(page_m):
+            raise AssertionError("mobile demo invoices overflow horizontally")
+        _click_nav(page_m, "Approvals" if False else "AR Aging")
+        _wait_body(page_m, "AR Aging filters")
+        if not _no_horizontal_overflow(page_m):
+            raise AssertionError("mobile demo AR aging overflow horizontally")
+        _click_nav(page_m, "Customers")
+        _wait_body(page_m, "Customer filters")
+        if not _no_horizontal_overflow(page_m):
+            raise AssertionError("mobile demo customers overflow horizontally")
+        page_m.close()
+        return "390x844 mobile demo banner and AR/AP forms/workbenches have no horizontal overflow"
+
+    step("mobile demo banner and workbench forms", mobile_demo_banner_and_forms)
+
+    def demo_reset_remove_and_rbac() -> str:
+        _click_nav(page, "Settings")
+        _wait_body(page, "Demo & Training")
+        page.locator("#sa-demo-reset").first.click()
+        _poll(
+            lambda: _api(page, "/api/demo/status")["body"]["data"]["status"]["seeded"],
+            lambda value: value is True,
+            timeout=30,
+            message="demo reset did not complete",
+        )
+        session = _api(page, "/api/session")["body"]["data"]
+        if session["activeCompanyId"] != "example-company":
+            raise AssertionError("demo reset unexpectedly changed active company")
+        if not _api(page, "/api/invoices?docType=invoice&q=DEMO-INV-1001")["body"]["data"]["invoices"]:
+            raise AssertionError("demo reset did not restore deterministic DEMO-INV-1001")
+        page.locator("#sa-demo-remove").first.click()
+        _poll(
+            lambda: _api(page, "/api/session")["body"]["data"],
+            lambda data: data.get("activeCompanyId") != "example-company"
+            and all(not company.get("isDemo") and company.get("id") != "example-company" for company in data.get("companies", [])),
+            timeout=30,
+            message="demo remove did not complete",
+        )
+        _poll(
+            lambda: page.locator("#sa-active-company").get_attribute("data-company-id"),
+            lambda value: value != "example-company",
+            timeout=15,
+            message="UI did not leave removed demo company scope",
+        )
+        _poll(
+            lambda: _api(page, "/api/demo/status")["body"]["data"]["status"]["companyStatus"],
+            lambda value: value == "absent",
+            timeout=15,
+            message="removed demo status not absent",
+        )
+        _poll(lambda: page.locator("#sa-demo-banner").count(), lambda count: count == 0, timeout=10, message="demo banner still visible after removal")
+        session = _api(page, "/api/session")["body"]["data"]
+        if session["activeCompanyId"] == "example-company":
+            raise AssertionError("active company remained example-company after removal")
+        company_ids = {company.get("id") for company in _api(page, "/api/companies")["body"]["data"]["companies"]}
+        if shared["primary_company_id"] not in company_ids or "ui-prod-co" not in company_ids:
+            raise AssertionError("production companies missing after demo removal")
+        # Switch to primary production to assert data survived.
+        if session["activeCompanyId"] != shared["primary_company_id"]:
+            page.select_option('form[aria-label="Active company"] #field-companyId', label=_company_label(page, shared["primary_company_id"]))
+            _submit(page, "Active company", "Switch company")
+            _poll(
+                lambda: _api(page, "/api/session")["body"]["data"]["activeCompanyId"],
+                lambda value: value == shared["primary_company_id"],
+                timeout=12,
+                message="could not switch back to primary after demo removal",
+            )
+        production_txs = _api(page, "/api/transactions?q=E2E%20Service%20Sale")["body"]["data"]["transactions"]
+        if not any(row.get("description") == "E2E Service Sale" for row in production_txs):
+            raise AssertionError("production data missing after demo reset/remove")
+        # Auditor RBAC denial for AR/AP/company/branding/demo mutations.
+        auditor_email = f"auditor-{secrets.token_hex(3)}{chr(64)}example.invalid"
+        auditor_password = f"Aud-{secrets.token_hex(4)}A1"
+        _click_nav(page, "Settings")
+        _wait_body(page, "Users & roles")
+        page.fill('form[aria-label="Create user"] #field-email', auditor_email)
+        page.fill('form[aria-label="Create user"] #field-password', auditor_password)
+        page.fill('form[aria-label="Create user"] #field-displayName', "Auditor")
+        page.select_option('form[aria-label="Create user"] #field-newRole', "auditor")
+        _submit(page, "Create user")
+        _wait_body(page, auditor_email)
+        context_aud = new_context()
+        page_aud = context_aud.new_page()
+        track(page_aud, "auditor", ignore=("403 (Forbidden)",))
+        _login(page_aud, auditor_email, auditor_password)
+        _click_nav(page_aud, "Customers")
+        _wait_body(page_aud, "Customer filters")
+        _wait_body(page_aud, "E2E Sub Customer")
+        if page_aud.locator('form[aria-label="Customer"]').count() != 0:
+            raise AssertionError("auditor unexpectedly sees customer mutation form")
+        _click_nav(page_aud, "Invoices")
+        _wait_body(page_aud, "E2E-INV-1")
+        if page_aud.locator('form[aria-label="Invoice details"]').count() != 0:
+            raise AssertionError("auditor unexpectedly sees invoice mutation form")
+        _click_nav(page_aud, "Settings")
+        _wait_body(page_aud, "Demo & Training")
+        _wait_body(page_aud, "Invoice branding")
+        if page_aud.locator('form[aria-label="Invoice branding"]').count() != 0:
+            raise AssertionError("auditor unexpectedly sees branding edit form")
+        if page_aud.locator("#sa-demo-create").count() > 0 and page_aud.locator("#sa-demo-create").first.is_enabled():
+            raise AssertionError("auditor unexpectedly can create demo company")
+        denied_customer = _api(page_aud, "/api/customers", "POST", {"name": "Forbidden Auditor Customer"})
+        if denied_customer["status"] != 403 or denied_customer["body"].get("code") != "E_AUTH_DENIED":
+            raise AssertionError(f"auditor customer mutation was not denied: {denied_customer}")
+        denied_demo = _api(page_aud, "/api/demo/create", "POST", {})
+        if denied_demo["status"] != 403 or denied_demo["body"].get("code") != "E_AUTH_DENIED":
+            raise AssertionError(f"auditor demo mutation was not denied: {denied_demo}")
+        denied_branding = _api(page_aud, "/api/branding", "PUT", {"displayName": "Auditor Branding"})
+        if denied_branding["status"] != 403 or denied_branding["body"].get("code") != "E_AUTH_DENIED":
+            raise AssertionError(f"auditor branding mutation was not denied: {denied_branding}")
+        page_aud.close()
+        return "demo reset/remove confirmations keep production data intact; auditor read-only workbenches and 403 E_AUTH_DENIED for customer/demo/branding mutations"
+
+    step("demo reset/remove and auditor RBAC denial", demo_reset_remove_and_rbac)
 
     def logout_step() -> str:
         _click_nav(page, "Sign out")

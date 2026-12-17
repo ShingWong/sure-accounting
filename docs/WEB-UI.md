@@ -63,25 +63,71 @@ MFA verification revokes the pre-MFA session after 5 failed codes.
 
 ## Screens
 
+Navigation is grouped into **General Ledger** (Accounts, Journals, Register,
+Trial Balance, Periods, GnuCash), **Receivables (AR)** (Customers, Invoices,
+Payments, AR Aging), **Payables (AP)** (Vendors, Bills, Payment Batches,
+AP Aging, Vendor 1099/Tax), **Planning & Treasury** (Bank Reconciliation,
+Budgets & Dimensions, Scheduled Journals, Multi-Currency FX) and
+**Reports, WORM, AI & Settings**. Every route is guarded by module flags and
+active-company RBAC in `navigate()`/`refreshSession()`; unauthorized tabs are
+hidden and redirect safely to Accounts. When the active company is the Example
+Company, WORM is hidden entirely and a persistent demo banner is shown above
+the navigation.
+
+All workbenches share the same data-entry UX: filtered/paginated master list
+with status badges and totals → selected detail with a `renderApprovalBanner`
+action bar/approval banner (state-driven actions, RBAC/SoD disabled reasons) →
+generated edit form, real record pickers populated from stores/APIs (no raw
+ID/JSON inputs in normal flows), server-first refresh + WebSocket reload
+subscriptions, 409 conflict resync, dirty-edit preservation, single toast
+errors, accessible labels and `.sa-table-wrap` responsive tables/forms.
+
 | Screen | Stack components | Verbs / flows |
 | --- | --- | --- |
 | Sign in / Register / MFA | generated `form`, generated menu switch | first-run owner registration, login, TOTP/recovery verification, logout |
-| Accounts / COA | generated `tree-table`, generated `form`, generated `approval-banner` | apply any of the 7 MIT COA templates, tree view, add/edit/archive accounts with optimistic version |
-| Journals | generated `form`, `split-line-editor`, `data-table`, `approval-banner` | live debit=credit balance gate, draft, approve, post, void, reverse, attachment metadata count |
-| Register | generated `form`, generated `data-table` | account running balance with date filters |
-| Trial Balance | generated `form`, generated `data-table` | exact rational debit/credit columns, balanced proof, currency/as-of/include-zero/pending |
+| Accounts / COA | generated `tree-table`, generated `form`, generated `approval-banner`, `sure-ui h()` | apply any of the 7 MIT COA templates, searchable/filterable tree (status/type), add/edit/archive accounts with optimistic version + inline validation, Open register shortcut; non-blocking “Try the Example Company” empty-state card when no accounts/transactions and no demo company |
+| Journals | generated `form`, generated `data-table`, `approval-banner`, product-domain `ui/src/journal-lines.ts` (reuses generated split math) | filtered/paginated list (status/account/date/search), composer with real account pickers + balanced exact split lines, edit existing draft (`PATCH` + `expectedVersion`), create/update draft, approve/post/reverse/void/copy, attachment metadata count/digest display, closed-period warning + `E_PERIOD_CLOSED` mapping, sure-document journal-register voucher print/download |
+| Register | generated `form`, generated `data-table` | account running balance with account picker, date/status filters and journal drill-down rows |
+| Trial Balance | generated `form`, generated `data-table`, generated `approval-banner` | exact rational debit/credit columns, balanced proof, currency/as-of/include-zero/pending, HTML/CSV/JSON download + scoped print view/Reports link |
 | Periods & Locks | generated `form`, `data-table`, `approval-banner` | open, soft/hard close, year-end close (closing entries), reopen; active lease-lock inspector |
-| WORM | generated `form`, `data-table`, `approval-banner`, `sure-ui h()` | Hidden from nav when `modules.worm=false` or the active company role lacks `worm:verify`; read-only roles see verify/proof but no Sync/Create backup/Restore controls; status/mode/head/pending, sync, DB-vs-S3/S3-only verify, transaction proof export, encrypted epoch backup, gated restore + replay with optional offline key input; server-first status store with WS `worm` reload push and company-switch refresh |
+| WORM | generated `form`, `data-table`, `approval-banner`, `sure-ui h()` | Hidden from nav when `modules.worm=false`, the active company role lacks `worm:verify`, or the active company is the Example Company; read-only roles see verify/proof but no Sync/Create backup/Restore controls; status/mode/head/pending, sync, DB-vs-S3/S3-only verify, transaction proof export, encrypted epoch backup, gated restore + replay with optional offline key input; server-first status store with WS `worm` reload push and company-switch refresh |
 | Reports | generated `form`, generated `data-table`, generated `approval-banner`, `sure-ui h()` | Server-scoped report query form (type, currency, dates, basis, comparative, budget id/year) populated from `GET /api/reports` (live `defaultCurrency`, hides `worm-certificate` without the worm module or `worm:verify`), preview table from deterministic single-format JSON, exact guard status/totals summary, and export actions to download print-ready HTML (`@page` + CSP sandbox), JSON or CSV or open the standalone print view carrying `companyId`/`bookId` query scope; hidden for roles without `report:read` (redirects to Accounts on company switch if role loses access) |
-| Subledgers (Phase 6B) | generated `form`, generated `data-table`, `sure-ui h()` | Hidden from nav when `modules.subledgers=false`; contacts (customers/vendors with 1099 flag), invoice/bill/credit-note draft creation + approve/post/void workflow, payment application, bank statement import (CSV/OFX/QFX/QIF/MT940) + match/reconcile actions, FX rate set/revalue/consolidate, budget setup/amount/variance, recurring journal create/run, optional AI document ingestion/review approve-reject/Q&A/checklist; refreshes live on `subledger`/`ai` WS reload pushes; server enforces auth/RBAC/MFA/SoD and company/book scope |
+| Customers / Vendors | generated `form`, `data-table`, `approval-banner`, `sure-ui h()` | search/status/1099-filtered paginated lists, create/edit/archive customers (email/billing address/currency/terms/tax id) and vendors (`is_1099`, tax id, terms, default expense account picker) with expectedVersion and WS `subledger` refresh |
+| Invoices (AR) | generated `form`, `data-table`, `approval-banner`, product-domain `ui/src/document-lines.ts` | filtered/paginated list (docType invoice/credit_note, status, customer, dates, search, client-side aging), detail with line table/actions, draft editor with customer/currency pickers, number suggestion, dates, terms/memo and reusable exact-rational line editor (description/account/qty/unit price/tax/cost center/job, live subtotal/tax/total), create/update draft, approve/post/void, copy to new draft, create credit note from invoice, apply payment shortcut, email action (disabled hint unless `mail` module configured), branded invoice preview/print view + HTML/JSON download with query scope |
+| Payments (AR) | generated `form`, `data-table`, `approval-banner` | open-invoice picker with exact outstanding balances (blank amount applies full outstanding), overpayment validation, date/method/reference/idempotency key, payment list with filters/details; pre-selected when arriving from an invoice “Apply payment” action |
+| Payment Batches (AP/AR) | `sure-ui h()` batch builder, generated `data-table`, `approval-banner` | currency/document-set picker, multi-select eligible posted bills/invoices with live exact total, duplicate/overpayment guard, create draft batch, approve/post with creator SoD disabled reasons, batch detail with line items and print button |
+| AR Aging / AP Aging | generated `form`, `data-table`, `approval-banner` | as-of/currency filtered server report, bucket summary + open-item table, row drill-down into Invoices/Bills, HTML/CSV/JSON download, scoped print view and Open in Reports link |
+| Vendor 1099/Tax | generated `form`, `data-table`, `approval-banner` | tax-year/currency filtered vendor summary, tax-id-last-4/billed/paid table, row detail drill-down, exports/print view/Reports link |
+| Bank Reconciliation | generated `form`, `data-table`, `approval-banner` | statement filters, CSV/OFX/QFX/QIF/MT940 import with account picker, statements + line detail with match status, statement/account/session pickers for match/start/complete reconciliation actions, sessions and bank rules tables |
+| Budgets & Dimensions | generated `form`, `data-table`, `approval-banner` | budget list/details, create budget, amount entry and variance table with budget/account pickers, cost center and job creation with customer picker |
+| Scheduled Journals | generated `form`, `data-table`, `approval-banner`, product-domain `ui/src/journal-lines.ts` | recurring journal composer with real account pickers and balanced split template lines (no raw JSON textarea), currency/date pickers, create/run due occurrences, schedule detail pause/resume, runs table |
+| Multi-Currency FX | generated `form`, `data-table` | currency pickers for FX rate set, revaluation and consolidation date/base currency, status summary and result table |
+| AI (optional) | generated `form`, `data-table`, `approval-banner` | proposal list, ingestion/categorization form, proposal picker approve/reject with post flag (MFA/RBAC/SoD server-enforced), read-only Q&A and month-end checklist; visible only with `modules.ai` + `ai:read` |
 | GnuCash | generated `form` + product-domain `ui/src/gnucash-panel.ts` | lazy clean-room XML/SQLite export download and import file upload (dry-run supported) |
-| Settings | sure-ui `mountThemeSwitcher` + generated `form`/`data-table`/`approval-banner` | all 7 themes, company switch, TOTP MFA enroll/confirm/disable, users/roles/status, module status |
+| Settings | sure-ui `mountThemeSwitcher` + generated `form`/`data-table`/`approval-banner`, product-domain `ui/src/demo-panel.ts`, `ui/src/branding-panel.ts` | all 7 themes; active company table with demo/production badges + switch form + Create company form (`id`/`slug`/`legalName`/`baseCurrency`/`fiscalYearStartMonth`, auto-refreshes session/switches); Demo & Training card (status, synthetic dataset counts, NO WORM note, Create/Open Example Company, confirmed Reset/Remove, RBAC disabled reasons); Invoice branding panel (read-only summary + edit form, logo file/paste upload/replace/remove, sanitized light/print + monochrome/currentColor previews, alt/maxHeight/monochrome controls, E_SVG/E_BRANDING_INVALID errors, 409 resync, wordmark fallback); TOTP MFA; users/roles/status; modules |
 
-`ui/src/gnucash-panel.ts` is the only product-domain component: GnuCash file
-selection/download semantics are accounting-specific. It uses the shared
-sure-ui `h()` factory and contains no HTML sinks. All generic form, table,
-tree, split-line editor, approval banner, menu and theme controls come from
-the Sure stack catalog.
+Product-domain UI modules (all markup still comes from generated sure-factor
+components or shared `sure-ui` `h()`; no HTML strings, HTML sinks or local DOM
+factories): `ui/src/gnucash-panel.ts`,
+`ui/src/branding-panel.ts` (branding form/logo preview), `ui/src/demo-panel.ts`
+(demo card and empty-state promo), `ui/src/document-lines.ts` (invoice/bill
+line-item editor), `ui/src/journal-lines.ts` (journal split-line composer
+reusing generated split math), `ui/src/contacts-payments-screens.ts`,
+`ui/src/document-workbench.ts`, `ui/src/journals-screen.ts`,
+`ui/src/settings-screen.ts`, `ui/src/treasury-screens.ts`,
+`ui/src/workbench.ts` and `ui/src/rational.ts` (shared product-domain
+workbench/rational helpers). These are documented for hub stack policy; where a
+generic control is missing upstream, the hub/catalog extension path is the
+preferred follow-up rather than additional product-local wrappers.
+
+**Demo banner and company switching:** when the active company has
+`isDemo: true`, a persistent banner “Example Company — synthetic training
+data” renders with **Return to production company** (one-click switch to the
+last non-demo company, falling back to the first non-demo company) and a
+Demo & training settings button, and WORM navigation/actions are hidden.
+Company creation/switching refreshes the session, core stores, WebSocket scope
+and screen route safely (preserving the current screen when still authorized,
+otherwise redirecting to Accounts).
 
 ## HTTP API
 
@@ -112,8 +158,8 @@ The response envelope is `{ ok: true, data }` or
 | `GET/POST /api/companies` | Company discovery (including `isDemo` and orphaned book-company discovery) and validated creation (`id`/`slug`/`legalName`/`baseCurrency`/`fiscalYearStartMonth`) without overwriting existing companies; requires `system_admin`/`company_owner` in auth-active mode |
 | `GET /api/demo/status`, `POST /api/demo/create`, `POST /api/demo/reset`, `DELETE /api/demo` | Example Company (Demo & Training) lifecycle with CSRF, auth/RBAC (`system_admin`/`company_owner`; simple local mode allowed), explicit `confirm:true` for reset/remove, bounded `asOf`/`assignEmail`, and audit events (`demo.seeded`/`demo.reset`/`demo.removed`); see `docs/DEMO-COMPANY.md` |
 | `GET/PUT /api/branding`, `POST/DELETE /api/branding/logo` | Company-scoped branding text and sanitized inline SVG logo (`E_BRANDING_INVALID`/`E_SVG`), optimistic `expectedVersion`, CSRF, RBAC (`report:read` / `company:manage`) and audit events; see `docs/INVOICE-BRANDING.md` |
-| `GET /api/invoices/:id/document`, `GET /api/bills/:id/document`, `GET /api/reports/invoice` | Deterministic branded invoice/credit-note/bill document HTML/JSON (inline SVG logo + wordmark fallback, flowing line table, `E_GUARD` totals checks, CSP sandbox; no external resources) |
-| `POST /api/bank/import`, `GET /api/bank/statements`, `/api/bank/statements/:id/match`, `POST /api/bank/sessions`, `POST /api/bank/sessions/:id/complete` | Clean-room bank import, rule/candidate matching and reconciliation sessions with statement locks and fail-closed mismatch checks |
+| `GET /api/invoices/:id/document`, `GET /api/bills/:id/document`, `GET /api/reports/invoice` | Deterministic branded invoice/credit-note/bill document HTML/JSON (inline SVG logo + wordmark fallback, flowing line table, `E_GUARD` totals checks, CSP sandbox; no external resources). Document routes accept membership/book-validated `companyId`/`bookId` query scope for header-less print/new-tab previews (header/query conflicts return 400) |
+| `POST /api/bank/import`, `GET /api/bank/statements`, `GET /api/bank/sessions`, `/api/bank/statements/:id/match`, `POST /api/bank/sessions`, `POST /api/bank/sessions/:id/complete` | Clean-room bank import, rule/candidate matching and reconciliation sessions with statement locks and fail-closed mismatch checks; `GET /api/bank/sessions` lists company/book-scoped reconciliation sessions for pickers |
 | `GET/POST /api/fx/rates`, `POST /api/fx/{revalue,realized}`, `GET /api/fx/consolidation` | Exchange rate feed, unrealized/realized FX postings and exact consolidation over `advanced-gl` prices |
 | `GET/POST /api/dimensions/{cost-centers,jobs}`, `POST /api/dimensions/tag`, `GET/POST /api/budgets`, `POST /api/budgets/:id/amounts`, `GET /api/budgets/:id/variance` | Cost centers/jobs tagging, budget amounts and exact variance projections |
 | `GET/POST /api/scheduled`, `POST /api/scheduled/run`, `GET /api/scheduled/runs`, `POST /api/scheduled/:id/{pause,resume}` | Recurring journals with idempotent scheduled runs through `advanced-gl` recurrences |
@@ -222,31 +268,53 @@ committed only after the preview API succeeds. See `docs/WEB-UI.md` for the API
 contract and `session-state.md` §12 for gate evidence.
 
 
-## Subledgers screen (Phase 6B)
+## Focused AR/AP/treasury workbenches (RC2 Work Order B)
 
-`ui/src/subledgers-screen.ts` is composed exclusively from generated
-sure-factor `form`/`data-table` renderers and the shared sure-ui `h()` safe DOM
-factory (zero HTML strings/sinks). The nav tab appears only when
-`session.modules.subledgers` is true, and `navigate()`/`refreshSession()` guard
-the route so disabled modules never fetch. Every section, fetch and mutation
-form is gated by active-company RBAC predicates and module flags
-(`modules.subledgers`, `modules["advanced-gl"]`, `modules.ai`): read-only
-roles (for example `auditor`) see read lists but zero mutation forms; advanced
-scheduled/budget actions require `advanced-gl`; AI panels require `ai` +
-`ai:read`/`ai:manage`/`ai:approve`. Forms use `mountForm` with exact field
-validation labels and generated controls; tables are wrapped in
-`.sa-table-wrap` so mobile viewports do not overflow. Mutations call the
-same-origin `/api/*` client with CSRF tokens and active company/book scope,
-surface server errors as toasts, resync through `isConflictError`/`ctx.resync`
-on 409 conflicts (fresh form state, no resync loop), and subscribe to WebSocket
-`subledger`/`ai` reload events so another authenticated session's
-invoice/payment/AI changes refresh live.
+The previous single Subledgers page (`ui/src/subledgers-screen.ts`) was
+replaced by focused, role/module-gated screens: Customers, Vendors, Invoices,
+Bills, AR Payments, Payment Batches, AR/AP Aging, Vendor 1099/Tax, Bank
+Reconciliation, Budgets & Dimensions, Scheduled Journals, Multi-Currency FX
+and optional AI. They are composed exclusively from generated sure-factor
+`form`/`data-table`/`approval-banner` renderers and the shared sure-ui `h()`
+safe DOM factory (zero HTML strings/sinks or local DOM factories). AR/AP and
+treasury nav groups appear only when `session.modules.subledgers` and the role
+can read reports; scheduled/FX additionally require `advanced-gl`; AI requires
+`modules.ai` + `ai:read`; WORM is hidden for the Example Company;
+`navigate()`/`refreshSession()` guard every route so disabled modules/roles
+never fetch. Every section, fetch and mutation form is gated by active-company
+RBAC predicates: read-only roles (for example `auditor`) see read lists but
+zero mutation forms; mutation buttons show disabled RBAC/SoD reasons. Forms use
+`mountForm` with exact field validation labels and generated controls;
+record pickers are populated from stores/APIs (accounts, customers, vendors,
+currencies, open invoices, statements, budgets, schedules, dimensions,
+proposals) with no raw ID/JSON textarea inputs in normal flows; tables and
+line editors are wrapped in `.sa-table-wrap` so mobile viewports do not
+overflow. Mutations call the same-origin `/api/*` client with CSRF tokens and
+active company/book scope, surface server errors as toasts (including
+`E_PERIOD_CLOSED`/`E_SVG`/`E_BRANDING_INVALID`), resync through
+`isConflictError`/`ctx.resync` on `E_CONFLICT` 409s (fresh form state, no
+resync loop), preserve dirty edits across WS reloads where applicable, and
+subscribe to WebSocket `subledger`/`transaction`/`ai` reload events so another
+authenticated session's changes refresh live.
 
-The screen covers customers/vendors, invoice/bill/credit-note drafts and
-approve/post/void workflow, payment application, bank import/match/reconcile
-(including reconcile session start/complete actions), FX rate actions, budget
-setup/variance, scheduled journal creation/run and optional AI
-ingestion/review/approval/Q&A/checklist. All authorization remains
+The workbenches cover customer/vendor create/edit/archive (including 1099,
+tax id, terms, default expense account), multi-line invoice/bill/credit-note
+draft editing with the reusable exact BigInt line-item editor
+(`ui/src/document-lines.ts`), draft `PATCH` updates with `expectedVersion`,
+approve/post/void/copy, master list filters/search/status/aging filters and
+cursor pagination, invoice payment pre-selection and standalone apply-payment
+(blank amount = full outstanding, overpayment guard, idempotency), credit
+note/bill-credit prefill from source documents, payment batches with live
+exact totals, duplicate/overpayment guards, SoD approve/post, AR/AP aging and
+vendor 1099/tax with drill-down and export/print, bank import/match/reconcile
+with statement/account/session pickers, budget setup/variance/dimensions,
+scheduled journals with balanced template lines (no JSON textarea), FX
+currency pickers, and optional AI ingestion/review/approval/Q&A/checklist.
+Settings adds the Demo & Training card, empty-state Try the Example Company
+prompt, company create/switch with demo/production badges and the Invoice
+branding panel (sanitized SVG previews, validation, 409 resync, wordmark
+fallback). Branded invoice/bill documents open in query-scoped print views or
+download HTML/JSON. All authorization remains
 server-side: auth-active sessions must satisfy RBAC (`invoice:manage`,
 `bill:manage`, `payment:manage`, `bank:import`, `reconciliation:manage`,
 `fx:manage`, `budget:manage`, `scheduled:manage`, `ai:manage`, `ai:approve`,
@@ -262,5 +330,11 @@ JSON/path params return 400 `E_CLI_ARGS`, and WebSocket `subledger`/`ai`
 broadcasts are gated by read permissions. The Phase 6B E2E matrix includes a
 dedicated subledger RBAC denial step (auditor sees zero mutation forms and
 `POST /api/customers` returns 403 `E_AUTH_DENIED`), real-TOTP MFA controller
-approval of AI proposals, mobile Subledgers viewport coverage, and a packaged
-SEA `--subledgers` smoke over customer → invoice → approve → post → aging.
+approval of AI proposals, mobile workbench/demo-banner/forms viewport
+coverage, and a packaged SEA `--subledgers` smoke over customer → invoice →
+approve → post → aging. Work Order B extends the committed Playwright matrix
+to 36 flows including demo lifecycle, company create/switch, branding
+upload/replace/clear/409/E_SVG, branded invoice preview/download/print scope
+isolation, GL draft edit/filter/closed-period/voucher, AR/AP draft lifecycle,
+payments, credit notes, payment batches, aging/tax exports, bank/budget/
+schedule/FX/AI pickers and auditor RBAC denial.

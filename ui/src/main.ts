@@ -1,34 +1,53 @@
 // SPDX-License-Identifier: MIT
 // Entry point for the server-hosted, zero-hydration UI. The server is the
 // source of truth (sure-state server-first stores + WebSocket push); no
-// client framework or hydration bundle is involved.
+// client framework or hydration bundle is involved. Navigation is grouped by
+// General Ledger / AR / AP / Planning & Treasury / Reports, WORM, AI & Settings
+// and every route is RBAC/module/demo-guarded.
 
 import { applyTheme, h, replaceChildren } from "@shing.wong/sure-ui";
 import { api, setActiveScope } from "./api.ts";
 import { mfaSpec, registerSpec, loginSpec } from "./forms.ts";
-import { mountForm, muted, notify, showConflictBanner, errorMessage, canWormVerify, canReportRead, canSubledgers } from "./helpers.ts";
+import {
+  activeCompany,
+  canAiRead,
+  canReportRead,
+  canSubledgers,
+  canWormVerify,
+  clearConflictBanner,
+  errorMessage,
+  isDemoSession,
+  mountForm,
+  notify,
+  showConflictBanner,
+  statusBadge,
+  val,
+} from "./helpers.ts";
 import { PushBus } from "./ws.ts";
 import { createStores, type AppStores } from "./stores.ts";
+import { clearWorkbenchCaches } from "./workbench.ts";
 import {
   accountsScreen,
   gnucashScreen,
-  journalsScreen,
   periodsScreen,
   registerScreen,
   reportsScreen,
-  settingsScreen,
   trialBalanceScreen,
   wormScreen,
   type ScreenContext,
   type ScreenHandle,
   type SessionData,
 } from "./screens.ts";
+import { journalsScreen } from "./journals-screen.ts";
+import { settingsScreen } from "./settings-screen.ts";
+import { contactsScreen, arPaymentsScreen, paymentBatchesScreen, agingScreen, vendorTaxScreen } from "./contacts-payments-screens.ts";
+import { invoicesScreen, billsScreen } from "./document-workbench.ts";
+import { bankScreen, budgetsScreen, scheduledScreen, fxScreen, aiScreen } from "./treasury-screens.ts";
 import renderMenu from "./generated/menu.ts";
 import renderForm from "./generated/form.ts";
-import { subledgersScreen } from "./subledgers-screen.ts";
+
 const renderLoginForm = renderForm;
 const renderRegisterForm = renderForm;
-import { val } from "./helpers.ts";
 
 const appRoot = document.getElementById("app") as HTMLElement;
 const pushBus = new PushBus();
@@ -38,8 +57,146 @@ let currentScreen = "accounts";
 let currentCleanup: Array<() => void> = [];
 let mainHost: HTMLElement | null = null;
 let metaHost: HTMLElement | null = null;
+let demoBannerHost: HTMLElement | null = null;
+let navHost: HTMLElement | null = null;
 let authMode: "login" | "register" | "mfa" = "login";
 let statusUnsubscribe: (() => void) | null = null;
+let lastProductionCompanyId = "";
+
+try {
+  lastProductionCompanyId = localStorage.getItem("sure-accounting-production-company") ?? "";
+} catch {
+  lastProductionCompanyId = "";
+}
+
+function rememberProductionCompany(data: SessionData): void {
+  if (isDemoSession(data)) return;
+  const id = data.activeCompanyId ?? "";
+  if (!id) return;
+  lastProductionCompanyId = id;
+  try {
+    localStorage.setItem("sure-accounting-production-company", id);
+  } catch {
+    // localStorage unavailable
+  }
+}
+
+function productionCompanyId(data: SessionData): string {
+  const companies = Array.isArray(data.companies) ? data.companies : [];
+  const nonDemo = companies.filter((company) => !company.isDemo);
+  if (nonDemo.length === 0) return "";
+  if (lastProductionCompanyId && nonDemo.some((company) => company.id === lastProductionCompanyId)) {
+    return lastProductionCompanyId;
+  }
+  return nonDemo[0]!.id;
+}
+
+function isAdvancedGlEnabled(data: SessionData): boolean {
+  return Boolean(data.modules["advanced-gl"] ?? (data.modules as Record<string, boolean>).advancedGl);
+}
+
+function canAccessScreen(data: SessionData, name: string): boolean {
+  switch (name) {
+    case "accounts":
+    case "journals":
+    case "register":
+    case "trial-balance":
+    case "periods":
+    case "gnucash":
+    case "settings":
+      return true;
+    case "reports":
+      return canReportRead(data);
+    case "worm":
+      return canWormVerify(data);
+    case "customers":
+    case "invoices":
+    case "ar-payments":
+    case "ar-aging":
+    case "vendors":
+    case "bills":
+    case "payment-batches":
+    case "ap-aging":
+    case "vendor-tax":
+    case "bank":
+    case "budgets":
+      return canSubledgers(data) && canReportRead(data);
+    case "scheduled":
+    case "fx":
+      return canSubledgers(data) && canReportRead(data) && isAdvancedGlEnabled(data);
+    case "ai":
+      return canSubledgers(data) && canAiRead(data);
+    default:
+      return false;
+  }
+}
+
+interface NavGroupSpec {
+  label: string;
+  items: Array<Record<string, unknown>>;
+}
+
+function navGroups(): NavGroupSpec[] {
+  if (!session) return [];
+  const item = (id: string, label: string, title: string): Record<string, unknown> => ({
+    id,
+    label,
+    title,
+    active: currentScreen === id,
+  });
+  const subledgers = canSubledgers(session) && canReportRead(session);
+  const groups: NavGroupSpec[] = [
+    {
+      label: "General Ledger",
+      items: [
+        item("accounts", "Accounts", "Chart of accounts"),
+        item("journals", "Journals", "Journal entries"),
+        item("register", "Register", "Account register"),
+        item("trial-balance", "Trial Balance", "Trial balance"),
+        item("periods", "Periods", "Accounting periods & locks"),
+        item("gnucash", "GnuCash", "GnuCash import/export"),
+      ],
+    },
+  ];
+  if (subledgers) {
+    groups.push({
+      label: "Receivables (AR)",
+      items: [
+        item("customers", "Customers", "AR customers"),
+        item("invoices", "Invoices", "AR invoices & credit notes"),
+        item("ar-payments", "Payments", "AR payment application"),
+        item("ar-aging", "AR Aging", "Accounts receivable aging"),
+      ],
+    });
+    groups.push({
+      label: "Payables (AP)",
+      items: [
+        item("vendors", "Vendors", "AP vendors & 1099"),
+        item("bills", "Bills", "AP bills & bill credits"),
+        item("payment-batches", "Payment Batches", "AP payment batches"),
+        item("ap-aging", "AP Aging", "Accounts payable aging"),
+        item("vendor-tax", "Vendor 1099/Tax", "Vendor 1099/tax summary"),
+      ],
+    });
+    const planning: Array<Record<string, unknown>> = [
+      item("bank", "Bank Reconciliation", "Bank import & reconciliation"),
+      item("budgets", "Budgets & Dimensions", "Budgets, cost centers & jobs"),
+    ];
+    if (isAdvancedGlEnabled(session)) {
+      planning.push(item("scheduled", "Scheduled Journals", "Recurring journals"));
+      planning.push(item("fx", "Multi-Currency FX", "FX rates, revaluation & consolidation"));
+    }
+    groups.push({ label: "Planning & Treasury", items: planning });
+  }
+  const lastItems: Array<Record<string, unknown>> = [];
+  if (canReportRead(session)) lastItems.push(item("reports", "Reports", "Financial reports & exports"));
+  if (canWormVerify(session)) lastItems.push(item("worm", "WORM", "WORM archival & backups"));
+  if (canSubledgers(session) && canAiRead(session)) lastItems.push(item("ai", "AI", "Optional AI review, Q&A & checklist"));
+  lastItems.push(item("settings", "Settings", "Settings, users, demo & branding"));
+  lastItems.push({ id: "logout", label: "Sign out", title: "Sign out", dividerBefore: true, align: "end" });
+  groups.push({ label: "Reports, WORM, AI & Settings", items: lastItems });
+  return groups;
+}
 
 function disposeScreen(): void {
   for (const fn of currentCleanup) {
@@ -134,7 +291,7 @@ function renderAuth(): void {
         });
         if (data.authenticated) {
           await enterApp(data);
-        } else if (data.mfaRequired || (data as any).mfaRequired) {
+        } else if (data.mfaRequired) {
           authMode = "mfa";
           renderAuth();
         } else {
@@ -148,10 +305,23 @@ function renderAuth(): void {
   });
 }
 
+async function reloadCoreStores(): Promise<void> {
+  if (!stores) return;
+  await Promise.all([
+    stores.accounts.fetch().catch(() => undefined),
+    stores.transactions.fetch().catch(() => undefined),
+    stores.periods.fetch().catch(() => undefined),
+    stores.worm.fetch().catch(() => undefined),
+  ]);
+}
+
 async function enterApp(data: SessionData): Promise<void> {
   session = data;
-  currentScreen = "accounts";
+  rememberProductionCompany(data);
+  currentScreen = canAccessScreen(data, "accounts") ? "accounts" : "accounts";
   setActiveScope(data.activeCompanyId, data.activeBookId);
+  clearWorkbenchCaches();
+  clearConflictBanner();
   pushBus.clearHandlers();
   stores = createStores(pushBus);
   try {
@@ -171,6 +341,7 @@ function createContext(): ScreenContext {
     navigate,
     logout,
     refreshSession,
+    refreshWorkspace,
     setActiveCompany,
     resync: async (error, refresh) => {
       showConflictBanner(
@@ -196,14 +367,40 @@ function buildScreen(name: string, ctx: ScreenContext): ScreenHandle {
       return trialBalanceScreen(ctx);
     case "reports":
       return reportsScreen(ctx);
-    case "subledgers":
-      return subledgersScreen(ctx);
     case "periods":
       return periodsScreen(ctx);
     case "gnucash":
       return gnucashScreen(ctx);
     case "worm":
       return wormScreen(ctx);
+    case "customers":
+      return contactsScreen(ctx, "customer");
+    case "vendors":
+      return contactsScreen(ctx, "vendor");
+    case "invoices":
+      return invoicesScreen(ctx);
+    case "bills":
+      return billsScreen(ctx);
+    case "ar-payments":
+      return arPaymentsScreen(ctx);
+    case "payment-batches":
+      return paymentBatchesScreen(ctx);
+    case "ar-aging":
+      return agingScreen(ctx, "ar");
+    case "ap-aging":
+      return agingScreen(ctx, "ap");
+    case "vendor-tax":
+      return vendorTaxScreen(ctx);
+    case "bank":
+      return bankScreen(ctx);
+    case "budgets":
+      return budgetsScreen(ctx);
+    case "scheduled":
+      return scheduledScreen(ctx);
+    case "fx":
+      return fxScreen(ctx);
+    case "ai":
+      return aiScreen(ctx);
     case "settings":
       return settingsScreen(ctx);
     default:
@@ -213,77 +410,114 @@ function buildScreen(name: string, ctx: ScreenContext): ScreenHandle {
 
 function navigate(name: string): void {
   if (!session || !stores || !mainHost) return;
-  if (name === "worm" && !canWormVerify(session)) name = "accounts";
-  if (name === "subledgers" && !canSubledgers(session)) name = "accounts";
+  if (!canAccessScreen(session, name)) name = "accounts";
   disposeScreen();
   currentScreen = name;
   const ctx = createContext();
   const handle = buildScreen(name, ctx);
   replaceChildren(mainHost, handle.element);
-  refreshNavActive();
+  renderNav();
+  renderDemoBanner();
 }
 
-function refreshNavActive(): void {
-  const nav = document.getElementById("sa-nav");
-  if (!nav) return;
-  const items = navItems();
-  const menu = renderMenu({
-    label: "Primary navigation",
-    position: "left",
-    items,
-    onSelect: (item: any) => {
-      if (item.id === "logout") void logout();
-      else navigate(item.id);
+function renderNav(): void {
+  if (!navHost) navHost = document.getElementById("sa-nav");
+  if (!navHost) return;
+  const groups = navGroups();
+  const content = groups.map((group) =>
+    h(
+      "div",
+      { class: "sa-nav-group", role: "group", "aria-label": group.label },
+      h("span", { class: "sa-nav-group__label" }, group.label),
+      renderMenu({
+        label: group.label,
+        position: "left",
+        items: group.items,
+        onSelect: (item: any) => {
+          if (item.id === "logout") void logout();
+          else navigate(item.id);
+        },
+      }),
+    ),
+  );
+  replaceChildren(navHost, ...content);
+}
+
+function renderDemoBanner(): void {
+  if (!demoBannerHost || !session) return;
+  if (!isDemoSession(session)) {
+    replaceChildren(demoBannerHost);
+    return;
+  }
+  const productionId = productionCompanyId(session);
+  const production = (session.companies ?? []).find((company) => company.id === productionId);
+  const returnButton = h(
+    "button",
+    {
+      id: "sa-demo-return",
+      type: "button",
+      class: "btn-primary",
+      disabled: !productionId,
+      onclick: async () => {
+        if (!productionId) return;
+        await setActiveCompany(productionId);
+      },
     },
-  });
-  replaceChildren(nav, menu);
+    productionId ? `Return to production company${production ? `: ${production.name}` : ""}` : "No production company yet",
+  );
+  const settingsButton = h(
+    "button",
+    {
+      id: "sa-demo-settings",
+      type: "button",
+      class: "btn-secondary",
+      onclick: () => navigate("settings"),
+    },
+    "Demo & training settings",
+  );
+  replaceChildren(
+    demoBannerHost,
+    h(
+      "div",
+      { id: "sa-demo-banner", class: "sa-banner sa-banner--warning sa-demo-banner", role: "status" },
+      h("strong", null, "Example Company — synthetic training data"),
+      h("span", null, "All customers, vendors, tax IDs and transactions are fictional. Demo has no WORM actions."),
+      h("span", { class: "sa-demo-banner__actions" }, returnButton, settingsButton),
+    ),
+  );
 }
 
-function navItems(): Array<Record<string, unknown>> {
-  return [
-    { id: "accounts", label: "Accounts", title: "Chart of accounts", active: currentScreen === "accounts" },
-    { id: "journals", label: "Journals", title: "Journal entries", active: currentScreen === "journals" },
-    { id: "register", label: "Register", title: "Account register", active: currentScreen === "register" },
-    { id: "trial-balance", label: "Trial Balance", title: "Trial balance", active: currentScreen === "trial-balance" },
-    ...(session && canReportRead(session)
-      ? [{ id: "reports", label: "Reports", title: "Financial reports & exports", active: currentScreen === "reports" }]
-      : []),
-    ...(session && canSubledgers(session)
-      ? [{ id: "subledgers", label: "Subledgers", title: "AR, AP, bank, FX, budgets & AI", active: currentScreen === "subledgers" }]
-      : []),
-    { id: "periods", label: "Periods", title: "Accounting periods & locks", active: currentScreen === "periods" },
-    { id: "gnucash", label: "GnuCash", title: "GnuCash import/export", active: currentScreen === "gnucash" },
-    ...(session && canWormVerify(session)
-      ? [{ id: "worm", label: "WORM", title: "WORM archival & backups", active: currentScreen === "worm" }]
-      : []),
-    { id: "settings", label: "Settings", title: "Settings & users", active: currentScreen === "settings" },
-    { id: "logout", label: "Sign out", title: "Sign out", align: "end", dividerBefore: true },
-  ];
+function updateMeta(): void {
+  if (!metaHost || !session) return;
+  const active = activeCompany(session);
+  const companyLabel = active?.name ?? session.activeCompanyName ?? "Default";
+  replaceChildren(
+    metaHost,
+    h(
+      "span",
+      {
+        id: "sa-active-company",
+        class: "sa-company-chip",
+        "data-company-id": session.activeCompanyId ?? "",
+        "data-book-id": session.activeBookId ?? "",
+        "data-demo": active?.isDemo ? "true" : "false",
+      },
+      `Company: ${companyLabel}`,
+      active?.isDemo ? statusBadge("demo") : null,
+    ),
+    h("span", null, session.user?.email ?? "local"),
+    h("span", { id: "sa-connection-status" }, pushBus.status === "connected" ? "Live" : pushBus.status),
+  );
 }
 
 function renderShell(): void {
   if (!session || !stores) return;
   disposeScreen();
-  const navHost = h("nav", { id: "sa-nav", class: "sa-nav" });
-  const nav = renderMenu({
-    label: "Primary navigation",
-    position: "left",
-    items: navItems(),
-    onSelect: (item: any) => {
-      if (item.id === "logout") void logout();
-      else navigate(item.id);
-    },
-  });
-  replaceChildren(navHost, nav);
+  navHost = h("nav", { id: "sa-nav", class: "sa-nav" });
+  renderNav();
   metaHost = h("div", { class: "sa-header__meta" });
-  const updateMeta = (): void => {
-    if (!metaHost || !session) return;
-    replaceChildren(
-      metaHost,
-      h("span", null, session.user?.email ?? "local"),
-      h("span", { id: "sa-connection-status" }, pushBus.status === "connected" ? "Live" : pushBus.status),
-    );
-  };
+  demoBannerHost = h("div", { class: "sa-demo-banner-host" });
+  updateMeta();
   statusUnsubscribe?.();
   statusUnsubscribe = pushBus.onStatus(updateMeta);
   updateMeta();
@@ -299,16 +533,17 @@ function renderShell(): void {
       h("h1", null, "sure-accounting"),
       metaHost,
     ),
+    demoBannerHost,
     navHost,
     banner,
     mainHost,
   );
   replaceChildren(appRoot, shell);
+  renderDemoBanner();
   navigate(currentScreen);
 }
 
-async function refreshSession(): Promise<void> {
-  const data = await api<SessionData>("/api/session");
+async function applySession(data: SessionData, options: { forceStores?: boolean } = {}): Promise<void> {
   if (!data.authenticated) {
     statusUnsubscribe?.();
     statusUnsubscribe = null;
@@ -320,25 +555,31 @@ async function refreshSession(): Promise<void> {
     renderAuth();
     return;
   }
-  const changedCompany = session?.activeCompanyId !== data.activeCompanyId || session?.activeBookId !== data.activeBookId;
+  const changedCompany =
+    session?.activeCompanyId !== data.activeCompanyId || session?.activeBookId !== data.activeBookId;
   session = data;
-  if (currentScreen === "reports" && !canReportRead(session)) {
-    currentScreen = "accounts";
-  }
-  if (currentScreen === "subledgers" && !canSubledgers(session)) {
-    currentScreen = "accounts";
-  }
+  rememberProductionCompany(data);
+  if (!canAccessScreen(session, currentScreen)) currentScreen = "accounts";
   setActiveScope(data.activeCompanyId, data.activeBookId);
-  if (changedCompany && stores) {
-    await Promise.all([
-      stores.accounts.fetch(),
-      stores.transactions.fetch(),
-      stores.periods.fetch(),
-      stores.worm.fetch().catch(() => undefined),
-    ]);
+  if (changedCompany || options.forceStores) {
+    clearWorkbenchCaches();
+    if (changedCompany) clearConflictBanner();
+    await reloadCoreStores();
+  }
+  if (changedCompany) {
     pushBus.setScope({ companyId: data.activeCompanyId ?? "", bookId: data.activeBookId ?? "" });
   }
   renderShell();
+}
+
+async function refreshSession(): Promise<void> {
+  const data = await api<SessionData>("/api/session");
+  await applySession(data);
+}
+
+async function refreshWorkspace(): Promise<void> {
+  const data = await api<SessionData>("/api/session");
+  await applySession(data, { forceStores: true });
 }
 
 async function setActiveCompany(companyId: string): Promise<void> {

@@ -34,36 +34,42 @@ export function formatDate(value: string | null | undefined): string {
   return value ? value.slice(0, 10) : "";
 }
 
-export function activeRoles(session: any): string[] {
-  const active = Array.isArray(session?.companies)
+export function activeCompany(session: any): Record<string, any> | undefined {
+  return Array.isArray(session?.companies)
     ? session.companies.find((company: any) => company.id === session.activeCompanyId)
     : undefined;
+}
+
+export function isDemoSession(session: any): boolean {
+  return Boolean(activeCompany(session)?.isDemo);
+}
+
+export function activeRoles(session: any): string[] {
+  const active = activeCompany(session);
   const roles = active?.roles ?? session?.user?.roles ?? [];
   return Array.isArray(roles) ? roles.map(String) : [];
 }
 
-export function canSubledgers(session: any): boolean {
-  if (!session?.modules?.subledgers) return false;
-  if (!session.authActive) return true;
+export function hasAnyRole(session: any, allowed: string[]): boolean {
+  if (!session?.authActive) return true;
   const roles = activeRoles(session);
   if (roles.includes("system_admin")) return true;
-  return roles.some((role) =>
-    ["company_owner", "controller", "bookkeeper", "ap_ar_clerk", "auditor", "agent_scoped"].includes(role),
-  );
+  return roles.some((role) => allowed.includes(role));
+}
+
+export function canSubledgers(session: any): boolean {
+  if (!session?.modules?.subledgers) return false;
+  return hasAnyRole(session, ["company_owner", "controller", "bookkeeper", "ap_ar_clerk", "auditor", "agent_scoped"]);
 }
 
 export function canReportRead(session: any): boolean {
   if (session?.modules && session.modules.reports === false) return false;
-  if (!session?.authActive) return true;
-  const roles = activeRoles(session);
-  if (roles.includes("system_admin")) return true;
-  return roles.some((role) =>
-    ["company_owner", "controller", "bookkeeper", "ap_ar_clerk", "auditor", "agent_scoped"].includes(role),
-  );
+  return hasAnyRole(session, ["company_owner", "controller", "bookkeeper", "ap_ar_clerk", "auditor", "agent_scoped"]);
 }
 
 export function canWormVerify(session: any): boolean {
   if (!session?.modules?.worm) return false;
+  if (isDemoSession(session)) return false;
   if (!session.authActive) return true;
   const roles = activeRoles(session);
   if (roles.includes("system_admin")) return true;
@@ -73,13 +79,82 @@ export function canWormVerify(session: any): boolean {
 
 export function canWormConfigure(session: any): boolean {
   if (!canWormVerify(session)) return false;
-  if (!session.authActive) return true;
-  const roles = activeRoles(session);
-  return roles.includes("system_admin") || roles.includes("company_owner");
+  return hasAnyRole(session, ["company_owner"]);
 }
 
 export function canBackupRun(session: any): boolean {
   return canWormConfigure(session);
+}
+
+export function canCompanyManage(session: any): boolean {
+  return hasAnyRole(session, ["company_owner"]);
+}
+
+export function canDemoAdmin(session: any): boolean {
+  return canCompanyManage(session) && canReportRead(session);
+}
+
+export function canCustomerManage(session: any): boolean {
+  return Boolean(session?.modules?.subledgers) && hasAnyRole(session, ["ap_ar_clerk", "bookkeeper", "controller", "company_owner"]);
+}
+
+export const canVendorManage = canCustomerManage;
+
+export function canInvoiceManage(session: any): boolean {
+  return Boolean(session?.modules?.subledgers) && hasAnyRole(session, ["ap_ar_clerk", "bookkeeper", "controller", "company_owner"]);
+}
+
+export const canBillManage = canInvoiceManage;
+
+export function canPaymentManage(session: any): boolean {
+  return Boolean(session?.modules?.subledgers) && hasAnyRole(session, ["ap_ar_clerk", "bookkeeper", "controller", "company_owner"]);
+}
+
+export function canJournalDraft(session: any): boolean {
+  return hasAnyRole(session, ["ap_ar_clerk", "bookkeeper", "controller", "company_owner", "agent_scoped"]);
+}
+
+export function canJournalApprove(session: any): boolean {
+  return hasAnyRole(session, ["controller", "company_owner"]);
+}
+
+export const canJournalPost = canJournalApprove;
+
+export function canBankManage(session: any): boolean {
+  return Boolean(session?.modules?.subledgers) && hasAnyRole(session, ["bookkeeper", "controller", "company_owner"]);
+}
+
+export function canFxManage(session: any): boolean {
+  return Boolean(session?.modules?.subledgers) && hasAnyRole(session, ["bookkeeper", "controller", "company_owner"]);
+}
+
+export const canBudgetManage = canFxManage;
+export const canScheduledManage = canFxManage;
+export const canDimensionManage = canFxManage;
+
+export function canAiRead(session: any): boolean {
+  if (!session?.modules?.ai) return false;
+  return hasAnyRole(session, ["auditor", "ap_ar_clerk", "bookkeeper", "controller", "company_owner"]);
+}
+
+export function canAiManage(session: any): boolean {
+  if (!session?.modules?.ai) return false;
+  return hasAnyRole(session, ["ap_ar_clerk", "bookkeeper", "controller", "company_owner"]);
+}
+
+export function canAiApprove(session: any): boolean {
+  if (!session?.modules?.ai) return false;
+  return hasAnyRole(session, ["controller", "company_owner"]);
+}
+
+export function statusBadge(status: string | null | undefined): HTMLElement {
+  const value = String(status ?? "").trim() || "unknown";
+  const slug = value.toLowerCase().replace(/[^a-z0-9]+/g, "-");
+  return h("span", { class: `sa-badge sa-badge--${slug}`, "data-status": value }, value);
+}
+
+export function confirmAction(message: string): boolean {
+  return typeof window !== "undefined" && typeof window.confirm === "function" ? window.confirm(message) : true;
 }
 
 export function section(title: string, ...children: Array<Node | string | null | undefined>): HTMLElement {
@@ -212,7 +287,9 @@ export function clearConflictBanner(): void {
 }
 
 export function isConflictError(error: unknown): boolean {
-  return Boolean(error && typeof error === "object" && (error as { status?: number }).status === 409);
+  if (!error || typeof error !== "object") return false;
+  const record = error as { status?: number; code?: string };
+  return record.status === 409 && (record.code === "E_CONFLICT" || record.code === "CONFLICT");
 }
 
 export function errorMessage(error: unknown): string {
@@ -230,7 +307,7 @@ export function field(name: string, label: string, extra: Record<string, unknown
     inputType: extra.inputType ?? "text",
     type: extra.type ?? "text",
     ...(extra.options ? { options: extra.options } : {}),
-    readOnly: false,
+    readOnly: Boolean(extra.readOnly),
     secret: false,
     json: false,
     validation: {

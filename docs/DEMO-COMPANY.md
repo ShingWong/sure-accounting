@@ -84,6 +84,47 @@ Each create/reset/remove writes an audit event (`demo.seeded`, `demo.reset`,
 `demo.removed`). Deterministic writes mean identical `--as-of` values produce
 the same ids, dates, amounts, invoice numbers and branding hash after reset.
 
+## Using the Example Company in the Web UI
+
+- **Settings → Demo & Training** shows live `/api/demo/status` (`absent`,
+  `demo`, `conflict`, etc.), the synthetic dataset counts, a prominent
+  synthetic-data warning and a **NO WORM** note (`worm_enabled=false`; no WORM
+  rows, UI actions or S3 calls). Buttons are **Create Example Company**,
+  **Open Example Company**, **Reset demo data** and **Remove Example Company**;
+  reset/remove require explicit confirmation (browser confirm dialog), and all
+  four mutations are disabled with a reason for roles other than
+  `system_admin`/`company_owner` (auth-active mode).
+- **Empty-state prompt:** when the active book has no accounts/transactions and
+  no demo company exists, Accounts shows a non-blocking **Try the Example
+  Company** card with explicit **Create Example Company** / **Open Example
+  Company** actions. Nothing is ever created automatically.
+- **Open Example Company** switches the active company to `example-company`
+  (the company switcher shows demo/production badges and `[DEMO]` labels). A
+  persistent banner **“Example Company — synthetic training data”** appears
+  above navigation with **Return to production company** (one-click return to
+  the last non-demo company) and **Demo & training settings**. WORM navigation
+  and actions are hidden for the demo company.
+- **Creating the demo never switches the active production company** — the
+  production company stays active until you explicitly click Open Example
+  Company. **Reset demo data** and **Remove Example Company** delete/recreate
+  only `example-company` rows; production companies, books, accounts,
+  transactions, report screens and the company switcher remain intact.
+- **Creating/switching production companies in the UI:** Settings → Company
+  lists companies with production/demo badges and supports switching plus
+  **Create company** (`id`/`slug`/`legalName`/`baseCurrency`/
+  `fiscalYearStartMonth` via `POST /api/companies`, with validation and
+  session/scope refresh). Creating a company switches to it; switching from
+  demo to production works entirely in the UI (or via the banner button).
+- **Branded demo invoice:** Invoices lists the seeded `DEMO-INV-1001` and
+  other documents; selected document detail offers **Preview / print view**
+  (scoped new tab carrying `companyId`/`bookId` query params), **Download
+  HTML** and **Download JSON**. Settings → Invoice branding edits the demo
+  branding/logo and shows live sanitized light/print + monochrome/currentColor
+  previews plus wordmark fallback after **Remove logo**.
+- **Mobile:** the demo banner, company switcher, demo/branding settings cards
+  and AR/AP workbench forms are wrapped for narrow viewports
+  (`.sa-table-wrap`) and covered by the Playwright matrix.
+
 ## What the demo dataset includes
 
 All data is synthetic and uses the `us-small-business-gaap` COA plus a small

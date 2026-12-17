@@ -203,6 +203,29 @@ test("RC2 simple API: demo lifecycle, companies, branding/invoice, update/filter
   assert.equal(docJson.body.data.schema, "sure-accounting-invoice-document/1");
   assert.equal(docJson.body.data.totals.balanceDue.num, "9950000".replace("9950000", docJson.body.data.totals.balanceDue.num));
 
+  // Header-less print-view scope: invoice/bill document query scope resolves
+  // the same company/book as the report print view and rejects mismatches.
+  const exampleStatus = await c.request("/api/demo/status");
+  const exampleBookId = exampleStatus.body.data.status.bookId;
+  const scopedDoc = await c.request(
+    `/api/invoices/demo-inv-01/document?format=json&companyId=example-company&bookId=${encodeURIComponent(exampleBookId)}&generatedAt=2026-12-16`,
+  );
+  assert.equal(scopedDoc.status, 200, JSON.stringify(scopedDoc.body));
+  assert.equal(scopedDoc.body.data.scope.companyId, "example-company");
+  assert.equal(scopedDoc.body.data.scope.bookId, exampleBookId);
+  assert.equal(scopedDoc.body.data.documentType, "invoice");
+  const scopedDocConflict = await c.request(
+    `/api/invoices/demo-inv-01/document?format=json&companyId=example-company&bookId=${encodeURIComponent(exampleBookId)}`,
+    { headers: { "x-company-id": "default" } },
+  );
+  assert.equal(scopedDocConflict.status, 400);
+  assert.equal(scopedDocConflict.body.code, "E_CLI_ARGS");
+  const scopedReportInvoice = await c.request(
+    `/api/reports/invoice?invoiceId=demo-inv-01&format=json&companyId=example-company&bookId=${encodeURIComponent(exampleBookId)}&generatedAt=2026-12-16`,
+  );
+  assert.equal(scopedReportInvoice.status, 200);
+  assert.equal(scopedReportInvoice.body.data.scope.companyId, "example-company");
+
   const cleared = await c.request("/api/branding/logo", {
     method: "DELETE",
     headers: exampleHeaders,
@@ -323,6 +346,11 @@ test("RC2 simple API: demo lifecycle, companies, branding/invoice, update/filter
   assert.equal(statements.status, 200);
   assert.equal(statements.body.data.statements.length, 1);
   assert.equal(statements.body.data.statements[0].id, "demo-stmt-checking");
+  const bankSessions = await c.request("/api/bank/sessions", { headers: exampleHeaders });
+  assert.equal(bankSessions.status, 200);
+  assert.ok(Array.isArray(bankSessions.body.data.sessions));
+  assert.ok(bankSessions.body.data.sessions.length >= 1);
+  assert.ok(bankSessions.body.data.sessions.every((session) => typeof session.id === "string" && typeof session.status === "string"));
 
   // Reset and remove require explicit confirm; reset restores deterministic rows.
   const resetNoConfirm = await c.request("/api/demo/reset", { method: "POST", body: { asOf: AS_OF } });
