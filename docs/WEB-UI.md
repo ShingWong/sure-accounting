@@ -146,7 +146,7 @@ The response envelope is `{ ok: true, data }` or
 | `GET /api/auth/status` | auth mode, first-run registration state, CSRF token |
 | `POST /api/auth/register`, `/api/auth/login`, `/api/auth/logout`, `/api/auth/mfa/verify` | auth lifecycle (first registration is closed after bootstrap) |
 | `POST /api/mfa/enroll`, `/api/mfa/confirm`, `/api/mfa/disable` | TOTP + recovery-code MFA management (encrypted secrets; policy may block disable) |
-| `GET/POST /api/roster`, `PATCH /api/roster/:id/role`, `PATCH /api/roster/:id/status` | company-scoped user/role administration; `system_admin` escalation/modification is protected |
+| `GET/POST /api/roster`, `PATCH /api/roster/:id/role`, `PATCH /api/roster/:id/status` | company-scoped user/role administration; global `users` creation requires `system_admin` in auth-active multi-company mode (and never accepts a demo-company scope as authorization); `system_admin` escalation/modification is protected |
 | `GET /api/coa`, `POST /api/coa/apply` | COA catalog + atomic template apply |
 | `GET/POST /api/accounts`, `GET/PATCH /api/accounts/:id`, `POST /api/accounts/:id/archive` | COA CRUD with `expectedVersion` fencing (409 `E_CONFLICT`) |
 | `GET/POST /api/transactions`, `GET/PATCH /api/transactions/:id`, `POST /api/transactions/:id/{approve,post,reverse,void}` | exact-rational journal lifecycle with RBAC/SoD; draft `PATCH` supports description/num/date/currency/idempotency/attachments/splits with closed-period, immutability and `expectedVersion` guards; list supports status/date/account/currency/`q`/`limit`/`cursor` filters with `nextCursor` |
@@ -155,8 +155,8 @@ The response envelope is `{ ok: true, data }` or
 | `GET/POST /api/customers`, `/api/vendors`; `PATCH /api/{customers,vendors}/:id`; `POST /api/{customers,vendors}/:id/archive` | Contact management with `q`/`status`/`limit`/`cursor` list filters and `nextCursor`, optimistic `expectedVersion` updates and archive (`report:read` list, `customer:manage`/`vendor:manage` mutations) scoped to active company/book |
 | `GET/POST /api/invoices`, `/api/bills`; `GET/PATCH /api/{invoices,bills}/:id`; `POST /api/{invoices,bills}/:id/{approve,post,void,email}` | AR/AP legal documents with draft/approve/post workflow, SoD/creator checks, immutability errors, optional email, draft header/line `PATCH` with exact server-side rational recomputation and optimistic fencing, and docType/status/contact/date/currency/`q`/`limit`/`cursor` filters; `payment:manage`/`invoice:manage`/`bill:manage` + `journal:post` RBAC |
 | `GET/POST /api/payments`, `/api/payment-batches`; `GET /api/payment-batches/:id`; `POST /api/payment-batches/:id/{approve,post}` | Exact-rational payment application and batches with SoD/RBAC, GL settlement and WORM events; payment/batch list filters (`invoiceId`/`batchId`/status/date/`q`/`limit`/`cursor`) and single-batch fetch |
-| `GET/POST /api/companies` | Company discovery (including `isDemo` and orphaned book-company discovery) and validated creation (`id`/`slug`/`legalName`/`baseCurrency`/`fiscalYearStartMonth`) without overwriting existing companies; requires `system_admin`/`company_owner` in auth-active mode |
-| `GET /api/demo/status`, `POST /api/demo/create`, `POST /api/demo/reset`, `DELETE /api/demo` | Example Company (Demo & Training) lifecycle with CSRF, auth/RBAC (`system_admin`/`company_owner`; simple local mode allowed), explicit `confirm:true` for reset/remove, bounded `asOf`/`assignEmail`, and audit events (`demo.seeded`/`demo.reset`/`demo.removed`); see `docs/DEMO-COMPANY.md` |
+| `GET/POST /api/companies` | Company discovery (including `isDemo` and orphaned book-company discovery; archived companies are never resurrected) and validated creation (`id`/`slug`/`legalName`/`baseCurrency`/`fiscalYearStartMonth`) without overwriting existing companies; requires `system_admin` in auth-active mode (never authorized from a demo-company scope or caller-chosen `X-Company-Id`), rejects reserved `example-company` |
+| `GET /api/demo/status`, `POST /api/demo/create`, `POST /api/demo/reset`, `DELETE /api/demo` | Example Company (Demo & Training) lifecycle with CSRF, auth/RBAC (`system_admin` for create/reset/remove; status requires `system_admin` or report-read membership on `example-company`; simple local mode allowed), explicit `confirm:true` for reset/remove, bounded `asOf`/`assignEmail` (assigned roles capped below `company_owner`), DELETE body allowlist/cleanup/WS invalidation, and audit events (`demo.seeded`/`demo.reset`/`demo.removed`) under a non-demo audit company; see `docs/DEMO-COMPANY.md` |
 | `GET/PUT /api/branding`, `POST/DELETE /api/branding/logo` | Company-scoped branding text and sanitized inline SVG logo (`E_BRANDING_INVALID`/`E_SVG`), optimistic `expectedVersion`, CSRF, RBAC (`report:read` / `company:manage`) and audit events; see `docs/INVOICE-BRANDING.md` |
 | `GET /api/invoices/:id/document`, `GET /api/bills/:id/document`, `GET /api/reports/invoice` | Deterministic branded invoice/credit-note/bill document HTML/JSON (inline SVG logo + wordmark fallback, flowing line table, `E_GUARD` totals checks, CSP sandbox; no external resources). Document routes accept membership/book-validated `companyId`/`bookId` query scope for header-less print/new-tab previews (header/query conflicts return 400) |
 | `POST /api/bank/import`, `GET /api/bank/statements`, `GET /api/bank/sessions`, `/api/bank/statements/:id/match`, `POST /api/bank/sessions`, `POST /api/bank/sessions/:id/complete` | Clean-room bank import, rule/candidate matching and reconciliation sessions with statement locks and fail-closed mismatch checks; `GET /api/bank/sessions` lists company/book-scoped reconciliation sessions for pickers |
@@ -338,3 +338,31 @@ upload/replace/clear/409/E_SVG, branded invoice preview/download/print scope
 isolation, GL draft edit/filter/closed-period/voucher, AR/AP draft lifecycle,
 payments, credit notes, payment batches, aging/tax exports, bank/budget/
 schedule/FX/AI pickers and auditor RBAC denial.
+
+## RC2 review remediation notes
+
+The RC2 review remediation hardens the server-hosted UI and API as follows:
+auth-active company/demo/global-user operations require a live `system_admin`
+(never derived from demo-company scope roles or caller-chosen `X-Company-Id`);
+`GET /api/demo/status` requires `system_admin` or `report:read` membership on
+`example-company`; draft journal/invoice/bill updates record `last_edited_by`
+and enforce separation of duties against both creator and last editor (server,
+CLI and direct store paths); CLI GL/subledger/branding reads and writes
+authenticate and authorize before book/target resolution; auth-active CLI reads
+enforce RBAC/MFA; `company.list`/`company.create` share a centralized token
+lookup and MFA policy; `POST /api/companies` and demo mutations require
+`system_admin` in CLI as well. UI state fixes add load-sequence/disposed guards
+across async loaders, dirty-form remount gating, live per-line amount updates,
+split-line editor error alerts, currency-aware decimal formatting, exact
+BigInt half-away-from-zero client formatting, ID-stripped SVG logo previews
+with explicit attribute allowlists, RBAC-gated GL/period/account mutations and
+read-only auditor variance/consolidation forms, logout/scope/CSRF/pending
+drill-down cleanup, account-store picker subscriptions, duplicate filter field
+name fixes, and mobile header wrapping. Branding validates website URLs
+(http/https, no credentials), string address lines, empty-string clearing,
+`expectedVersion` on logo clearing and maps concurrent logo insert conflicts to
+409. The invoice document renderer runs exact BigInt assertions inside
+`renderInvoiceDocumentPayload`, adds the generated tax-sum guard, wraps guard
+evaluation errors as `ReportError`, renders multi-page panels with summaries
+only on the final sheet and corrects credit-note/bill-credit/voided
+presentation. See `session-state.md` §20 for per-finding evidence.

@@ -120,13 +120,20 @@ part `packages/reports/catalog/components/invoice.yaml` and the
 `bill_credit` legal documents from the stored invoice, entries, posted payment
 applications, customer/vendor and `company_branding` data.
 
-- **Layout:** letter portrait, header/footer, page number, inline SVG logo
-  (`kind: "image"` with `svg`, `alt`, `maxHeight`, `monochrome`,
-  `fallback: "wordmark"` and `wordmark = display/legal name`) — never a
-  non-empty `src`; company legal name/address/contact/tax id; document title
-  and number/dates/currency; bill-to; flowing multi-page line table with
-  repeated headers; subtotal/tax/total/paid/balance due; payment instructions,
-  terms and footer.
+- **Layout:** letter portrait, repeated header/footer zones (footer left
+  keeps the configured invoice footer, center terms, right page number),
+  inline SVG logo (`kind: "image"` with `svg`, `alt`, `maxHeight`,
+  `monochrome`, `fallback: "wordmark"` and `wordmark = display/legal name`) —
+  never a non-empty `src`; company legal name/address/contact/tax id; document
+  title and number/dates/currency positioned dynamically below the right-hand
+  company header (`max(88, rightY + 6)`), never overlapping it; bill-to;
+  fixed multi-page panels computed from the printable body with repeated
+  headers; subtotal/tax/total/paid/balance due and payment instructions/terms/
+  footer summary rendered cleanly only on the final sheet, never over rows or
+  the footer. `voided` documents show a VOIDED notice and `0.00` balance due;
+  `credit_note`/`bill_credit` documents use signed credit-appropriate labels
+  (`Credit Total`, `Credit Applied`, `Credit Remaining`) instead of positive
+  `Balance Due`. Fractional line quantities are formatted exactly.
 - **Closed-grammar guards:** the invoice part and renderer enforce exact
   identities before output (including JSON):
   `totals.subtotal == sum(lines.amount)`,
@@ -134,8 +141,12 @@ applications, customer/vendor and `company_branding` data.
   `totals.subtotal + totals.tax == totals.total`,
   `totals.paid <= totals.total`,
   `totals.balance_due == totals.total - totals.paid`, plus non-negative guard
-  totals. A violation fails closed with `E_REPORT_GUARD` (`E_GUARD`) before any
-  HTML/JSON is emitted.
+  totals and the generated `totals.tax_guard == sum(rows.taxGuard)` guard
+  (9 guards total). Exact BigInt assertions run inside
+  `renderInvoiceDocumentPayload` before output, so tampered lines, coprime
+  denominators and empty line arrays fail closed as `ReportError`
+  (`E_REPORT_GUARD`, `details.guard = "E_GUARD"`) before any HTML/JSON is
+  emitted.
 - **No external resources:** emitted HTML uses sure-document's inline SVG and
   sure-ui CSS, has `@page`, and contains no `<img>`, `<link>`, `<script>`,
   `@import`, or network URL. API HTML responses carry

@@ -4,6 +4,62 @@
 All notable changes to `sure-accounting` are documented here. This project
 follows semantic versioning for its scoped packages.
 
+## [Unreleased] — RC2 review remediation (2026-12-16)
+
+Security, accounting, report, CLI, UI and test hardening for all 22 RC2 review
+findings (`REV-ACC-RC2-001`..`022`); no version bump, tag, publish or release
+is included in this change set.
+
+- **Security:** `system_admin` required for company creation, demo
+  create/reset/remove, global user creation and `assignEmail` escalation in
+  auth-active multi-company mode (never derived from demo-company scope or
+  `X-Company-Id`); `assignEmail` roles capped below `company_owner` and
+  read-only auditors are not escalated; demo status requires `system_admin` or
+  `report:read` membership on `example-company`; auth-active CLI GL reads call
+  `assertCliSession` and RBAC-authorize `--company-id` before `resolveBook()`;
+  draft journal/invoice/bill updates track `last_edited_by` and enforce SoD
+  against both creator and editor; `cleanupDemoRows` verifies `is_demo` inside
+  its transaction (with PostgreSQL `FOR UPDATE`), serializes demo lifecycle
+  mutations and fails safe on createCompany reserved-id races; auth order
+  prevents 403/404 existence oracles; centralized CLI token lookup + MFA
+  policy for `company.list`/`company.create`.
+- **Accounting & reports:** `updateInvoice` preserves existing `dueDate` when
+  only `issueDate` changes; archived companies are not resurrected by
+  `listCompanies`; branded invoice documents run exact BigInt assertions in
+  `renderInvoiceDocumentPayload`, add the generated `taxGuard` sum guard
+  (9 guards), wrap guard evaluation errors as `ReportError`, fix credit-note/
+  bill-credit labels and signs, show voided documents with `0.00` due/VOIDED
+  status, dynamically place the header below right-side company details, render
+  multi-page panels with totals/notes cleanly on the final sheet, preserve
+  footer zones and format fractional quantities exactly.
+- **Branding/HTTP/CLI hardening:** website URL validation via `URL` (http/https
+  only, no credentials), string-only address lines, empty-string clearing,
+  `expectedVersion` validation on logo clear, concurrent logo insert 409,
+  demo DELETE allowlist/audit cleanup/WS invalidation/accurate `deletedRows`,
+  OPTIONS `Allow: PUT`, splitting cap (`<=256`), bounded branding stdin
+  (32 KiB), `--file --base64` rejection, archived contact/account edit
+  rejection, demo current-month dates clamped to `--as-of`, and `payment.list
+  --batch-id` value-flag/catalog parity.
+- **Web UI:** exact BigInt half-away-from-zero client rational formatting with
+  guarded wire parsing and 128-digit integer cap; currency-aware decimal
+  formatting (KWD 1.005 displays exactly); live per-line `Amount` updates in
+  invoice/bill editors; split-line editor catches errors with inline
+  `role="alert"` + toast and validates blank/negative/both-sides/missing
+  account lines; load-sequence/disposed guards and dirty-form remount gating
+  across workbenches; account-picker store subscriptions; unique filter field
+  names; `allPayments` vs `visiblePayments` separation and preserved batch
+  payment details; logout/scope/CSRF/pending drill-down cleanup and failed
+  company-switch scope restore; RBAC-gated GL/period/account mutations,
+  read-only auditor variance/consolidation access, preserved non-terminating
+  rational draft values, reachable first-run Open Example Company, mobile
+  header wrap, and ID-stripped SVG logo previews with explicit attribute
+  allowlists + SVG namespace checks.
+- **Tests:** new host/CLI/report regressions across SQLite/Turso/PostgreSQL,
+  expanded E2E assertions (live line amounts, KWD rendering, unique DOM IDs,
+  split-line submit/validation, demo reset reverting a mutation, expanded
+  auditor RBAC, multi-page/credit/voided documents) and removal of vacuous
+  E2E checks.
+
 ## [0.1.0-rc.2] — 2026-12-16 (Release Candidate 2)
 
 Release Candidate 2 of the six scoped packages:

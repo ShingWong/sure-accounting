@@ -35,15 +35,25 @@ Safety guarantees:
   `worm`. If an existing database already has `auth`/`worm` tables, they are
   left intact, demo never writes `worm_archives` rows and never contacts S3.
 - **Scoped deletion.** `reset` and `remove` delete only rows scoped to
-  `example-company` (and its books/currencies) in FK-safe order.
+  `example-company` (and its books/currencies) in FK-safe order. Cleanup runs
+  inside a transaction that verifies `companies.is_demo = true` (with a row
+  lock on PostgreSQL), only rows created by the failing invocation are rolled
+  back, and demo lifecycle mutations are serialized. `createCompany` rejects
+  the reserved `example-company` id/slug so a production company can never be
+  created under the demo identity.
 - **Confirmation required.** `reset` and `remove` require `--yes` on the CLI or
   `{"confirm": true}` on the API; otherwise they fail closed with `E_CLI_ARGS`.
-- **Auth-active authorization.** When the `auth` schema is active, API/CLI
-  operations require a `system_admin` or `company_owner` session. The creator
-  is granted `company_owner` membership for the demo company; `--assign <email>`
-  / `assignEmail` grants an existing user membership. Demo never creates users
-  or shared/default passwords. Simple no-auth local mode works without
-  memberships.
+- **Auth-active authorization.** When the `auth` schema is active, demo
+  `create`/`reset`/`remove` and global company creation are restricted to
+  `system_admin` identities (resolved from the live user/memberships, never
+  from an `is_demo = true` company or a caller-chosen `X-Company-Id`).
+  `demo status` requires `system_admin` or report-read membership on
+  `example-company` specifically. The creating system_admin receives a
+  `company_owner` membership on the demo company; `--assign <email>` /
+  `assignEmail` grants an existing user a non-admin membership capped below
+  `company_owner` and never escalates a read-only `auditor` beyond `auditor`.
+  Demo never creates users or shared/default passwords. Simple no-auth local
+  mode works without memberships.
 
 ## Recommended usage (isolated database)
 
@@ -93,7 +103,7 @@ the same ids, dates, amounts, invoice numbers and branding hash after reset.
   **Open Example Company**, **Reset demo data** and **Remove Example Company**;
   reset/remove require explicit confirmation (browser confirm dialog), and all
   four mutations are disabled with a reason for roles other than
-  `system_admin`/`company_owner` (auth-active mode).
+  `system_admin` (auth-active mode).
 - **Empty-state prompt:** when the active book has no accounts/transactions and
   no demo company exists, Accounts shows a non-blocking **Try the Example
   Company** card with explicit **Create Example Company** / **Open Example
@@ -113,8 +123,10 @@ the same ids, dates, amounts, invoice numbers and branding hash after reset.
   lists companies with production/demo badges and supports switching plus
   **Create company** (`id`/`slug`/`legalName`/`baseCurrency`/
   `fiscalYearStartMonth` via `POST /api/companies`, with validation and
-  session/scope refresh). Creating a company switches to it; switching from
-  demo to production works entirely in the UI (or via the banner button).
+  session/scope refresh). Company creation requires `system_admin` in
+  auth-active mode; the reserved `example-company` id/slug is rejected.
+  Creating a company switches to it; switching from demo to production works
+  entirely in the UI (or via the banner button).
 - **Branded demo invoice:** Invoices lists the seeded `DEMO-INV-1001` and
   other documents; selected document detail offers **Preview / print view**
   (scoped new tab carrying `companyId`/`bookId` query params), **Download

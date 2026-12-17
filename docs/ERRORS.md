@@ -230,3 +230,33 @@ In `--agent` mode, stdout emits `{ "ok": false, "code": "E_...", "error": "...",
   and `X-Content-Type-Options: nosniff`; only the requested format is
   materialized. `GET /api/reports/:type` accepts membership-validated
   `companyId`/`bookId` query scope for header-less print views.
+
+## RC2 Review Remediation Notes
+
+- Global instance operations (`POST /api/companies`, `/api/demo/*` mutations,
+  global `users` creation and `assignEmail` role grants in auth-active
+  multi-company mode) require `system_admin` resolved from the live user and
+  non-demo memberships; a demo-company scope or `X-Company-Id` never grants
+  global authority (`E_AUTH_DENIED`). `GET /api/demo/status` requires
+  `system_admin` or `report:read` membership on `example-company`.
+- Separation of duties on draft updates: `transactions` and `invoices` track
+  `last_edited_by`; approve/post paths reject self-approval/self-posting
+  against both the creator and the last editor (`E_AUTH_DENIED`), and
+  `subledger.invoice.updated` WORM events record the authenticated editor.
+- Auth-active CLI GL read commands (`journal.list`, `account.list/tree`,
+  `journal.get`, `register`, `trial-balance`, `period.list`,
+  `gnucash.export`) authenticate with `assertCliSession`, authorize the
+  requested company before `resolveBook()`, and enforce RBAC; unauthorized
+  tenants fail with exit code 3 `E_AUTH_DENIED` before book/target existence
+  lookups.
+- Archived contacts reject edits with `E_SUBLEDGER_IMMUTABLE`; archived
+  accounts reject edits with `E_ACCOUNT_ARCHIVED`. `cleanupDemoRows` verifies
+  `is_demo = true` inside its transaction and rolls back only rows created by
+  the failing invocation; `createCompany` rejects the reserved demo identity
+  with `E_CONFLICT`.
+- Invoice documents fail closed with `E_REPORT_GUARD` (`E_GUARD`) as a
+  wrapped `ReportError` for tampered lines/totals, coprime-denominator guard
+  bypass attempts and empty line arrays; guard evaluation errors (`E_EXPR`)
+  are never surfaced raw. Branding invalid URL credentials/address lines/
+  `expectedVersion` fail `E_BRANDING_INVALID`; concurrent logo insert
+  conflicts return `E_CONFLICT` (HTTP 409).

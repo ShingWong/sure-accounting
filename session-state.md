@@ -31,6 +31,7 @@
 | **Release Candidate 2 Work Order A (Backend/CLI/Docs foundation)** | Schema `/is_demo` + `company_branding`, company list/create, Example Company demo generator/lifecycle, branding module/API/CLI, branded invoice document (`sure-document@^0.3.1`), draft update/filter APIs, 116 CLI commands, demo/branding docs | **COMPLETE (2026-12-16)** — 219/219 tests + live S3 1/1, gates green; see §17 |
 | **Release Candidate 2 Work Order B (Web UI workbenches, demo/branding UI, Playwright E2E)** | Grouped GL/AR/AP/Planning workbenches with real pickers + reusable exact document/journal line editors, Settings Demo & Training/empty-state/banner/company create-switch/Invoice branding panel, branded invoice preview/download/print scope, backend document query scope + bank sessions picker API, 36-flow Playwright matrix, docs; no rc.2 bump/tag/publish | **COMPLETE (2026-12-16)** — 219/219 tests + live LAN S3 1/1, Playwright 36/36, all CI/benches/SEA/Security/stack gates green; see §18 |
 | **Release Candidate 2 Work Order C (`0.1.0-rc.2` release)** | Version bump root + six scoped packages/lock/CLI/server, CHANGELOG/README/docs/package READMEs, pre-release CI/live S3/Playwright/stack/tarball-install smoke, commit/push, publish six packages, tag `v0.1.0-rc.2` + GitHub pre-release, post-publish state | **COMPLETE (2026-12-16)** — release commit/tag `c1cad55`; all six packages published at `0.1.0-rc.2` (`latest`, public); tag/GitHub pre-release live; main + tag CI/Security gates green; see §19 |
+| **Release Candidate 2 Review Remediation (`REV-ACC-RC2-001`..`022`)** | Close all 22 RC2 review findings (4 P0, 12 P1, 6 P2) on `main` with regression tests; no version bump/tag/publish/release | **COMPLETE (2026-12-17 on main)** — all 22 fixed; 228/228 tests (3 engines), 37/37 Playwright flows zero console/page errors, live LAN S3 1/1, CI/Security/stack gates, benches/SEA; see §20 |
 
 ---
 
@@ -2105,7 +2106,7 @@ No `v1.0.0` tag, stable audit claim or Android APK claim is made.
   components); **219/219 tests PASS** (SQLite/Turso/PostgreSQL incl. updated
   `rc2-api.test.mjs` scoped document/bank-session assertions and updated
   UI-source guard); `verify:docs` OK (267 files); `verify:skill` OK (116
-  commands); `security:check` OK (241 tracked files); `bench:cold` median
+  commands); `security:check` OK (243 tracked files); `bench:cold` median
   **110.1 ms** (<150 ms); `bench:reports` 100-row Trial Balance **2.747 ms** /
   GL Detail **2.808 ms** (<10 ms); packed SEA **121.4 MB**
   (`ui-fbd9fdc9b86a0fdc`); `bench:sea` median **259.1 ms** (<300 ms);
@@ -2234,3 +2235,66 @@ No `v1.0.0` tag, stable audit claim or Android APK claim is made.
   the tag without moving `v0.1.0-rc.2` (like RC1); the tag remains at
   `c1cad55`. Final release/tag HEAD is `c1cad55`; the post-publish docs/state
   evidence commit is the then-current `main` HEAD on origin.
+
+---
+
+## 20. Release Candidate 2 Review Remediation (`REV-ACC-RC2-001`..`022`) — 2026-12-17
+
+**Status:** COMPLETE on `main` (unreleased; version remains `0.1.0-rc.2`; no
+bump, tag, npm publish or GitHub release created). This work order closes all
+22 findings from the RC2 review HOLD while preserving the published RC2
+artifacts. The next version/release decision remains with the owner.
+
+### 20.1 Per-Finding Fix Summary
+
+| Finding | Severity | Remediation |
+| --- | --- | --- |
+| `REV-ACC-RC2-001` | P0 | Auth-active global operations (`POST /api/companies`, demo create/reset/remove, global users creation, `assignEmail`) require a live `system_admin` resolved from the user and non-demo memberships — never from an `is_demo = true` company scope or caller-chosen `X-Company-Id`; CLI mirrors the same rules (`assertCliGlobalAdmin`); `grantDemoMemberships` caps `assignEmail` below `company_owner` and never escalates read-only auditors; single-tenant `company_owner` cannot create companies/demo or hijack demo. |
+| `REV-ACC-RC2-002` | P0 | `transactions`/`invoices` gain `last_edited_by` (DDL + idempotent migration); `AccountingStore.updateDraft` and `updateInvoice` receive authenticated `actor`, record editor, and approve/post SoD checks reject both creator and last editor; `subledger.invoice.updated` WORM events record the editor; HTTP/CLI pass session actors. |
+| `REV-ACC-RC2-003` | P0 | `runGlCommand` calls `assertCliSession` at top; all GL read commands (`journal.list/get`, `account.list/tree`, `register`, `trial-balance`, `period.list`, `gnucash.export`, report) authorize `--company-id` before `resolveBook()` and enforce RBAC/MFA/tenant scope. |
+| `REV-ACC-RC2-004` | P0 | `createCompany` rejects reserved `example-company` id/slug; `cleanupDemoRows` verifies `is_demo = true` inside its transaction (PostgreSQL `FOR UPDATE`), only deletes demo-marked rows, counts deletes accurately (updates no longer counted); failure rollback only when this invocation created the row; demo create/reset/remove serialize via a process-wide engine mutex. |
+| `REV-ACC-RC2-005` | P1 | Full exact BigInt identity assertions run inside `renderInvoiceDocumentPayload`; `invoice.yaml` adds `taxGuard` projection and `totals.tax_guard == sum(rows.taxGuard)` (regenerated `generated/invoice.ts`, 9 guards); `evaluateGuard` errors wrap as `ReportError` for empty/coprime/tampered cases. |
+| `REV-ACC-RC2-006` | P1 | Voided documents show VOIDED status + `0.00` balance due; `credit_note`/`bill_credit` use signed credit labels (`Credit Total`, `Credit Applied`, `Credit Remaining`) instead of positive `Balance Due`. |
+| `REV-ACC-RC2-007` | P1 | Dynamic header placement below `max(88, rightY + 6)`; fixed multi-page panels computed from printable body reserve final-sheet summary/notes space; totals/notes only on final sheet; footer zones preserved (date override removed); golden regenerated and multi-page/bound tests added. |
+| `REV-ACC-RC2-008` | P1 | `updateInvoice` preserves existing `dueDate` when omitted (validated against issueDate); `listCompanies` seeds `seen` from all company statuses so archived companies are never resurrected from `books`. |
+| `REV-ACC-RC2-009` | P1 | `GET /api/demo/status` and CLI `demo.status` require `system_admin` or `report:read` membership on `example-company` specifically; UI suppresses demo status requests for roles without access. |
+| `REV-ACC-RC2-010` | P1 | `PATCH /api/transactions/:id`, CLI `journal.update`, `branding.*`, and all subledger CLI commands authorize action/company before target/`resolveBook()`; 403 before 404 tested. |
+| `REV-ACC-RC2-011` | P1 | Centralized `readCliSessionToken` (env `SURE_ACCOUNTING_TOKEN`/`SURE_ACCOUNTING_SESSION_TOKEN` + `--agent` `sessionToken`); `company.create` uses live `identity.id`; `company.list` enforces MFA policy; `"batch-id"` added to `VALUE_FLAGS`; new test asserts every `COMMAND_SCHEMA` flag is in `VALUE_FLAGS`/`BOOL_FLAGS`. |
+| `REV-ACC-RC2-012` | P1 | Client `formatRatFixed` uses exact BigInt half-away-from-zero rounding matching reports; `formatRational` delegates to `formatRat`; guards `ratFromWire` and 128-digit integer caps; tests cover 1.005→1.01, 0-decimal currencies, `-0.00` suppression. |
+| `REV-ACC-RC2-013` | P1 | Invoice/bill line editor `refresh()` updates every `td[data-line-amount]` live while typing; E2E asserts live 100.00/50.00→60.00. |
+| `REV-ACC-RC2-014` | P1 | Split-line editor catches sync/async submit errors, surfaces inline `role="alert"` + toast, validates blank/negative/both-sides/missing-account lines; E2E asserts inline alert and zero page errors. |
+| `REV-ACC-RC2-015` | P1 | Currency-fraction-aware decimals across journals, documents, contacts/payments, aging/vendor-tax, bank, budgets, FX and register/trial-balance; KWD saved `1.005` renders exactly in E2E. |
+| `REV-ACC-RC2-016` | P1 | Monotonic `loadSeq` + `disposed` guards on document/journals/contacts-payments/treasury loaders; dirty-form remount gating for AR payments, payment batches and FX; WS reloads reset pagination; account pickers subscribe to accounts store; selected batch payments preserved. |
+| `REV-ACC-RC2-017` | P2 | Demo DELETE allowlist, orphan audit fix (non-demo audit company), example-company WS invalidation, accurate `deletedRows`; logo unique conflict→409; clear-logo `expectedVersion` validation; `URL` website validation without credentials; string-only addressLines; empty-string clearing; bounded branding stdin (32 KiB); `--file --base64` rejected; OPTIONS includes PUT; `parseUiSplits` caps ≤256; archived contacts/accounts reject edits; fractional invoice quantities preserved; demo entries clamped ≤ asOf; tautological test assertion fixed. |
+| `REV-ACC-RC2-018` | P2 | Branding logo preview strips IDs/ARIA refs, enforces explicit SVG attribute allowlist and `http://www.w3.org/2000/svg` namespace check; no HTML sinks; generated `menu.ts` regex typo upstream in sure-factor noted for upstream fix (generated file not hand-edited). |
+| `REV-ACC-RC2-019` | P2 | Unique `filterDocType`/`filterContact` (+ other filter-prefixed) field names; split-line line validation; `allPayments` vs `visiblePayments` separation; preserved `selectedBatch.payments` across reloads; style/state tests + E2E unique DOM ID checks. |
+| `REV-ACC-RC2-020` | P2 | Logout/`clearWorkbenchCaches` reset scope/CSRF/pending drill-downs; failed company switch restores previous scope; GL/period/account mutations and “New journal draft” gated by RBAC; read-only auditor variance/consolidation forms; account-store subscriptions; settings company/user creation system_admin gated. |
+| `REV-ACC-RC2-021` | P2 | Non-terminating rational `num/denom` preserved on draft edit; guarded wire parsing/128-digit cap; paid balance label corrected; credit-note drill-down fetches selected document and switches filter; pagination reset on WS; first-run Open Example Company reachable; `.sa-header__meta` wraps; mobile checks retained. |
+| `REV-ACC-RC2-022` | P2 | E2E removes vacuous `count() < 0` and dead `if False`; adds live line amount, split-line submit/inline validation, saved KWD `"1.005"`, unique Invoices/Bills DOM IDs, demo reset reverting a mutation, expanded auditor RBAC, and a new multi-page/credit-note/voided invoice document flow (37/37). |
+
+### 20.2 Verification Evidence (2026-12-17)
+
+- **Full CI (all engines):** `SURE_ACCOUNTING_REQUIRE_ALL_ENGINES=1 npm run ci`
+  **PASS** — build clean (12 document parts, UI 6 components, `app.js`
+  330,488 B), **228/228 tests PASS** across SQLite/Turso/PostgreSQL including
+  new RC2 remediation host/CLI/report regressions; `verify:docs` OK (269 files);
+  `verify:skill` OK (116 commands); `security:check` OK (241 tracked files);
+  `bench:cold` median **111.7 ms** (<150 ms); `bench:reports` 100-row Trial
+  Balance **3.081 ms** / GL Detail **2.813 ms** (<10 ms); packaged SEA 121.4 MB
+  (`ui-41bebe3e0dbf7479`); `bench:sea` median **234.5 ms** (<300 ms);
+  `smoke:sea` PASS.
+- **Live LAN S3 WORM:** `SURE_ACCOUNTING_WORM_LIVE=1 node --test
+  packages/host-node/test/worm-live.test.mjs` **PASS (1/1)** via gitignored
+  `.env.local` (no endpoint/credentials printed or committed).
+- **Playwright E2E:** `SURE_WEB_TESTING_SRC=.../sure-web-testing/src python3
+  e2e/run_tests.py` **37/37 PASS**, zero console/page errors (includes new
+  multi-page/credit/voided document flow and expanded RBAC/demo-reset/KWD/DOM
+  ID assertions).
+- **Stack reuse:** `sure-master/scripts/check-stack-reuse.mjs` reports
+  `sure-accounting` conformant with **0 findings** (pre-existing sure-mail /
+  positronic-management exceptions only).
+- **Upstream follow-up (not edited here):** `sure-factor` generator's
+  `horizontal-icon-menu` emitted regex `/^s*(?:javascript|data|vbscript):/i`
+  is missing `\s*`; generated `ui/src/generated/menu.ts` is gitignored and
+  never hand-edited. `sure-accounting` does not pass caller SVG icons through
+  the menu parser; fix belongs upstream in `sure-factor`.
