@@ -82,6 +82,18 @@ function brandingSpec(branding: Rec): Record<string, unknown> {
   };
 }
 
+const SVG_NS = "http://www.w3.org/2000/svg";
+const ALLOWED_SVG_ATTRS = new Set([
+  "viewBox", "preserveAspectRatio", "xmlns", "width", "height", "x", "y", "x1", "y1", "x2", "y2",
+  "cx", "cy", "r", "rx", "ry", "d", "points", "pathLength", "transform",
+  "fill", "fill-opacity", "fill-rule", "stroke", "stroke-width", "stroke-linecap", "stroke-linejoin",
+  "stroke-miterlimit", "stroke-dasharray", "stroke-dashoffset", "stroke-opacity", "opacity",
+  "font-family", "font-size", "font-weight", "font-style", "font-variant", "text-anchor",
+  "dominant-baseline", "letter-spacing", "word-spacing", "dx", "dy", "rotate", "textLength",
+  "lengthAdjust", "offset", "stop-color", "stop-opacity", "gradientUnits", "gradientTransform",
+  "spreadMethod", "fx", "fy", "fr", "clip-path", "clip-rule", "mask", "vector-effect",
+]);
+
 function parseSanitizedSvg(source: string, monochrome: boolean, alt: string, maxHeight: number): Element | null {
   let parsed: Document;
   try {
@@ -91,26 +103,32 @@ function parseSanitizedSvg(source: string, monochrome: boolean, alt: string, max
   }
   const root = parsed.documentElement;
   if (!root || root.tagName.toLowerCase() !== "svg") return null;
+  if (root.namespaceURI !== SVG_NS) return null;
   for (const bad of Array.from(root.querySelectorAll("script, foreignObject, style, image, use"))) bad.remove();
   for (const node of [root, ...Array.from(root.querySelectorAll("*"))]) {
     const tag = node.tagName.toLowerCase();
-    if (!ALLOWED_SVG_TAGS.has(tag)) {
+    if (node.namespaceURI !== SVG_NS || !ALLOWED_SVG_TAGS.has(tag)) {
       node.remove();
       continue;
     }
     for (const attr of Array.from(node.attributes)) {
-      const name = attr.name.toLowerCase();
-      if (name.startsWith("on") || name === "href" || name === "xlink:href" || /url\s*\(|@import|javascript:/i.test(attr.value)) {
+      if (!ALLOWED_SVG_ATTRS.has(attr.name) || /^on/i.test(attr.name) || /javascript:|data:|vbscript:|url\s*\(|@import/i.test(attr.value)) {
         node.removeAttribute(attr.name);
+      } else if (monochrome && attr.name === "fill" && attr.value !== "none") {
+        node.setAttribute(attr.name, "currentColor");
+      } else if (monochrome && attr.name === "stroke" && attr.value !== "none") {
+        node.setAttribute(attr.name, "currentColor");
       }
-    }
-    if (monochrome && tag !== "svg") {
-      if (node.hasAttribute("fill") && node.getAttribute("fill") !== "none") node.setAttribute("fill", "currentColor");
-      if (node.hasAttribute("stroke") && node.getAttribute("stroke") !== "none") node.setAttribute("stroke", "currentColor");
     }
   }
   if (monochrome) root.setAttribute("fill", "currentColor");
   const clone = document.importNode(root, true) as Element;
+  // Strip any id attributes so previews never collide with form field IDs.
+  for (const node of [clone, ...Array.from(clone.querySelectorAll("*"))]) {
+    node.removeAttribute("id");
+    node.removeAttribute("aria-labelledby");
+    node.removeAttribute("aria-describedby");
+  }
   clone.setAttribute("role", "img");
   clone.setAttribute("aria-label", alt || "Company logo");
   clone.setAttribute("data-logo-preview", monochrome ? "monochrome" : "light");

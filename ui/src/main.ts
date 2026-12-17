@@ -6,7 +6,7 @@
 // and every route is RBAC/module/demo-guarded.
 
 import { applyTheme, h, replaceChildren } from "@shing.wong/sure-ui";
-import { api, setActiveScope } from "./api.ts";
+import { api, setActiveScope, setCsrfToken } from "./api.ts";
 import { mfaSpec, registerSpec, loginSpec } from "./forms.ts";
 import {
   activeCompany,
@@ -319,8 +319,9 @@ async function enterApp(data: SessionData): Promise<void> {
   session = data;
   rememberProductionCompany(data);
   currentScreen = canAccessScreen(data, "accounts") ? "accounts" : "accounts";
-  setActiveScope(data.activeCompanyId, data.activeBookId);
   clearWorkbenchCaches();
+  setActiveScope(data.activeCompanyId, data.activeBookId);
+  setCsrfToken(data.csrfToken);
   clearConflictBanner();
   pushBus.clearHandlers();
   stores = createStores(pushBus);
@@ -560,11 +561,15 @@ async function applySession(data: SessionData, options: { forceStores?: boolean 
   session = data;
   rememberProductionCompany(data);
   if (!canAccessScreen(session, currentScreen)) currentScreen = "accounts";
-  setActiveScope(data.activeCompanyId, data.activeBookId);
   if (changedCompany || options.forceStores) {
     clearWorkbenchCaches();
+    setActiveScope(data.activeCompanyId, data.activeBookId);
+    setCsrfToken(data.csrfToken);
     if (changedCompany) clearConflictBanner();
     await reloadCoreStores();
+  } else {
+    setActiveScope(data.activeCompanyId, data.activeBookId);
+    setCsrfToken(data.csrfToken);
   }
   if (changedCompany) {
     pushBus.setScope({ companyId: data.activeCompanyId ?? "", bookId: data.activeBookId ?? "" });
@@ -583,13 +588,23 @@ async function refreshWorkspace(): Promise<void> {
 }
 
 async function setActiveCompany(companyId: string): Promise<void> {
+  const previousCompany = session?.activeCompanyId ?? null;
+  const previousBook = session?.activeBookId ?? null;
   setActiveScope(companyId, null);
-  await refreshSession();
+  try {
+    await refreshSession();
+  } catch (error) {
+    setActiveScope(previousCompany, previousBook);
+    if (session) setCsrfToken(session.csrfToken ?? "");
+    throw error;
+  }
 }
 
 async function logout(): Promise<void> {
+  let freshCsrf = "";
   try {
-    await api("/api/auth/logout", { method: "POST", body: {} });
+    const data = await api<SessionData>("/api/auth/logout", { method: "POST", body: {} });
+    freshCsrf = data.csrfToken ?? "";
   } catch {
     // clear local state even if the session was already gone
   }
@@ -600,6 +615,9 @@ async function logout(): Promise<void> {
   session = null;
   stores = null;
   disposeScreen();
+  clearWorkbenchCaches();
+  setActiveScope(null, null);
+  setCsrfToken(freshCsrf);
   authMode = "login";
   renderAuth();
 }

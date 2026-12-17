@@ -4,7 +4,7 @@
 // no HTML strings, HTML sinks or local DOM factories live here.
 
 import { h } from "@shing.wong/sure-ui";
-import { api, rawDownload } from "./api.ts";
+import { api, rawDownload, setActiveScope, setCsrfToken } from "./api.ts";
 import {
   clearConflictBanner,
   errorMessage,
@@ -98,6 +98,10 @@ const currencyCache = new Map<string, Promise<{ currencies: Rec[]; defaultCurren
 
 export function clearWorkbenchCaches(): void {
   currencyCache.clear();
+  pendingInvoiceOpen = null;
+  pendingPaymentInvoiceId = null;
+  setActiveScope(null, null);
+  setCsrfToken("");
 }
 
 export async function loadCurrencies(ctx: ScreenContext): Promise<{ currencies: Rec[]; defaultCurrency: string }> {

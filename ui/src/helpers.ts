@@ -3,31 +3,13 @@
 // No local DOM factory and no HTML sinks live here.
 
 import { h, replaceChildren, showNotification } from "@shing.wong/sure-ui";
+import { formatRat, formatRatFixed, RAT_ZERO } from "./rational.ts";
 
 export type RationalWire = { num: string; denom: string };
 
 export function formatRational(value: RationalWire | undefined | null, decimals = 2): string {
-  if (!value) return "0.00";
-  let num: bigint;
-  let den: bigint;
-  try {
-    num = BigInt(value.num);
-    den = BigInt(value.denom);
-  } catch {
-    return "0.00";
-  }
-  if (den === 0n) return "0.00";
-  if (den < 0n) {
-    num = -num;
-    den = -den;
-  }
-  const negative = num < 0n;
-  const abs = negative ? -num : num;
-  const factor = 10n ** BigInt(decimals);
-  const whole = abs / den;
-  const frac = ((abs % den) * factor) / den;
-  const text = `${whole.toString()}.${frac.toString().padStart(decimals, "0")}`;
-  return negative ? `-${text}` : text;
+  if (!value) return formatRatFixed(RAT_ZERO, decimals);
+  return formatRat(value, decimals);
 }
 
 export function formatDate(value: string | null | undefined): string {
@@ -90,8 +72,28 @@ export function canCompanyManage(session: any): boolean {
   return hasAnyRole(session, ["company_owner"]);
 }
 
+export function canAccountManage(session: any): boolean {
+  return hasAnyRole(session, ["company_owner", "controller"]);
+}
+
+export const canPeriodManage = canAccountManage;
+
+export function isSystemAdminSession(session: any): boolean {
+  if (!session?.authActive) return true;
+  return activeRoles(session).includes("system_admin");
+}
+
+export function canDemoRead(session: any): boolean {
+  if (!session?.authActive) return true;
+  if (isSystemAdminSession(session)) return true;
+  const companies = Array.isArray(session.companies) ? session.companies : [];
+  const example = companies.find((company: any) => company.id === "example-company");
+  return Boolean(example && Array.isArray(example.roles) && example.roles.length > 0);
+}
+
 export function canDemoAdmin(session: any): boolean {
-  return canCompanyManage(session) && canReportRead(session);
+  if (!session?.authActive) return true;
+  return isSystemAdminSession(session);
 }
 
 export function canCustomerManage(session: any): boolean {

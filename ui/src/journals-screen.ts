@@ -41,6 +41,7 @@ import {
   type Rec,
 } from "./workbench.ts";
 import { renderJournalLines, type JournalLineDraft, type JournalLinesController } from "./journal-lines.ts";
+import { decimalsForFraction, formatRatFixed } from "./rational.ts";
 import type { ScreenContext, ScreenHandle } from "./screens.ts";
 
 type FormCtrl = ReturnType<typeof mountForm>;
@@ -68,14 +69,26 @@ function transactionDebitTotal(tx: Rec): { num: string; denom: string } {
   return { num: num.toString(), denom: den.toString() };
 }
 
+function rationalInputText(rawNum: unknown, rawDenom: unknown): string {
+  const num = BigInt(String(rawNum ?? "0"));
+  const denom = BigInt(String(rawDenom ?? "1"));
+  if (denom === 0n) return "0";
+  let reduced = denom < 0n ? -denom : denom;
+  const signed = denom < 0n ? -num : num;
+  const abs = signed < 0n ? -signed : signed;
+  while (reduced % 2n === 0n) reduced /= 2n;
+  while (reduced % 5n === 0n) reduced /= 5n;
+  if (reduced !== 1n) return `${abs}/${denom < 0n ? -denom : denom}`;
+  return formatRatFixed({ n: abs, d: denom < 0n ? -denom : denom }, 8).replace(/\.?0+$/, "") || "0";
+}
+
 function draftLinesFromSplits(splits: Rec[], accounts: Rec[]): JournalLineDraft[] {
   const accountIds = makeOptions(accounts, (item) => `${item.code ? `${item.code} ` : ""}${item.name}`, (item) => String(item.id));
   void accountIds;
   const lines = (Array.isArray(splits) ? splits : []).map((split) => {
     const num = BigInt(split.value?.num ?? "0");
     const den = BigInt(split.value?.denom ?? "1");
-    const abs = num < 0n ? -num : num;
-    const amount = formatRational({ num: abs.toString(), denom: den.toString() }, 8).replace(/\.?0+$/, "") || "0";
+    const amount = rationalInputText(num < 0n ? -num : num, den);
     return {
       accountId: String(split.accountId ?? ""),
       memo: String(split.memo ?? ""),
@@ -135,6 +148,8 @@ export function journalsScreen(ctx: ScreenContext): ScreenHandle {
   let editingId: string | null = null;
   let editingVersion: number | null = null;
   let composerDirty = false;
+  let loadSeq = 0;
+  let disposed = false;
 
   const accountLabel = (id: unknown): string => {
     const account = accounts.find((entry) => String(entry.id) === String(id));
@@ -146,6 +161,11 @@ export function journalsScreen(ctx: ScreenContext): ScreenHandle {
     return String(found?.mnemonic ?? value);
   };
   const currencyIdForMnemonic = (mnemonic: string): string => currencySet.resolve(mnemonic) || mnemonic;
+  const currencyDecimals = (ref: unknown): number => {
+    const value = String(ref ?? "");
+    const found = currencies.find((currency) => String(currency.id) === value || String(currency.mnemonic).toUpperCase() === value.toUpperCase());
+    return decimalsForFraction(found?.fraction);
+  };
 
   const periodWarning = (postDate: string): string => {
     const periods = (ctx.stores.periods.items as Rec[]) ?? [];
@@ -157,6 +177,7 @@ export function journalsScreen(ctx: ScreenContext): ScreenHandle {
   };
 
   const loadList = async (cursor?: string): Promise<void> => {
+    const seq = ++loadSeq;
     try {
       const params = new URLSearchParams({ limit: "100" });
       const status = filterValues.status ?? "All statuses";
@@ -171,11 +192,13 @@ export function journalsScreen(ctx: ScreenContext): ScreenHandle {
       if (filterValues.q) params.set("q", filterValues.q);
       if (cursor) params.set("cursor", cursor);
       const data = await api<{ transactions: Rec[]; nextCursor?: string }>(`/api/transactions?${params.toString()}`);
+      if (disposed || seq !== loadSeq) return;
       transactions = data.transactions ?? [];
       nextCursor = data.nextCursor ?? null;
       renderList();
       renderDetail();
     } catch (error) {
+      if (disposed || seq !== loadSeq) return;
       notify("error", errorWithCode(error));
       replaceChildren(listHost, muted(errorWithCode(error)));
     }
@@ -188,7 +211,13 @@ export function journalsScreen(ctx: ScreenContext): ScreenHandle {
       num: tx.num ?? "",
       description: tx.description ?? "",
       status: statusBadge(tx.status),
-      amount: formatRational(transactionDebitTotal(tx), 2),
+      amount: formatRatFixed(
+        (() => {
+          const total = transactionDebitTotal(tx);
+          return { n: BigInt(total.num), d: BigInt(total.denom) };
+        })(),
+        currencyDecimals(tx.currencyId),
+      ),
       currency: currencyMnemonic(tx.currencyId),
       version: `v${tx.version}`,
     }));
@@ -236,7 +265,11 @@ export function journalsScreen(ctx: ScreenContext): ScreenHandle {
       replaceChildren(detailHost, muted("Select a journal row to inspect splits, lifecycle actions and attachments."));
       return;
     }
-    const sameCreator = Boolean(authActive && tx.createdBy && tx.createdBy === (ctx.session.user?.id ?? ""));
+    const sameCreator = Boolean(
+      authActive &&
+        ((tx.createdBy && tx.createdBy === (ctx.session.user?.id ?? "")) ||
+          (tx.lastEditedBy && tx.lastEditedBy === (ctx.session.user?.id ?? ""))),
+    );
     const actions: Array<Rec> = [];
     if (tx.status === "draft") {
       const enabled = approver && !sameCreator;
@@ -288,8 +321,8 @@ export function journalsScreen(ctx: ScreenContext): ScreenHandle {
         id: split.id ?? `split-${index}`,
         account: accountLabel(split.accountId),
         memo: split.memo ?? "",
-        debit: num > 0n ? formatRational({ num: abs.toString(), denom: denom.toString() }, 2) : "",
-        credit: num < 0n ? formatRational({ num: abs.toString(), denom: denom.toString() }, 2) : "",
+        debit: num > 0n ? formatRatFixed({ n: abs, d: denom }, currencyDecimals(tx.currencyId)) : "",
+        credit: num < 0n ? formatRatFixed({ n: abs, d: denom }, currencyDecimals(tx.currencyId)) : "",
         reconcile: split.reconcileState ?? "",
       };
     });
@@ -494,7 +527,22 @@ export function journalsScreen(ctx: ScreenContext): ScreenHandle {
   // We build a fixed composer wrapper once so mountForm targets a stable child
   // host and does not replace the wrapper itself.
   const composerFormHost = h("div");
-  const composerHeaderRow = h("div", { class: "sa-form__actions" }, h("button", { id: "sa-journal-new", type: "button", class: "btn-secondary", onclick: () => resetComposerNew() }, "New journal draft"));
+  const composerHeaderRow = h(
+    "div",
+    { class: "sa-form__actions" },
+    h(
+      "button",
+      {
+        id: "sa-journal-new",
+        type: "button",
+        class: "btn-secondary",
+        disabled: !draftAllowed,
+        title: draftAllowed ? "Start a new journal draft" : "Requires journal:draft permission",
+        onclick: () => resetComposerNew(),
+      },
+      draftAllowed ? "New journal draft" : "New journal draft — requires journal:draft",
+    ),
+  );
 
   function createComposerOnChange(): (name: string, value: string) => void {
     return (name, value) => {
@@ -590,10 +638,22 @@ export function journalsScreen(ctx: ScreenContext): ScreenHandle {
 
   const subscribe = ctx.subscribePush
     ? ctx.subscribePush("transaction", () => {
+        cursorHistory.length = 0;
         void loadList();
       })
     : () => undefined;
   ctx.onCleanup(subscribe);
+  ctx.onCleanup(() => {
+    disposed = true;
+  });
+  const unsubscribeAccounts = ctx.stores.accounts.subscribe(() => {
+    accounts = ((ctx.stores.accounts.items as Rec[]) ?? []).filter((account) => !account.archived && !account.placeholder && account.accountType !== "ROOT");
+    accountSet = makeOptions(accounts, (item) => `${item.code ? `${item.code} ` : ""}${item.name}`, (item) => String(item.id));
+    if (!composerDirty) renderComposerLines();
+    renderList();
+    renderDetail();
+  });
+  ctx.onCleanup(unsubscribeAccounts);
 
   replaceChildren(
     root,

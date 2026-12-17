@@ -38,6 +38,8 @@ import {
   formatRational,
   isConflictError,
   mountForm,
+  canAccountManage,
+  canPeriodManage,
   canReportRead,
   canWormVerify,
   canWormConfigure,
@@ -50,6 +52,8 @@ import {
   type RationalWire,
 } from "./helpers.ts";
 import type { AppStores, AccountItem, TransactionItem, PeriodItem } from "./stores.ts";
+import { decimalsForFraction, formatRatFixed } from "./rational.ts";
+import { loadCurrencies } from "./workbench.ts";
 
 export interface SessionData {
   authActive: boolean;
@@ -161,6 +165,7 @@ export function accountsScreen(ctx: ScreenContext): ScreenHandle {
   let accountForm: ReturnType<typeof mountForm> | null = null;
   let accountFormKey: string | null = null;
   let accountFormDirty = false;
+  const accountManage = canAccountManage(ctx.session);
   let filterValues: Record<string, string> = { q: "", status: "All statuses", accountType: "All types" };
 
   const accounts = () => ctx.stores.accounts.items as AccountItem[];
@@ -172,9 +177,8 @@ export function accountsScreen(ctx: ScreenContext): ScreenHandle {
   };
 
   const updatePromoCard = (): void => {
-    const hasDemoCompany = Array.isArray(ctx.session.companies) && ctx.session.companies.some((company) => company.isDemo);
     const noLedgerData = accounts().length === 0 && (ctx.stores.transactions.items as unknown[]).length === 0;
-    if (noLedgerData && !hasDemoCompany) {
+    if (noLedgerData) {
       replaceChildren(demoHost, renderTryDemoCard(ctx));
     } else {
       replaceChildren(demoHost);
@@ -182,6 +186,11 @@ export function accountsScreen(ctx: ScreenContext): ScreenHandle {
   };
 
   const renderCoaForm = (): void => {
+    if (!accountManage) {
+      replaceChildren(coaHost, muted("Applying a chart of accounts requires controller or company_owner."));
+      coaForm = null;
+      return;
+    }
     coaForm = mountForm(coaHost, renderForm, coaApplySpec(templates), {
       initial: { templateId: templates[0]?.id ?? "" },
       submitLabel: "Apply COA",
@@ -260,7 +269,7 @@ export function accountsScreen(ctx: ScreenContext): ScreenHandle {
         message: `Type ${selected.accountType} · normal ${selected.normalBalance} · version ${selected.version}${selected.archived ? " · archived" : ""}`,
         status: selected.archived ? "rejected" : "pending",
         requester: `Account ${selected.id}`,
-        actions: selected.archived
+        actions: selected.archived || !accountManage
           ? [
               { id: "register", label: "Open register", kind: "neutral" },
               { id: "clear", label: "Clear selection", kind: "neutral" },
@@ -322,6 +331,18 @@ export function accountsScreen(ctx: ScreenContext): ScreenHandle {
           hidden: "false",
           description: "",
         };
+    if (!accountManage || selected?.archived) {
+      replaceChildren(
+        formHost,
+        muted(
+          selected?.archived
+            ? "Archived accounts are read-only and cannot be edited."
+            : "Read-only chart of accounts. Adding, editing and archiving accounts requires controller or company_owner.",
+        ),
+      );
+      accountForm = null;
+      return;
+    }
     const nextFormKey = selected ? selected.id : "__new__";
     if (accountForm && accountFormKey === nextFormKey && accountFormDirty) {
       return;
@@ -444,20 +465,32 @@ export function registerScreen(ctx: ScreenContext): ScreenHandle {
   const accounts = () => ctx.stores.accounts.items as AccountItem[];
   const accountsReady = () => accounts().filter((account) => !account.archived && !account.placeholder);
   let queryForm: ReturnType<typeof mountForm> | null = null;
+  let currencyById = new Map<string, Record<string, any>>();
+  let lastRegisterReport: Record<string, any> | null = null;
 
   const renderResult = (report: Record<string, any> | null): void => {
+    lastRegisterReport = report;
     if (!report) {
       replaceChildren(resultHost);
       return;
     }
+    const decimals = decimalsForFraction(currencyById.get(String(report.account?.commodityId ?? ""))?.fraction);
+    const fmt = (value: any): string => {
+      if (!value) return "";
+      try {
+        return formatRatFixed({ n: BigInt(value.num), d: BigInt(value.denom) }, decimals);
+      } catch {
+        return formatRational(value, decimals);
+      }
+    };
     const rows = (report.entries ?? []).map((entry: any, index: number) => ({
       id: `${entry.splitId}-${index}`,
       postDate: entry.postDate,
       description: entry.description ?? "",
       memo: entry.memo ?? "",
       reconcile: entry.reconcileState,
-      amount: formatRational(entry.value),
-      running: formatRational(entry.runningBalance),
+      amount: fmt(entry.value),
+      running: fmt(entry.runningBalance),
       txId: entry.txId.slice(0, 8),
     }));
     const table = renderTable({
@@ -475,8 +508,8 @@ export function registerScreen(ctx: ScreenContext): ScreenHandle {
       emptyText: "No register entries.",
     });
     summaryHost.textContent =
-      `${report.account?.code ?? ""} ${report.account?.name ?? ""} · opening ${formatRational(report.openingBalance)} · ` +
-      `closing ${formatRational(report.closingBalance)} · ${report.count} entries`;
+      `${report.account?.code ?? ""} ${report.account?.name ?? ""} · opening ${fmt(report.openingBalance)} · ` +
+      `closing ${fmt(report.closingBalance)} · ${report.count} entries`;
     replaceChildren(resultHost, h("div", { class: "sa-table-wrap" }, table));
   };
 
@@ -510,6 +543,12 @@ export function registerScreen(ctx: ScreenContext): ScreenHandle {
   renderQueryForm();
   const unsubscribeAccounts = ctx.stores.accounts.subscribe(renderQueryForm);
   ctx.onCleanup(unsubscribeAccounts);
+  void loadCurrencies(ctx)
+    .then((loaded) => {
+      currencyById = new Map(loaded.currencies.map((currency) => [String(currency.id), currency]));
+      if (lastRegisterReport) renderResult(lastRegisterReport);
+    })
+    .catch(() => undefined);
 
   replaceChildren(root, section("Account register", formHost, summaryHost, resultHost));
   return { element: root };
@@ -523,6 +562,7 @@ export function trialBalanceScreen(ctx: ScreenContext): ScreenHandle {
   const summaryHost = h("p", { class: "sa-muted", role: "status" });
   let lastParams = new URLSearchParams();
   let lastReport: Record<string, any> | null = null;
+  let currencyById = new Map<string, Record<string, any>>();
 
   const downloadTrial = async (format: string, report: Record<string, any>): Promise<void> => {
     const params = new URLSearchParams(lastParams);
@@ -584,15 +624,25 @@ export function trialBalanceScreen(ctx: ScreenContext): ScreenHandle {
       replaceChildren(exportHost);
       return;
     }
+    const fmtFor = (value: any, currencyId: unknown): string => {
+      if (!value) return "";
+      const decimals = decimalsForFraction(currencyById.get(String(currencyId ?? ""))?.fraction);
+      try {
+        return formatRatFixed({ n: BigInt(value.num), d: BigInt(value.denom) }, decimals);
+      } catch {
+        return formatRational(value, decimals);
+      }
+    };
+    const fallbackDecimals = decimalsForFraction(currencyById.get(String(ctx.session.baseCurrencyId ?? ""))?.fraction);
     const rows = (report.accounts ?? []).map((account: any) => ({
       id: account.accountId,
       code: account.code ?? "",
       name: account.name,
       type: account.accountType,
       normal: account.normalBalance,
-      debit: formatRational(account.debit),
-      credit: formatRational(account.credit),
-      balance: formatRational(account.balance),
+      debit: fmtFor(account.debit, account.currencyId ?? ctx.session.baseCurrencyId),
+      credit: fmtFor(account.credit, account.currencyId ?? ctx.session.baseCurrencyId),
+      balance: fmtFor(account.balance, account.currencyId ?? ctx.session.baseCurrencyId),
     }));
     const table = renderTable({
       columns: [
@@ -608,13 +658,20 @@ export function trialBalanceScreen(ctx: ScreenContext): ScreenHandle {
       idKey: "id",
       emptyText: "No balances for the selected period.",
     });
+    const fmtTotal = (value: any): string => {
+      try {
+        return value ? formatRatFixed({ n: BigInt(value.num), d: BigInt(value.denom) }, fallbackDecimals) : "";
+      } catch {
+        return formatRational(value, fallbackDecimals);
+      }
+    };
     summaryHost.textContent =
       `Trial balance${report.asOf ? ` as of ${report.asOf}` : ""} · ${report.balanced ? "BALANCED" : "UNBALANCED"} · ` +
-      `debit ${formatRational(report.totalDebit)} · credit ${formatRational(report.totalCredit)} · difference ${formatRational(report.difference)}`;
+      `debit ${fmtTotal(report.totalDebit)} · credit ${fmtTotal(report.totalCredit)} · difference ${fmtTotal(report.difference)}`;
     replaceChildren(
       resultHost,
       h("div", { class: "sa-table-wrap" }, table),
-      muted(`Total: ${formatRational(report.total)} across ${report.count} accounts.`),
+      muted(`Total: ${fmtTotal(report.total)} across ${report.count} accounts.`),
     );
     renderExport(report);
   };
@@ -638,6 +695,12 @@ export function trialBalanceScreen(ctx: ScreenContext): ScreenHandle {
   });
 
   replaceChildren(root, section("Trial balance", formHost, summaryHost, resultHost, exportHost));
+  void loadCurrencies(ctx)
+    .then((loaded) => {
+      currencyById = new Map(loaded.currencies.map((currency) => [String(currency.id), currency]));
+      if (lastReport) renderResult(lastReport);
+    })
+    .catch(() => undefined);
   return { element: root };
 }
 
@@ -821,6 +884,7 @@ export function reportsScreen(ctx: ScreenContext): ScreenHandle {
 
 export function periodsScreen(ctx: ScreenContext): ScreenHandle {
   const root = h("div", { class: "sa-screen" });
+  const managePeriods = canPeriodManage(ctx.session);
   const openHost = h("div");
   const listHost = h("div", { class: "sa-table-wrap" });
   const detailHost = h("div");
@@ -862,8 +926,9 @@ export function periodsScreen(ctx: ScreenContext): ScreenHandle {
       replaceChildren(detailHost);
       return;
     }
-    const actions =
-      selected.status === "open"
+    const actions = !managePeriods
+      ? []
+      : selected.status === "open"
         ? [
             { id: "soft_closed", label: "Soft close", kind: "approve" },
             { id: "hard_closed", label: "Hard close", kind: "approve" },
@@ -882,6 +947,10 @@ export function periodsScreen(ctx: ScreenContext): ScreenHandle {
       status: selected.status === "open" ? "pending" : "approved",
       actions,
       onAction: async (actionId: string) => {
+        if (!managePeriods) {
+          notify("error", "Period changes require controller or company_owner.");
+          return;
+        }
         try {
           if (actionId === "reopen") {
             await api(`/api/periods/${encodeURIComponent(selected.id)}/reopen`, {
@@ -946,6 +1015,9 @@ export function periodsScreen(ctx: ScreenContext): ScreenHandle {
     }
   };
 
+  if (!managePeriods) {
+    replaceChildren(openHost, muted("Opening, closing and reopening periods requires controller or company_owner."));
+  } else {
   mountForm(openHost, renderForm, periodOpenSpec(), {
     initial: { name: "", startDate: "", endDate: "" },
     submitLabel: "Open period",
@@ -975,6 +1047,7 @@ export function periodsScreen(ctx: ScreenContext): ScreenHandle {
       }
     },
   });
+  }
 
   const unsubscribe = ctx.stores.periods.subscribe(() => renderListAndDetail());
   ctx.onCleanup(unsubscribe);

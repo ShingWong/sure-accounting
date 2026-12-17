@@ -84,6 +84,18 @@ function rationalText(value: unknown, fallback: string): string {
   if (value === null || value === undefined) return fallback;
   if (typeof value === "object" && value !== null && "num" in (value as Rec)) {
     const record = value as Rec;
+    const rawNum = String(record.num ?? "").trim();
+    const rawDenom = String(record.denom ?? "1").trim();
+    if (/^-?\d+$/.test(rawNum) && /^-?\d+$/.test(rawDenom)) {
+      const num = BigInt(rawNum);
+      const denom = BigInt(rawDenom);
+      if (denom === 0n) return fallback;
+      let reducedDenom = denom < 0n ? -denom : denom;
+      const signedNum = denom < 0n ? -num : num;
+      while (reducedDenom % 2n === 0n) reducedDenom /= 2n;
+      while (reducedDenom % 5n === 0n) reducedDenom /= 5n;
+      if (reducedDenom !== 1n) return `${signedNum}/${denom < 0n ? -denom : denom}`;
+    }
     const parsed = parseDecimal(`${record.num}/${record.denom}`);
     return parsed ? formatRatFixed(parsed, 8).replace(/\.?0+$/, "") || "0" : fallback;
   }
@@ -159,6 +171,7 @@ export function renderDocumentLines(options: {
     ),
   );
   const tbody = h("tbody");
+  let amountCells: HTMLElement[] = [];
   table.append(thead, tbody);
   wrap.append(table);
 
@@ -207,6 +220,13 @@ export function renderDocumentLines(options: {
 
   const refresh = (): void => {
     const totals = totalsNow();
+    lines.forEach((line, index) => {
+      const cell = amountCells[index];
+      if (!cell) return;
+      const quantity = parseDecimal(line.quantity) ?? RAT_ZERO;
+      const unitPrice = parseDecimal(line.unitPrice) ?? RAT_ZERO;
+      cell.textContent = formatRatFixed(mulRat(quantity, unitPrice), decimals);
+    });
     summary.textContent =
       `Subtotal ${formatRatFixed(totals.subtotal, decimals)} · Tax ${formatRatFixed(totals.tax, decimals)} · ` +
       `Total ${formatRatFixed(totals.total, decimals)} ${currencyMnemonic}`.trim();
@@ -239,6 +259,7 @@ export function renderDocumentLines(options: {
 
   const renderRows = (): void => {
     replaceChildren(tbody);
+    amountCells = [];
     lines.forEach((line, index) => {
       const descriptionInput = h("input", {
         class: "sure-form__input",
@@ -306,6 +327,7 @@ export function renderDocumentLines(options: {
         { class: "sure-table__cell", "data-line-amount": String(index + 1) },
         formatRatFixed(amount, decimals),
       );
+      amountCells.push(amountCell);
       const removeButton = h(
         "button",
         {

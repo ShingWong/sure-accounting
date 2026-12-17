@@ -8,6 +8,7 @@ import renderTable from "./generated/data-table.ts";
 import { api } from "./api.ts";
 import {
   canDemoAdmin,
+  canDemoRead,
   canReportRead,
   clearConflictBanner,
   confirmAction,
@@ -72,6 +73,10 @@ export function renderDemoPanel(ctx: ScreenContext): HTMLElement {
   const root = h("div", { class: "sa-demo-panel" });
   if (!canReportRead(ctx.session)) {
     replaceChildren(root, muted("This role cannot read demo status."));
+    return root;
+  }
+  if (!canDemoRead(ctx.session)) {
+    replaceChildren(root, muted("Demo status and details require system_admin or membership on example-company."));
     return root;
   }
   const admin = canDemoAdmin(ctx.session);

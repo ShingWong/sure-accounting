@@ -37,11 +37,34 @@ export function rat(n: bigint, d: bigint = 1n): Rat {
 export const RAT_ZERO: Rat = { n: 0n, d: 1n };
 export const RAT_ONE: Rat = { n: 1n, d: 1n };
 
-export function ratFromWire(value: RationalWire | { n: bigint; d: bigint } | null | undefined): Rat {
-  if (!value) return RAT_ZERO;
-  if ("n" in value && "d" in value) return rat(BigInt(value.n), BigInt(value.d));
+function safeBigInt(text: unknown, label: string): bigint | null {
+  if (typeof text === "bigint") return text;
+  if (typeof text === "number" && Number.isSafeInteger(text)) return BigInt(text);
+  const raw = String(text ?? "").trim();
+  if (!/^-?\d+$/.test(raw)) return null;
+  const digits = raw.startsWith("-") ? raw.slice(1) : raw;
+  if (digits.length > 128) return null;
   try {
-    return rat(BigInt(String(value.num)), BigInt(String(value.denom)));
+    return BigInt(raw);
+  } catch {
+    return null;
+  }
+  void label;
+}
+
+export function ratFromWire(value: RationalWire | { n: bigint; d: bigint } | null | undefined): Rat {
+  if (!value || typeof value !== "object") return RAT_ZERO;
+  try {
+    if ("n" in value && "d" in value) {
+      const n = safeBigInt((value as { n: unknown }).n, "n");
+      const d = safeBigInt((value as { d: unknown }).d, "d");
+      if (n === null || d === null) return RAT_ZERO;
+      return rat(n, d);
+    }
+    const n = safeBigInt((value as RationalWire).num, "num");
+    const d = safeBigInt((value as RationalWire).denom, "denom");
+    if (n === null || d === null) return RAT_ZERO;
+    return rat(n, d);
   } catch {
     return RAT_ZERO;
   }
@@ -57,6 +80,7 @@ export function parseDecimal(text: string | number | bigint | null | undefined):
   const raw = typeof text === "string" ? text.trim() : String(text);
   if (raw === "") return RAT_ZERO;
   if (/^[+-]?\d+$/.test(raw)) {
+    if (raw.replace(/^[+-]/, "").length > 128) return null;
     try {
       return rat(BigInt(raw));
     } catch {
@@ -79,6 +103,7 @@ export function parseDecimal(text: string | number | bigint | null | undefined):
   }
   const slash = /^([+-]?\d+)\s*\/\s*([+-]?\d+)$/.exec(raw);
   if (slash) {
+    if (slash[1]!.replace(/^[+-]/, "").length > 128 || slash[2]!.replace(/^[+-]/, "").length > 128) return null;
     try {
       return rat(BigInt(slash[1]!), BigInt(slash[2]!));
     } catch {
@@ -148,12 +173,17 @@ export function formatRatFixed(value: Rat, decimals = 2): string {
   const normalized = rat(value.n, value.d);
   const negative = normalized.n < 0n;
   const abs = negative ? -normalized.n : normalized.n;
-  const factor = 10n ** BigInt(Math.max(0, Math.min(18, decimals)));
-  const scaled = (abs * factor) / normalized.d;
-  const whole = scaled / factor;
-  const frac = scaled % factor;
-  const fracText = decimals > 0 ? `.${frac.toString().padStart(decimals, "0")}` : "";
-  return `${negative && scaled !== 0n ? "-" : ""}${whole.toString()}${fracText}`;
+  const places = Math.max(0, Math.min(18, Math.trunc(decimals)));
+  const factor = 10n ** BigInt(places);
+  const scaled = abs * factor;
+  let quotient = scaled / normalized.d;
+  const remainder = scaled % normalized.d;
+  if (remainder * 2n >= normalized.d) quotient += 1n;
+  if (quotient === 0n) return places > 0 ? `0.${"0".repeat(places)}` : "0";
+  const whole = quotient / factor;
+  const frac = quotient % factor;
+  const fracText = places > 0 ? `.${frac.toString().padStart(places, "0")}` : "";
+  return `${negative ? "-" : ""}${whole.toString()}${fracText}`;
 }
 
 export function formatRat(value: Rat | RationalWire | null | undefined, decimals = 2): string {

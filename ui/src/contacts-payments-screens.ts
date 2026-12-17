@@ -103,6 +103,8 @@ export function contactsScreen(ctx: ScreenContext, kind: "customer" | "vendor"):
   let editorForm: FormCtrl | null = null;
   let editorKey = "";
   let editorDirty = false;
+  let loadSeq = 0;
+  let disposed = false;
 
   const currencyMnemonic = (id: unknown): string => {
     const found = currencies.find((entry) => String(entry.id) === String(id));
@@ -118,6 +120,7 @@ export function contactsScreen(ctx: ScreenContext, kind: "customer" | "vendor"):
 
   const loadList = async (cursor?: string): Promise<void> => {
     if (!readAllowed) return;
+    const seq = ++loadSeq;
     try {
       const params = new URLSearchParams({ includeArchived: "true", limit: "100" });
       if (filterValues.q) params.set("q", filterValues.q);
@@ -126,6 +129,7 @@ export function contactsScreen(ctx: ScreenContext, kind: "customer" | "vendor"):
       if (kind === "vendor" && filterValues.only1099 === "1099 only") params.set("only1099", "true");
       if (cursor) params.set("cursor", cursor);
       const data = await api<{ customers?: Rec[]; vendors?: Rec[]; nextCursor?: string }>(`${endpoint}?${params.toString()}`);
+      if (disposed || seq !== loadSeq) return;
       rows = (kind === "customer" ? data.customers : data.vendors) ?? [];
       if (kind === "vendor" && filterValues.only1099 === "Non-1099") {
         rows = rows.filter((row) => !row.is1099);
@@ -134,6 +138,7 @@ export function contactsScreen(ctx: ScreenContext, kind: "customer" | "vendor"):
       renderList();
       renderDetailAndEditor();
     } catch (error) {
+      if (disposed || seq !== loadSeq) return;
       notify("error", errorWithCode(error));
       replaceChildren(listHost, muted(errorWithCode(error)));
     }
@@ -239,6 +244,11 @@ export function contactsScreen(ctx: ScreenContext, kind: "customer" | "vendor"):
       return;
     }
     const selected = rows.find((row) => String(row.id) === selectedId) ?? null;
+    if (selected && selected.status === "archived") {
+      replaceChildren(editorHost, muted("Archived contacts are read-only; create a new contact if needed."));
+      editorForm = null;
+      return;
+    }
     const key = selected ? `edit:${String(selected.id)}` : "__new__";
     if (editorDirty && editorKey === key && editorForm) return;
     editorKey = key;
@@ -397,10 +407,18 @@ export function contactsScreen(ctx: ScreenContext, kind: "customer" | "vendor"):
 
   const subscribe = ctx.subscribePush
     ? ctx.subscribePush("subledger", () => {
+        cursorHistory.length = 0;
         void loadList();
       })
     : () => undefined;
   ctx.onCleanup(subscribe);
+  ctx.onCleanup(() => {
+    disposed = true;
+  });
+  const unsubscribeAccounts = ctx.stores.accounts.subscribe(() => {
+    if (!editorDirty) renderDetailAndEditor();
+  });
+  ctx.onCleanup(unsubscribeAccounts);
 
   replaceChildren(root);
   if (!readAllowed) {
@@ -459,6 +477,8 @@ export function arPaymentsScreen(ctx: ScreenContext): ScreenHandle {
   const listHost = h("div", { class: "sa-table-wrap" });
   const detailHost = h("div");
   const summaryHost = h("h3");
+  let allPayments: Rec[] = [];
+  let visiblePayments: Rec[] = [];
   let payments: Rec[] = [];
   let invoices: Rec[] = [];
   let openInvoices: Rec[] = [];
@@ -470,6 +490,9 @@ export function arPaymentsScreen(ctx: ScreenContext): ScreenHandle {
   let selectedPaymentId: string | null = null;
   let selectedId = consumePaymentInvoice();
   let formController: FormCtrl | null = null;
+  let formDirty = false;
+  let loadSeq = 0;
+  let disposed = false;
   let filterValues: Record<string, string> = { q: "", fromDate: "", toDate: "" };
   const canApply = canPaymentManage(ctx.session) && canJournalPost(ctx.session);
 
@@ -484,7 +507,7 @@ export function arPaymentsScreen(ctx: ScreenContext): ScreenHandle {
 
   const openInvoiceList = (): Rec[] => {
     return openInvoices.filter((invoice) => {
-      const outstanding = outstandingFor(invoice, payments);
+      const outstanding = outstandingFor(invoice, allPayments);
       return compareRat(outstanding, { n: 0n, d: 1n }) > 0;
     });
   };
@@ -495,7 +518,7 @@ export function arPaymentsScreen(ctx: ScreenContext): ScreenHandle {
     const byId = new Map<string, string>();
     const used = new Set<string>();
     for (const invoice of list) {
-      const outstanding = outstandingFor(invoice, payments);
+      const outstanding = outstandingFor(invoice, allPayments);
       const decimals = currencyDecimals(invoice.currencyId);
       const mnemonic = String(currencyById.get(String(invoice.currencyId))?.mnemonic ?? "");
       const base = `${invoice.number} — ${contactName(invoice.contactId)} — outstanding ${formatRatFixed(outstanding, decimals)} ${mnemonic}`.trim();
@@ -522,6 +545,7 @@ export function arPaymentsScreen(ctx: ScreenContext): ScreenHandle {
       formController = null;
       return;
     }
+    if (formController && formDirty) return;
     const options = renderInvoiceOptions();
     const initialInvoice = selectedId && invoices.some((invoice) => String(invoice.id) === selectedId)
       ? options.labelForId(selectedId)
@@ -544,12 +568,15 @@ export function arPaymentsScreen(ctx: ScreenContext): ScreenHandle {
         idempotencyKey: "",
       },
       submitLabel: "Apply payment",
+      onChange: () => {
+        formDirty = true;
+      },
       onSubmit: async (values) => {
         const invoiceId = options.resolve(val(values, "invoice"));
         if (!invoiceId) throw new Error("Choose an open invoice to apply the payment.");
         const invoice = invoices.find((entry) => String(entry.id) === invoiceId);
         if (!invoice) throw new Error("Selected invoice is no longer available.");
-        const outstanding = outstandingFor(invoice, payments);
+        const outstanding = outstandingFor(invoice, allPayments);
         const amountRaw = val(values, "amount");
         let amountWire: unknown;
         if (amountRaw) {
@@ -574,6 +601,7 @@ export function arPaymentsScreen(ctx: ScreenContext): ScreenHandle {
             },
           });
           selectedId = null;
+          formDirty = false;
           clearConflictBanner();
           notify("success", `Payment applied to ${String(result.invoice?.number ?? "invoice")}.`);
           await loadAll();
@@ -591,7 +619,7 @@ export function arPaymentsScreen(ctx: ScreenContext): ScreenHandle {
   };
 
   const renderListAndDetail = (): void => {
-    const rowsForTable = payments.map((payment) => {
+    const rowsForTable = visiblePayments.map((payment) => {
       const invoice = invoiceById.get(String(payment.invoiceId));
       return {
         id: payment.id,
@@ -606,7 +634,7 @@ export function arPaymentsScreen(ctx: ScreenContext): ScreenHandle {
       };
     });
     const totalByCurrency = new Map<string, string>();
-    for (const payment of payments) {
+    for (const payment of visiblePayments) {
       const invoice = invoiceById.get(String(payment.invoiceId));
       const decimals = currencyDecimals(invoice?.currencyId);
       const key = String(invoice?.currencyId ?? "");
@@ -641,8 +669,8 @@ export function arPaymentsScreen(ctx: ScreenContext): ScreenHandle {
         },
       }) as HTMLElement,
     );
-    summaryHost.textContent = `${payments.length} payments loaded.`;
-    const selectedPayment = payments.find((payment) => String(payment.id) === selectedPaymentId) ?? null;
+    summaryHost.textContent = `${visiblePayments.length} payments loaded.`;
+    const selectedPayment = visiblePayments.find((payment) => String(payment.id) === selectedPaymentId) ?? null;
     if (!selectedPayment) {
       replaceChildren(detailHost, muted("Select a payment to inspect its detail."));
       return;
@@ -669,6 +697,7 @@ export function arPaymentsScreen(ctx: ScreenContext): ScreenHandle {
   };
 
   const loadAll = async (): Promise<void> => {
+    const seq = ++loadSeq;
     try {
       const [currencyData, contactData, invoiceData, paymentData] = await Promise.all([
         loadCurrencies(ctx),
@@ -676,31 +705,39 @@ export function arPaymentsScreen(ctx: ScreenContext): ScreenHandle {
         api<{ invoices: Rec[] }>("/api/invoices?docType=invoice&limit=500"),
         api<{ payments: Rec[] }>("/api/payments?limit=500"),
       ]);
+      if (disposed || seq !== loadSeq) return;
       currencies = currencyData.currencies;
       currencyById = new Map(currencies.map((currency) => [String(currency.id), currency]));
       contacts = contactData.customers ?? [];
       contactById = new Map(contacts.map((contact) => [String(contact.id), contact]));
       invoices = invoiceData.invoices ?? [];
       invoiceById = new Map(invoices.map((invoice) => [String(invoice.id), invoice]));
-      payments = paymentData.payments ?? [];
+      allPayments = paymentData.payments ?? [];
+      payments = allPayments;
+      visiblePayments = [...allPayments];
       openInvoices = invoices.filter((invoice) => ["posted", "paid"].includes(String(invoice.status)));
       renderListAndDetail();
       renderApplyForm();
     } catch (error) {
+      if (disposed || seq !== loadSeq) return;
       notify("error", errorWithCode(error));
     }
   };
 
   const loadPaymentsFiltered = async (): Promise<void> => {
+    const seq = ++loadSeq;
     try {
       const params = new URLSearchParams({ limit: "500" });
       if (filterValues.q) params.set("q", filterValues.q);
       if (filterValues.fromDate) params.set("from", filterValues.fromDate);
       if (filterValues.toDate) params.set("to", filterValues.toDate);
       const data = await api<{ payments: Rec[] }>(`/api/payments?${params.toString()}`);
-      payments = data.payments ?? [];
+      if (disposed || seq !== loadSeq) return;
+      visiblePayments = data.payments ?? [];
+      payments = visiblePayments;
       renderListAndDetail();
     } catch (error) {
+      if (disposed || seq !== loadSeq) return;
       notify("error", errorWithCode(error));
     }
   };
@@ -711,6 +748,9 @@ export function arPaymentsScreen(ctx: ScreenContext): ScreenHandle {
       })
     : () => undefined;
   ctx.onCleanup(subscribe);
+  ctx.onCleanup(() => {
+    disposed = true;
+  });
 
   replaceChildren(
     root,
@@ -774,6 +814,9 @@ export function paymentBatchesScreen(ctx: ScreenContext): ScreenHandle {
   const included = new Set<string>();
   const amountDrafts = new Map<string, string>();
   let builderDirty = false;
+  let builderRendered = false;
+  let loadSeq = 0;
+  let disposed = false;
 
   const currencyDecimals = (id: unknown): number => decimalsForFraction(currencyById.get(String(id))?.fraction);
   const currencyMnemonic = (id: unknown): string => String(currencyById.get(String(id))?.mnemonic ?? "");
@@ -880,6 +923,7 @@ export function paymentBatchesScreen(ctx: ScreenContext): ScreenHandle {
       value: batchDate,
       oninput: (event: Event) => {
         batchDate = (event.target as HTMLInputElement).value;
+        builderDirty = true;
       },
     }) as HTMLInputElement;
     const memoInput = h("input", {
@@ -890,6 +934,7 @@ export function paymentBatchesScreen(ctx: ScreenContext): ScreenHandle {
       value: batchMemo,
       oninput: (event: Event) => {
         batchMemo = (event.target as HTMLInputElement).value;
+        builderDirty = true;
       },
     }) as HTMLInputElement;
 
@@ -1160,7 +1205,7 @@ export function paymentBatchesScreen(ctx: ScreenContext): ScreenHandle {
       detailHost,
       renderApprovalBanner({
         title: `Payment batch ${String(batch.id).slice(0, 8)} · ${batch.status}`,
-        message: `${batch.batchDate} · total ${formatRational(batch.total, 2)} · ${batch.memo ?? "(no memo)"} · version ${batch.version}`,
+        message: `${batch.batchDate} · total ${formatRational(batch.total, currencyDecimals(batch.currencyId ?? ""))} · ${batch.memo ?? "(no memo)"} · version ${batch.version}`,
         status: batch.status === "posted" ? "approved" : batch.status === "voided" ? "rejected" : "pending",
         requester: `Created by ${batch.createdBy ?? "local"}${batch.approvedBy ? ` · approved by ${batch.approvedBy}` : ""}${batch.glTxId ? ` · GL ${batch.glTxId}` : ""}`,
         actions,
@@ -1216,6 +1261,7 @@ export function paymentBatchesScreen(ctx: ScreenContext): ScreenHandle {
   };
 
   const loadBatches = async (cursor?: string): Promise<void> => {
+    const seq = ++loadSeq;
     try {
       const params = new URLSearchParams({ limit: "100" });
       if (filterValues.status && filterValues.status !== "All statuses") params.set("status", filterValues.status);
@@ -1224,19 +1270,29 @@ export function paymentBatchesScreen(ctx: ScreenContext): ScreenHandle {
       if (filterValues.toDate) params.set("to", filterValues.toDate);
       if (cursor) params.set("cursor", cursor);
       const data = await api<{ batches: Rec[]; nextCursor?: string }>(`/api/payment-batches?${params.toString()}`);
+      if (disposed || seq !== loadSeq) return;
       batches = data.batches ?? [];
       nextCursor = data.nextCursor ?? null;
       renderList();
       if (selectedBatchId) {
-        selectedBatch = batches.find((batch) => String(batch.id) === selectedBatchId) ?? selectedBatch;
+        const found = batches.find((batch) => String(batch.id) === selectedBatchId);
+        if (found) {
+          // Preserve the detailed payments payload across list reloads.
+          const preservedPayments = selectedBatch && String(selectedBatch.id) === String(found.id) && Array.isArray(selectedBatch.payments)
+            ? selectedBatch.payments
+            : found.payments;
+          selectedBatch = { ...selectedBatch, ...found, ...(Array.isArray(preservedPayments) ? { payments: preservedPayments } : {}) };
+        }
       }
       renderDetail();
     } catch (error) {
+      if (disposed || seq !== loadSeq) return;
       notify("error", errorWithCode(error));
     }
   };
 
   const loadAll = async (): Promise<void> => {
+    const seq = ++loadSeq;
     try {
       const [currencyData, contactData, billData, invoiceData, paymentData] = await Promise.all([
         loadCurrencies(ctx),
@@ -1251,6 +1307,7 @@ export function paymentBatchesScreen(ctx: ScreenContext): ScreenHandle {
       } catch {
         vendors = [];
       }
+      if (disposed || seq !== loadSeq) return;
       currencies = currencyData.currencies;
       currencyById = new Map(currencies.map((currency) => [String(currency.id), currency]));
       contacts = [...(contactData.customers ?? []), ...vendors];
@@ -1258,21 +1315,26 @@ export function paymentBatchesScreen(ctx: ScreenContext): ScreenHandle {
       docs = [...(billData.invoices ?? []), ...(invoiceData.invoices ?? [])];
       docById = new Map(docs.map((doc) => [String(doc.id), doc]));
       payments = paymentData.payments ?? [];
-      renderBuilder();
+      if (!builderDirty || !builderRendered) {
+        renderBuilder();
+        builderRendered = true;
+      }
       await loadBatches();
     } catch (error) {
+      if (disposed || seq !== loadSeq) return;
       notify("error", errorWithCode(error));
     }
   };
 
   const subscribe = ctx.subscribePush
     ? ctx.subscribePush("subledger", () => {
+        cursorHistory.length = 0;
         void loadAll();
       })
     : () => undefined;
   ctx.onCleanup(subscribe);
   ctx.onCleanup(() => {
-    void builderDirty;
+    disposed = true;
   });
 
   const filterHost = h("div");
@@ -1322,6 +1384,11 @@ export function agingScreen(ctx: ScreenContext, side: "ar" | "ap"): ScreenHandle
   let currentParams = new URLSearchParams();
   let currentReport: Rec | null = null;
   let selectedRow: Rec | null = null;
+  let loadSeq = 0;
+  let disposed = false;
+  ctx.onCleanup(() => {
+    disposed = true;
+  });
 
   const bucketRows = (report: Rec): Rec[] => {
     const totals = report.totals && typeof report.totals === "object" ? report.totals : {};
@@ -1452,6 +1519,7 @@ export function agingScreen(ctx: ScreenContext, side: "ar" | "ap"): ScreenHandle
   };
 
   const runQuery = async (values: Record<string, string>): Promise<void> => {
+    const seq = ++loadSeq;
     try {
       const params = new URLSearchParams();
       if (val(values, "asOf")) params.set("asOf", val(values, "asOf"));
@@ -1463,6 +1531,7 @@ export function agingScreen(ctx: ScreenContext, side: "ar" | "ap"): ScreenHandle
       const query = new URLSearchParams(params);
       query.set("format", "json");
       const report = await api<Rec>(`/api/reports/${reportType}?${query.toString()}`);
+      if (disposed || seq !== loadSeq) return;
       currentParams = params;
       currentReport = report;
       selectedRow = null;
@@ -1470,6 +1539,7 @@ export function agingScreen(ctx: ScreenContext, side: "ar" | "ap"): ScreenHandle
       summaryHost.textContent = `${title} · as of ${String(report.asOf ?? "")} · ${String(report.currency?.mnemonic ?? "")} · ${Array.isArray(report.rows) ? report.rows.length : 0} open items · guards ${Array.isArray(report.guards) ? report.guards.length : 0} passed`;
       renderReport();
     } catch (error) {
+      if (disposed || seq !== loadSeq) return;
       notify("error", errorWithCode(error));
     }
   };
@@ -1528,6 +1598,11 @@ export function vendorTaxScreen(ctx: ScreenContext): ScreenHandle {
   let defaultCurrency = ctx.session.baseCurrency ?? "USD";
   let currentParams = new URLSearchParams();
   let currentReport: Rec | null = null;
+  let loadSeq = 0;
+  let disposed = false;
+  ctx.onCleanup(() => {
+    disposed = true;
+  });
 
   const renderReport = (): void => {
     if (!currentReport) {
@@ -1623,6 +1698,7 @@ export function vendorTaxScreen(ctx: ScreenContext): ScreenHandle {
   };
 
   const runQuery = async (values: Record<string, string>): Promise<void> => {
+    const seq = ++loadSeq;
     try {
       const params = new URLSearchParams();
       if (val(values, "year")) params.set("year", val(values, "year"));
@@ -1634,10 +1710,12 @@ export function vendorTaxScreen(ctx: ScreenContext): ScreenHandle {
       const query = new URLSearchParams(params);
       query.set("format", "json");
       const report = await api<Rec>(`/api/reports/vendor-tax?${query.toString()}`);
+      if (disposed || seq !== loadSeq) return;
       currentParams = params;
       currentReport = report;
       renderReport();
     } catch (error) {
+      if (disposed || seq !== loadSeq) return;
       notify("error", errorWithCode(error));
     }
   };

@@ -45,7 +45,7 @@ import {
   type OptionSet,
   type Rec,
 } from "./workbench.ts";
-import { subRat, wireOf, parseDecimal, RAT_ZERO } from "./rational.ts";
+import { subRat, wireOf, parseDecimal, RAT_ZERO, decimalsForFraction, formatRatFixed } from "./rational.ts";
 import { renderJournalLines, type JournalLineDraft, type JournalLinesController } from "./journal-lines.ts";
 import type { ScreenContext, ScreenHandle } from "./screens.ts";
 
@@ -84,15 +84,31 @@ export function bankScreen(ctx: ScreenContext): ScreenHandle {
   let sessions: Rec[] = [];
   let rules: Rec[] = [];
   let accounts: Rec[] = [];
+  let currenciesById = new Map<string, Rec>();
   let accountSet = makeOptions([], (item) => `${item.code ? `${item.code} ` : ""}${item.name}`, (item) => String(item.id));
   let selectedStatementId: string | null = null;
   let filterValues: Record<string, string> = { account: "All accounts", status: "All statuses", q: "" };
   let importCtrl: FormCtrl | null = null;
   let reconcileCtrl: FormCtrl | null = null;
+  let loadSeq = 0;
+  let disposed = false;
 
   const accountLabel = (id: unknown): string => {
     const account = accounts.find((item) => String(item.id) === String(id));
     return account ? `${account.code ? `${account.code} ` : ""}${account.name}` : String(id ?? "");
+  };
+  const accountDecimals = (accountId: unknown): number => {
+    const account = accounts.find((item) => String(item.id) === String(accountId));
+    return decimalsForFraction(currenciesById.get(String(account?.commodityId ?? ""))?.fraction);
+  };
+  const fmtMoney = (value: unknown, accountId: unknown): string => {
+    if (!value) return "";
+    try {
+      const record = value as Rec;
+      return formatRatFixed({ n: BigInt(record.num), d: BigInt(record.denom) }, accountDecimals(accountId));
+    } catch {
+      return formatRational(value as never, accountDecimals(accountId));
+    }
   };
   const statementOptions = (): { options: string[]; resolve: (label: string) => string } => {
     const labels = new Map<string, string>();
@@ -129,6 +145,7 @@ export function bankScreen(ctx: ScreenContext): ScreenHandle {
   };
 
   const loadAll = async (): Promise<void> => {
+    const seq = ++loadSeq;
     try {
       const params = new URLSearchParams({ limit: "200" });
       const accountLabelValue = filterValues.account ?? "All accounts";
@@ -143,6 +160,7 @@ export function bankScreen(ctx: ScreenContext): ScreenHandle {
         api<{ sessions: Rec[] }>("/api/bank/sessions"),
         api<{ rules: Rec[] }>("/api/bank/rules").catch(() => ({ rules: [] })),
       ]);
+      if (disposed || seq !== loadSeq) return;
       statements = statementData.statements ?? [];
       sessions = sessionData.sessions ?? [];
       rules = ruleData.rules ?? [];
@@ -151,6 +169,7 @@ export function bankScreen(ctx: ScreenContext): ScreenHandle {
       renderSessionsAndRules();
       renderReconcileForm();
     } catch (error) {
+      if (disposed || seq !== loadSeq) return;
       notify("error", errorWithCode(error));
     }
   };
@@ -168,7 +187,7 @@ export function bankScreen(ctx: ScreenContext): ScreenHandle {
         status: statusBadge(statement.status),
         period: `${statement.statementStart ?? "—"} → ${statement.statementEnd ?? "—"}`,
         lines: `${lines.length} (${matched} matched, ${unmatched} unmatched)`,
-        ending: formatRational(statement.endingBalance, 2),
+        ending: fmtMoney(statement.endingBalance, statement.accountId),
       };
     });
     replaceChildren(
@@ -211,7 +230,7 @@ export function bankScreen(ctx: ScreenContext): ScreenHandle {
       description: line.description ?? "",
       reference: line.reference ?? "",
       fitid: line.fitid ?? "",
-      amount: formatRational(line.amount, 2),
+      amount: fmtMoney(line.amount, statement.accountId),
       state: statusBadge(line.reconcileState),
     }));
     const actions = manage
@@ -227,7 +246,7 @@ export function bankScreen(ctx: ScreenContext): ScreenHandle {
         title: `Statement ${String(statement.filename)}`,
         message: `${accountLabel(statement.accountId)} · ${String(statement.sourceFormat)} · ${String(statement.statementStart ?? "—")} → ${String(statement.statementEnd ?? "—")} · ${lines.length} lines`,
         status: statement.status === "reconciled" ? "approved" : "pending",
-        requester: `Beginning ${formatRational(statement.beginningBalance, 2)} · ending ${formatRational(statement.endingBalance, 2)} · version ${statement.version}`,
+        requester: `Beginning ${fmtMoney(statement.beginningBalance, statement.accountId)} · ending ${fmtMoney(statement.endingBalance, statement.accountId)} · version ${statement.version}`,
         actions,
         onAction: async (actionId: string) => {
           if (actionId === "clear") {
@@ -295,7 +314,7 @@ export function bankScreen(ctx: ScreenContext): ScreenHandle {
           status: statusBadge(session.status),
           startedBy: session.startedBy ?? "",
           startedAt: session.startedAt ?? "",
-          difference: formatRational(session.difference, 2),
+          difference: fmtMoney(session.difference, session.accountId),
         })),
         idKey: "id",
         emptyText: "No reconciliation sessions.",
@@ -443,6 +462,15 @@ export function bankScreen(ctx: ScreenContext): ScreenHandle {
       })
     : () => undefined;
   ctx.onCleanup(subscribe);
+  ctx.onCleanup(() => {
+    disposed = true;
+  });
+  const unsubscribeAccounts = ctx.stores.accounts.subscribe(() => {
+    accounts = activeAccounts(ctx);
+    accountSet = accountOptions(accounts);
+    renderReconcileForm();
+  });
+  ctx.onCleanup(unsubscribeAccounts);
 
   replaceChildren(
     root,
@@ -455,6 +483,12 @@ export function bankScreen(ctx: ScreenContext): ScreenHandle {
   void (async () => {
     accounts = activeAccounts(ctx);
     accountSet = accountOptions(accounts);
+    try {
+      const loaded = await loadCurrencies(ctx);
+      currenciesById = new Map(loaded.currencies.map((currency) => [String(currency.id), currency]));
+    } catch {
+      currenciesById = new Map();
+    }
     mountForm(filterHost, renderForm, formSpec("bank-filters", "Bank statement filters", [
       field("account", "Account", { control: "select", options: ["All accounts", ...accountSet.options] }),
       field("status", "Status", { control: "select", options: ["All statuses", "imported", "reconciled", "locked"] }),
@@ -491,6 +525,7 @@ export function budgetsScreen(ctx: ScreenContext): ScreenHandle {
   const dimensionFormHost = h("div");
   const dimensionsHost = h("div", { class: "sa-table-wrap" });
   let budgets: Rec[] = [];
+  let currencyById = new Map<string, Rec>();
   let costCenters: Rec[] = [];
   let jobs: Rec[] = [];
   let customers: Rec[] = [];
@@ -502,15 +537,22 @@ export function budgetsScreen(ctx: ScreenContext): ScreenHandle {
   let ccCtrl: FormCtrl | null = null;
   let jobCtrl: FormCtrl | null = null;
   let selectedBudgetId: string | null = null;
+  let budgetDirty = false;
+  let loadSeq = 0;
+  let disposed = false;
 
   const loadAll = async (): Promise<void> => {
+    const seq = ++loadSeq;
     try {
-      const [budgetData, ccData, jobData, customerData] = await Promise.all([
+      const [budgetData, ccData, jobData, customerData, currencyData] = await Promise.all([
         api<{ budgets: Rec[] }>("/api/budgets"),
         api<{ costCenters: Rec[] }>("/api/dimensions/cost-centers?includeArchived=true").catch(() => ({ costCenters: [] })),
         api<{ jobs: Rec[] }>("/api/dimensions/jobs").catch(() => ({ jobs: [] })),
         api<{ customers: Rec[] }>("/api/customers?limit=500").catch(() => ({ customers: [] })),
+        loadCurrencies(ctx).catch(() => ({ currencies: [] as Rec[], defaultCurrency: "USD" })),
       ]);
+      if (disposed || seq !== loadSeq) return;
+      currencyById = new Map(currencyData.currencies.map((currency) => [String(currency.id), currency]));
       budgets = budgetData.budgets ?? [];
       costCenters = ccData.costCenters ?? [];
       jobs = jobData.jobs ?? [];
@@ -522,6 +564,7 @@ export function budgetsScreen(ctx: ScreenContext): ScreenHandle {
       renderBudgetForm();
       renderDimensionForms();
     } catch (error) {
+      if (disposed || seq !== loadSeq) return;
       notify("error", errorWithCode(error));
     }
   };
@@ -546,7 +589,7 @@ export function budgetsScreen(ctx: ScreenContext): ScreenHandle {
           memo: Array.isArray(budget.amounts) && budget.amounts.length > 0
             ? budget.amounts
                 .slice(0, 4)
-                .map((amount: Rec) => `${String(amount.period)} ${formatRational(amount.amount, 2)}`)
+                .map((amount: Rec) => `${String(amount.period)} ${formatRational(amount.amount, decimalsForFraction(currencyById.get(String(amount.currencyId ?? budget.currencyId ?? ""))?.fraction))}`)
                 .join(", ") + (budget.amounts.length > 4 ? "…" : "")
             : "No amounts yet",
         })),
@@ -596,10 +639,39 @@ export function budgetsScreen(ctx: ScreenContext): ScreenHandle {
     );
   };
 
-  const renderBudgetForm = (): void => {
+  const renderBudgetForm = (force = false): void => {
+    if (budgetCtrl && budgetDirty && !force) return;
     if (!budgetManage) {
-      replaceChildren(budgetFormHost, muted("Budget setup requires bookkeeper, controller or company_owner."));
-      budgetCtrl = null;
+      const current = budgetCtrl?.getValues();
+      const options = budgetSet.options.length > 0 ? budgetSet.options : [];
+      budgetCtrl = mountForm(budgetFormHost, renderForm, formSpec("budget-variance-ro", "Budget variance (read-only)", [
+        field("budgetAction", "Action", { required: true, control: "select", options: ["variance"] }),
+        field("budgetId", "Existing budget", { control: "select", options: ["Select budget", ...options] }),
+      ]), {
+        initial: {
+          budgetAction: "variance",
+          budgetId: current?.budgetId && options.some((label) => label === current.budgetId)
+            ? current.budgetId
+            : options[0] ?? "Select budget",
+        },
+        submitLabel: "View variance",
+        onChange: () => {
+          budgetDirty = true;
+        },
+        onSubmit: async (values) => {
+          budgetDirty = false;
+          const budgetLabel = val(values, "budgetId");
+          const budgetId = budgetLabel === "Select budget" ? "" : budgetSet.resolve(budgetLabel);
+          if (!budgetId) throw new Error("Choose an existing budget to view variance.");
+          try {
+            const result = await api<Rec>(`/api/budgets/${encodeURIComponent(budgetId)}/variance`);
+            renderVariance(result);
+            notify("success", "Budget vs actual loaded.");
+          } catch (error) {
+            throw new Error(errorWithCode(error));
+          }
+        },
+      });
       return;
     }
     const current = budgetCtrl?.getValues();
@@ -626,7 +698,11 @@ export function budgetsScreen(ctx: ScreenContext): ScreenHandle {
         budgetAmount: current?.budgetAmount || "100.00",
       },
       submitLabel: "Save budget",
+      onChange: () => {
+        budgetDirty = true;
+      },
       onSubmit: async (values) => {
+        budgetDirty = false;
         const action = val(values, "budgetAction");
         const budgetLabel = val(values, "budgetId");
         const budgetId = budgetLabel === "Select budget" ? "" : budgetSet.resolve(budgetLabel);
@@ -679,9 +755,9 @@ export function budgetsScreen(ctx: ScreenContext): ScreenHandle {
       id: `${String(row.accountId ?? index)}-${String(row.period ?? "")}-${index}`,
       account: `${row.code ? `${row.code} ` : ""}${row.name ?? ""}`.trim(),
       period: row.period ?? "",
-      budget: formatRational(row.budget, 2),
-      actual: formatRational(row.actual, 2),
-      variance: formatRational(row.variance, 2),
+      budget: formatRatFixed({ n: BigInt(row.budget?.num ?? "0"), d: BigInt(row.budget?.denom ?? "1") }, decimalsForFraction(currencyById.get(String(row.currencyId ?? ""))?.fraction)),
+      actual: formatRatFixed({ n: BigInt(row.actual?.num ?? "0"), d: BigInt(row.actual?.denom ?? "1") }, decimalsForFraction(currencyById.get(String(row.currencyId ?? ""))?.fraction)),
+      variance: formatRatFixed({ n: BigInt(row.variance?.num ?? "0"), d: BigInt(row.variance?.denom ?? "1") }, decimalsForFraction(currencyById.get(String(row.currencyId ?? ""))?.fraction)),
     }));
     replaceChildren(
       varianceHost,
@@ -774,6 +850,15 @@ export function budgetsScreen(ctx: ScreenContext): ScreenHandle {
       })
     : () => undefined;
   ctx.onCleanup(subscribe);
+  ctx.onCleanup(() => {
+    disposed = true;
+  });
+  const unsubscribeAccounts = ctx.stores.accounts.subscribe(() => {
+    accounts = activeAccounts(ctx);
+    accountSet = accountOptions(accounts);
+    renderBudgetForm();
+  });
+  ctx.onCleanup(unsubscribeAccounts);
 
   replaceChildren(
     root,
@@ -812,18 +897,22 @@ export function scheduledScreen(ctx: ScreenContext): ScreenHandle {
   let headerCtrl: FormCtrl | null = null;
   let lineCtrl: JournalLinesController | null = null;
   let selectedId: string | null = null;
+  let loadSeq = 0;
+  let disposed = false;
   let lines: JournalLineDraft[] = [
     { accountId: "", memo: "Template line", debit: "", credit: "" },
     { accountId: "", memo: "Template line", debit: "", credit: "" },
   ];
 
   const loadAll = async (): Promise<void> => {
+    const seq = ++loadSeq;
     try {
       const [scheduledData, runsData, currencyData] = await Promise.all([
         api<{ scheduled: Rec[] }>("/api/scheduled"),
         api<{ runs: Rec[] }>("/api/scheduled/runs").catch(() => ({ runs: [] })),
         loadCurrencies(ctx),
       ]);
+      if (disposed || seq !== loadSeq) return;
       scheduled = scheduledData.scheduled ?? [];
       runs = runsData.runs ?? [];
       currencies = currencyData.currencies;
@@ -833,6 +922,7 @@ export function scheduledScreen(ctx: ScreenContext): ScreenHandle {
       renderRuns();
       if (!headerCtrl) renderComposer();
     } catch (error) {
+      if (disposed || seq !== loadSeq) return;
       notify("error", errorWithCode(error));
     }
   };
@@ -1062,6 +1152,14 @@ export function scheduledScreen(ctx: ScreenContext): ScreenHandle {
       })
     : () => undefined;
   ctx.onCleanup(subscribe);
+  ctx.onCleanup(() => {
+    disposed = true;
+  });
+  const unsubscribeAccounts = ctx.stores.accounts.subscribe(() => {
+    accounts = activeAccounts(ctx);
+    if (!selectedId) renderLines();
+  });
+  ctx.onCleanup(unsubscribeAccounts);
 
   replaceChildren(
     root,
@@ -1090,23 +1188,94 @@ export function fxScreen(ctx: ScreenContext): ScreenHandle {
   let currencies: Rec[] = [];
   let currencySet = makeOptions([], (item) => String(item.mnemonic), (item) => String(item.id));
   let formCtrl: FormCtrl | null = null;
+  let formDirty = false;
+  let loadSeq = 0;
+  let disposed = false;
 
   const loadCurrenciesForFx = async (): Promise<void> => {
+    const seq = ++loadSeq;
     try {
       const loaded = await loadCurrencies(ctx);
+      if (disposed || seq !== loadSeq) return;
       currencies = loaded.currencies;
       currencySet = currencyOptions(currencies);
     } catch {
+      if (disposed || seq !== loadSeq) return;
       currencies = [{ id: ctx.session.baseCurrencyId ?? "USD", mnemonic: ctx.session.baseCurrency ?? "USD" }];
       currencySet = currencyOptions(currencies);
     }
     renderFxForm();
   };
 
-  const renderFxForm = (): void => {
+  const runConsolidation = async (baseCurrency: string, asOf: string): Promise<void> => {
+    const result = await api<Rec>(
+      `/api/fx/consolidation?baseCurrency=${encodeURIComponent(baseCurrency)}&asOf=${encodeURIComponent(asOf)}`,
+    );
+    statusHost.textContent = `Consolidation ${String(result.baseCurrency)}: ${String(result.accountCount ?? 0)} account(s).`;
+    const rows = Array.isArray(result.rows) ? result.rows : Array.isArray(result.accounts) ? result.accounts : [];
+    const decimalsFor = (row: Rec): number => {
+      const currency = currencies.find((entry) =>
+        String(entry.mnemonic).toUpperCase() === String(row.currency ?? row.mnemonic ?? row.currencyMnemonic ?? "").toUpperCase() ||
+        String(entry.id) === String(row.currency ?? row.currencyId ?? ""),
+      );
+      return decimalsForFraction(currency?.fraction);
+    };
+    if (rows.length > 0) {
+      replaceChildren(
+        resultHost,
+        renderTable({
+          columns: [
+            { name: "account", label: "Account" },
+            { name: "currency", label: "Currency" },
+            { name: "amount", label: "Amount" },
+          ],
+          rows: rows.slice(0, 50).map((row: Rec, index: number) => ({
+            id: `${String(row.accountId ?? index)}-${index}`,
+            account: String(row.name ?? row.account ?? row.accountId ?? ""),
+            currency: String(row.currency ?? row.mnemonic ?? row.currencyMnemonic ?? ""),
+            amount: row.amount ? (typeof row.amount === "object" ? formatRatFixed({ n: BigInt(row.amount.num), d: BigInt(row.amount.denom) }, decimalsFor(row)) : String(row.amount)) : "",
+          })),
+          idKey: "id",
+          emptyText: "No consolidated rows.",
+        }) as HTMLElement,
+      );
+    } else {
+      replaceChildren(resultHost);
+    }
+  };
+
+  const renderFxForm = (force = false): void => {
+    if (formCtrl && formDirty && !force) return;
     if (!manage) {
-      replaceChildren(formHost, muted("FX rate changes, revaluation and consolidation require bookkeeper, controller or company_owner."));
-      formCtrl = null;
+      const options = currencySet.options.length > 0 ? currencySet.options : [ctx.session.baseCurrency ?? "USD"];
+      const current = formCtrl?.getValues();
+      formCtrl = mountForm(formHost, renderForm, formSpec("fx-readonly", "FX consolidation (read-only)", [
+        field("fxTo", "Base currency", { required: true, control: "select", options }),
+        field("fxDate", "Date", { required: true, inputType: "date", type: "date-iso" }),
+        field("fxAction", "Action", { required: true, control: "select", options: ["consolidate"] }),
+      ]), {
+        initial: {
+          fxTo: current?.fxTo && options.includes(current.fxTo) ? current.fxTo : options.find((label) => label === (ctx.session.baseCurrency ?? "USD")) ?? options[options.length - 1] ?? "USD",
+          fxDate: current?.fxDate || todayIso(),
+          fxAction: "consolidate",
+        },
+        submitLabel: "Run consolidation",
+        onChange: () => {
+          formDirty = true;
+        },
+        onSubmit: async (values) => {
+          formDirty = false;
+          const toMnemonic = currencies.find((currency) => String(currency.id) === currencySet.resolve(val(values, "fxTo")))?.mnemonic;
+          const toCurrency = String(toMnemonic ?? val(values, "fxTo")).toUpperCase();
+          try {
+            await runConsolidation(toCurrency, val(values, "fxDate"));
+            clearConflictBanner();
+            notify("success", "Consolidation loaded.");
+          } catch (error) {
+            throw new Error(errorWithCode(error));
+          }
+        },
+      });
       return;
     }
     const options = currencySet.options.length > 0 ? currencySet.options : [ctx.session.baseCurrency ?? "USD"];
@@ -1126,7 +1295,11 @@ export function fxScreen(ctx: ScreenContext): ScreenHandle {
         fxAction: current?.fxAction || "set-rate",
       },
       submitLabel: "Run FX action",
+      onChange: () => {
+        formDirty = true;
+      },
       onSubmit: async (values) => {
+        formDirty = false;
         const fromMnemonic = currencies.find((currency) => String(currency.id) === currencySet.resolve(val(values, "fxFrom")))?.mnemonic;
         const toMnemonic = currencies.find((currency) => String(currency.id) === currencySet.resolve(val(values, "fxTo")))?.mnemonic;
         const fromCurrency = String(fromMnemonic ?? val(values, "fxFrom")).toUpperCase();
@@ -1151,33 +1324,7 @@ export function fxScreen(ctx: ScreenContext): ScreenHandle {
             });
             statusHost.textContent = `Revaluation ${String(result.asOf)} ${String(result.baseCurrency)}: ${Array.isArray(result.transactions) ? result.transactions.length : 0} transaction(s).`;
           } else {
-            const result = await api<Rec>(
-              `/api/fx/consolidation?baseCurrency=${encodeURIComponent(toCurrency)}&asOf=${encodeURIComponent(val(values, "fxDate"))}`,
-            );
-            statusHost.textContent = `Consolidation ${String(result.baseCurrency)}: ${String(result.accountCount ?? 0)} account(s).`;
-            const rows = Array.isArray(result.rows) ? result.rows : Array.isArray(result.accounts) ? result.accounts : [];
-            if (rows.length > 0) {
-              replaceChildren(
-                resultHost,
-                renderTable({
-                  columns: [
-                    { name: "account", label: "Account" },
-                    { name: "currency", label: "Currency" },
-                    { name: "amount", label: "Amount" },
-                  ],
-                  rows: rows.slice(0, 50).map((row: Rec, index: number) => ({
-                    id: `${String(row.accountId ?? index)}-${index}`,
-                    account: String(row.name ?? row.account ?? row.accountId ?? ""),
-                    currency: String(row.currency ?? row.mnemonic ?? row.currencyMnemonic ?? ""),
-                    amount: row.amount ? (typeof row.amount === "object" ? formatRational(row.amount, 2) : String(row.amount)) : "",
-                  })),
-                  idKey: "id",
-                  emptyText: "No consolidated rows.",
-                }) as HTMLElement,
-              );
-            } else {
-              replaceChildren(resultHost);
-            }
+            await runConsolidation(toCurrency, val(values, "fxDate"));
           }
           clearConflictBanner();
           notify("success", "FX action completed.");
@@ -1200,6 +1347,9 @@ export function fxScreen(ctx: ScreenContext): ScreenHandle {
       })
     : () => undefined;
   ctx.onCleanup(subscribe);
+  ctx.onCleanup(() => {
+    disposed = true;
+  });
 
   replaceChildren(
     root,
@@ -1234,10 +1384,15 @@ export function aiScreen(ctx: ScreenContext): ScreenHandle {
   let proposals: Rec[] = [];
   let proposalSet = makeOptions([], (item) => `${item.skillName} — ${item.status} — ${item.proposedPayload?.contactName ?? item.proposedPayload?.description ?? item.proposedPayload?.kind ?? "proposal"}`, (item) => String(item.id));
   let reviewCtrl: FormCtrl | null = null;
+  let reviewDirty = false;
+  let loadSeq = 0;
+  let disposed = false;
 
   const loadAll = async (): Promise<void> => {
+    const seq = ++loadSeq;
     try {
       const data = await api<{ proposals: Rec[] }>("/api/ai/proposals");
+      if (disposed || seq !== loadSeq) return;
       proposals = data.proposals ?? [];
       proposalSet = makeOptions(
         proposals,
@@ -1247,6 +1402,7 @@ export function aiScreen(ctx: ScreenContext): ScreenHandle {
       renderProposals();
       renderReview();
     } catch (error) {
+      if (disposed || seq !== loadSeq) return;
       notify("error", errorWithCode(error));
     }
   };
@@ -1327,6 +1483,7 @@ export function aiScreen(ctx: ScreenContext): ScreenHandle {
       reviewCtrl = null;
       return;
     }
+    if (reviewCtrl && reviewDirty) return;
     const current = reviewCtrl?.getValues();
     const previous = current?.aiProposal ?? "Select proposal";
     reviewCtrl = mountForm(reviewHost, renderForm, formSpec("ai-review", "Review AI proposal", [
@@ -1340,7 +1497,11 @@ export function aiScreen(ctx: ScreenContext): ScreenHandle {
         aiPost: current?.aiPost || "false",
       },
       submitLabel: "Submit review",
+      onChange: () => {
+        reviewDirty = true;
+      },
       onSubmit: async (values) => {
+        reviewDirty = false;
         const id = proposalSet.resolve(val(values, "aiProposal"));
         if (!id) throw new Error("Choose a proposal to review.");
         const decision = val(values, "aiDecision");
@@ -1423,6 +1584,9 @@ export function aiScreen(ctx: ScreenContext): ScreenHandle {
       })
     : () => undefined;
   ctx.onCleanup(subscribe);
+  ctx.onCleanup(() => {
+    disposed = true;
+  });
 
   replaceChildren(
     root,

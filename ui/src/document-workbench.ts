@@ -140,14 +140,16 @@ export function documentWorkbenchScreen(ctx: ScreenContext, side: "ar" | "ap"): 
   const cursorHistory: string[] = [];
   let selectedId: string | null = consumeInvoiceOpen(side);
   let filterValues: Record<string, string> = {
-    docType: isAr ? "Invoices" : "Bills",
-    status: "All statuses",
-    contact: `All ${contactPlural.toLowerCase()}`,
-    fromDate: "",
-    toDate: "",
-    q: "",
-    aging: "Any aging",
+    filterDocType: isAr ? "Invoices" : "Bills",
+    filterStatus: "All statuses",
+    filterContact: `All ${contactPlural.toLowerCase()}`,
+    filterFromDate: "",
+    filterToDate: "",
+    filterQ: "",
+    filterAging: "Any aging",
   };
+  let loadSeq = 0;
+  let disposed = false;
 
   let editorMode: "new" | "edit" | "readonly" = "new";
   let editorKey = "";
@@ -246,28 +248,43 @@ export function documentWorkbenchScreen(ctx: ScreenContext, side: "ar" | "ap"): 
   };
 
   const loadList = async (cursor?: string): Promise<void> => {
+    const seq = ++loadSeq;
     try {
       const params = new URLSearchParams();
-      params.set("docType", docTypeFromLabel(filterValues.docType ?? docTypeLabel(baseDocType)));
-      const status = filterValues.status ?? "All statuses";
+      params.set("docType", docTypeFromLabel(filterValues.filterDocType ?? docTypeLabel(baseDocType)));
+      const status = filterValues.filterStatus ?? "All statuses";
       if (status !== "All statuses") params.set("status", status);
-      const contactLabel = filterValues.contact ?? `All ${contactPlural.toLowerCase()}`;
+      const contactLabel = filterValues.filterContact ?? `All ${contactPlural.toLowerCase()}`;
       if (!contactLabel.startsWith("All ")) {
         const contactId = contactSet.resolve(contactLabel);
         if (contactId) params.set("contactId", contactId);
       }
-      if (filterValues.fromDate) params.set("fromDate", filterValues.fromDate);
-      if (filterValues.toDate) params.set("toDate", filterValues.toDate);
-      if (filterValues.q) params.set("q", filterValues.q);
+      if (filterValues.filterFromDate) params.set("fromDate", filterValues.filterFromDate);
+      if (filterValues.filterToDate) params.set("toDate", filterValues.filterToDate);
+      if (filterValues.filterQ) params.set("q", filterValues.filterQ);
       params.set("limit", "100");
       if (cursor) params.set("cursor", cursor);
       const data = await api<{ invoices?: Rec[]; nextCursor?: string }>(`${endpoint}?${params.toString()}`);
+      if (disposed || seq !== loadSeq) return;
       docs = data.invoices ?? [];
       nextCursor = data.nextCursor ?? null;
       if (selectedId && !docs.some((doc) => String(doc.id) === selectedId)) {
-        // Keep the selection sticky across filters only if the document is in
-        // the fetched page; otherwise clear it so details never look stale.
-        selectedId = null;
+        // A drill-down may target a credit note while the list filter is on
+        // invoices; fetch the selected document directly before clearing it.
+        try {
+          const fetched = await api<{ invoice?: Rec }>(`${endpoint}/${encodeURIComponent(selectedId)}`);
+          if (disposed || seq !== loadSeq) return;
+          if (fetched.invoice) {
+            docs = [fetched.invoice, ...docs];
+            const selectedType = String(fetched.invoice.docType ?? baseDocType);
+            filterValues.filterDocType = docTypeLabel(selectedType);
+            mountFilters();
+          } else {
+            selectedId = null;
+          }
+        } catch {
+          selectedId = null;
+        }
       }
       renderList();
       renderDetail();
@@ -284,13 +301,14 @@ export function documentWorkbenchScreen(ctx: ScreenContext, side: "ar" | "ap"): 
         renderEditor(true);
       }
     } catch (error) {
+      if (disposed || seq !== loadSeq) return;
       notify("error", errorWithCode(error));
       replaceChildren(listHost, muted(errorWithCode(error)));
     }
   };
 
   const visibleDocs = (): Rec[] => {
-    const aging = filterValues.aging ?? "Any aging";
+    const aging = filterValues.filterAging ?? "Any aging";
     if (aging === "Any aging") return docs;
     const asOf = todayIso();
     return docs.filter((doc) => {
@@ -348,7 +366,7 @@ export function documentWorkbenchScreen(ctx: ScreenContext, side: "ar" | "ap"): 
     summaryHost.textContent =
       `${visible.length} ${title.toLowerCase()} loaded${totalText ? ` · total ${totalText}` : ""}` +
       `${nextCursor ? " · more pages available" : ""}` +
-      `${filterValues.aging && filterValues.aging !== "Any aging" ? ` · aging filter ${filterValues.aging}` : ""}`;
+      `${filterValues.filterAging && filterValues.filterAging !== "Any aging" ? ` · aging filter ${filterValues.filterAging}` : ""}`;
     replaceChildren(pagerHost);
     if (nextCursor || cursorHistory.length > 0) {
       appendPager(pagerHost, {
@@ -527,7 +545,8 @@ export function documentWorkbenchScreen(ctx: ScreenContext, side: "ar" | "ap"): 
 
     const totalLine =
       `Subtotal ${formatAmount(doc.subtotal, doc.currencyId)} · tax ${formatAmount(doc.tax, doc.currencyId)} · ` +
-      `total ${formatAmount(doc.total, doc.currencyId)} ${currencyMnemonic(doc.currencyId)} · balance ${formatAmount(doc.total, doc.currencyId)} (unpaid gross)`;
+      `total ${formatAmount(doc.total, doc.currencyId)} ${currencyMnemonic(doc.currencyId)} · ` +
+      (String(doc.status) === "paid" ? "paid in full" : "unpaid gross total (payments tracked under Payments)");
     const metaLine =
       `${contactSingular} ${contactName(doc.contactId)} · ${doc.issueDate} → ${doc.dueDate} · memo ${doc.memo ?? "—"} · ` +
       `version ${doc.version} · created ${doc.createdBy ?? "local"}${doc.approvedBy ? ` · approved ${doc.approvedBy}` : ""}` +
@@ -839,8 +858,8 @@ export function documentWorkbenchScreen(ctx: ScreenContext, side: "ar" | "ap"): 
       notify("success", `${singular} draft ${String(saved?.number ?? number)} ${editorMode === "edit" ? "updated" : "created"}.`);
       if (saved?.id) selectedId = String(saved.id);
       const savedDocType = String(saved?.docType ?? docType);
-      if (docTypeFromLabel(filterValues.docType ?? docTypeLabel(baseDocType)) !== savedDocType) {
-        filterValues.docType = docTypeLabel(savedDocType);
+      if (docTypeFromLabel(filterValues.filterDocType ?? docTypeLabel(baseDocType)) !== savedDocType) {
+        filterValues.filterDocType = docTypeLabel(savedDocType);
         mountFilters();
       }
       await loadList();
@@ -951,25 +970,42 @@ export function documentWorkbenchScreen(ctx: ScreenContext, side: "ar" | "ap"): 
 
   const subscribe = ctx.subscribePush
     ? ctx.subscribePush("subledger", () => {
+        cursorHistory.length = 0;
         void loadList();
       })
     : () => undefined;
   ctx.onCleanup(subscribe);
+  ctx.onCleanup(() => {
+    disposed = true;
+  });
+  const unsubscribeAccounts = ctx.stores.accounts.subscribe(() => {
+    if (editorDirty) return;
+    lineCtrl?.update({
+      accounts: (ctx.stores.accounts.items as Rec[]) ?? [],
+      currencyId: editorCurrencyId,
+      currencyMnemonic: currencyMnemonic(editorCurrencyId),
+      decimals: currencyDecimals(editorCurrencyId),
+      costCenters,
+      jobs,
+    });
+    renderDetail();
+  });
+  ctx.onCleanup(unsubscribeAccounts);
 
   const filterFields: Array<Record<string, unknown>> = [
-    field("docType", "Type", { required: true, control: "select", options: [docTypeLabel(baseDocType), docTypeLabel(creditDocType)] }),
-    field("status", "Status", { control: "select", options: ["All statuses", "draft", "approved", "posted", "paid", "voided"] }),
-    field("contact", contactSingular, { control: "select", options: [] }),
-    field("fromDate", "From date", { inputType: "date", type: "date-iso" }),
-    field("toDate", "To date", { inputType: "date", type: "date-iso" }),
-    field("q", "Search number or memo", { type: "text" }),
-    field("aging", "Aging", { control: "select", options: ["Any aging", "current", "1_30", "31_60", "61_90", "90_plus"] }),
+    field("filterDocType", "Type", { required: true, control: "select", options: [docTypeLabel(baseDocType), docTypeLabel(creditDocType)] }),
+    field("filterStatus", "Status", { control: "select", options: ["All statuses", "draft", "approved", "posted", "paid", "voided"] }),
+    field("filterContact", contactSingular, { control: "select", options: [] }),
+    field("filterFromDate", "From date", { inputType: "date", type: "date-iso" }),
+    field("filterToDate", "To date", { inputType: "date", type: "date-iso" }),
+    field("filterQ", "Search number or memo", { type: "text" }),
+    field("filterAging", "Aging", { control: "select", options: ["Any aging", "current", "1_30", "31_60", "61_90", "90_plus"] }),
   ];
 
   const mountFilters = (): void => {
     const contactFilter = filterContactOptions();
     const fields = filterFields.map((entry) =>
-      entry.name === "contact" ? { ...entry, options: contactFilter.options } : entry,
+      entry.name === "filterContact" ? { ...entry, options: contactFilter.options } : entry,
     );
     mountForm(filterHost, renderForm, formSpec(`${side}-document-filters`, `${singular} filters`, fields), {
       initial: filterValues,

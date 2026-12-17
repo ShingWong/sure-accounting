@@ -85,6 +85,15 @@ def _no_horizontal_overflow(page) -> bool:
     return page.evaluate("() => document.documentElement.scrollWidth <= window.innerWidth + 1")
 
 
+def _assert_unique_ids(page, label: str) -> None:
+    duplicate_ids = page.evaluate(
+        "() => { const ids = [...document.querySelectorAll('[id]')].map((el) => el.id); "
+        "return ids.filter((id, index) => id && ids.indexOf(id) !== index); }"
+    )
+    if duplicate_ids:
+        raise AssertionError(f"{label} rendered duplicate DOM ids: {duplicate_ids[:5]!r}")
+
+
 def _assert_print_document(target, expected_text: str) -> None:
     body = target.inner_text("body")
     if "@layer" in body or "--sure-" in body:
@@ -425,6 +434,11 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
             connection.commit()
         finally:
             connection.close()
+        # Refresh the session so the promoted system_admin role is live in the UI.
+        page.reload(wait_until="load")
+        _poll(lambda: page.locator("#sa-nav").count(), bool, timeout=20, message="app shell after owner promotion reload")
+        _wait_body(page, OWNER_EMAIL)
+        _poll(lambda: page.locator("#sa-connection-status").inner_text(), lambda text: text == "Live", timeout=10, message="websocket live after reload")
         return "first-run owner registered (system_admin for gated backup/restore); session cookie + WS connected"
 
     step("register first-run owner", register_owner)
@@ -642,6 +656,23 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
         page_b.fill('form[aria-label="Journal entry"] #field-num', "JE-KWD-1")
         page_b.fill('form[aria-label="Journal entry"] #field-postDate', today)
         page_b.select_option('form[aria-label="Journal entry"] #field-currency', "USD")
+        # Invalid both-sides line is rejected client-side with an inline alert (no pageerror).
+        _fill_journal_lines(page_b, [("1010", "", "1.00", "1.00"), ("4020", "", "", "1.00")])
+        _poll(
+            lambda: page_b.locator('form[aria-label="Journal lines"] button[type="submit"]').is_disabled(),
+            bool,
+            timeout=5,
+            message="both-side journal line should disable submit",
+        )
+        page_b.locator('form[aria-label="Journal lines"]').first.evaluate(
+            "f => f.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))"
+        )
+        _poll(
+            lambda: page_b.locator('form[aria-label="Journal lines"] [role="alert"]').first.inner_text(),
+            lambda text: "cannot set both debit and credit" in text,
+            timeout=5,
+            message="inline journal line alert missing",
+        )
         _fill_journal_lines(page_b, [("1010", "", "1.005", ""), ("4020", "", "", "1.005")])
         _poll(
             lambda: page_b.locator('form[aria-label="Journal lines"] button[type="submit"]').is_disabled(),
@@ -654,15 +685,18 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
         # and accepts 1.005 + 1.005 = 2.010.
         page_b.select_option('form[aria-label="Journal entry"] #field-currency', "KWD")
         _poll(lambda: _body(page_b), lambda text: "Balanced" in text, timeout=6, message="KWD split editor never balanced")
-        _submit(page_b, "Journal entry", "Save draft")
+        # Exercise the split-line editor's own submit button path.
+        page_b.locator('form[aria-label="Journal lines"] button[type="submit"]').first.click()
         _wait_body(page_b, "E2E KWD Exact")
         _poll(
             lambda: page_b.locator(".sure-table__row", has_text="E2E KWD Exact").first.inner_text(),
-            lambda text: "draft" in text,
+            lambda text: "draft" in text and "1.005" in text,
             timeout=8,
-            message="KWD draft row",
+            message="KWD draft row must render saved 1.005 amount",
         )
-        return "1.005 rejected for USD and accepted exactly for 3-decimal KWD"
+        page_b.locator(".sure-table__row", has_text="E2E KWD Exact").first.click()
+        _wait_body(page_b, "1.005")
+        return "1.005 rejected for USD and accepted/rendered exactly for 3-decimal KWD via split-line submit button"
 
     step("split line exact decimal arithmetic", split_line_exact_decimals)
 
@@ -1354,6 +1388,7 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
         _click_nav(page, "Invoices")
         _wait_body(page, "Invoice details")
         _wait_select_has_options(page, 'form[aria-label="Invoice details"] #field-contact')
+        _assert_unique_ids(page, "Invoices screen")
         customer_id = next(
             row["id"]
             for row in _api(page, "/api/customers")["body"]["data"]["customers"]
@@ -1376,6 +1411,18 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
         )
         _wait_body(page, "Subtotal 150.00")
         _wait_body(page, "Total 155.00")
+        _poll(
+            lambda: page.locator('td[data-line-amount="1"]').first.inner_text(),
+            lambda text: text == "100.00",
+            timeout=5,
+            message="live per-line amount for line 1 did not update",
+        )
+        _poll(
+            lambda: page.locator('td[data-line-amount="2"]').first.inner_text(),
+            lambda text: text == "50.00",
+            timeout=5,
+            message="live per-line amount for line 2 did not update",
+        )
         _submit(page, "Invoice details", "Create draft")
         _wait_body(page, "E2E-INV-1")
         _poll(
@@ -1391,6 +1438,12 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
         page.fill('form[aria-label="Invoice details"] #field-memo', "E2E invoice memo updated")
         page.locator('form[aria-label="Invoice lines"] input[aria-label="Line 2 unit price"]').fill("30.00")
         _wait_body(page, "Total 165.00")
+        _poll(
+            lambda: page.locator('td[data-line-amount="2"]').first.inner_text(),
+            lambda text: text == "60.00",
+            timeout=5,
+            message="live per-line amount did not update to 60.00 while typing",
+        )
         _submit(page, "Invoice details", "Update draft")
         _poll(
             lambda: _api(page, "/api/invoices?docType=invoice")["body"]["data"]["invoices"],
@@ -1501,7 +1554,7 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
         )
         _click_nav(ctrl, "Invoices")
         _wait_body(ctrl, "Invoice filters")
-        ctrl.select_option('form[aria-label="Invoice filters"] #field-docType', label="Credit notes")
+        ctrl.select_option('form[aria-label="Invoice filters"] #field-filterDocType', label="Credit notes")
         _submit(ctrl, "Invoice filters", "Load invoices")
         _wait_body(ctrl, "E2E-CN-1")
         ctrl.locator(".sure-table__row", has_text="E2E-CN-1").first.click()
@@ -1521,10 +1574,10 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
         )
         # Credit note docType filter.
         _click_nav(page, "Invoices")
-        page.select_option('form[aria-label="Invoice filters"] #field-docType', label="Credit notes")
+        page.select_option('form[aria-label="Invoice filters"] #field-filterDocType', label="Credit notes")
         _submit(page, "Invoice filters", "Load invoices")
         _wait_body(page, "E2E-CN-1")
-        page.select_option('form[aria-label="Invoice filters"] #field-docType', label="Invoices")
+        page.select_option('form[aria-label="Invoice filters"] #field-filterDocType', label="Invoices")
         _submit(page, "Invoice filters", "Load invoices")
         _wait_body(page, "E2E-INV-1")
         # Standalone invoice + blank amount full payment.
@@ -1665,6 +1718,116 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
 
     step("AR payments, credit notes and AR aging", ar_payments_credit_aging)
 
+    def invoice_document_multipage_credit_void() -> str:
+        ctrl = controller_page()
+        customer_id = shared["customer_id"]
+        account_id = _account_id(page, "4020")
+        lines = [
+            {
+                "accountId": account_id,
+                "description": f"Multi-page line {index + 1}",
+                "quantity": "1",
+                "unitPrice": "10.00",
+                "taxAmount": "0.00",
+            }
+            for index in range(40)
+        ]
+        created = _api(
+            page,
+            "/api/invoices",
+            "POST",
+            {
+                "docType": "invoice",
+                "number": "E2E-DOC-40",
+                "contactId": customer_id,
+                "issueDate": "2026-03-01",
+                "dueDate": "2026-04-01",
+                "currencyId": "USD",
+                "memo": "Multi-page guard invoice",
+                "lines": lines,
+            },
+        )
+        if created["status"] != 200:
+            raise AssertionError(f"multi-page invoice creation failed: {created}")
+        inv_id = created["body"]["data"]["invoice"]["id"]
+        if _api(ctrl, f"/api/invoices/{inv_id}/approve", "POST", {"expectedVersion": 1})["status"] != 200:
+            raise AssertionError("multi-page invoice approve failed")
+        if _api(ctrl, f"/api/invoices/{inv_id}/post", "POST", {})["status"] != 200:
+            raise AssertionError("multi-page invoice post failed")
+        doc_html = page.evaluate(
+            "async (id) => { const r = await fetch(`/api/invoices/${id}/document?format=html&generatedAt=2026-12-31`); return await r.text(); }",
+            inv_id,
+        )
+        if "totals.tax_guard" not in doc_html and "Credit Total" in doc_html:
+            raise AssertionError("unexpected document content")
+        sheets = doc_html.split('<section class="sure-document__sheet"')[1:]
+        if len(sheets) < 2:
+            raise AssertionError(f"40-line invoice did not paginate cleanly: {len(sheets)} sheets")
+        if "Balance Due" in sheets[0]:
+            raise AssertionError("first multi-page sheet must not contain totals over rows")
+        if "Balance Due" not in sheets[-1] or "400.00" not in sheets[-1]:
+            raise AssertionError("final multi-page sheet missing totals")
+        import re as _re
+        for sheet in sheets:
+            for top_text in _re.findall(r"top:([0-9.]+)pt", sheet):
+                if float(top_text) > 700:
+                    raise AssertionError(f"invoice element top {top_text}pt overlaps footer area")
+        # Credit note document uses credit labels/signs, not Balance Due.
+        credit = _api(
+            page,
+            "/api/invoices",
+            "POST",
+            {
+                "docType": "credit_note",
+                "number": "E2E-DOC-CN",
+                "contactId": customer_id,
+                "issueDate": "2026-03-02",
+                "dueDate": "2026-04-02",
+                "currencyId": "USD",
+                "lines": [{"accountId": account_id, "description": "Credit", "quantity": "1", "unitPrice": "40.00", "taxAmount": "0.00"}],
+            },
+        )
+        if credit["status"] != 200:
+            raise AssertionError(f"credit note create failed: {credit}")
+        cn_id = credit["body"]["data"]["invoice"]["id"]
+        _api(ctrl, f"/api/invoices/{cn_id}/approve", "POST", {"expectedVersion": 1})
+        _api(ctrl, f"/api/invoices/{cn_id}/post", "POST", {})
+        cn_html = page.evaluate(
+            "async (id) => { const r = await fetch(`/api/invoices/${id}/document?format=html&generatedAt=2026-12-31`); return await r.text(); }",
+            cn_id,
+        )
+        if "Credit Total" not in cn_html or "Credit Remaining" not in cn_html or "Balance Due" in cn_html:
+            raise AssertionError("credit note document labels are incorrect")
+        # Voided draft shows VOIDED status and zero balance due.
+        voided = _api(
+            page,
+            "/api/invoices",
+            "POST",
+            {
+                "docType": "invoice",
+                "number": "E2E-DOC-VOID",
+                "contactId": customer_id,
+                "issueDate": "2026-03-03",
+                "dueDate": "2026-04-03",
+                "currencyId": "USD",
+                "lines": [{"accountId": account_id, "description": "Void me", "quantity": "1", "unitPrice": "25.00", "taxAmount": "0.00"}],
+            },
+        )
+        if voided["status"] != 200:
+            raise AssertionError(f"voided invoice create failed: {voided}")
+        void_id = voided["body"]["data"]["invoice"]["id"]
+        if _api(page, f"/api/invoices/{void_id}/void", "POST", {"expectedVersion": 1})["status"] != 200:
+            raise AssertionError("void draft failed")
+        void_html = page.evaluate(
+            "async (id) => { const r = await fetch(`/api/invoices/${id}/document?format=html&generatedAt=2026-12-31`); return await r.text(); }",
+            void_id,
+        )
+        if "VOIDED" not in void_html or "voided" not in void_html.lower() or "0.00" not in void_html:
+            raise AssertionError("voided invoice document did not show voided status and 0.00 balance")
+        return "40-line multi-page invoice layout, credit-note labels/signs and voided zero-balance document"
+
+    step("invoice document multi-page, credit-note and voided layout", invoice_document_multipage_credit_void)
+
     def ap_bills_batches_tax() -> str:
         ctrl = controller_page()
         vendor_label = _contact_label(page, "/api/vendors", "vendors", "E2E Sub Vendor")
@@ -1676,6 +1839,7 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
         _click_nav(page, "Bills")
         _wait_body(page, "Bill details")
         _wait_select_has_options(page, 'form[aria-label="Bill details"] #field-contact')
+        _assert_unique_ids(page, "Bills screen")
         page.fill('form[aria-label="Bill details"] #field-number', "E2E-BILL-1")
         page.select_option('form[aria-label="Bill details"] #field-contact', label=vendor_label)
         page.fill('form[aria-label="Bill details"] #field-issueDate', "2026-03-05")
@@ -1726,7 +1890,7 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
         _wait_body(page, "E2E-BC-1")
         _click_nav(ctrl, "Bills")
         _wait_body(ctrl, "E2E-BILL-1")
-        ctrl.select_option('form[aria-label="Bill filters"] #field-docType', label="Bill credits")
+        ctrl.select_option('form[aria-label="Bill filters"] #field-filterDocType', label="Bill credits")
         _submit(ctrl, "Bill filters", "Load bills")
         _wait_body(ctrl, "E2E-BC-1")
         ctrl.locator(".sure-table__row", has_text="E2E-BC-1").first.click()
@@ -2110,8 +2274,6 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
             raise AssertionError(f"demo status not WORM-free: {demo_status}")
         if not any(count > 0 for count in (demo_status.get("counts") or {}).values()):
             raise AssertionError("demo status has no synthetic counts")
-        if page.locator('form[aria-label="Invoice branding"], form[aria-label="Journal entry"]').count() < 0:
-            raise AssertionError("unreachable")
         # Return to production with one click; production data unaffected.
         page.locator("#sa-demo-return").first.click()
         _poll(
@@ -2320,7 +2482,7 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
         _wait_body(page_m, "DEMO-INV-1001")
         if not _no_horizontal_overflow(page_m):
             raise AssertionError("mobile demo invoices overflow horizontally")
-        _click_nav(page_m, "Approvals" if False else "AR Aging")
+        _click_nav(page_m, "AR Aging")
         _wait_body(page_m, "AR Aging filters")
         if not _no_horizontal_overflow(page_m):
             raise AssertionError("mobile demo AR aging overflow horizontally")
@@ -2336,6 +2498,9 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
     def demo_reset_remove_and_rbac() -> str:
         _click_nav(page, "Settings")
         _wait_body(page, "Demo & Training")
+        mutated = _api(page, "/api/bills/demo-bill-draft", "PATCH", {"expectedVersion": 1, "memo": "E2E mutation to reset"})
+        if mutated["status"] != 200:
+            raise AssertionError(f"could not mutate demo draft before reset: {mutated}")
         page.locator("#sa-demo-reset").first.click()
         _poll(
             lambda: _api(page, "/api/demo/status")["body"]["data"]["status"]["seeded"],
@@ -2348,6 +2513,9 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
             raise AssertionError("demo reset unexpectedly changed active company")
         if not _api(page, "/api/invoices?docType=invoice&q=DEMO-INV-1001")["body"]["data"]["invoices"]:
             raise AssertionError("demo reset did not restore deterministic DEMO-INV-1001")
+        reset_bill = _api(page, "/api/bills/demo-bill-draft")["body"]["data"]["invoice"]
+        if reset_bill.get("memo") == "E2E mutation to reset" or int(reset_bill.get("version", 0)) != 1:
+            raise AssertionError(f"demo reset did not revert prior draft mutation: {reset_bill}")
         page.locator("#sa-demo-remove").first.click()
         _poll(
             lambda: _api(page, "/api/session")["body"]["data"],
@@ -2428,6 +2596,33 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
         denied_branding = _api(page_aud, "/api/branding", "PUT", {"displayName": "Auditor Branding"})
         if denied_branding["status"] != 403 or denied_branding["body"].get("code") != "E_AUTH_DENIED":
             raise AssertionError(f"auditor branding mutation was not denied: {denied_branding}")
+        # Expanded auditor RBAC checks: GL/period mutations and writes are gated, read-only reports remain available.
+        _click_nav(page_aud, "Journals")
+        _wait_body(page_aud, "Journal composer")
+        if page_aud.locator("#sa-journal-new").count() > 0 and page_aud.locator("#sa-journal-new").first.is_enabled():
+            raise AssertionError("auditor unexpectedly can start a new journal draft")
+        if page_aud.locator('form[aria-label="Journal entry"]').count() != 0:
+            raise AssertionError("auditor unexpectedly sees journal composer form")
+        _click_nav(page_aud, "Periods")
+        _wait_body(page_aud, "Accounting periods")
+        if page_aud.locator('form[aria-label="Open period"]').count() != 0:
+            raise AssertionError("auditor unexpectedly sees open-period mutation form")
+        _wait_body(page_aud, "requires controller or company_owner")
+        _click_nav(page_aud, "Accounts")
+        _wait_body(page_aud, "Chart of accounts")
+        if page_aud.locator('form[aria-label="Account"]').count() != 0:
+            raise AssertionError("auditor unexpectedly sees account mutation form")
+        denied_period = _api(page_aud, "/api/periods", "POST", {"name": "AUD", "startDate": "2027-01-01", "endDate": "2027-12-31"})
+        if denied_period["status"] != 403 or denied_period["body"].get("code") != "E_AUTH_DENIED":
+            raise AssertionError(f"auditor period mutation was not denied: {denied_period}")
+        _click_nav(page_aud, "Budgets & Dimensions")
+        _wait_body(page_aud, "Budgets & Dimensions")
+        if page_aud.locator('form[aria-label="Budget variance (read-only)"]').count() != 1:
+            raise AssertionError("auditor does not get read-only budget variance access")
+        _click_nav(page_aud, "Multi-Currency FX")
+        _wait_body(page_aud, "Multi-Currency FX")
+        if page_aud.locator('form[aria-label="FX consolidation (read-only)"]').count() != 1:
+            raise AssertionError("auditor does not get read-only FX consolidation access")
         page_aud.close()
         return "demo reset/remove confirmations keep production data intact; auditor read-only workbenches and 403 E_AUTH_DENIED for customer/demo/branding mutations"
 

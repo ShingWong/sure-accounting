@@ -12,6 +12,7 @@ import {
   activeCompany,
   canCompanyManage,
   clearConflictBanner,
+  isSystemAdminSession,
   errorMessage,
   isConflictError,
   mountForm,
@@ -125,7 +126,7 @@ export function settingsScreen(ctx: ScreenContext): ScreenHandle {
   }
 
   const createCompanyHost = h("div");
-  if (canCompanyManage(ctx.session)) {
+  if (isSystemAdminSession(ctx.session)) {
     mountForm(createCompanyHost, renderForm, companyCreateSpec(), {
       initial: { newCompanyId: "", newCompanySlug: "", newCompanyLegalName: "", newCompanyBaseCurrency: ctx.session.baseCurrency ?? "USD", newCompanyFiscalYearStartMonth: "1" },
       submitLabel: "Create company",
@@ -158,7 +159,7 @@ export function settingsScreen(ctx: ScreenContext): ScreenHandle {
       },
     });
   } else {
-    replaceChildren(createCompanyHost, muted("Creating companies requires company_owner or system_admin."));
+    replaceChildren(createCompanyHost, muted("Creating companies requires system_admin in auth-active mode."));
   }
   replaceChildren(
     companyHost,
@@ -256,35 +257,39 @@ export function settingsScreen(ctx: ScreenContext): ScreenHandle {
       },
     }) as HTMLElement;
     const createHost = h("div");
-    mountForm(createHost, renderForm, userCreateSpec(), {
-      initial: { email: "", password: "", displayName: "", newRole: "bookkeeper" },
-      submitLabel: "Create user",
-      onSubmit: async (values) => {
-        try {
-          await api("/api/roster", {
-            method: "POST",
-            body: {
-              email: val(values, "email"),
-              password: val(values, "password"),
-              displayName: val(values, "displayName"),
-              role: val(values, "newRole"),
-            },
-          });
-          clearConflictBanner();
-          notify("success", "User created.");
-          await loadUsers();
-        } catch (error) {
-          if (isConflictError(error)) {
-            selectedUserId = null;
-            await ctx.resync(error, async () => {
-              await loadUsers();
+    if (isSystemAdminSession(ctx.session)) {
+      mountForm(createHost, renderForm, userCreateSpec(), {
+        initial: { email: "", password: "", displayName: "", newRole: "bookkeeper" },
+        submitLabel: "Create user",
+        onSubmit: async (values) => {
+          try {
+            await api("/api/roster", {
+              method: "POST",
+              body: {
+                email: val(values, "email"),
+                password: val(values, "password"),
+                displayName: val(values, "displayName"),
+                role: val(values, "newRole"),
+              },
             });
-            return;
+            clearConflictBanner();
+            notify("success", "User created.");
+            await loadUsers();
+          } catch (error) {
+            if (isConflictError(error)) {
+              selectedUserId = null;
+              await ctx.resync(error, async () => {
+                await loadUsers();
+              });
+              return;
+            }
+            throw new Error(errorWithCode(error));
           }
-          throw new Error(errorWithCode(error));
-        }
-      },
-    });
+        },
+      });
+    } else {
+      replaceChildren(createHost, muted("Creating global users requires system_admin."));
+    }
     const selected = users.find((user) => String(user.id) === selectedUserId);
     const roleHost = h("div");
     const statusHost = h("div");

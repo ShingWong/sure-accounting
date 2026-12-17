@@ -5,6 +5,8 @@
 
 import { h, replaceChildren } from "@shing.wong/sure-ui";
 import { accountOptions, type OptionSet, type Rec } from "./workbench.ts";
+import { notify } from "./helpers.ts";
+import { parseDecimal } from "./rational.ts";
 import { splitTotals } from "./generated/split-line-editor.ts";
 
 export interface JournalLineDraft {
@@ -53,6 +55,8 @@ export function renderJournalLines(options: {
     ),
   );
   const tbody = h("tbody");
+  const alertHost = h("p", { class: "sure-form__error", role: "alert" });
+  alertHost.hidden = true;
   const totalsFoot = h("tfoot");
   const totalRow = h("tr", { class: "sure-table__row" });
   const debitTotal = h("td", { class: "sure-table__cell sure-table--total" }, "0");
@@ -89,7 +93,7 @@ export function renderJournalLines(options: {
     options.submitLabel ?? "Save draft",
   );
   actions.append(addButton, submitButton);
-  form.append(wrap, actions);
+  form.append(wrap, alertHost, actions);
 
   const totalsNow = () =>
     splitTotals(
@@ -102,14 +106,53 @@ export function renderJournalLines(options: {
       { currency },
     );
 
+  const validateLines = (): string[] => {
+    const errors: string[] = [];
+    lines.forEach((line, index) => {
+      const debitText = String(line.debit ?? "").trim();
+      const creditText = String(line.credit ?? "").trim();
+      if (!line.accountId || !accountSet.values.has(line.accountId)) {
+        errors.push(`Line ${index + 1}: choose an account`);
+      }
+      if (!debitText && !creditText) {
+        errors.push(`Line ${index + 1}: enter a debit or credit amount`);
+        return;
+      }
+      const debit = parseDecimal(debitText);
+      const credit = parseDecimal(creditText);
+      if ((debitText && !debit) || (creditText && !credit)) {
+        errors.push(`Line ${index + 1}: amount must be an exact decimal`);
+        return;
+      }
+      if (debit && debit.n < 0n) errors.push(`Line ${index + 1}: debit must not be negative`);
+      if (credit && credit.n < 0n) errors.push(`Line ${index + 1}: credit must not be negative`);
+      if (debit && credit && debit.n !== 0n && credit.n !== 0n) {
+        errors.push(`Line ${index + 1}: cannot set both debit and credit`);
+      }
+      if (debit && credit && debitText && creditText && (debit.n !== 0n || credit.n !== 0n)) {
+        errors.push(`Line ${index + 1}: from-to must use one side only`);
+      }
+    });
+    return errors;
+  };
+
   const refreshTotals = (): void => {
-    const totals = totalsNow();
-    debitTotal.textContent = totals.valid ? totals.debit : "—";
-    creditTotal.textContent = totals.valid ? totals.credit : "—";
-    statusCell.textContent = totals.valid ? (totals.balanced ? "Balanced" : totals.difference) : "Invalid amount";
-    statusCell.className = `sure-table__cell sure-table--total ${totals.balanced ? "sure-num" : "sure-table__error"}`;
-    statusCell.title = totals.errors.join("; ");
-    submitButton.disabled = busy || readOnly || !totals.valid || !totals.balanced;
+    const lineErrors = validateLines();
+    let totals: ReturnType<typeof totalsNow> | null = null;
+    try {
+      totals = lineErrors.length === 0 ? totalsNow() : null;
+    } catch {
+      totals = null;
+    }
+    const valid = lineErrors.length === 0 && Boolean(totals?.valid);
+    const balanced = valid && Boolean(totals?.balanced);
+    const allErrors = lineErrors.length > 0 ? lineErrors : (totals?.errors ?? []);
+    debitTotal.textContent = valid && totals ? totals.debit : "—";
+    creditTotal.textContent = valid && totals ? totals.credit : "—";
+    statusCell.textContent = valid && totals ? (totals.balanced ? "Balanced" : totals.difference) : "Invalid amount";
+    statusCell.className = `sure-table__cell sure-table--total ${balanced ? "sure-num" : "sure-table__error"}`;
+    statusCell.title = allErrors.join("; ");
+    submitButton.disabled = busy || readOnly || !valid || !balanced;
     options.onChange?.(lines.map((line) => ({ ...line })));
   };
 
@@ -195,14 +238,35 @@ export function renderJournalLines(options: {
   form.addEventListener("submit", (event) => {
     event.preventDefault();
     if (busy || readOnly) return;
-    const totals = totalsNow();
-    if (!totals.valid || !totals.balanced) return;
+    const lineErrors = validateLines();
+    const totals = lineErrors.length === 0 ? totalsNow() : null;
+    if (lineErrors.length > 0 || !totals || !totals.valid || !totals.balanced) {
+      const message = (lineErrors.length > 0 ? lineErrors : totals?.errors ?? ["Journal lines are not balanced."]).join("; ");
+      alertHost.textContent = message;
+      alertHost.hidden = false;
+      notify("error", message);
+      return;
+    }
     busy = true;
+    alertHost.hidden = true;
+    alertHost.textContent = "";
     submitButton.disabled = true;
-    Promise.resolve(options.onSubmit?.(lines.map((line) => ({ ...line })))).finally(() => {
-      busy = false;
-      refreshTotals();
-    });
+    Promise.resolve()
+      .then(() => options.onSubmit?.(lines.map((line) => ({ ...line }))))
+      .then(() => {
+        alertHost.hidden = true;
+        alertHost.textContent = "";
+      })
+      .catch((error: unknown) => {
+        const message = error instanceof Error ? error.message : String(error);
+        alertHost.textContent = message;
+        alertHost.hidden = false;
+        notify("error", message);
+      })
+      .finally(() => {
+        busy = false;
+        refreshTotals();
+      });
   });
 
   renderRows();
