@@ -247,3 +247,13 @@ test("REV-ACC-UI-017: dead code/docs hygiene and generated menu removal", () => 
   assert.ok(!webUi.includes("redirects to Accounts on company switch"));
   assert.ok(!webUi.includes("otherwise redirecting to Accounts"));
 });
+
+test("REV-ACC-UI-001 residual + micro-hardening: case-insensitive index and company store refresh", () => {
+  const main = read("main.ts");
+  assert.match(
+    main,
+    /if \(changedCompany\) \{\s*pushBus\.clearHandlers\(\);\s*stores = createStores\(pushBus\);\s*\}/,
+  );
+  const journals = read("journals-screen.ts");
+  assert.match(journals, /\} catch \(error\) \{\s*if \(disposed\) return;\s*notify\("error", errorWithCode\(error\)\);/);
+});

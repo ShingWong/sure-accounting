@@ -130,7 +130,7 @@ test("web host: simple mode CSRF/Origin guards, account 409 and UI assets", asyn
   // REV-ACC-UI-001: alternate index spellings and HEAD cannot bypass CSP /
   // clickjacking headers, malformed encodings fail closed, and static assets
   // carry nosniff + no-referrer hardening.
-  for (const shellPath of ["/index.html", "//", "/./", "/./index.html"]) {
+  for (const shellPath of ["/index.html", "/INDEX.HTML", "/Index.html", "//", "/./", "/./index.html"]) {
     const shell = await rawHttp(base, shellPath);
     assert.equal(shell.status, 200, `${shellPath}: status`);
     const csp = String(shell.headers["content-security-policy"] ?? "");
@@ -142,7 +142,7 @@ test("web host: simple mode CSRF/Origin guards, account 409 and UI assets", asyn
     assert.equal(shell.headers["referrer-policy"], "no-referrer", `${shellPath}: referrer-policy`);
     assert.match(shell.body, /sure-accounting/, `${shellPath}: shell HTML`);
   }
-  for (const headPath of ["/", "/index.html"]) {
+  for (const headPath of ["/", "/index.html", "/INDEX.HTML", "/Index.html"]) {
     const head = await rawHttp(base, headPath, "HEAD");
     assert.equal(head.status, 200, `HEAD ${headPath}: status`);
     assert.match(String(head.headers["content-security-policy"] ?? ""), /style-src 'self';/, `HEAD ${headPath}: CSP`);
@@ -151,6 +151,8 @@ test("web host: simple mode CSRF/Origin guards, account 409 and UI assets", asyn
   }
   const malformed = await rawHttp(base, "/%zz");
   assert.equal(malformed.status, 400, "malformed path encoding must be rejected");
+  const malformedSlash = await rawHttp(base, "//%zz");
+  assert.equal(malformedSlash.status, 400, "malformed protocol-relative encoding must be rejected");
   for (const assetPath of [
     "/skins/classic.css",
     "/themes/nord.css",

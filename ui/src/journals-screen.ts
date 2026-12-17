@@ -757,6 +757,7 @@ export function journalsScreen(ctx: ScreenContext): ScreenHandle {
       newJournalButton.disabled = !draftAllowed;
       if (consumeFormOpen("journal") && draftAllowed) openNewDraft();
     } catch (error) {
+      if (disposed) return;
       notify("error", errorWithCode(error));
       replaceChildren(listHost, muted(errorWithCode(error)));
     }

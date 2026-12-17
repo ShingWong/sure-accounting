@@ -4,6 +4,21 @@
 All notable changes to `sure-accounting` are documented here. This project
 follows semantic versioning for its scoped packages.
 
+## [Unreleased] — 2026-12-17 (UI-overhaul review verification residual)
+
+No version bump, tag, npm publication or GitHub release is part of this change.
+
+- **REV-ACC-UI-001 residual:** app-shell HTML header enforcement now matches
+  `/index.html` case-insensitively for `GET`/`HEAD`, closing the macOS/Windows
+  case-insensitive filesystem bypass (`/INDEX.HTML`, `/Index.html`) while
+  preserving strict CSP `style-src 'self'`, `X-Frame-Options: DENY`,
+  `X-Content-Type-Options: nosniff`, and `Referrer-Policy: no-referrer`.
+- **Micro-hardening:** malformed protocol-relative targets (`//%zz`) return
+  400 instead of 500; company switches recreate scoped stores on the fresh
+  push bus before fetching; Journals init `catch` skips notifications after
+  screen disposal. Regressions extended in `web.test.mjs`, `smoke-sea.mjs`,
+  and `ui/test/ui-remediation.test.mjs`.
+
 ## [Unreleased] — 2026-12-17 (Stage 2 pre-v1.0.0 UI overhaul: list-first workbenches, on-demand form/composer dialogs, mobile/tablet overflow sweep)
 
 No version bump, tag, npm publication or GitHub release is part of this change.

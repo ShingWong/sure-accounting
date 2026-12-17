@@ -1499,6 +1499,10 @@ async function applySession(
   session = data;
   rememberProductionCompany(data);
   if (!canAccessScreen(session, currentScreen)) currentScreen = "overview";
+  if (changedCompany) {
+    pushBus.clearHandlers();
+    stores = createStores(pushBus);
+  }
   if (changedCompany || options.forceStores) {
     clearWorkbenchCaches();
     setActiveScope(data.activeCompanyId, data.activeBookId);

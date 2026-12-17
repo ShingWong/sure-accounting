@@ -551,6 +551,8 @@ function normalizedRequestPath(rawUrl: string): string | null {
   return normalized.startsWith("/") ? normalized : null;
 }
 
+const badPathRequests = new WeakSet<IncomingMessage>();
+
 function sameOrigin(req: IncomingMessage, trustProxy: boolean): boolean {
   const origin = req.headers.origin;
   if (!origin) return true;
@@ -4399,7 +4401,11 @@ export async function startAccountingServer(options: AccountingServerOptions): P
         const raw = req.url ?? "/";
         if (!raw.startsWith("//")) return;
         const normalized = normalizedRequestPath(raw);
-        if (!normalized) return;
+        if (!normalized) {
+          badPathRequests.add(req);
+          req.url = "/__sa_bad_path__";
+          return;
+        }
         const queryAt = raw.search(/[?#]/);
         req.url = normalized + (queryAt >= 0 ? raw.slice(queryAt) : "");
       });
@@ -4423,6 +4429,11 @@ export async function startAccountingServer(options: AccountingServerOptions): P
           res.end(JSON.stringify({ ok: false, code: "E_AUTH_DENIED", error: hostCheck.error }));
           return true;
         }
+        if (badPathRequests.has(req)) {
+          res.writeHead(400, { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" });
+          res.end("bad path");
+          return true;
+        }
         const pathname = normalizedRequestPath(req.url ?? "/");
         if (pathname === null) {
           res.writeHead(400, { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" });
@@ -4442,7 +4453,7 @@ export async function startAccountingServer(options: AccountingServerOptions): P
           res.end();
           return true;
         }
-        if ((req.method === "GET" || req.method === "HEAD") && (pathname === "/" || pathname === "/index.html")) {
+        if ((req.method === "GET" || req.method === "HEAD") && (pathname === "/" || pathname.toLowerCase() === "/index.html")) {
           res.writeHead(200, {
             "content-type": "text/html; charset=utf-8",
             "cache-control": "no-store",

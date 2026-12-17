@@ -275,7 +275,7 @@ try {
   if (!uiCsp.includes("style-src 'self';") || uiCsp.includes("unsafe-inline")) {
     throw new Error(`app shell CSP is not strict style-src 'self': ${uiCsp}`);
   }
-  for (const shellPath of ["/index.html", "//", "/./", "/./index.html"]) {
+  for (const shellPath of ["/index.html", "/INDEX.HTML", "/Index.html", "//", "/./", "/./index.html"]) {
     const shell = await rawHttp(shellPath);
     const csp = String(shell.headers["content-security-policy"] ?? "");
     if (
@@ -291,7 +291,7 @@ try {
       throw new Error(`packaged shell path ${shellPath} bypassed strict security headers (status ${shell.status})`);
     }
   }
-  for (const headPath of ["/", "/index.html"]) {
+  for (const headPath of ["/", "/index.html", "/INDEX.HTML"]) {
     const head = await rawHttp(headPath, "HEAD");
     const csp = String(head.headers["content-security-policy"] ?? "");
     if (
@@ -302,6 +302,10 @@ try {
     ) {
       throw new Error(`packaged HEAD ${headPath} missing strict security headers or returned a body`);
     }
+  }
+  const malformedSlash = await rawHttp("//%zz");
+  if (malformedSlash.status !== 400) {
+    throw new Error(`packaged malformed protocol-relative path returned ${malformedSlash.status}, expected 400`);
   }
   for (const asset of ["/skins/classic.css", "/skins/macos.css", "/skins/windows.css", "/skins/linux.css"]) {
     const skin = await call(asset);

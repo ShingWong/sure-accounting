@@ -2994,3 +2994,24 @@ unit/contract, host HTTP, isolated SEA smoke, and Playwright E2E regressions.
   `sure-accounting` (episode `b7561881-6494-402d-96bd-ff1900f6e4a1`); no
   private IPs, credentials, or local paths recorded; `.positronic/` remains
   gitignored.
+
+
+## UI-overhaul review verification residual closed (2026-12-17)
+
+- Master Control remediation verification of `719723c` passed 16/17
+  (`REV-ACC-UI-002..017` closed; `REV-ACC-UI-001` residual case-insensitive
+  `/INDEX.HTML` bypass on macOS/Windows) → `open_items: 1`.
+- Patch on `main`: `server.ts` matches `/index.html` case-insensitively for
+  GET/HEAD (strict CSP/XFO/nosniff/no-referrer on `/INDEX.HTML`, `/Index.html`);
+  malformed protocol-relative `//%zz` returns 400 via a scoped bad-path marker;
+  `main.ts` applySession recreates stores on `changedCompany` before fetching;
+  `journals-screen.ts` init catch checks `disposed`. Tests extended in
+  `packages/host-node/test/web.test.mjs`, `scripts/smoke-sea.mjs`, and
+  `ui/test/ui-remediation.test.mjs`.
+- Gates: full CI with live LAN S3 PASS — **271/271 tests**; docs 287, skill
+  116, security 261; CLI cold **111.2 ms**; reports **3.855/2.663 ms**; SEA
+  packaged + bench **237.8 ms** + isolated `smoke:sea` PASS (case-insensitive
+  index headers + malformed `//%zz` 400); Playwright **48/48 PASS** zero
+  console/page/CSP errors; `check-stack-reuse` 0 findings.
+- Version remains `0.1.0-rc.3`; no bump/tag/publish/`v1.0.0`; after push,
+  rebuild/restart the local test server and confirm GitHub CI + Security gate.
