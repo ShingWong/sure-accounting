@@ -2,7 +2,7 @@
 # `sure-accounting` — Session State
 
 **Updated:** 2026-12-17
-**Current Phase:** **Release Candidate 3 (`0.1.0-rc.3`) — RELEASE PREPARATION & VERIFICATION (2026-12-17).** Root and all six scoped MIT workspace packages (`@shing.wong/sure-accounting-{model,core,reports,host-node,cli,ui}`) are bumped to `0.1.0-rc.3` with aligned lockfile/internal deps, packaging the completed RC2 review remediation (`REV-ACC-RC2-001`..`022`, see §20) on top of the RC2 feature set; local full CI (SQLite/Turso/PostgreSQL, 228/228 tests), live LAN S3 WORM (1/1), Playwright 37/37, benches, SEA smoke and tarball-install smoke are green (see §21). Release Candidate 2 (`0.1.0-rc.2`) was published on npm (`latest`), annotated tag `v0.1.0-rc.2` (release/tag commit `c1cad55`) and GitHub pre-release created, with CI + pinned Security gate green on main and tag pushes (see §19). Work Orders A/B/C deliver the optional synthetic Example Company (Demo & Training), custom invoice branding and branded invoice/credit-note/bill documents, and dedicated GL/AR/AP/Planning data-entry workbenches (see §17–§18). Release Candidate 1 (`0.1.0-rc.1`) was the first public MIT publication (see §16). Phase 6B offline flagship is COMPLETE; all 26 Phase 6B review findings `REV-ACC-6B-001`..`026` plus verification-addendum residual P1s/P2 cleanups (see §15); upstream `sure-worm` is consumed at `^0.1.3`. Live AI/mail provider backends remain env-gated, Windows SEA must run on a Windows host, Android APK remains blocked upstream, and the `v1.0.0` stable release + independent security audit remain ahead (not claimed). All 16 Phase 6A review findings `REV-ACC-6A-001..016` are closed with regression coverage: standalone HTML doctype/utf-8/title/style/@page shell + compact print cell padding and regenerated goldens, fail-closed WORM certificate verification/receipts/sanitization, multi-year trial-balance close preservation and current-period adjustment scope, strict archived `tx.posted` status, multi-currency year-end-close closing-ID union, GAAP cash-flow classification with metadata overrides and prior-currency detection, exact BigInt identity assertions + bounded guard scaling + tightened empty-row YAML guards, CSV formula neutralization + plain-decimal `moneyCsv`, Company B print-view query scope, CSP/framing headers, CLI `--out` symlink/sidecar/atomic safety, strict `generatedAt`/title/accounts/row+transaction ceilings and single-format materialization, residual Phase 5 edge cases, report query/view/rational edges, CLI/HTTP/UI scoping/RBAC/hygiene polish, and auth-active CLI/E2E/SEA regression coverage. Phase 4A/4B/5 invariants, live LAN S3 WORM suite, cold/SEA performance gates and all prior gates remain green (see §12.4 and §14).
+**Current Phase:** **Release Candidate 3 (`0.1.0-rc.3`) — PUBLISHED (2026-12-17).** All six scoped MIT workspace packages (`@shing.wong/sure-accounting-{model,core,reports,host-node,cli,ui}`) are published on npm at `0.1.0-rc.3` (`latest`, public), annotated tag `v0.1.0-rc.3` (release/tag commit `c5bf416`) and GitHub pre-release are created, `ShingWong/sure-accounting` remains public under MIT, and CI + pinned Security gate are green on main and tag pushes (see §21). Root and all six scoped MIT packages are bumped to `0.1.0-rc.3` with aligned lockfile/internal deps, packaging the completed RC2 review remediation (`REV-ACC-RC2-001`..`022`, see §20) on top of the RC2 feature set; local full CI (SQLite/Turso/PostgreSQL, 228/228 tests), live LAN S3 WORM (1/1), Playwright 37/37, benches, SEA smoke, tarball-install smoke and fresh public-registry install smoke are green (see §21). Release Candidate 2 (`0.1.0-rc.2`) was published on npm (`latest`), annotated tag `v0.1.0-rc.2` (release/tag commit `c1cad55`) and GitHub pre-release created, with CI + pinned Security gate green on main and tag pushes (see §19). Work Orders A/B/C deliver the optional synthetic Example Company (Demo & Training), custom invoice branding and branded invoice/credit-note/bill documents, and dedicated GL/AR/AP/Planning data-entry workbenches (see §17–§18). Release Candidate 1 (`0.1.0-rc.1`) was the first public MIT publication (see §16). Phase 6B offline flagship is COMPLETE; all 26 Phase 6B review findings `REV-ACC-6B-001`..`026` plus verification-addendum residual P1s/P2 cleanups (see §15); upstream `sure-worm` is consumed at `^0.1.3`. Live AI/mail provider backends remain env-gated, Windows SEA must run on a Windows host, Android APK remains blocked upstream, and the `v1.0.0` stable release + independent security audit remain ahead (not claimed). All 16 Phase 6A review findings `REV-ACC-6A-001..016` are closed with regression coverage: standalone HTML doctype/utf-8/title/style/@page shell + compact print cell padding and regenerated goldens, fail-closed WORM certificate verification/receipts/sanitization, multi-year trial-balance close preservation and current-period adjustment scope, strict archived `tx.posted` status, multi-currency year-end-close closing-ID union, GAAP cash-flow classification with metadata overrides and prior-currency detection, exact BigInt identity assertions + bounded guard scaling + tightened empty-row YAML guards, CSV formula neutralization + plain-decimal `moneyCsv`, Company B print-view query scope, CSP/framing headers, CLI `--out` symlink/sidecar/atomic safety, strict `generatedAt`/title/accounts/row+transaction ceilings and single-format materialization, residual Phase 5 edge cases, report query/view/rational edges, CLI/HTTP/UI scoping/RBAC/hygiene polish, and auth-active CLI/E2E/SEA regression coverage. Phase 4A/4B/5 invariants, live LAN S3 WORM suite, cold/SEA performance gates and all prior gates remain green (see §12.4 and §14).
 **License:** MIT (public GitHub repository `ShingWong/sure-accounting` since Release Candidate 1 `0.1.0-rc.1`; currently Release Candidate 3 `0.1.0-rc.3`; `v1.0.0` stable and independent security audit still ahead)
 **Project Brain:** `sure-accounting` (`profile: long_term`, `embed: local`, `uuid: 36cb171f-a59d-43a6-b17d-61a72d987fa4`, BGE & Qwen verified `ok`)
 **Control Topology:** `sure-master` controls the hub registry/docs; this dedicated `sure-accounting` session owns product build commits. Phase 4A product implementation lives in `packages/model`, `packages/core`, `packages/host-node` (+ lazy `./gnucash` subpath), `packages/cli`, and `catalog/coa/`.
@@ -32,7 +32,7 @@
 | **Release Candidate 2 Work Order B (Web UI workbenches, demo/branding UI, Playwright E2E)** | Grouped GL/AR/AP/Planning workbenches with real pickers + reusable exact document/journal line editors, Settings Demo & Training/empty-state/banner/company create-switch/Invoice branding panel, branded invoice preview/download/print scope, backend document query scope + bank sessions picker API, 36-flow Playwright matrix, docs; no rc.2 bump/tag/publish | **COMPLETE (2026-12-16)** — 219/219 tests + live LAN S3 1/1, Playwright 36/36, all CI/benches/SEA/Security/stack gates green; see §18 |
 | **Release Candidate 2 Work Order C (`0.1.0-rc.2` release)** | Version bump root + six scoped packages/lock/CLI/server, CHANGELOG/README/docs/package READMEs, pre-release CI/live S3/Playwright/stack/tarball-install smoke, commit/push, publish six packages, tag `v0.1.0-rc.2` + GitHub pre-release, post-publish state | **COMPLETE (2026-12-16)** — release commit/tag `c1cad55`; all six packages published at `0.1.0-rc.2` (`latest`, public); tag/GitHub pre-release live; main + tag CI/Security gates green; see §19 |
 | **Release Candidate 2 Review Remediation (`REV-ACC-RC2-001`..`022`)** | Close all 22 RC2 review findings (4 P0, 12 P1, 6 P2) on `main` with regression tests; no version bump/tag/publish/release | **COMPLETE (2026-12-17 on main)** — all 22 fixed; 228/228 tests (3 engines), 37/37 Playwright flows zero console/page errors, live LAN S3 1/1, CI/Security/stack gates, benches/SEA; see §20 |
-| **Release Candidate 3 (`0.1.0-rc.3` release)** | Version bump root + six scoped packages/lock/CLI/server, CHANGELOG/README/docs/package READMEs RC3 remediation notes, pre-release CI/live S3/Playwright/stack/tarball-install smoke, commit/push, publish six packages, tag `v0.1.0-rc.3` + GitHub pre-release, post-publish state | **VERIFIED — RELEASE PREPARED (2026-12-17)** — pre-release gates green, tarball smoke green; commit/push/publish/tag pending; see §21 |
+| **Release Candidate 3 (`0.1.0-rc.3` release)** | Version bump root + six scoped packages/lock/CLI/server, CHANGELOG/README/docs/package READMEs RC3 remediation notes, pre-release CI/live S3/Playwright/stack/tarball-install smoke, commit/push, publish six packages, tag `v0.1.0-rc.3` + GitHub pre-release, post-publish state | **COMPLETE (2026-12-17)** — release/tag commit `c5bf416`; all six packages published at `0.1.0-rc.3` (`latest`, public); tag/GitHub pre-release live; main + tag CI/Security gates green; tarball + registry install smokes green; see §21 |
 
 ---
 
@@ -2374,3 +2374,45 @@ artifacts. The next version/release decision remains with the owner.
 - **History hygiene:** new tracked blobs contain no literal emails, passwords,
   private IPs or local paths; `.env.local`, `.minio.env`, `.positronic/`,
   databases and tarballs remain gitignored/untracked.
+
+### 21.3 Publication, Tag, GitHub Pre-Release & Final Gate Evidence (2026-12-17)
+
+- **Release/tag commit:** `c5bf416bf69f6058f43acea789a12758433deb14`
+  (`release: prepare and verify 0.1.0-rc.3 release candidate`) on `main`; tag
+  `v0.1.0-rc.3` is annotated (tag object
+  `678028f288fa3953bced6e92c36becdf4ea5db76`) and points to `c5bf416`. No
+  `v1.0.0` tag exists; no history rewrite was performed for RC3.
+- **GitHub Actions on release commit `c5bf416`:** main push `CI` run
+  `49991878622` and pinned `Security gate` run `49991879940` (`history: true`,
+  history scan enabled) both succeeded; tag push `CI` run `49993162001` and
+  `Security gate` run `49993162857` also succeeded.
+- **npm publication:** all six scoped packages were published with
+  `npm publish --workspace <pkg> --access public` as the authenticated
+  `shing.wong` account (default `latest` tag). After npm processing completed,
+  `npm view <pkg> version dist-tags` reports `version: 0.1.0-rc.3` and
+  `dist-tags.latest: 0.1.0-rc.3` for every package, and `npm access get status`
+  reports `public` for all six:
+  `@shing.wong/sure-accounting-{model,core,reports,host-node,cli,ui}`. Root
+  `sure-accounting` remains private/unpublished (`npm view` 404).
+- **Published-registry install smoke:** a fresh temporary directory installing
+  `@shing.wong/sure-accounting-cli@0.1.0-rc.3` from npm passed `--version`
+  (`sure-accounting 0.1.0-rc.3`), `--agent doctor` (meta version `0.1.0-rc.3`,
+  ABI 1, zero-I/O core, imports 0, SQLite/Turso/PostgreSQL), `init` (7-table
+  Core GL), `coa list` (7 templates), `demo create --as-of 2026-12-16` /
+  `demo status` (`isDemo=true`, `WORM=false`, 35 invoices/counts), `branding
+  show` (inline SVG logo + SHA-256), `report trial-balance --format json`,
+  branded `report invoice` HTML/JSON (`@page`, inline SVG, no `<img>`,
+  9 guards, title `Invoice DEMO-INV-1001`), and verified installed UI
+  `dist/index.html` + bundled 7 COA catalog files resolve inside the installed
+  packages.
+- **Tag and GitHub Release:** annotated tag `v0.1.0-rc.3` pushed; GitHub
+  pre-release `https://github.com/ShingWong/sure-accounting/releases/tag/v0.1.0-rc.3`
+  created with `isPrerelease=true`, `isDraft=false` (published
+  `2026-12-17T06:34:52Z`) and concise notes linking CHANGELOG/README/docs.
+- **Repository visibility:** `gh repo view` and the unauthenticated GitHub API
+  both report `private:false`, `visibility:public`, MIT license and HTTP 200;
+  description updated to Release Candidate 3 (`0.1.0-rc.3`, MIT).
+- **Post-publish docs/state commit:** this evidence update is committed after
+  the tag without moving `v0.1.0-rc.3` (like RC1/RC2); the tag remains at
+  `c5bf416`. Final release/tag HEAD is `c5bf416`; the post-publish docs/state
+  evidence commit is the then-current `main` HEAD on origin.
