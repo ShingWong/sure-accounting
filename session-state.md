@@ -2117,6 +2117,12 @@ No `v1.0.0` tag, stable audit claim or Android APK claim is made.
   `sure-accounting`; only pre-existing `sure-mail`/`positronic-management`
   exceptions remain. Product-domain UI paths listed in §18.1/`docs/WEB-UI.md`
   are reported for hub stack policy; no generated files edited by hand.
+- **GitHub Actions:** on pushed Work Order B implementation commit `e41c398`,
+  `CI` run `49938070082` and pinned `Security gate` run `49938071282`
+  (`history: true`, history scan enabled) both succeeded. The initial push
+  `6323fb9` was amended/force-with-lease before any downstream work to remove a
+  literal placeholder email string flagged by the Security gate; only the
+  Work Order B commit was rewritten.
 - **Version/release:** workspace packages and CLI/session version remain
   `0.1.0-rc.1`; no rc.2 bump, tag, npm publish or GitHub release performed
   (Work Order C).
