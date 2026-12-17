@@ -126,9 +126,9 @@ export function renderJournalLines(options: {
   alertHost.hidden = true;
   const totalsFoot = h("tfoot");
   const totalRow = h("tr", { class: "sure-table__row" });
-  const debitTotal = h("td", { class: "sure-table__cell sure-table--total" }, "0");
-  const creditTotal = h("td", { class: "sure-table__cell sure-table--total" }, "0");
-  const statusCell = h("td", { class: "sure-table__cell sure-table--total" }, "");
+  const debitTotal = h("td", { class: "sure-table__cell sure-table--total sure-num" }, "0");
+  const creditTotal = h("td", { class: "sure-table__cell sure-table--total sure-num" }, "0");
+  const statusCell = h("td", { class: "sure-table__cell sure-table--total sure-num" }, "");
   totalRow.append(
     h("td", { class: "sure-table__cell sure-table--total", colspan: 2 }, "Total"),
     debitTotal,
@@ -180,7 +180,7 @@ export function renderJournalLines(options: {
     debitTotal.textContent = valid && totals ? totals.debit : "—";
     creditTotal.textContent = valid && totals ? totals.credit : "—";
     statusCell.textContent = valid && totals ? (totals.balanced ? "Balanced" : totals.difference) : "Invalid amount";
-    statusCell.className = `sure-table__cell sure-table--total ${balanced ? "sure-num" : "sure-table__error"}`;
+    statusCell.className = `sure-table__cell sure-table--total sure-num ${balanced ? "" : "sure-table__error"}`.trim();
     statusCell.title = allErrors.join("; ");
     submitButton.disabled = busy || readOnly || !valid || !balanced;
     options.onChange?.(lines.map((line) => ({ ...line })));

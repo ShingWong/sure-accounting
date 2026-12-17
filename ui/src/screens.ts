@@ -30,8 +30,9 @@ import {
 } from "./forms.ts";
 import { renderGnucashPanel } from "./gnucash-panel.ts";
 import { renderTryDemoCard } from "./demo-panel.ts";
-import { openConfirmDialog } from "./dialogs.ts";
+import { openConfirmDialog, openFormDialog } from "./dialogs.ts";
 import {
+  actionButton,
   clearConflictBanner,
   errorMessage,
   field,
@@ -46,6 +47,8 @@ import {
   canBackupRun,
   muted,
   notify,
+  numCell,
+  screenHeader,
   section,
   toBool,
   val,
@@ -53,7 +56,7 @@ import {
 } from "./helpers.ts";
 import type { AppStores, AccountItem, TransactionItem, PeriodItem } from "./stores.ts";
 import { decimalsForFraction, formatRatFixed } from "./rational.ts";
-import { consumeReportPreset, loadCurrencies } from "./workbench.ts";
+import { consumeFormOpen, consumeReportPreset, loadCurrencies } from "./workbench.ts";
 
 export interface SessionData {
   authActive: boolean;
@@ -144,27 +147,12 @@ export function accountsScreen(ctx: ScreenContext): ScreenHandle {
   const root = h("div", { class: "sa-screen" });
   const demoHost = h("div");
   const filterHost = h("div");
-  const coaHost = h("div");
   const treeHost = h("div", { class: "sa-table-wrap" });
   const detailHost = h("div");
-  const formHost = h("div");
   const statusHost = h("p", { class: "sa-muted", role: "status" });
-  const registerButton = h(
-    "button",
-    {
-      id: "sa-open-register",
-      type: "button",
-      class: "btn-secondary",
-      onclick: () => ctx.navigate("register"),
-    },
-    "Open account register",
-  );
+  const registerButton = actionButton("sa-open-register", "Open account register", () => ctx.navigate("register"));
   let selectedId: string | null = null;
   let templates: Array<{ id: string; name: string; accountCount: number }> = [];
-  let coaForm: ReturnType<typeof mountForm> | null = null;
-  let accountForm: ReturnType<typeof mountForm> | null = null;
-  let accountFormKey: string | null = null;
-  let accountFormDirty = false;
   const accountManage = canAccountManage(ctx.session);
   let filterValues: Record<string, string> = { q: "", status: "All statuses", filterAccountType: "All types" };
 
@@ -185,25 +173,37 @@ export function accountsScreen(ctx: ScreenContext): ScreenHandle {
     }
   };
 
-  const renderCoaForm = (): void => {
+  const openCoaDialog = (): void => {
     if (!accountManage) {
-      replaceChildren(coaHost, muted("Applying a chart of accounts requires controller or company_owner."));
-      coaForm = null;
+      notify("error", "Applying a chart of accounts requires controller or company_owner.");
       return;
     }
-    coaForm = mountForm(coaHost, renderForm, coaApplySpec(templates), {
+    void openFormDialog({
+      title: "Apply sample chart of accounts",
+      spec: coaApplySpec(templates),
       initial: { templateId: templates[0]?.id ?? "" },
       submitLabel: "Apply COA",
       onSubmit: async (values) => {
-        const result = await api<Record<string, unknown>>("/api/coa/apply", {
-          method: "POST",
-          body: { templateId: val(values, "templateId") },
-        });
-        statusHost.textContent = `Applied ${String(result.templateId)}: ${String(result.applied)} created, ${String(result.skipped)} already present.`;
-        notify("success", "Chart of accounts applied.");
-        clearConflictBanner();
-        await ctx.stores.accounts.fetch();
-        updatePromoCard();
+        try {
+          const result = await api<Record<string, unknown>>("/api/coa/apply", {
+            method: "POST",
+            body: { templateId: val(values, "templateId") },
+          });
+          statusHost.textContent = `Applied ${String(result.templateId)}: ${String(result.applied)} created, ${String(result.skipped)} already present.`;
+          notify("success", "Chart of accounts applied.");
+          clearConflictBanner();
+          await ctx.stores.accounts.fetch();
+          updatePromoCard();
+        } catch (error) {
+          if (isConflictError(error)) {
+            await ctx.resync(error, async () => {
+              await ctx.stores.accounts.fetch();
+              renderAll();
+            });
+            return;
+          }
+          throw error;
+        }
       },
     });
   };
@@ -219,6 +219,78 @@ export function accountsScreen(ctx: ScreenContext): ScreenHandle {
       if (status === "placeholder" && !account.placeholder) return false;
       if (type !== "All types" && account.accountType !== type) return false;
       return true;
+    });
+  };
+
+  const openAccountDialog = (account: AccountItem | null): void => {
+    if (!accountManage) return;
+    if (account?.archived) {
+      notify("info", "Archived accounts are read-only and cannot be edited.");
+      return;
+    }
+    const initial = account
+      ? {
+          code: account.code ?? "",
+          name: account.name,
+          accountType: account.accountType,
+          parent: parentRef(account),
+          normalBalance: account.normalBalance,
+          placeholder: account.placeholder ? "true" : "false",
+          hidden: account.hidden ? "true" : "false",
+          description: account.description ?? "",
+        }
+      : {
+          code: "",
+          name: "",
+          accountType: "ASSET",
+          parent: "",
+          normalBalance: "DEBIT",
+          placeholder: "false",
+          hidden: "false",
+          description: "",
+        };
+    void openFormDialog({
+      title: account ? "Edit account" : "New account",
+      spec: accountSpec(accounts()),
+      initial,
+      submitLabel: account ? "Update account" : "Add account",
+      onSubmit: async (values) => {
+        const payload: Record<string, unknown> = {
+          code: val(values, "code") || null,
+          name: val(values, "name"),
+          accountType: val(values, "accountType"),
+          parent: val(values, "parent") || null,
+          normalBalance: val(values, "normalBalance") || undefined,
+          placeholder: toBool(val(values, "placeholder")),
+          hidden: toBool(val(values, "hidden")),
+          description: val(values, "description") || null,
+        };
+        try {
+          if (account) {
+            await ctx.stores.accounts.update(account.id, { ...payload, expectedVersion: account.version });
+            notify("success", "Account updated.");
+          } else {
+            await ctx.stores.accounts.create(payload);
+            notify("success", "Account added.");
+          }
+          clearConflictBanner();
+          selectedId = null;
+          await ctx.stores.accounts.fetch();
+          renderAll();
+          updatePromoCard();
+        } catch (error) {
+          if (isConflictError(error)) {
+            selectedId = null;
+            await ctx.resync(error, async () => {
+              await ctx.stores.accounts.fetch();
+              renderAll();
+              updatePromoCard();
+            });
+            return;
+          }
+          throw error;
+        }
+      },
     });
   };
 
@@ -253,158 +325,88 @@ export function accountsScreen(ctx: ScreenContext): ScreenHandle {
           : "No accounts match the current filters.",
         onRowClick: (row: any) => {
           selectedId = String(row.id);
-          renderDetailAndForm();
+          renderTree();
+          renderDetail();
+          const selected = accounts().find((entry) => entry.id === selectedId) ?? null;
+          if (selected && accountManage && !selected.archived) openAccountDialog(selected);
         },
       }),
     );
   };
 
-  const renderDetailAndForm = (): void => {
+  const renderDetail = (): void => {
     const selected = accounts().find((entry) => entry.id === selectedId) ?? null;
-    if (!selected) selectedId = null;
-    replaceChildren(detailHost);
-    if (selected) {
-      const banner = renderApprovalBanner({
-        title: `Selected account: ${selected.code ? `${selected.code} ` : ""}${selected.name}`,
-        message: `Type ${selected.accountType} · normal ${selected.normalBalance} · version ${selected.version}${selected.archived ? " · archived" : ""}`,
-        status: selected.archived ? "rejected" : "pending",
-        requester: `Account ${selected.id}`,
-        actions: selected.archived || !accountManage
-          ? [
-              { id: "register", label: "Open register", kind: "neutral" },
-              { id: "clear", label: "Clear selection", kind: "neutral" },
-            ]
-          : [
-              { id: "register", label: "Open register", kind: "neutral" },
-              { id: "archive", label: "Archive account", kind: "reject" },
-              { id: "clear", label: "Clear selection", kind: "neutral" },
-            ],
-        onAction: async (id: string) => {
-          if (id === "clear") {
-            selectedId = null;
-            renderDetailAndForm();
-            return;
-          }
-          if (id === "register") {
-            ctx.navigate("register");
-            return;
-          }
-          if (id === "archive") {
-            const confirmed = await openConfirmDialog({
-              title: "Archive account?",
-              detail: `Archive account ${selected.code ? `${selected.code} ` : ""}${selected.name}? Existing posted entries remain intact.`,
-              confirmLabel: "Archive account",
-              danger: true,
-            });
-            if (!confirmed) return;
-            try {
-              await api(`/api/accounts/${encodeURIComponent(selected.id)}/archive`, {
-                method: "POST",
-                body: { expectedVersion: selected.version },
-              });
-              clearConflictBanner();
-              notify("success", "Account archived.");
-              selectedId = null;
-              await ctx.stores.accounts.fetch();
-            } catch (error) {
-              handleActionError(ctx, error, async () => {
-                await ctx.stores.accounts.fetch();
-              });
-            }
-          }
-        },
-      });
-      replaceChildren(detailHost, banner);
-    }
-    const initial = selected
-      ? {
-          code: selected.code ?? "",
-          name: selected.name,
-          accountType: selected.accountType,
-          parent: parentRef(selected),
-          normalBalance: selected.normalBalance,
-          placeholder: selected.placeholder ? "true" : "false",
-          hidden: selected.hidden ? "true" : "false",
-          description: selected.description ?? "",
-        }
-      : {
-          code: "",
-          name: "",
-          accountType: "ASSET",
-          parent: "",
-          normalBalance: "DEBIT",
-          placeholder: "false",
-          hidden: "false",
-          description: "",
-        };
-    if (!accountManage || selected?.archived) {
+    if (!selected) {
+      selectedId = null;
       replaceChildren(
-        formHost,
+        detailHost,
         muted(
-          selected?.archived
-            ? "Archived accounts are read-only and cannot be edited."
+          accountManage
+            ? "Select an account row to edit it, or use + New Account above."
             : "Read-only chart of accounts. Adding, editing and archiving accounts requires controller or company_owner.",
         ),
       );
-      accountForm = null;
       return;
     }
-    const nextFormKey = selected ? selected.id : "__new__";
-    if (accountForm && accountFormKey === nextFormKey && accountFormDirty) {
-      return;
-    }
-    accountFormKey = nextFormKey;
-    accountFormDirty = false;
-    accountForm = mountForm(formHost, renderForm, accountSpec(accounts()), {
-      initial,
-      submitLabel: selected ? "Update account" : "Add account",
-      onChange: () => {
-        accountFormDirty = true;
-      },
-      onSubmit: async (values) => {
-        const payload: Record<string, unknown> = {
-          code: val(values, "code") || null,
-          name: val(values, "name"),
-          accountType: val(values, "accountType"),
-          parent: val(values, "parent") || null,
-          normalBalance: val(values, "normalBalance") || undefined,
-          placeholder: toBool(val(values, "placeholder")),
-          hidden: toBool(val(values, "hidden")),
-          description: val(values, "description") || null,
-        };
-        try {
-          if (selected) {
-            await ctx.stores.accounts.update(selected.id, { ...payload, expectedVersion: selected.version });
-            notify("success", "Account updated.");
-          } else {
-            await ctx.stores.accounts.create(payload);
-            notify("success", "Account added.");
-          }
-          accountFormDirty = false;
-          clearConflictBanner();
+    const banner = renderApprovalBanner({
+      title: `Selected account: ${selected.code ? `${selected.code} ` : ""}${selected.name}`,
+      message: `Type ${selected.accountType} · normal ${selected.normalBalance} · version ${selected.version}${selected.archived ? " · archived" : ""}`,
+      status: selected.archived ? "rejected" : "pending",
+      requester: `Account ${selected.id}`,
+      actions: selected.archived || !accountManage
+        ? [
+            { id: "register", label: "Open register", kind: "neutral" },
+            { id: "clear", label: "Clear selection", kind: "neutral" },
+          ]
+        : [
+            { id: "register", label: "Open register", kind: "neutral" },
+            { id: "archive", label: "Archive account", kind: "reject" },
+            { id: "clear", label: "Clear selection", kind: "neutral" },
+          ],
+      onAction: async (id: string) => {
+        if (id === "clear") {
           selectedId = null;
-          await ctx.stores.accounts.fetch();
-          renderAll();
-          updatePromoCard();
-        } catch (error) {
-          if (isConflictError(error)) {
-            accountFormDirty = false;
+          renderTree();
+          renderDetail();
+          return;
+        }
+        if (id === "register") {
+          ctx.navigate("register");
+          return;
+        }
+        if (id === "archive") {
+          const confirmed = await openConfirmDialog({
+            title: "Archive account?",
+            detail: `Archive account ${selected.code ? `${selected.code} ` : ""}${selected.name}? Existing posted entries remain intact.`,
+            confirmLabel: "Archive account",
+            danger: true,
+          });
+          if (!confirmed) return;
+          try {
+            await api(`/api/accounts/${encodeURIComponent(selected.id)}/archive`, {
+              method: "POST",
+              body: { expectedVersion: selected.version },
+            });
+            clearConflictBanner();
+            notify("success", "Account archived.");
             selectedId = null;
-            await ctx.resync(error, async () => {
+            await ctx.stores.accounts.fetch();
+            renderAll();
+          } catch (error) {
+            handleActionError(ctx, error, async () => {
               await ctx.stores.accounts.fetch();
               renderAll();
             });
-            return;
           }
-          throw error;
         }
       },
     });
+    replaceChildren(detailHost, banner);
   };
 
   const renderAll = (): void => {
     renderTree();
-    renderDetailAndForm();
+    renderDetail();
   };
 
   const load = async (): Promise<void> => {
@@ -433,31 +435,43 @@ export function accountsScreen(ctx: ScreenContext): ScreenHandle {
     try {
       const coa = await api<{ templates: Array<{ id: string; name: string; accountCount: number }> }>("/api/coa");
       templates = coa.templates;
-      renderCoaForm();
     } catch (error) {
       notify("error", errorMessage(error));
     }
     renderAll();
     updatePromoCard();
+    newAccountButton.disabled = !accountManage;
+    applyCoaButton.disabled = !accountManage;
     if (accounts().length === 0) statusHost.textContent = "No accounts yet.";
     else statusHost.textContent = `${accounts().length} accounts loaded.`;
+    if (consumeFormOpen("account") && accountManage) openAccountDialog(null);
   };
 
   const unsubscribe = ctx.stores.accounts.subscribe(() => {
     renderTree();
-    renderDetailAndForm();
+    renderDetail();
     updatePromoCard();
   });
   const unsubscribeTx = ctx.stores.transactions.subscribe(() => updatePromoCard());
   ctx.onCleanup(unsubscribe);
   ctx.onCleanup(unsubscribeTx);
 
+  const newAccountButton = actionButton("sa-account-new", "+ New Account", () => openAccountDialog(null), { primary: true, disabled: true });
+  const applyCoaButton = actionButton("sa-coa-apply-open", "Apply COA", openCoaDialog, { disabled: true });
+  const headerActions: Array<Node | null> = accountManage ? [newAccountButton, applyCoaButton] : [];
   replaceChildren(
     root,
     demoHost,
-    section("Chart of accounts", h("div", { class: "sa-form__actions" }, registerButton), filterHost, treeHost, statusHost),
-    section("Account editor", detailHost, formHost),
-    section("Sample chart of accounts", coaHost),
+    screenHeader("Ledger", "Chart of Accounts", ...headerActions),
+    section(
+      "Chart of accounts",
+      muted("List-first chart of accounts with filters, row selection and on-demand create/edit dialogs."),
+      h("div", { class: "sa-form__actions" }, registerButton),
+      filterHost,
+      treeHost,
+      statusHost,
+    ),
+    section("Selected account", detailHost),
   );
   void load();
   return { element: root };
@@ -495,8 +509,8 @@ export function registerScreen(ctx: ScreenContext): ScreenHandle {
       description: entry.description ?? "",
       memo: entry.memo ?? "",
       reconcile: entry.reconcileState,
-      amount: fmt(entry.value),
-      running: fmt(entry.runningBalance),
+      amount: numCell(fmt(entry.value)),
+      running: numCell(fmt(entry.runningBalance)),
       txId: entry.txId.slice(0, 8),
     }));
     const table = renderTable({
@@ -556,7 +570,7 @@ export function registerScreen(ctx: ScreenContext): ScreenHandle {
     })
     .catch(() => undefined);
 
-  replaceChildren(root, section("Account register", formHost, summaryHost, resultHost));
+  replaceChildren(root, screenHeader("Ledger", "Account Register"), section("Account register", formHost, summaryHost, resultHost));
   return { element: root };
 }
 
@@ -661,9 +675,9 @@ export function trialBalanceScreen(ctx: ScreenContext): ScreenHandle {
       name: account.name,
       type: account.accountType,
       normal: account.normalBalance,
-      debit: fmtFor(account.debit, displayCurrencyId),
-      credit: fmtFor(account.credit, displayCurrencyId),
-      balance: fmtFor(account.balance, displayCurrencyId),
+      debit: numCell(fmtFor(account.debit, displayCurrencyId)),
+      credit: numCell(fmtFor(account.credit, displayCurrencyId)),
+      balance: numCell(fmtFor(account.balance, displayCurrencyId)),
     }));
     const table = renderTable({
       columns: [
@@ -715,7 +729,7 @@ export function trialBalanceScreen(ctx: ScreenContext): ScreenHandle {
     },
   });
 
-  replaceChildren(root, section("Trial balance", formHost, summaryHost, resultHost, exportHost));
+  replaceChildren(root, screenHeader("Ledger", "Trial Balance"), section("Trial balance", formHost, summaryHost, resultHost, exportHost));
   void loadCurrencies(ctx)
     .then((loaded) => {
       currencyById = new Map(loaded.currencies.map((currency) => [String(currency.id), currency]));
@@ -785,10 +799,20 @@ export function reportsScreen(ctx: ScreenContext): ScreenHandle {
     const report = currentResult;
     const reportType = String(report.reportType ?? "");
     const columns = Array.isArray(report.columns) ? report.columns : [];
-    const rows = (Array.isArray(report.rows) ? report.rows : []).map((row: any, index: number) => ({
-      ...row,
-      __id: `report-row-${index}`,
-    }));
+    const moneyColumn = (column: any): boolean =>
+      /(amount|total|debit|credit|balance|subtotal|tax\b|net\b|paid|billed|cost|price|variance|budget|actual|rate|value)/i.test(
+        `${String(column.key ?? "")} ${String(column.label ?? "")}`,
+      );
+    const rows = (Array.isArray(report.rows) ? report.rows : []).map((row: any, index: number) => {
+      const mapped: Record<string, unknown> = { ...row, __id: `report-row-${index}` };
+      for (const column of columns) {
+        const key = String(column.key);
+        if (moneyColumn(column) && mapped[key] !== null && mapped[key] !== undefined && mapped[key] !== "") {
+          mapped[key] = h("span", { class: "sure-num" }, String(mapped[key]));
+        }
+      }
+      return mapped;
+    });
     const totals = report.totals && typeof report.totals === "object" ? report.totals : {};
     summaryHost.textContent =
       `${String(report.title ?? reportType)} · generated ${String(report.generatedAt ?? "")} · ` +
@@ -888,6 +912,7 @@ export function reportsScreen(ctx: ScreenContext): ScreenHandle {
 
   replaceChildren(
     root,
+    screenHeader("Reports", "Reports & exports"),
     section(
       "Reports & exports",
       muted("Deterministic sure-document reports with closed-grammar E_GUARD checks, server-scoped to the active company and book."),
@@ -909,12 +934,79 @@ export function reportsScreen(ctx: ScreenContext): ScreenHandle {
 export function periodsScreen(ctx: ScreenContext): ScreenHandle {
   const root = h("div", { class: "sa-screen" });
   const managePeriods = canPeriodManage(ctx.session);
-  const openHost = h("div");
   const listHost = h("div", { class: "sa-table-wrap" });
   const detailHost = h("div");
   const locksHost = h("div", { class: "sa-table-wrap" });
   let selectedId: string | null = null;
   const periods = () => ctx.stores.periods.items as PeriodItem[];
+
+  const refreshLocks = async (): Promise<void> => {
+    try {
+      const data = await api<{ locks: Array<Record<string, any>> }>("/api/locks");
+      const rows = data.locks.map((lock) => ({
+        id: lock.key,
+        key: lock.key,
+        owner: lock.owner,
+        fence: lock.fenceToken,
+        expiresAt: new Date(lock.expiresAt).toISOString(),
+      }));
+      replaceChildren(
+        locksHost,
+        renderTable({
+          columns: [
+            { name: "key", label: "Lock key" },
+            { name: "owner", label: "Owner" },
+            { name: "fence", label: "Fence token" },
+            { name: "expiresAt", label: "Expires" },
+          ],
+          rows,
+          idKey: "id",
+          emptyText: "No active lease locks.",
+        }),
+      );
+    } catch (error) {
+      replaceChildren(locksHost, muted(errorMessage(error)));
+    }
+  };
+
+  const openPeriodDialog = (): void => {
+    if (!managePeriods) {
+      notify("error", "Opening, closing and reopening periods requires controller or company_owner.");
+      return;
+    }
+    void openFormDialog({
+      title: "Open accounting period",
+      spec: periodOpenSpec(),
+      initial: { name: "", startDate: "", endDate: "" },
+      submitLabel: "Open period",
+      onSubmit: async (values) => {
+        try {
+          await api("/api/periods", {
+            method: "POST",
+            body: {
+              name: val(values, "name"),
+              startDate: val(values, "startDate"),
+              endDate: val(values, "endDate"),
+            },
+          });
+          clearConflictBanner();
+          notify("success", "Accounting period opened.");
+          await ctx.stores.periods.fetch();
+          renderListAndDetail();
+        } catch (error) {
+          if (isConflictError(error)) {
+            await ctx.resync(error, async () => {
+              await ctx.stores.periods.fetch();
+              await refreshLocks();
+              renderListAndDetail();
+            });
+            return;
+          }
+          throw error;
+        }
+      },
+    });
+  };
 
   const renderListAndDetail = (): void => {
     const rows = periods().map((period) => ({
@@ -947,7 +1039,7 @@ export function periodsScreen(ctx: ScreenContext): ScreenHandle {
     );
     const selected = periods().find((period) => period.id === selectedId) ?? null;
     if (!selected) {
-      replaceChildren(detailHost);
+      replaceChildren(detailHost, muted("Select a period row to close, reopen or run year-end close."));
       return;
     }
     const actions = !managePeriods
@@ -976,6 +1068,21 @@ export function periodsScreen(ctx: ScreenContext): ScreenHandle {
           return;
         }
         try {
+          if (actionId !== "reopen") {
+            const closingLabel =
+              actionId === "year_end_close"
+                ? "Year-end close"
+                : actionId === "hard_closed"
+                  ? "Hard close"
+                  : "Soft close";
+            const confirmed = await openConfirmDialog({
+              title: `${closingLabel} ${selected.name}?`,
+              detail: `${closingLabel} period ${selected.name} (${selected.startDate} → ${selected.endDate})? Posting into a closed period is restricted or blocked.`,
+              confirmLabel: closingLabel,
+              danger: actionId !== "soft_closed",
+            });
+            if (!confirmed) return;
+          }
           if (actionId === "reopen") {
             await api(`/api/periods/${encodeURIComponent(selected.id)}/reopen`, {
               method: "POST",
@@ -1010,76 +1117,25 @@ export function periodsScreen(ctx: ScreenContext): ScreenHandle {
     replaceChildren(detailHost, banner);
   };
 
-  const refreshLocks = async (): Promise<void> => {
-    try {
-      const data = await api<{ locks: Array<Record<string, any>> }>("/api/locks");
-      const rows = data.locks.map((lock) => ({
-        id: lock.key,
-        key: lock.key,
-        owner: lock.owner,
-        fence: lock.fenceToken,
-        expiresAt: new Date(lock.expiresAt).toISOString(),
-      }));
-      replaceChildren(
-        locksHost,
-        renderTable({
-          columns: [
-            { name: "key", label: "Lock key" },
-            { name: "owner", label: "Owner" },
-            { name: "fence", label: "Fence token" },
-            { name: "expiresAt", label: "Expires" },
-          ],
-          rows,
-          idKey: "id",
-          emptyText: "No active lease locks.",
-        }),
-      );
-    } catch (error) {
-      replaceChildren(locksHost, muted(errorMessage(error)));
-    }
-  };
-
-  if (!managePeriods) {
-    replaceChildren(openHost, muted("Opening, closing and reopening periods requires controller or company_owner."));
-  } else {
-  mountForm(openHost, renderForm, periodOpenSpec(), {
-    initial: { name: "", startDate: "", endDate: "" },
-    submitLabel: "Open period",
-    onSubmit: async (values) => {
-      try {
-        await api("/api/periods", {
-          method: "POST",
-          body: {
-            name: val(values, "name"),
-            startDate: val(values, "startDate"),
-            endDate: val(values, "endDate"),
-          },
-        });
-        clearConflictBanner();
-        notify("success", "Accounting period opened.");
-        await ctx.stores.periods.fetch();
-        renderListAndDetail();
-      } catch (error) {
-        if (isConflictError(error)) {
-          await ctx.resync(error, async () => {
-            await ctx.stores.periods.fetch();
-            renderListAndDetail();
-          });
-          return;
-        }
-        throw error;
-      }
-    },
-  });
-  }
-
   const unsubscribe = ctx.stores.periods.subscribe(() => renderListAndDetail());
   ctx.onCleanup(unsubscribe);
 
   replaceChildren(
     root,
-    section("Open a period", openHost),
-    section("Accounting periods", listHost),
+    screenHeader(
+      "Ledger",
+      "Periods & Locks",
+      managePeriods
+        ? actionButton("sa-period-new", "+ Open Period", openPeriodDialog, { primary: true })
+        : null,
+    ),
+    section(
+      "Accounting periods",
+      managePeriods
+        ? muted("List-first periods workbench. Close, reopen and year-end actions run from the selected period banner with native confirmations.")
+        : muted("Opening, closing and reopening periods requires controller or company_owner."),
+      listHost,
+    ),
     section("Selected period", detailHost),
     section("Active locks", locksHost),
   );
@@ -1307,6 +1363,7 @@ export function wormScreen(ctx: ScreenContext): ScreenHandle {
 
   replaceChildren(
     root,
+    screenHeader("Reports", "WORM & Backups"),
     section("WORM archival", summaryHost, muted("S3 Object Lock + hybrid Ed25519/ML-DSA-65 hash chain (lazy-loaded sure-worm).")),
     section("Pending outbox", pendingHost),
     ...controls,

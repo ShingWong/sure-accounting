@@ -27,6 +27,9 @@ import {
   mountForm,
   muted,
   notify,
+  numCell,
+  screenHeader,
+  actionButton,
   section,
   statusBadge,
   val,
@@ -34,6 +37,7 @@ import {
 import {
   accountLabel,
   appendPager,
+  consumeFormOpen,
   consumeInvoiceOpen,
   currencyOptions,
   defaultDueDate,
@@ -63,7 +67,7 @@ import {
   type DocumentLinesController,
 } from "./document-lines.ts";
 import type { ScreenContext, ScreenHandle } from "./screens.ts";
-import { openConfirmDialog } from "./dialogs.ts";
+import { openConfirmDialog, openModalDialog, type ModalDialogControls } from "./dialogs.ts";
 
 type FormCtrl = ReturnType<typeof mountForm>;
 
@@ -99,7 +103,6 @@ export function documentWorkbenchScreen(ctx: ScreenContext, side: "ar" | "ap"): 
   const contactEndpoint = isAr ? "/api/customers" : "/api/vendors";
   const baseDocType = isAr ? "invoice" : "bill";
   const creditDocType = isAr ? "credit_note" : "bill_credit";
-  const docTypes = [baseDocType, creditDocType];
   const title = isAr ? "Invoices" : "Bills";
   const singular = isAr ? "Invoice" : "Bill";
   const contactPlural = isAr ? "Customers" : "Vendors";
@@ -123,7 +126,6 @@ export function documentWorkbenchScreen(ctx: ScreenContext, side: "ar" | "ap"): 
   const listHost = h("div", { class: "sa-table-wrap" });
   const pagerHost = h("div");
   const detailHost = h("div");
-  const editorHost = h("div");
 
   let docs: Rec[] = [];
   let contacts: Rec[] = [];
@@ -150,24 +152,6 @@ export function documentWorkbenchScreen(ctx: ScreenContext, side: "ar" | "ap"): 
   };
   let loadSeq = 0;
   let disposed = false;
-
-  let editorMode: "new" | "edit" | "readonly" = "new";
-  let editorKey = "";
-  let editorDirty = false;
-  let headerCtrl: FormCtrl | null = null;
-  let lineCtrl: DocumentLinesController | null = null;
-  let editorDocId: string | null = null;
-  let editorDocVersion: number | null = null;
-  let editorDocType: string = baseDocType;
-  let editorCurrencyId = "";
-  let editorContactId = "";
-  let editorIssueDate = todayIso();
-  let editorDueDate = defaultDueDate(30);
-  let editorNumber = "";
-  let editorMemo = "";
-  let editorLines: ReturnType<typeof parseDocumentLines> = parseDocumentLines([]);
-  let newNonce = 0;
-  let editorErrorHost: HTMLElement | null = null;
 
   const docTypeLabel = (docType: string): string => (docType === creditDocType ? (isAr ? "Credit notes" : "Bill credits") : (isAr ? "Invoices" : "Bills"));
   const allowedDocTypeLabel = (docType: string): string => (docType === creditDocType ? (isAr ? "Credit note" : "Bill credit") : (isAr ? "Invoice" : "Bill"));
@@ -269,14 +253,13 @@ export function documentWorkbenchScreen(ctx: ScreenContext, side: "ar" | "ap"): 
       docs = data.invoices ?? [];
       nextCursor = data.nextCursor ?? null;
       if (selectedId && !docs.some((doc) => String(doc.id) === selectedId)) {
-        // A drill-down may target a credit note while the list filter is on
-        // invoices; fetch the selected document directly before clearing it.
         try {
           const fetched = await api<{ invoice?: Rec }>(`${endpoint}/${encodeURIComponent(selectedId)}`);
           if (disposed || seq !== loadSeq) return;
           if (fetched.invoice) {
-            docs = [fetched.invoice, ...docs];
-            const selectedType = String(fetched.invoice.docType ?? baseDocType);
+            const fetchedDoc = fetched.invoice;
+            docs = [fetchedDoc, ...docs];
+            const selectedType = String(fetchedDoc.docType ?? baseDocType);
             filterValues.filterDocType = docTypeLabel(selectedType);
             mountFilters();
           } else {
@@ -288,18 +271,6 @@ export function documentWorkbenchScreen(ctx: ScreenContext, side: "ar" | "ap"): 
       }
       renderList();
       renderDetail();
-      if (editorMode === "edit" && editorDocId && headerCtrl) {
-        const current = docs.find((doc) => String(doc.id) === editorDocId);
-        if (current && String(current.status) !== "draft") {
-          editorMode = "readonly";
-          editorDirty = false;
-          renderEditor(true);
-        } else if (current && !editorDirty && Number(current.version) !== Number(editorDocVersion)) {
-          openEdit(current);
-        }
-      } else if (editorMode === "readonly" && manage) {
-        renderEditor(true);
-      }
     } catch (error) {
       if (disposed || seq !== loadSeq) return;
       notify("error", errorWithCode(error));
@@ -327,7 +298,7 @@ export function documentWorkbenchScreen(ctx: ScreenContext, side: "ar" | "ap"): 
       issueDate: doc.issueDate,
       dueDate: doc.dueDate,
       currency: currencyMnemonic(doc.currencyId) || String(doc.currencyId ?? ""),
-      total: formatAmount(doc.total, doc.currencyId),
+      total: numCell(formatAmount(doc.total, doc.currencyId)),
       status: statusBadge(doc.status),
       version: `v${doc.version}`,
     }));
@@ -388,11 +359,11 @@ export function documentWorkbenchScreen(ctx: ScreenContext, side: "ar" | "ap"): 
       lineNo: String(entry.lineNo ?? index + 1),
       description: entry.description ?? "",
       account: accountName(entry.accountId),
-      quantity: formatRational(entry.quantity, Math.max(2, decimals)),
-      unitPrice: formatRational(entry.unitPrice, decimals),
+      quantity: numCell(formatRational(entry.quantity, Math.max(2, decimals))),
+      unitPrice: numCell(formatRatFixed(ratFromWire(entry.unitPrice), decimals)),
       taxCode: entry.taxCode ?? "",
-      taxAmount: formatRational(entry.taxAmount, decimals),
-      amount: formatRational(entry.amount, decimals),
+      taxAmount: numCell(formatRational(entry.taxAmount, decimals)),
+      amount: numCell(formatRational(entry.amount, decimals)),
     }));
     return renderTable({
       columns: [
@@ -473,7 +444,6 @@ export function documentWorkbenchScreen(ctx: ScreenContext, side: "ar" | "ap"): 
       replaceChildren(detailHost, muted("Select a document row to inspect totals, line items and lifecycle actions."));
       return;
     }
-    const decimals = currencyDecimals(doc.currencyId);
     const sameCreator = Boolean(authActive && doc.createdBy && doc.createdBy === (ctx.session.user?.id ?? ""));
     const isCredit = doc.docType === creditDocType;
     const isBase = doc.docType === baseDocType;
@@ -573,6 +543,14 @@ export function documentWorkbenchScreen(ctx: ScreenContext, side: "ar" | "ap"): 
         );
       }
     }
+    const immutableNote =
+      String(doc.status) === "draft"
+        ? muted("Draft document: select the row to reopen the composer dialog and edit it.")
+        : muted(
+            manage
+              ? `${singular} ${String(doc.number)} is ${String(doc.status)} and immutable. Use Create ${isAr ? "credit note" : "bill credit"} or Copy to new draft instead.`
+              : "This role has read-only document access.",
+          );
     replaceChildren(
       detailHost,
       renderApprovalBanner({
@@ -584,7 +562,6 @@ export function documentWorkbenchScreen(ctx: ScreenContext, side: "ar" | "ap"): 
         onAction: async (actionId: string) => {
           if (actionId === "clear") {
             selectedId = null;
-            editorDirty = false;
             renderList();
             renderDetail();
             return;
@@ -650,15 +627,7 @@ export function documentWorkbenchScreen(ctx: ScreenContext, side: "ar" | "ap"): 
               });
               clearConflictBanner();
               notify("success", `${singular} ${actionId === "approve" ? "approved" : actionId === "post" ? "posted" : "voided"}.`);
-              editorDirty = false;
               await loadList();
-              const refreshed = docs.find((entry) => String(entry.id) === String(doc.id));
-              if (refreshed && String(refreshed.status) === "draft" && manage) {
-                openEdit(refreshed);
-              } else {
-                editorMode = "readonly";
-                renderEditor(true);
-              }
               if (actionId === "post") {
                 void ctx.stores.accounts.fetch().catch(() => undefined);
                 void ctx.stores.transactions.fetch().catch(() => undefined);
@@ -674,255 +643,282 @@ export function documentWorkbenchScreen(ctx: ScreenContext, side: "ar" | "ap"): 
       }),
       h("div", { class: "sa-table-wrap" }, renderEntries(doc)),
       hintHost,
+      immutableNote,
     );
   };
 
-  const renderEditor = (force = false): void => {
-    if (!manage) {
-      replaceChildren(editorHost, muted(`${singular} creation/editing requires ap_ar_clerk, bookkeeper, controller or company_owner.`));
-      headerCtrl = null;
-      lineCtrl = null;
-      return;
-    }
-    if (editorMode === "readonly") {
-      const doc = selectedDoc();
-      replaceChildren(
-        editorHost,
-        muted(
-          doc
-            ? `${singular} ${String(doc.number)} is ${String(doc.status)} and immutable. Use Create ${isAr ? "credit note" : "bill credit"} or Copy to new draft instead.`
-            : "Posted documents are immutable; create a new draft or credit.",
-        ),
-        h("div", { class: "sa-form__actions" }, h("button", { id: "sa-doc-new", type: "button", class: "btn-primary", onclick: () => openNew() }, `New ${singular.toLowerCase()}`)),
-      );
-      headerCtrl = null;
-      lineCtrl = null;
-      return;
-    }
-    const key = editorMode === "new" ? `new:${newNonce}` : `edit:${editorDocId}:${editorDocVersion}`;
-    if (!force && editorMode === "edit" && editorDirty && headerCtrl && editorDocId === selectedId) return;
-    if (!force && editorDirty && editorKey === key && headerCtrl) return;
-    editorKey = key;
-    editorDirty = false;
-    const initial: Record<string, string> = {
-      ...(editorMode === "new" ? { docType: allowedDocTypeLabel(editorDocType) } : {}),
-      number: editorNumber,
-      contact: contactSet.labelFor(editorContactId) || `Select ${contactSingular.toLowerCase()}`,
-      issueDate: editorIssueDate,
-      dueDate: editorDueDate,
-      currency: currencySet.labelFor(editorCurrencyId) || currencySet.options[0] || "",
-      memo: editorMemo,
-    };
-    const headerHost = h("div");
-    const linesHost = h("div", { class: "sa-table-wrap" });
-    const statusHost = h("p", { class: "sa-muted", role: "status" });
-    const errorHost = h("p", { class: "sure-form__error", role: "alert" });
-    errorHost.hidden = true;
-    editorErrorHost = errorHost;
-    const updateStatus = (contactId: string, currencyId: string): void => {
-      statusHost.textContent =
-        `Currency ${currencyMnemonic(currencyId) || "—"} · ${contactSingular} terms Net ${contactTerms(contactId)} days · ` +
-        "totals are computed with exact BigInt rationals and revalidated by the server on save.";
-    };
-    updateStatus(editorContactId, editorCurrencyId);
+  interface DocDialogState {
+    mode: "new" | "edit";
+    docId: string | null;
+    version: number | null;
+    docType: string;
+    currencyId: string;
+    contactId: string;
+    issueDate: string;
+    dueDate: string;
+    number: string;
+    memo: string;
+    lines: ReturnType<typeof parseDocumentLines>;
+    headerCtrl: FormCtrl | null;
+    lineCtrl: DocumentLinesController | null;
+    controls: ModalDialogControls;
+    submitting: boolean;
+  }
 
-    const fields: Array<Record<string, unknown>> = [];
-    if (editorMode === "new") {
-      fields.push(field("docType", "Document type", { required: true, control: "select", options: [allowedDocTypeLabel(baseDocType), allowedDocTypeLabel(creditDocType)] }));
-    }
-    fields.push(
-      field("number", "Number", { required: true, type: "text", maxLength: 120 }),
-      field("contact", contactSingular, {
-        required: true,
-        control: "select",
-        options: [`Select ${contactSingular.toLowerCase()}`, ...contactSet.options],
-      }),
-      field("issueDate", "Issue date", { required: true, inputType: "date", type: "date-iso" }),
-      field("dueDate", "Due date", { inputType: "date", type: "date-iso" }),
-      field("currency", "Currency", { required: true, control: "select", options: currencySet.options }),
-      field("terms", "Payment terms", { readOnly: true, type: "text" }),
-      field("memo", "Memo", { control: "textarea", type: "text" }),
-    );
-    initial.terms = `Net ${contactTerms(editorContactId)} days`;
-
-    headerCtrl = mountForm(headerHost, renderForm, formSpec(`${side}-document`, headerTitle, fields), {
-      initial,
-      submitLabel: editorMode === "edit" ? "Update draft" : "Create draft",
-      onChange: (name, value) => {
-        editorDirty = true;
-        if (name === "currency") {
-          const resolved = currencySet.resolve(value);
-          if (resolved) {
-            editorCurrencyId = resolved;
-            updateStatus(editorContactId, editorCurrencyId);
-            lineCtrl?.update({
-              currencyId: editorCurrencyId,
-              currencyMnemonic: currencyMnemonic(editorCurrencyId),
-              decimals: currencyDecimals(editorCurrencyId),
-              accounts: (ctx.stores.accounts.items as Rec[]) ?? [],
-              costCenters,
-              jobs,
-            });
-          }
-        } else if (name === "contact") {
-          const resolved = contactSet.resolve(value);
-          if (resolved) {
-            editorContactId = resolved;
-            updateStatus(editorContactId, editorCurrencyId);
-            const termsField = document.getElementById("field-terms") as HTMLInputElement | null;
-            if (termsField) termsField.value = `Net ${contactTerms(editorContactId)} days`;
-          }
-        } else if (name === "docType") {
-          editorDocType = docTypeFromLabel(value);
-        }
-      },
-      onSubmit: async (values) => {
-        await saveDraft(values, errorHost);
-      },
-    });
-    lineCtrl = renderDocumentLines({
-      title: linesTitle,
-      lines: editorLines,
-      accounts: (ctx.stores.accounts.items as Rec[]) ?? [],
-      currencyId: editorCurrencyId,
-      currencyMnemonic: currencyMnemonic(editorCurrencyId),
-      decimals: currencyDecimals(editorCurrencyId),
-      costCenters,
-      jobs,
-      readOnly: false,
-      onChange: (next) => {
-        editorDirty = true;
-        editorLines = next;
-      },
-    });
-    replaceChildren(linesHost, lineCtrl.element);
-    replaceChildren(
-      editorHost,
-      h("div", { class: "sa-form__actions" }, h("button", { id: "sa-doc-new", type: "button", class: "btn-secondary", onclick: () => openNew() }, `New ${singular.toLowerCase()}`)),
-      headerHost,
-      linesHost,
-      statusHost,
-      errorHost,
-    );
-  };
-
-  const saveDraft = async (values: Record<string, string>, errorHost: HTMLElement): Promise<void> => {
-    errorHost.textContent = "";
-    errorHost.hidden = true;
-    const docType = editorMode === "new" ? docTypeFromLabel(val(values, "docType") || allowedDocTypeLabel(editorDocType)) : editorDocType;
-    const contactId = contactSet.resolve(val(values, "contact"));
-    if (!contactId) {
-      const message = `Choose a ${contactSingular.toLowerCase()} before saving.`;
-      errorHost.textContent = message;
-      errorHost.hidden = false;
-      throw new Error(message);
-    }
-    const currencyId = currencySet.resolve(val(values, "currency"));
-    if (!currencyId) {
-      const message = "Choose a currency before saving.";
-      errorHost.textContent = message;
-      errorHost.hidden = false;
-      throw new Error(message);
-    }
-    const number = val(values, "number");
-    if (!number) {
-      const message = `${singular} number is required.`;
-      errorHost.textContent = message;
-      errorHost.hidden = false;
-      throw new Error(message);
-    }
-    const lines = lineCtrl?.getLines() ?? [];
-    const totals = lineCtrl?.getTotals();
-    if (!lineCtrl || !totals || !totals.valid) {
-      const message = totals?.errors[0] ?? "Add at least one valid line item.";
-      errorHost.textContent = message;
-      errorHost.hidden = false;
-      throw new Error(message);
-    }
-    const payload: Rec = {
-      number,
-      contactId,
-      issueDate: val(values, "issueDate"),
-      ...(val(values, "dueDate") ? { dueDate: val(values, "dueDate") } : {}),
-      currencyId,
-      memo: val(values, "memo") || null,
-      lines: lines.map(linePayload),
-    };
+  const saveDoc = async (local: DocDialogState, values: Record<string, string>): Promise<void> => {
+    if (local.submitting) return;
+    local.submitting = true;
+    local.controls.setError("");
     try {
-      const result = editorMode === "edit"
-        ? await api<{ invoice: Rec }>(`${endpoint}/${encodeURIComponent(String(editorDocId))}`, {
-            method: "PATCH",
-            body: { ...payload, expectedVersion: editorDocVersion },
-          })
-        : await api<{ invoice: Rec }>(endpoint, {
-            method: "POST",
-            body: { ...payload, docType },
+      const docType = local.mode === "new" ? docTypeFromLabel(val(values, "docType") || allowedDocTypeLabel(local.docType)) : local.docType;
+      const contactId = contactSet.resolve(val(values, "contact"));
+      if (!contactId) {
+        const message = `Choose a ${contactSingular.toLowerCase()} before saving.`;
+        local.controls.setError(message);
+        throw new Error(message);
+      }
+      const currencyId = currencySet.resolve(val(values, "currency"));
+      if (!currencyId) {
+        const message = "Choose a currency before saving.";
+        local.controls.setError(message);
+        throw new Error(message);
+      }
+      const number = val(values, "number");
+      if (!number) {
+        const message = `${singular} number is required.`;
+        local.controls.setError(message);
+        throw new Error(message);
+      }
+      const lines = local.lineCtrl?.getLines() ?? [];
+      const totals = local.lineCtrl?.getTotals();
+      if (!local.lineCtrl || !totals || !totals.valid) {
+        const message = totals?.errors[0] ?? "Add at least one valid line item.";
+        local.controls.setError(message);
+        throw new Error(message);
+      }
+      const payload: Rec = {
+        number,
+        contactId,
+        issueDate: val(values, "issueDate"),
+        ...(val(values, "dueDate") ? { dueDate: val(values, "dueDate") } : {}),
+        currencyId,
+        memo: val(values, "memo") || null,
+        lines: lines.map(linePayload),
+      };
+      try {
+        const result = local.mode === "edit"
+          ? await api<{ invoice: Rec }>(`${endpoint}/${encodeURIComponent(String(local.docId))}`, {
+              method: "PATCH",
+              body: { ...payload, expectedVersion: local.version },
+            })
+          : await api<{ invoice: Rec }>(endpoint, {
+              method: "POST",
+              body: { ...payload, docType },
+            });
+        const saved = result.invoice;
+        local.controls.setDirty(false);
+        clearConflictBanner();
+        notify("success", `${singular} draft ${String(saved?.number ?? number)} ${local.mode === "edit" ? "updated" : "created"}.`);
+        if (saved?.id) selectedId = String(saved.id);
+        const savedDocType = String(saved?.docType ?? docType);
+        if (docTypeFromLabel(filterValues.filterDocType ?? docTypeLabel(baseDocType)) !== savedDocType) {
+          filterValues.filterDocType = docTypeLabel(savedDocType);
+          mountFilters();
+        }
+        await loadList();
+        local.controls.close();
+        renderDetail();
+      } catch (error) {
+        if (isConflictError(error)) {
+          local.controls.setDirty(false);
+          await ctx.resync(error, async () => {
+            await loadList();
           });
-      const saved = result.invoice;
-      editorDirty = false;
-      clearConflictBanner();
-      notify("success", `${singular} draft ${String(saved?.number ?? number)} ${editorMode === "edit" ? "updated" : "created"}.`);
-      if (saved?.id) selectedId = String(saved.id);
-      const savedDocType = String(saved?.docType ?? docType);
-      if (docTypeFromLabel(filterValues.filterDocType ?? docTypeLabel(baseDocType)) !== savedDocType) {
-        filterValues.filterDocType = docTypeLabel(savedDocType);
-        mountFilters();
+          local.controls.close();
+          renderDetail();
+          return;
+        }
+        const message = errorWithCode(error);
+        local.controls.setError(message);
+        throw new Error(message);
       }
-      await loadList();
-      const selected = docs.find((doc) => String(doc.id) === selectedId);
-      if (selected && String(selected.status) === "draft") openEdit(selected);
-      else {
-        editorMode = "readonly";
-        renderEditor(true);
-      }
-    } catch (error) {
-      if (isConflictError(error)) {
-        editorDirty = false;
-        await ctx.resync(error, async () => {
-          await loadList();
-          const refreshed = selectedDoc();
-          if (refreshed && String(refreshed.status) === "draft") openEdit(refreshed);
-        });
-        return;
-      }
-      const message = errorWithCode(error);
-      errorHost.textContent = message;
-      errorHost.hidden = false;
-      throw new Error(message);
+    } finally {
+      local.submitting = false;
     }
   };
 
-  function openNew(prefill?: Partial<{ docType: string; contactId: string; currencyId: string; issueDate: string; dueDate: string; memo: string; lines: ReturnType<typeof parseDocumentLines> }>): void {
-    editorMode = "new";
-    editorDirty = false;
-    editorDocId = null;
-    editorDocVersion = null;
-    editorDocType = prefill?.docType ?? baseDocType;
-    editorCurrencyId = prefill?.currencyId ?? defaultCurrencyId;
-    editorContactId = prefill?.contactId ?? "";
-    editorIssueDate = prefill?.issueDate ?? todayIso();
-    editorDueDate = prefill?.dueDate ?? defaultDueDate(30);
-    editorMemo = prefill?.memo ?? "";
-    editorNumber = suggestNumber(editorDocType);
-    editorLines = prefill?.lines ?? parseDocumentLines([]);
-    newNonce += 1;
-    renderEditor(true);
+  function openDocDialog(init: {
+    mode: "new" | "edit";
+    docId: string | null;
+    version: number | null;
+    docType: string;
+    currencyId: string;
+    contactId: string;
+    issueDate: string;
+    dueDate: string;
+    number: string;
+    memo: string;
+    lines: ReturnType<typeof parseDocumentLines>;
+  }): void {
+    if (!manage) {
+      notify("error", `${singular} creation/editing requires ap_ar_clerk, bookkeeper, controller or company_owner.`);
+      return;
+    }
+    void openModalDialog({
+      title: init.mode === "edit" ? `Edit ${singular.toLowerCase()} draft` : `New ${singular.toLowerCase()}`,
+      subtitle: `${headerTitle} + ${linesTitle} composer with real contact/currency/account pickers and exact line totals.`,
+      className: "sa-composer-dialog sa-dialog--wide",
+      onBuild: (controls) => {
+        const headerHost = h("div");
+        const linesHost = h("div", { class: "sa-table-wrap" });
+        const statusHost = h("p", { class: "sa-muted", role: "status" });
+        replaceChildren(controls.body, headerHost, linesHost, statusHost);
+        const local: DocDialogState = {
+          mode: init.mode,
+          docId: init.docId,
+          version: init.version,
+          docType: init.docType,
+          currencyId: init.currencyId,
+          contactId: init.contactId,
+          issueDate: init.issueDate,
+          dueDate: init.dueDate,
+          number: init.number,
+          memo: init.memo,
+          lines: init.lines,
+          headerCtrl: null,
+          lineCtrl: null,
+          controls,
+          submitting: false,
+        };
+        const updateStatus = (contactId: string, currencyId: string): void => {
+          statusHost.textContent =
+            `Currency ${currencyMnemonic(currencyId) || "—"} · ${contactSingular} terms Net ${contactTerms(contactId)} days · ` +
+            "totals are computed with exact BigInt rationals and revalidated by the server on save.";
+        };
+        updateStatus(init.contactId, init.currencyId);
+        const initial: Record<string, string> = {
+          ...(init.mode === "new" ? { docType: allowedDocTypeLabel(init.docType) } : {}),
+          number: init.number,
+          contact: contactSet.labelFor(init.contactId) || `Select ${contactSingular.toLowerCase()}`,
+          issueDate: init.issueDate,
+          dueDate: init.dueDate,
+          currency: currencySet.labelFor(init.currencyId) || currencySet.options[0] || "",
+          memo: init.memo,
+        };
+        const fields: Array<Record<string, unknown>> = [];
+        if (init.mode === "new") {
+          fields.push(field("docType", "Document type", { required: true, control: "select", options: [allowedDocTypeLabel(baseDocType), allowedDocTypeLabel(creditDocType)] }));
+        }
+        fields.push(
+          field("number", "Number", { required: true, type: "text", maxLength: 120 }),
+          field("contact", contactSingular, {
+            required: true,
+            control: "select",
+            options: [`Select ${contactSingular.toLowerCase()}`, ...contactSet.options],
+          }),
+          field("issueDate", "Issue date", { required: true, inputType: "date", type: "date-iso" }),
+          field("dueDate", "Due date", { inputType: "date", type: "date-iso" }),
+          field("currency", "Currency", { required: true, control: "select", options: currencySet.options }),
+          field("terms", "Payment terms", { readOnly: true, type: "text" }),
+          field("memo", "Memo", { control: "textarea", type: "text" }),
+        );
+        initial.terms = `Net ${contactTerms(init.contactId)} days`;
+        local.headerCtrl = mountForm(headerHost, renderForm, formSpec(`${side}-document`, headerTitle, fields), {
+          initial,
+          submitLabel: init.mode === "edit" ? "Update draft" : "Create draft",
+          onChange: (name, value) => {
+            controls.setDirty(true);
+            if (name === "currency") {
+              const resolved = currencySet.resolve(value);
+              if (resolved) {
+                local.currencyId = resolved;
+                updateStatus(local.contactId, local.currencyId);
+                local.lineCtrl?.update({
+                  currencyId: local.currencyId,
+                  currencyMnemonic: currencyMnemonic(local.currencyId),
+                  decimals: currencyDecimals(local.currencyId),
+                  accounts: (ctx.stores.accounts.items as Rec[]) ?? [],
+                  costCenters,
+                  jobs,
+                });
+              }
+            } else if (name === "contact") {
+              const resolved = contactSet.resolve(value);
+              if (resolved) {
+                local.contactId = resolved;
+                updateStatus(local.contactId, local.currencyId);
+                const termsField = document.getElementById("field-terms") as HTMLInputElement | null;
+                if (termsField) termsField.value = `Net ${contactTerms(local.contactId)} days`;
+              }
+            } else if (name === "docType") {
+              local.docType = docTypeFromLabel(value);
+            }
+          },
+          onSubmit: async (values) => {
+            await saveDoc(local, values);
+          },
+        });
+        let linesReady = false;
+        local.lineCtrl = renderDocumentLines({
+          title: linesTitle,
+          lines: local.lines,
+          accounts: (ctx.stores.accounts.items as Rec[]) ?? [],
+          currencyId: local.currencyId,
+          currencyMnemonic: currencyMnemonic(local.currencyId),
+          decimals: currencyDecimals(local.currencyId),
+          costCenters,
+          jobs,
+          readOnly: false,
+          onChange: (next) => {
+            local.lines = next;
+            if (linesReady) controls.setDirty(true);
+          },
+        });
+        replaceChildren(linesHost, local.lineCtrl.element);
+        linesReady = true;
+      },
+    });
+  }
+
+  function openNew(prefill?: Partial<{
+    docType: string;
+    contactId: string;
+    currencyId: string;
+    issueDate: string;
+    dueDate: string;
+    memo: string;
+    lines: ReturnType<typeof parseDocumentLines>;
+  }>): void {
+    const docType = prefill?.docType ?? baseDocType;
+    openDocDialog({
+      mode: "new",
+      docId: null,
+      version: null,
+      docType,
+      currencyId: prefill?.currencyId ?? defaultCurrencyId,
+      contactId: prefill?.contactId ?? "",
+      issueDate: prefill?.issueDate ?? todayIso(),
+      dueDate: prefill?.dueDate ?? defaultDueDate(30),
+      number: suggestNumber(docType),
+      memo: prefill?.memo ?? "",
+      lines: prefill?.lines ?? parseDocumentLines([]),
+    });
   }
 
   function openEdit(doc: Rec): void {
-    editorMode = "edit";
-    editorDirty = false;
-    editorDocId = String(doc.id);
-    editorDocVersion = Number(doc.version);
-    editorDocType = String(doc.docType);
-    editorCurrencyId = String(doc.currencyId ?? defaultCurrencyId);
-    editorContactId = String(doc.contactId ?? "");
-    editorIssueDate = String(doc.issueDate ?? todayIso());
-    editorDueDate = String(doc.dueDate ?? "");
-    editorMemo = String(doc.memo ?? "");
-    editorNumber = String(doc.number ?? "");
-    editorLines = parseDocumentLines(Array.isArray(doc.entries) ? doc.entries : []);
-    renderEditor(true);
+    openDocDialog({
+      mode: "edit",
+      docId: String(doc.id),
+      version: Number(doc.version),
+      docType: String(doc.docType),
+      currencyId: String(doc.currencyId ?? defaultCurrencyId),
+      contactId: String(doc.contactId ?? ""),
+      issueDate: String(doc.issueDate ?? todayIso()),
+      dueDate: String(doc.dueDate ?? ""),
+      number: String(doc.number ?? ""),
+      memo: String(doc.memo ?? ""),
+      lines: parseDocumentLines(Array.isArray(doc.entries) ? doc.entries : []),
+    });
   }
 
   function openCreditNote(source: Rec): void {
@@ -953,25 +949,12 @@ export function documentWorkbenchScreen(ctx: ScreenContext, side: "ar" | "ap"): 
 
   function selectDoc(id: string): void {
     selectedId = id;
-    editorDirty = false;
     renderList();
     renderDetail();
     const doc = selectedDoc();
-    if (!doc) {
-      editorMode = "new";
-      renderEditor(true);
-      return;
-    }
-    if (!manage) {
-      replaceChildren(editorHost, muted("This role has read-only document access."));
-      return;
-    }
-    if (String(doc.status) === "draft") {
-      openEdit(doc);
-    } else {
-      editorMode = "readonly";
-      renderEditor(true);
-    }
+    if (!doc) return;
+    if (!manage) return;
+    if (String(doc.status) === "draft") openEdit(doc);
   }
 
   const subscribe = ctx.subscribePush
@@ -985,15 +968,6 @@ export function documentWorkbenchScreen(ctx: ScreenContext, side: "ar" | "ap"): 
     disposed = true;
   });
   const unsubscribeAccounts = ctx.stores.accounts.subscribe(() => {
-    if (editorDirty) return;
-    lineCtrl?.update({
-      accounts: (ctx.stores.accounts.items as Rec[]) ?? [],
-      currencyId: editorCurrencyId,
-      currencyMnemonic: currencyMnemonic(editorCurrencyId),
-      decimals: currencyDecimals(editorCurrencyId),
-      costCenters,
-      jobs,
-    });
     renderDetail();
   });
   ctx.onCleanup(unsubscribeAccounts);
@@ -1027,14 +1001,22 @@ export function documentWorkbenchScreen(ctx: ScreenContext, side: "ar" | "ap"): 
     });
   };
 
+  const newDocButton = manage
+    ? actionButton("sa-doc-new", `+ New ${singular}`, () => openNew(), { primary: true, disabled: true })
+    : null;
   replaceChildren(
     root,
+    screenHeader(
+      isAr ? "Receivables" : "Payables",
+      title,
+      newDocButton,
+    ),
     section(
       title,
       muted(
         isAr
-          ? "Accounts receivable invoices and credit notes with draft edit/post workflows, line-item editor, payments and branded invoice documents."
-          : "Accounts payable bills and bill credits with draft edit/post workflows, line-item editor and branded bill documents.",
+          ? "Accounts receivable invoices and credit notes with draft edit/post workflows, on-demand line-item composer, payments and branded invoice documents."
+          : "Accounts payable bills and bill credits with draft edit/post workflows, on-demand line-item composer and branded bill documents.",
       ),
       filterHost,
       summaryHost,
@@ -1042,7 +1024,6 @@ export function documentWorkbenchScreen(ctx: ScreenContext, side: "ar" | "ap"): 
       pagerHost,
     ),
     section(`Selected ${singular.toLowerCase()}`, detailHost),
-    section(`${singular} editor`, editorHost),
   );
 
   void (async () => {
@@ -1057,20 +1038,18 @@ export function documentWorkbenchScreen(ctx: ScreenContext, side: "ar" | "ap"): 
           ctx.session.baseCurrencyId ??
           currencies[0]?.id ??
           "");
-      editorCurrencyId = defaultCurrencyId;
       await loadList();
       mountFilters();
+      if (newDocButton) newDocButton.disabled = false;
       if (selectedId) {
         const doc = selectedDoc();
         if (doc) selectDoc(String(doc.id));
-        else {
-          openNew();
-          renderDetail();
-        }
+        else renderDetail();
       } else {
-        openNew();
         renderDetail();
       }
+      const requested = consumeFormOpen(isAr ? "invoice" : "bill");
+      if (requested && manage) openNew();
     } catch (error) {
       notify("error", errorWithCode(error));
       replaceChildren(listHost, muted(errorWithCode(error)));

@@ -148,10 +148,19 @@ test("RC3 addendum: UI source guards for decimals, WS RBAC, rational drafts, agi
   const treasury = read("treasury-screens.ts");
   assert.match(treasury, /const budgetAmountDecimals = \(amount: Rec, budget: Rec\)/);
   assert.match(treasury, /amount\.currencyId \?\? budget\.currencyId \?\? account\?\.commodityId/);
-  assert.match(treasury, /if \(manage && !selectedId\) renderLines\(\);/);
+  // Stage 2: the scheduled composer renders only on demand inside a dialog;
+  // the accounts-store WS subscription must never mount line-editor inputs
+  // for read-only roles.
+  assert.match(treasury, /const unsubscribeAccounts = ctx\.stores\.accounts\.subscribe\(\(\) => \{\s*accounts = activeAccounts\(ctx\);\s*\}\);/);
+  assert.ok(!treasury.includes("renderLines()"));
 
   const journals = read("journals-screen.ts");
-  assert.match(journals, /if \(!composerDirty && draftAllowed\) renderComposerLines\(\);/);
+  // Stage 2: the journal composer renders only on demand inside a dialog; the
+  // accounts-store WS subscription refreshes list/detail only and never mounts
+  // the composer lines for read-only roles.
+  assert.match(journals, /const unsubscribeAccounts = ctx\.stores\.accounts\.subscribe\(\(\) => \{[\s\S]*?renderList\(\);\s*renderDetail\(\);\s*\}\);/);
+  assert.ok(!journals.includes("renderComposerLines"));
+  assert.match(journals, /if \(!draftAllowed\)/);
 
   const screens = read("screens.ts");
   assert.match(screens, /lastParams\.get\("currency"\)/);

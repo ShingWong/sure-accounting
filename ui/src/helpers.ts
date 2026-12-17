@@ -159,6 +159,51 @@ export function section(title: string, ...children: Array<Node | string | null |
   return h("section", { class: "sa-section" }, h("h2", null, title), ...children);
 }
 
+/** Clean one-line workbench header: `Section / Screen Title` left, actions right. */
+export function screenHeader(
+  sectionLabel: string,
+  title: string,
+  ...actions: Array<Node | null | undefined>
+): HTMLElement {
+  return h(
+    "header",
+    { class: "sa-screen-header" },
+    h(
+      "div",
+      { class: "sa-screen-header__titles" },
+      h("span", { class: "sa-screen-header__section" }, sectionLabel),
+      h("span", { class: "sa-screen-header__sep", "aria-hidden": "true" }, "/"),
+      h("h1", { class: "sa-screen-header__title" }, title),
+    ),
+    h("div", { class: "sa-screen-header__actions" }, ...actions.filter(Boolean)),
+  );
+}
+
+/** Tabular-nums monetary cell node for generated data-table rows. */
+export function numCell(text: string): HTMLElement {
+  return h("span", { class: "sure-num" }, text === "" ? "—" : text);
+}
+
+export function actionButton(
+  id: string,
+  label: string,
+  onclick: () => void,
+  options: { primary?: boolean; disabled?: boolean; title?: string } = {},
+): HTMLButtonElement {
+  return h(
+    "button",
+    {
+      id,
+      type: "button",
+      class: options.primary ? "btn-primary sa-screen-action" : "btn-secondary sa-screen-action",
+      disabled: options.disabled === true,
+      ...(options.title ? { title: options.title } : {}),
+      onclick,
+    },
+    label,
+  ) as HTMLButtonElement;
+}
+
 export function muted(text: string): HTMLElement {
   return h("p", { class: "sa-muted" }, text);
 }

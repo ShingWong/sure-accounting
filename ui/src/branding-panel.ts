@@ -23,6 +23,7 @@ import {
   val,
 } from "./helpers.ts";
 import type { ScreenContext, ScreenHandle } from "./screens.ts";
+import { openConfirmDialog } from "./dialogs.ts";
 
 type Rec = Record<string, any>;
 
@@ -405,6 +406,13 @@ export function renderBrandingPanel(ctx: ScreenContext): HTMLElement {
         onclick: async () => {
           setError("");
           if (!logoSvg) return;
+          const confirmed = await openConfirmDialog({
+            title: "Remove company logo?",
+            detail: "Remove the uploaded invoice logo and fall back to the wordmark on future documents?",
+            confirmLabel: "Remove logo",
+            danger: true,
+          });
+          if (!confirmed) return;
           try {
             const result = await api<{ branding: Rec }>("/api/branding/logo", {
               method: "DELETE",

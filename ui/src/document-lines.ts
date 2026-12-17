@@ -324,7 +324,7 @@ export function renderDocumentLines(options: {
       const amount = mulRat(quantity, unitPrice);
       const amountCell = h(
         "td",
-        { class: "sure-table__cell", "data-line-amount": String(index + 1) },
+        { class: "sure-table__cell sure-num", "data-line-amount": String(index + 1) },
         formatRatFixed(amount, decimals),
       );
       amountCells.push(amountCell);

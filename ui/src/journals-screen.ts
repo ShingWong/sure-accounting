@@ -22,6 +22,9 @@ import {
   mountForm,
   muted,
   notify,
+  numCell,
+  screenHeader,
+  actionButton,
   section,
   statusBadge,
   val,
@@ -29,6 +32,7 @@ import {
 import {
   accountOptions,
   appendPager,
+  consumeFormOpen,
   currencyOptions,
   downloadFromUrl,
   formSpec,
@@ -42,7 +46,7 @@ import {
 import { renderJournalLines, type JournalLineDraft, type JournalLinesController } from "./journal-lines.ts";
 import { decimalsForFraction, formatRatFixed } from "./rational.ts";
 import type { ScreenContext, ScreenHandle } from "./screens.ts";
-import { openConfirmDialog } from "./dialogs.ts";
+import { openConfirmDialog, openModalDialog, type ModalDialogControls } from "./dialogs.ts";
 
 type FormCtrl = ReturnType<typeof mountForm>;
 
@@ -121,8 +125,6 @@ export function journalsScreen(ctx: ScreenContext): ScreenHandle {
   const listHost = h("div", { class: "sa-table-wrap" });
   const pagerHost = h("div");
   const detailHost = h("div");
-  const composerLinesHost = h("div", { class: "sa-table-wrap" });
-  const composerHint = h("p", { class: "sa-muted", role: "status" });
 
   let transactions: Rec[] = [];
   let nextCursor: string | null = null;
@@ -139,15 +141,6 @@ export function journalsScreen(ctx: ScreenContext): ScreenHandle {
     toDate: "",
     q: "",
   };
-  let headerCtrl: FormCtrl | null = null;
-  let linesCtrl: JournalLinesController | null = null;
-  let composerLines: JournalLineDraft[] = [
-    { accountId: "", memo: "", debit: "", credit: "" },
-    { accountId: "", memo: "", debit: "", credit: "" },
-  ];
-  let editingId: string | null = null;
-  let editingVersion: number | null = null;
-  let composerDirty = false;
   let loadSeq = 0;
   let disposed = false;
 
@@ -165,6 +158,11 @@ export function journalsScreen(ctx: ScreenContext): ScreenHandle {
     const value = String(ref ?? "");
     const found = currencies.find((currency) => String(currency.id) === value || String(currency.mnemonic).toUpperCase() === value.toUpperCase());
     return decimalsForFraction(found?.fraction);
+  };
+  const defaultCurrencyMnemonic = (): string => {
+    const base = ctx.session.baseCurrency ?? "USD";
+    const found = currencies.find((currency) => String(currency.mnemonic).toUpperCase() === base.toUpperCase());
+    return String(found?.mnemonic ?? base);
   };
 
   const periodWarning = (postDate: string): string => {
@@ -211,13 +209,13 @@ export function journalsScreen(ctx: ScreenContext): ScreenHandle {
       num: tx.num ?? "",
       description: tx.description ?? "",
       status: statusBadge(tx.status),
-      amount: formatRatFixed(
+      amount: numCell(formatRatFixed(
         (() => {
           const total = transactionDebitTotal(tx);
           return { n: BigInt(total.num), d: BigInt(total.denom) };
         })(),
         currencyDecimals(tx.currencyId),
-      ),
+      )),
       currency: currencyMnemonic(tx.currencyId),
       version: `v${tx.version}`,
     }));
@@ -321,8 +319,8 @@ export function journalsScreen(ctx: ScreenContext): ScreenHandle {
         id: split.id ?? `split-${index}`,
         account: accountLabel(split.accountId),
         memo: split.memo ?? "",
-        debit: num > 0n ? formatRatFixed({ n: abs, d: denom }, currencyDecimals(tx.currencyId)) : "",
-        credit: num < 0n ? formatRatFixed({ n: abs, d: denom }, currencyDecimals(tx.currencyId)) : "",
+        debit: num > 0n ? numCell(formatRatFixed({ n: abs, d: denom }, currencyDecimals(tx.currencyId))) : "",
+        credit: num < 0n ? numCell(formatRatFixed({ n: abs, d: denom }, currencyDecimals(tx.currencyId))) : "",
         reconcile: split.reconcileState ?? "",
       };
     });
@@ -396,9 +394,6 @@ export function journalsScreen(ctx: ScreenContext): ScreenHandle {
               });
               clearConflictBanner();
               notify("success", `Journal ${actionId === "approve" ? "approved" : actionId === "post" ? "posted" : actionId === "reverse" ? "reversed" : "voided"}.`);
-              if (editingId === String(tx.id)) {
-                composerDirty = false;
-              }
               await loadList();
               if (actionId === "post" || actionId === "reverse" || actionId === "void") {
                 void ctx.stores.transactions.fetch().catch(() => undefined);
@@ -439,16 +434,14 @@ export function journalsScreen(ctx: ScreenContext): ScreenHandle {
     );
   };
 
-  const validateLinesAndPayload = (headerValues: Record<string, string>): {
+  const validateLinesAndPayload = (headerValues: Record<string, string>, lineValues: JournalLineDraft[]): {
     postDate: string;
     description: string | null;
     num: string | null;
     currency: string;
     splits: Array<Rec>;
   } => {
-    if (!linesCtrl) throw new Error("Journal line editor is unavailable.");
-    const lines = linesCtrl.getLines();
-    const splits = lines
+    const splits = lineValues
       .filter((line) => line.accountId && (String(line.debit).trim() !== "" || String(line.credit).trim() !== ""))
       .map((line) => ({
         accountId: line.accountId,
@@ -466,179 +459,218 @@ export function journalsScreen(ctx: ScreenContext): ScreenHandle {
     };
   };
 
-  const saveDraft = async (values: Record<string, string>): Promise<void> => {
-    const payload = validateLinesAndPayload(values);
+  interface ComposerState {
+    editingId: string | null;
+    editingVersion: number | null;
+    lines: JournalLineDraft[];
+    linesCtrl: JournalLinesController | null;
+    headerCtrl: FormCtrl | null;
+    controls: ModalDialogControls;
+    submitting: boolean;
+  }
+  let activeState: ComposerState | null = null;
+
+  async function saveDraft(state: ComposerState, headerValues: Record<string, string>): Promise<void> {
+    if (state.submitting) return;
+    state.submitting = true;
+    state.controls.setError("");
     try {
-      if (editingId) {
-        const result = await api<{ transaction: Rec }>(`/api/transactions/${encodeURIComponent(editingId)}`, {
-          method: "PATCH",
-          body: { ...payload, expectedVersion: editingVersion },
-        });
-        clearConflictBanner();
-        notify("success", `Draft ${String(result.transaction?.id ?? editingId).slice(0, 8)} updated.`);
-        composerDirty = false;
-        selectedId = editingId;
-        editingVersion = Number(result.transaction?.version ?? editingVersion);
-        await loadList();
-        const refreshed = selectedTx();
-        if (refreshed && String(refreshed.status) === "draft") openEdit(refreshed);
-      } else {
-        const result = await api<{ transaction: Rec }>("/api/transactions/draft", { method: "POST", body: payload });
-        clearConflictBanner();
-        notify("success", `Draft ${String(result.transaction?.id ?? "").slice(0, 8)} saved.`);
-        composerDirty = false;
-        selectedId = null;
-        await loadList();
-        resetComposerNew();
+      const lineValues = state.linesCtrl?.getLines() ?? state.lines;
+      const payload = validateLinesAndPayload(headerValues, lineValues);
+      try {
+        if (state.editingId) {
+          const result = await api<{ transaction: Rec }>(`/api/transactions/${encodeURIComponent(state.editingId)}`, {
+            method: "PATCH",
+            body: { ...payload, expectedVersion: state.editingVersion },
+          });
+          clearConflictBanner();
+          notify("success", `Draft ${String(result.transaction?.id ?? state.editingId).slice(0, 8)} updated.`);
+          state.controls.setDirty(false);
+          selectedId = state.editingId;
+          state.editingVersion = Number(result.transaction?.version ?? state.editingVersion);
+          await loadList();
+          state.controls.close();
+          renderDetail();
+        } else {
+          const result = await api<{ transaction: Rec }>("/api/transactions/draft", { method: "POST", body: payload });
+          clearConflictBanner();
+          notify("success", `Draft ${String(result.transaction?.id ?? "").slice(0, 8)} saved.`);
+          state.controls.setDirty(false);
+          selectedId = null;
+          await loadList();
+          state.controls.close();
+          renderDetail();
+        }
+      } catch (error) {
+        if (isConflictError(error)) {
+          state.controls.setDirty(false);
+          await ctx.resync(error, async () => {
+            await loadList();
+          });
+          state.controls.close();
+          renderDetail();
+          return;
+        }
+        const message = errorWithCode(error);
+        state.controls.setError(message);
+        throw new Error(message);
       }
     } catch (error) {
-      if (isConflictError(error)) {
-        composerDirty = false;
-        await ctx.resync(error, async () => {
-          await loadList();
-          if (editingId) {
-            const refreshed = transactions.find((tx) => String(tx.id) === editingId);
-            if (refreshed && String(refreshed.status) === "draft") openEdit(refreshed);
-            else resetComposerNew();
-          } else {
-            resetComposerNew();
-          }
-        });
-        return;
-      }
-      throw new Error(errorWithCode(error));
+      const message = errorWithCode(error);
+      state.controls.setError(message);
+      throw new Error(message);
+    } finally {
+      state.submitting = false;
     }
-  };
+  }
 
-  const renderComposerLines = (): void => {
-    const headerValues = headerCtrl?.getValues() ?? {};
-    const currency = val(headerValues, "currency") || ctx.session.baseCurrency || "USD";
-    linesCtrl = renderJournalLines({
-      lines: composerLines,
-      accounts,
-      currency,
-      submitLabel: editingId ? "Update draft" : "Save draft",
-      onChange: (next) => {
-        composerLines = next;
-        composerDirty = true;
-      },
-      onSubmit: async (next) => {
-        composerLines = next;
-        await saveDraft(headerCtrl?.getValues() ?? {});
+  interface ComposerInit {
+    editingId: string | null;
+    editingVersion: number | null;
+    initialHeader: Record<string, string>;
+    initialLines: JournalLineDraft[];
+    submitLabel: string;
+  }
+
+  function openComposer(init: ComposerInit): void {
+    if (!draftAllowed) {
+      notify("error", "Drafting journals requires journal:draft (ap_ar_clerk, bookkeeper, controller, company_owner or agent_scoped).");
+      return;
+    }
+    let state: ComposerState | null = null;
+    const promise = openModalDialog({
+      title: init.editingId ? "Edit journal draft" : "New journal",
+      subtitle: "Journal entry metadata + balanced split lines with exact rational account pickers.",
+      className: "sa-composer-dialog sa-dialog--wide",
+      onBuild: (controls) => {
+        const headerHost = h("div");
+        const linesHost = h("div", { class: "sa-table-wrap" });
+        const hint = h("p", { class: "sa-muted", role: "status" });
+        const hintText = periodWarning(init.initialHeader.postDate || todayIso());
+        hint.textContent = hintText;
+        replaceChildren(controls.body, headerHost, linesHost, hint);
+        const local: ComposerState = {
+          editingId: init.editingId,
+          editingVersion: init.editingVersion,
+          lines: init.initialLines.map((line) => ({ ...line })),
+          linesCtrl: null,
+          headerCtrl: null,
+          controls,
+          submitting: false,
+        };
+        state = local;
+        activeState = local;
+        let lineEditorReady = false;
+        const headerInitial = { ...init.initialHeader };
+        local.headerCtrl = mountForm(headerHost, renderForm, formSpec("journal-entry", "Journal entry", [
+          field("postDate", "Post date", { required: true, inputType: "date", type: "date-iso" }),
+          field("description", "Description", { control: "textarea", type: "text" }),
+          field("num", "Reference", { type: "text", placeholder: "JE-2026-0001" }),
+          field("currency", "Currency", { required: true, control: "select", options: currencySet.options.length > 0 ? currencySet.options : [ctx.session.baseCurrency ?? "USD"] }),
+        ]), {
+          initial: headerInitial,
+          submitLabel: init.submitLabel,
+          onChange: (name, value) => {
+            controls.setDirty(true);
+            if (name === "currency") {
+              local.linesCtrl?.setCurrency(value);
+            } else if (name === "postDate") {
+              hint.textContent = periodWarning(value || todayIso());
+            }
+          },
+          onSubmit: async (values) => {
+            try {
+              await saveDraft(local, values);
+            } catch (error) {
+              throw error;
+            }
+          },
+        });
+        local.linesCtrl = renderJournalLines({
+          lines: local.lines,
+          accounts,
+          currency: headerInitial.currency || ctx.session.baseCurrency || "USD",
+          submitLabel: init.submitLabel,
+          onChange: (next) => {
+            local.lines = next;
+            if (lineEditorReady) controls.setDirty(true);
+          },
+          onSubmit: async (next) => {
+            local.lines = next;
+            await saveDraft(local, local.headerCtrl?.getValues() ?? headerInitial);
+          },
+        });
+        replaceChildren(linesHost, local.linesCtrl.element);
+        lineEditorReady = true;
       },
     });
-    replaceChildren(composerLinesHost, linesCtrl.element);
-  };
+    void promise.then(() => {
+      if (state && activeState === state) activeState = null;
+    });
+  }
 
-  // We build a fixed composer wrapper once so mountForm targets a stable child
-  // host and does not replace the wrapper itself.
-  const composerFormHost = h("div");
-  const composerHeaderRow = h(
-    "div",
-    { class: "sa-form__actions" },
-    h(
-      "button",
-      {
-        id: "sa-journal-new",
-        type: "button",
-        class: "btn-secondary",
-        disabled: !draftAllowed,
-        title: draftAllowed ? "Start a new journal draft" : "Requires journal:draft permission",
-        onclick: () => resetComposerNew(),
-      },
-      draftAllowed ? "New journal draft" : "New journal draft — requires journal:draft",
-    ),
-  );
-
-  function createComposerOnChange(): (name: string, value: string) => void {
-    return (name, value) => {
-      composerDirty = true;
-      if (name === "currency") {
-        linesCtrl?.setCurrency(value);
-      } else if (name === "postDate") {
-        composerHint.textContent = periodWarning(value || todayIso());
-      }
+  function defaultHeader(): Record<string, string> {
+    return {
+      postDate: todayIso(),
+      description: "",
+      num: "",
+      currency: defaultCurrencyMnemonic(),
     };
   }
 
-  function mountComposerForm(initial: Record<string, string>, submitLabel: string): void {
-    if (!draftAllowed) {
-      replaceChildren(composerFormHost, muted("Drafting journals requires journal:draft (ap_ar_clerk, bookkeeper, controller, company_owner or agent_scoped)."));
-      replaceChildren(composerLinesHost);
-      headerCtrl = null;
-      linesCtrl = null;
-      return;
-    }
-    headerCtrl = mountForm(composerFormHost, renderForm, formSpec("journal-entry", "Journal entry", [
-      field("postDate", "Post date", { required: true, inputType: "date", type: "date-iso" }),
-      field("description", "Description", { control: "textarea", type: "text" }),
-      field("num", "Reference", { type: "text", placeholder: "JE-2026-0001" }),
-      field("currency", "Currency", { required: true, control: "select", options: currencySet.options.length > 0 ? currencySet.options : [ctx.session.baseCurrency ?? "USD"] }),
-    ]), {
-      initial,
-      submitLabel,
-      onChange: createComposerOnChange(),
-      onSubmit: async (values) => {
-        await saveDraft(values);
-      },
+  function openNewDraft(): void {
+    const currency = defaultCurrencyMnemonic();
+    if (currencySet.resolve(currency)) currencyIdForMnemonic(currency);
+    openComposer({
+      editingId: null,
+      editingVersion: null,
+      initialHeader: defaultHeader(),
+      initialLines: [
+        { accountId: "", memo: "", debit: "", credit: "" },
+        { accountId: "", memo: "", debit: "", credit: "" },
+      ],
+      submitLabel: "Save draft",
     });
-    composerHint.textContent = periodWarning(initial.postDate ?? todayIso());
-    renderComposerLines();
   }
 
-  function resetComposerNew(): void {
-    editingId = null;
-    editingVersion = null;
-    composerDirty = false;
-    composerLines = [
-      { accountId: "", memo: "", debit: "", credit: "" },
-      { accountId: "", memo: "", debit: "", credit: "" },
-    ];
-    const currency = ctx.session.baseCurrency ?? currencies[0]?.mnemonic ?? "USD";
-    mountComposerForm({ postDate: todayIso(), description: "", num: "", currency }, "Save draft");
-  }
-
-  function openEdit(tx: Rec): void {
-    editingId = String(tx.id);
-    editingVersion = Number(tx.version);
-    composerDirty = false;
-    composerLines = draftLinesFromSplits(Array.isArray(tx.splits) ? tx.splits : [], accounts);
-    mountComposerForm(
-      {
+  function openEditDraft(tx: Rec): void {
+    openComposer({
+      editingId: String(tx.id),
+      editingVersion: Number(tx.version),
+      initialHeader: {
         postDate: String(tx.postDate ?? todayIso()),
         description: String(tx.description ?? ""),
         num: String(tx.num ?? ""),
         currency: currencyMnemonic(tx.currencyId),
       },
-      "Update draft",
-    );
+      initialLines: draftLinesFromSplits(Array.isArray(tx.splits) ? tx.splits : [], accounts),
+      submitLabel: "Update draft",
+    });
   }
 
   function openCopy(tx: Rec): void {
-    editingId = null;
-    editingVersion = null;
-    composerDirty = false;
-    composerLines = draftLinesFromSplits(Array.isArray(tx.splits) ? tx.splits : [], accounts);
-    mountComposerForm(
-      {
+    openComposer({
+      editingId: null,
+      editingVersion: null,
+      initialHeader: {
         postDate: todayIso(),
         description: `Copy of ${String(tx.description ?? "journal")}`,
         num: tx.num ? `${String(tx.num)}-COPY` : "",
         currency: currencyMnemonic(tx.currencyId),
       },
-      "Save draft",
-    );
+      initialLines: draftLinesFromSplits(Array.isArray(tx.splits) ? tx.splits : [], accounts),
+      submitLabel: "Save draft",
+    });
     notify("info", `Journal copied into a new draft (${String(tx.id).slice(0, 8)}).`);
   }
 
   function selectTransaction(id: string): void {
     selectedId = id;
-    composerDirty = false;
     renderList();
     renderDetail();
     const tx = selectedTx();
     if (tx && draftAllowed && String(tx.status) === "draft") {
-      openEdit(tx);
+      openEditDraft(tx);
     }
   }
 
@@ -655,17 +687,32 @@ export function journalsScreen(ctx: ScreenContext): ScreenHandle {
   const unsubscribeAccounts = ctx.stores.accounts.subscribe(() => {
     accounts = ((ctx.stores.accounts.items as Rec[]) ?? []).filter((account) => !account.archived && !account.placeholder && account.accountType !== "ROOT");
     accountSet = makeOptions(accounts, (item) => `${item.code ? `${item.code} ` : ""}${item.name}`, (item) => String(item.id));
-    if (!composerDirty && draftAllowed) renderComposerLines();
     renderList();
     renderDetail();
   });
   ctx.onCleanup(unsubscribeAccounts);
 
+  const newJournalButton = actionButton("sa-journal-new", "+ New journal", openNewDraft, {
+    primary: true,
+    disabled: true,
+    title: draftAllowed ? "Start a new journal draft" : "Requires journal:draft permission",
+  });
   replaceChildren(
     root,
-    section("Journals", muted("Filtered journal workbench with real account pickers, balanced exact split lines, draft editing, approvals, reversals and voucher export."), summaryHost, filterHost, listHost, pagerHost),
+    screenHeader(
+      "Ledger",
+      "Journals",
+      newJournalButton,
+    ),
+    section(
+      "Journals",
+      muted("Journal composer opens on demand via + New journal or by selecting a draft row; posted/voided entries stay inspectable with lifecycle actions."),
+      summaryHost,
+      filterHost,
+      listHost,
+      pagerHost,
+    ),
     section("Selected journal", detailHost),
-    section("Journal composer", composerHeaderRow, composerFormHost, composerLinesHost, composerHint),
   );
 
   void (async () => {
@@ -675,8 +722,6 @@ export function journalsScreen(ctx: ScreenContext): ScreenHandle {
       const currencyData = await loadCurrencies(ctx);
       currencies = currencyData.currencies;
       currencySet = currencyOptions(currencies);
-      const defaultMnemonic = currencyData.defaultCurrency || ctx.session.baseCurrency || "USD";
-      const initialCurrency = currencies.find((currency) => String(currency.mnemonic).toUpperCase() === defaultMnemonic.toUpperCase())?.mnemonic ?? ctx.session.baseCurrency ?? "USD";
       const filterAccount = makeOptions(accounts, (item) => `${item.code ? `${item.code} ` : ""}${item.name}`, (item) => String(item.id));
       mountForm(filterHost, renderForm, formSpec("journal-filters", "Journal filters", [
         field("status", "Status", { control: "select", options: ["All statuses", "draft", "pending_approval", "posting_pending_worm", "posted", "reversed", "voided"] }),
@@ -696,12 +741,14 @@ export function journalsScreen(ctx: ScreenContext): ScreenHandle {
           await loadList();
         },
       });
-      mountComposerForm({ postDate: todayIso(), description: "", num: "", currency: String(initialCurrency) }, "Save draft");
       await loadList();
+      newJournalButton.disabled = !draftAllowed;
+      if (consumeFormOpen("journal") && draftAllowed) openNewDraft();
     } catch (error) {
       notify("error", errorWithCode(error));
       replaceChildren(listHost, muted(errorWithCode(error)));
     }
   })();
+  void activeState;
   return { element: root };
 }

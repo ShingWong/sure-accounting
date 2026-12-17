@@ -48,6 +48,7 @@ import {
 import { journalsScreen } from "./journals-screen.ts";
 import { overviewScreen } from "./overview-screen.ts";
 import { openSettingsDialog } from "./settings-screen.ts";
+import { closeOpenFormDialogs } from "./dialogs.ts";
 import { contactsScreen, arPaymentsScreen, paymentBatchesScreen, agingScreen, vendorTaxScreen } from "./contacts-payments-screens.ts";
 import { invoicesScreen, billsScreen } from "./document-workbench.ts";
 import { bankScreen, budgetsScreen, scheduledScreen, fxScreen, aiScreen } from "./treasury-screens.ts";
@@ -323,6 +324,7 @@ function closeDrawer(): void {
 }
 
 function closeAllDialogs(): void {
+  closeOpenFormDialogs();
   document.querySelectorAll<HTMLDialogElement>("dialog[open]").forEach((dialog) => {
     try {
       dialog.close();
@@ -1161,6 +1163,7 @@ function navigate(name: string): void {
 }
 
 function disposeScreen(): void {
+  closeOpenFormDialogs();
   for (const fn of currentCleanup) {
     try {
       fn();

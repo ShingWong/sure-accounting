@@ -20,6 +20,7 @@ import {
   formatRational,
   muted,
   notify,
+  screenHeader,
   section,
 } from "./helpers.ts";
 import { renderTryDemoCard } from "./demo-panel.ts";
@@ -119,7 +120,7 @@ export function overviewScreen(ctx: ScreenContext): ScreenHandle {
       "section",
       { id, class: "sa-section sa-kpi-card", "data-kpi": id },
       h("span", { class: "sa-kpi-card__label" }, label),
-      h("strong", { class: "sa-kpi-card__value sa-money" }, value),
+      h("strong", { class: "sa-kpi-card__value sa-money sure-num" }, value),
       h("span", { class: "sa-kpi-card__detail sa-muted" }, detail),
     );
 
@@ -311,6 +312,7 @@ export function overviewScreen(ctx: ScreenContext): ScreenHandle {
 
   replaceChildren(
     root,
+    screenHeader("General", "Overview"),
     onboardingHost,
     kpiHost,
     section("Pending Actions", pendingHost),

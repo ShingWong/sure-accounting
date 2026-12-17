@@ -36,6 +36,157 @@ function closeAndRemove(dialog: HTMLDialogElement): void {
   dialog.remove();
 }
 
+interface ActiveModal {
+  forceClose: () => void;
+}
+
+let activeModal: ActiveModal | null = null;
+
+/** Force-close any open form/composer modal (used on navigation/logout). */
+export function closeOpenFormDialogs(): void {
+  const current = activeModal;
+  activeModal = null;
+  current?.forceClose();
+}
+
+export interface ModalDialogControls {
+  dialog: HTMLDialogElement;
+  body: HTMLElement;
+  setDirty: (dirty: boolean) => void;
+  setBusy: (busy: boolean) => void;
+  setError: (message: string) => void;
+  close: () => void;
+}
+
+export interface ModalDialogOptions {
+  title: string;
+  subtitle?: string;
+  className?: string;
+  id?: string;
+  onBuild: (controls: ModalDialogControls) => void;
+}
+
+/**
+ * Generic native <dialog> modal with the same dirty-guard, busy state,
+ * inline role=alert error box and focus restoration as openFormDialog. Used
+ * for multi-line composers and table-based builders that need custom content
+ * beyond a single generated form.
+ */
+export function openModalDialog(options: ModalDialogOptions): Promise<void> {
+  return new Promise((resolve) => {
+    closeOpenFormDialogs();
+    const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const dialog = h("dialog", {
+      id: options.id ?? "sa-form-dialog",
+      class: `sure-dialog sa-form-dialog ${options.className ?? "sa-composer-dialog"}`,
+      "aria-labelledby": "sa-form-dialog-title",
+    }) as HTMLDialogElement;
+    let closed = false;
+    let dirty = false;
+    let busy = false;
+
+    const finish = (): void => {
+      if (closed) return;
+      closed = true;
+      if (activeModal?.forceClose === force) activeModal = null;
+      closeAndRemove(dialog);
+      restoreFocus(previous);
+      resolve();
+    };
+    const force = (): void => finish();
+    activeModal = { forceClose: force };
+
+    const errorBox = h("div", { class: "sure-form__error sa-dialog__error", role: "alert" });
+    errorBox.hidden = true;
+    const contentHost = h("div", { class: "sa-dialog__form sa-dialog__content" });
+
+    const requestClose = async (): Promise<void> => {
+      if (closed || busy) return;
+      if (dirty) {
+        const discard = await openConfirmDialog({
+          title: "Discard unsaved changes?",
+          detail: `Your changes to “${options.title}” have not been saved.`,
+          confirmLabel: "Discard changes",
+          cancelLabel: "Keep editing",
+          danger: true,
+        });
+        if (!discard) return;
+      }
+      finish();
+    };
+
+    const closeButton = h(
+      "button",
+      {
+        id: "sa-form-dialog-close",
+        type: "button",
+        class: "sure-dialog__close",
+        "aria-label": "Close dialog",
+        onclick: () => void requestClose(),
+      },
+      "×",
+    );
+
+    const bodyChildren: Array<Node | string | null> = [errorBox, contentHost];
+    if (options.subtitle) {
+      bodyChildren.unshift(h("p", { class: "sa-muted sa-dialog__subtitle" }, options.subtitle));
+    }
+    replaceChildren(
+      dialog,
+      h(
+        "div",
+        { class: "sure-dialog__header" },
+        h("span", { id: "sa-form-dialog-title", class: "sure-dialog__title" }, options.title),
+        closeButton,
+      ),
+      h("div", { class: "sure-dialog__body" }, ...bodyChildren),
+    );
+
+    const controls: ModalDialogControls = {
+      dialog,
+      body: contentHost,
+      setDirty: (next) => {
+        dirty = Boolean(next);
+      },
+      setBusy: (next) => {
+        busy = Boolean(next);
+        dialog.dataset.busy = busy ? "true" : "false";
+        if (busy) dialog.setAttribute("aria-busy", "true");
+        else dialog.removeAttribute("aria-busy");
+      },
+      setError: (message) => {
+        errorBox.textContent = message;
+        errorBox.hidden = message.length === 0;
+      },
+      close: () => finish(),
+    };
+
+    options.onBuild(controls);
+
+    dialog.addEventListener("cancel", (event) => {
+      event.preventDefault();
+      void requestClose();
+    });
+    dialog.addEventListener("click", (event) => {
+      if (event.target === dialog) void requestClose();
+    });
+    dialog.addEventListener("close", () => {
+      if (!closed) finish();
+    });
+
+    document.body.appendChild(dialog);
+    try {
+      dialog.showModal();
+    } catch {
+      dialog.setAttribute("open", "");
+    }
+    const first =
+      dialog.querySelector<HTMLElement>(".sure-dialog__body input, .sure-dialog__body select, .sure-dialog__body textarea, .sure-dialog__body button") ??
+      dialog.querySelector<HTMLElement>("input, select, textarea, button");
+    first?.focus();
+  });
+}
+
 /**
  * Modal confirmation. Resolves true only on explicit confirm; Escape,
  * backdrop click and Cancel resolve false. Destructive actions focus Cancel
@@ -161,6 +312,7 @@ export interface FormDialogOptions {
  */
 export function openFormDialog(options: FormDialogOptions): Promise<void> {
   return new Promise((resolve) => {
+    closeOpenFormDialogs();
     const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const dialog = h("dialog", {
       id: "sa-form-dialog",
@@ -175,10 +327,13 @@ export function openFormDialog(options: FormDialogOptions): Promise<void> {
     const finish = (): void => {
       if (closed) return;
       closed = true;
+      if (activeModal?.forceClose === force) activeModal = null;
       closeAndRemove(dialog);
       restoreFocus(previous);
       resolve();
     };
+    const force = (): void => finish();
+    activeModal = { forceClose: force };
 
     const errorBox = h("div", { class: "sure-form__error sa-dialog__error", role: "alert" });
     errorBox.hidden = true;
@@ -202,6 +357,7 @@ export function openFormDialog(options: FormDialogOptions): Promise<void> {
     const closeButton = h(
       "button",
       {
+        id: "sa-form-dialog-close",
         type: "button",
         class: "sure-dialog__close",
         "aria-label": "Close dialog",
@@ -278,7 +434,9 @@ export function openFormDialog(options: FormDialogOptions): Promise<void> {
     } catch {
       dialog.setAttribute("open", "");
     }
-    const first = dialog.querySelector<HTMLElement>("input, select, textarea, button");
+    const first =
+      dialog.querySelector<HTMLElement>(".sure-dialog__body input, .sure-dialog__body select, .sure-dialog__body textarea, .sure-dialog__body button") ??
+      dialog.querySelector<HTMLElement>("input, select, textarea, button");
     first?.focus();
   });
 }

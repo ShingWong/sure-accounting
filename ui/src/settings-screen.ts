@@ -11,6 +11,7 @@ import renderTable from "./generated/data-table.ts";
 import renderApprovalBanner from "./generated/approval-banner.ts";
 import { api } from "./api.ts";
 import {
+  actionButton,
   activeCompany,
   canCompanyManage,
   clearConflictBanner,
@@ -36,6 +37,7 @@ import { renderDemoPanel } from "./demo-panel.ts";
 import { renderBrandingPanel } from "./branding-panel.ts";
 import { SKINS, THEMES, getPresentation, setPreference } from "./skins/index.ts";
 import { icon } from "./icons.ts";
+import { openFormDialog } from "./dialogs.ts";
 import type { ScreenContext, ScreenHandle } from "./screens.ts";
 
 type Rec = Record<string, any>;
@@ -215,9 +217,14 @@ export function settingsScreen(ctx: ScreenContext, options: SettingsOptions = {}
     replaceChildren(switchHost, muted("Only one company is available in this session."));
   }
 
-  const createCompanyHost = h("div");
-  if (isSystemAdminSession(ctx.session)) {
-    mountForm(createCompanyHost, renderForm, companyCreateSpec(), {
+  const openCreateCompanyDialog = (): void => {
+    if (!isSystemAdminSession(ctx.session)) {
+      notify("error", "Creating companies requires system_admin in auth-active mode.");
+      return;
+    }
+    void openFormDialog({
+      title: "Create company",
+      spec: companyCreateSpec(),
       initial: { newCompanyId: "", newCompanySlug: "", newCompanyLegalName: "", newCompanyBaseCurrency: ctx.session.baseCurrency ?? "USD", newCompanyFiscalYearStartMonth: "1" },
       submitLabel: "Create company",
       onSubmit: async (values) => {
@@ -248,6 +255,13 @@ export function settingsScreen(ctx: ScreenContext, options: SettingsOptions = {}
         }
       },
     });
+  };
+  const createCompanyHost = h("div");
+  if (isSystemAdminSession(ctx.session)) {
+    replaceChildren(
+      createCompanyHost,
+      h("div", { class: "sa-form__actions" }, actionButton("sa-company-new", "+ New Company", openCreateCompanyDialog, { primary: true })),
+    );
   } else {
     replaceChildren(createCompanyHost, muted("Creating companies requires system_admin in auth-active mode."));
   }
@@ -351,35 +365,43 @@ export function settingsScreen(ctx: ScreenContext, options: SettingsOptions = {}
     }) as HTMLElement;
     const createHost = h("div");
     if (isSystemAdminSession(ctx.session)) {
-      mountForm(createHost, renderForm, userCreateSpec(), {
-        initial: { email: "", password: "", displayName: "", newRole: "bookkeeper" },
-        submitLabel: "Create user",
-        onSubmit: async (values) => {
-          try {
-            await api("/api/roster", {
-              method: "POST",
-              body: {
-                email: val(values, "email"),
-                password: val(values, "password"),
-                displayName: val(values, "displayName"),
-                role: val(values, "newRole"),
-              },
-            });
-            clearConflictBanner();
-            notify("success", "User created.");
-            await loadUsers();
-          } catch (error) {
-            if (isConflictError(error)) {
-              selectedUserId = null;
-              await ctx.resync(error, async () => {
-                await loadUsers();
+      const openCreateUserDialog = (): void => {
+        void openFormDialog({
+          title: "Create user",
+          spec: userCreateSpec(),
+          initial: { email: "", password: "", displayName: "", newRole: "bookkeeper" },
+          submitLabel: "Create user",
+          onSubmit: async (values) => {
+            try {
+              await api("/api/roster", {
+                method: "POST",
+                body: {
+                  email: val(values, "email"),
+                  password: val(values, "password"),
+                  displayName: val(values, "displayName"),
+                  role: val(values, "newRole"),
+                },
               });
-              return;
+              clearConflictBanner();
+              notify("success", "User created.");
+              await loadUsers();
+            } catch (error) {
+              if (isConflictError(error)) {
+                selectedUserId = null;
+                await ctx.resync(error, async () => {
+                  await loadUsers();
+                });
+                return;
+              }
+              throw new Error(errorWithCode(error));
             }
-            throw new Error(errorWithCode(error));
-          }
-        },
-      });
+          },
+        });
+      };
+      replaceChildren(
+        createHost,
+        h("div", { class: "sa-form__actions" }, actionButton("sa-user-new", "+ New User", openCreateUserDialog, { primary: true })),
+      );
     } else {
       replaceChildren(createHost, muted("Creating global users requires system_admin."));
     }

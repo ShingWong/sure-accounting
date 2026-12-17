@@ -5,7 +5,7 @@
 import { h, replaceChildren } from "@shing.wong/sure-ui";
 import { api, rawDownload, rawUpload } from "./api.ts";
 import { gnucashExportSpec } from "./forms.ts";
-import { errorMessage, notify, section } from "./helpers.ts";
+import { errorMessage, notify, screenHeader, section } from "./helpers.ts";
 
 export function renderGnucashPanel(
   renderForm: (spec: any, options: any) => HTMLElement,
@@ -130,6 +130,7 @@ export function renderGnucashPanel(
   return h(
     "div",
     { class: "sa-screen" },
+    screenHeader("Ledger", "GnuCash Import/Export"),
     section("GnuCash import / export (lazy clean-room bridge)", exportFormHost, exportResult),
     section("Import GnuCash XML or SQLite", importControls, importResult),
     section("COA catalog", templates, templateList),

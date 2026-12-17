@@ -28,6 +28,9 @@ import {
   mountForm,
   muted,
   notify,
+  numCell,
+  screenHeader,
+  actionButton,
   section,
   statusBadge,
   toBool,
@@ -47,6 +50,7 @@ import {
 } from "./workbench.ts";
 import { subRat, wireOf, parseDecimal, RAT_ZERO, decimalsForFraction, formatRatFixed } from "./rational.ts";
 import { renderJournalLines, type JournalLineDraft, type JournalLinesController } from "./journal-lines.ts";
+import { openFormDialog, openModalDialog, type ModalDialogControls } from "./dialogs.ts";
 import type { ScreenContext, ScreenHandle } from "./screens.ts";
 
 type FormCtrl = ReturnType<typeof mountForm>;
@@ -73,8 +77,6 @@ export function bankScreen(ctx: ScreenContext): ScreenHandle {
   }
   const manage = canBankManage(ctx.session);
   const filterHost = h("div");
-  const importHost = h("div");
-  const reconcileHost = h("div");
   const summaryHost = h("h3");
   const statementsHost = h("div", { class: "sa-table-wrap" });
   const detailHost = h("div");
@@ -88,8 +90,6 @@ export function bankScreen(ctx: ScreenContext): ScreenHandle {
   let accountSet = makeOptions([], (item) => `${item.code ? `${item.code} ` : ""}${item.name}`, (item) => String(item.id));
   let selectedStatementId: string | null = null;
   let filterValues: Record<string, string> = { account: "All accounts", status: "All statuses", q: "" };
-  let importCtrl: FormCtrl | null = null;
-  let reconcileCtrl: FormCtrl | null = null;
   let loadSeq = 0;
   let disposed = false;
 
@@ -144,6 +144,114 @@ export function bankScreen(ctx: ScreenContext): ScreenHandle {
     return { options: ["Select session", ...labels.keys()], resolve: (label) => (label === "Select session" ? "" : labels.get(label) ?? "") };
   };
 
+  const openImportDialog = (): void => {
+    if (!manage) {
+      notify("error", "Bank statement import requires bookkeeper, controller or company_owner.");
+      return;
+    }
+    const defaultAccount = accountSet.options.find((label) => label.includes("1010")) ?? accountSet.options[0] ?? "";
+    void openFormDialog({
+      title: "Import bank statement",
+      spec: formSpec("bank-import", "Import bank statement", [
+        field("bankAccount", "Bank account", { required: true, control: "select", options: accountSet.options }),
+        field("bankFilename", "Filename", { required: true, type: "text", placeholder: "statement.csv" }),
+        field("bankFormat", "Format", { required: true, control: "select", options: ["csv", "ofx", "qfx", "qif", "mt940"] }),
+        field("bankContent", "Statement content (CSV/OFX/QIF/MT940)", { required: true, control: "textarea", type: "text" }),
+      ]),
+      initial: {
+        bankAccount: defaultAccount,
+        bankFilename: "statement.csv",
+        bankFormat: "csv",
+        bankContent: "Date,Description,Amount,Reference\n2026-01-15,Deposit,100.00,REF1",
+      },
+      submitLabel: "Import statement",
+      onSubmit: async (values) => {
+        const accountId = accountSet.resolve(val(values, "bankAccount"));
+        if (!accountId) throw new Error("Choose the bank account for this statement.");
+        try {
+          await api("/api/bank/import", {
+            method: "POST",
+            body: {
+              accountId,
+              filename: val(values, "bankFilename"),
+              format: val(values, "bankFormat"),
+              content: val(values, "bankContent"),
+            },
+          });
+          clearConflictBanner();
+          notify("success", "Bank statement imported.");
+          await loadAll();
+        } catch (error) {
+          if (isConflictError(error)) {
+            await ctx.resync(error, async () => {
+              await loadAll();
+            });
+            return;
+          }
+          throw new Error(errorWithCode(error));
+        }
+      },
+    });
+  };
+
+  const openReconcileDialog = (): void => {
+    if (!manage) {
+      notify("error", "Bank reconciliation requires bookkeeper, controller or company_owner.");
+      return;
+    }
+    const statementsPick = statementOptions();
+    const sessionsPick = sessionOptions();
+    void openFormDialog({
+      title: "Match and reconcile",
+      spec: formSpec("bank-reconcile", "Match and reconcile", [
+        field("matchStatement", "Bank statement", { required: true, control: "select", options: statementsPick.options }),
+        field("matchAction", "Action", { required: true, control: "select", options: ["match", "start-session", "complete-session"] }),
+        field("matchAccount", "Account for session", { required: true, control: "select", options: accountSet.options }),
+        field("completeSession", "Reconciliation session to complete", { control: "select", options: sessionsPick.options }),
+      ]),
+      initial: {
+        matchStatement: statementsPick.options[0]!,
+        matchAction: "match",
+        matchAccount: accountSet.options[0] || "",
+        completeSession: sessionsPick.options[0]!,
+      },
+      submitLabel: "Run reconciliation action",
+      onSubmit: async (values) => {
+        const action = val(values, "matchAction");
+        try {
+          if (action === "match") {
+            const statementId = statementsPick.resolve(val(values, "matchStatement"));
+            if (!statementId) throw new Error("Choose a bank statement to match.");
+            await api(`/api/bank/statements/${encodeURIComponent(statementId)}/match`, { method: "POST", body: {} });
+          } else if (action === "start-session") {
+            const statementId = statementsPick.resolve(val(values, "matchStatement"));
+            const accountId = accountSet.resolve(val(values, "matchAccount"));
+            if (!accountId) throw new Error("Choose an account for the reconciliation session.");
+            await api("/api/bank/sessions", {
+              method: "POST",
+              body: { accountId, ...(statementId ? { statementId } : {}) },
+            });
+          } else {
+            const sessionId = sessionsPick.resolve(val(values, "completeSession"));
+            if (!sessionId) throw new Error("Choose a reconciliation session to complete.");
+            await api(`/api/bank/sessions/${encodeURIComponent(sessionId)}/complete`, { method: "POST", body: {} });
+          }
+          clearConflictBanner();
+          notify("success", "Reconciliation action completed.");
+          await loadAll();
+        } catch (error) {
+          if (isConflictError(error)) {
+            await ctx.resync(error, async () => {
+              await loadAll();
+            });
+            return;
+          }
+          throw new Error(errorWithCode(error));
+        }
+      },
+    });
+  };
+
   const loadAll = async (): Promise<void> => {
     const seq = ++loadSeq;
     try {
@@ -167,7 +275,6 @@ export function bankScreen(ctx: ScreenContext): ScreenHandle {
       renderStatements();
       renderDetail();
       renderSessionsAndRules();
-      renderReconcileForm();
     } catch (error) {
       if (disposed || seq !== loadSeq) return;
       notify("error", errorWithCode(error));
@@ -187,7 +294,7 @@ export function bankScreen(ctx: ScreenContext): ScreenHandle {
         status: statusBadge(statement.status),
         period: `${statement.statementStart ?? "—"} → ${statement.statementEnd ?? "—"}`,
         lines: `${lines.length} (${matched} matched, ${unmatched} unmatched)`,
-        ending: fmtMoney(statement.endingBalance, statement.accountId),
+        ending: numCell(fmtMoney(statement.endingBalance, statement.accountId)),
       };
     });
     replaceChildren(
@@ -230,7 +337,7 @@ export function bankScreen(ctx: ScreenContext): ScreenHandle {
       description: line.description ?? "",
       reference: line.reference ?? "",
       fitid: line.fitid ?? "",
-      amount: fmtMoney(line.amount, statement.accountId),
+      amount: numCell(fmtMoney(line.amount, statement.accountId)),
       state: statusBadge(line.reconcileState),
     }));
     const actions = manage
@@ -314,7 +421,7 @@ export function bankScreen(ctx: ScreenContext): ScreenHandle {
           status: statusBadge(session.status),
           startedBy: session.startedBy ?? "",
           startedAt: session.startedAt ?? "",
-          difference: fmtMoney(session.difference, session.accountId),
+          difference: numCell(fmtMoney(session.difference, session.accountId)),
         })),
         idKey: "id",
         emptyText: "No reconciliation sessions.",
@@ -344,118 +451,6 @@ export function bankScreen(ctx: ScreenContext): ScreenHandle {
     );
   };
 
-  const renderReconcileForm = (): void => {
-    if (!manage) {
-      replaceChildren(reconcileHost, muted("Bank import and reconciliation require bookkeeper, controller or company_owner."));
-      reconcileCtrl = null;
-      return;
-    }
-    const statementsPick = statementOptions();
-    const sessionsPick = sessionOptions();
-    const current = reconcileCtrl?.getValues();
-    const previousStatement = current?.matchStatement ?? "Select statement";
-    const previousSession = current?.completeSession ?? "Select session";
-    const previousAccount = current?.matchAccount ?? accountSet.options[0] ?? "";
-    // Preserve choices only while they still exist in the refreshed pickers.
-    reconcileCtrl = mountForm(reconcileHost, renderForm, formSpec("bank-reconcile", "Match and reconcile", [
-      field("matchStatement", "Bank statement", { required: true, control: "select", options: statementsPick.options }),
-      field("matchAction", "Action", { required: true, control: "select", options: ["match", "start-session", "complete-session"] }),
-      field("matchAccount", "Account for session", { required: true, control: "select", options: accountSet.options }),
-      field("completeSession", "Reconciliation session to complete", { control: "select", options: sessionsPick.options }),
-    ]), {
-      initial: {
-        matchStatement: statementsPick.options.includes(previousStatement) ? previousStatement : statementsPick.options[0]!,
-        matchAction: current?.matchAction || "match",
-        matchAccount: accountSet.options.includes(previousAccount) ? previousAccount : accountSet.options[0] || "",
-        completeSession: sessionsPick.options.includes(previousSession) ? previousSession : sessionsPick.options[0]!,
-      },
-      submitLabel: "Run reconciliation action",
-      onSubmit: async (values) => {
-        const action = val(values, "matchAction");
-        try {
-          if (action === "match") {
-            const statementId = statementsPick.resolve(val(values, "matchStatement"));
-            if (!statementId) throw new Error("Choose a bank statement to match.");
-            await api(`/api/bank/statements/${encodeURIComponent(statementId)}/match`, { method: "POST", body: {} });
-          } else if (action === "start-session") {
-            const statementId = statementsPick.resolve(val(values, "matchStatement"));
-            const accountId = accountSet.resolve(val(values, "matchAccount"));
-            if (!accountId) throw new Error("Choose an account for the reconciliation session.");
-            await api("/api/bank/sessions", {
-              method: "POST",
-              body: { accountId, ...(statementId ? { statementId } : {}) },
-            });
-          } else {
-            const sessionId = sessionsPick.resolve(val(values, "completeSession"));
-            if (!sessionId) throw new Error("Choose a reconciliation session to complete.");
-            await api(`/api/bank/sessions/${encodeURIComponent(sessionId)}/complete`, { method: "POST", body: {} });
-          }
-          clearConflictBanner();
-          notify("success", "Reconciliation action completed.");
-          await loadAll();
-        } catch (error) {
-          if (isConflictError(error)) {
-            await ctx.resync(error, async () => {
-              await loadAll();
-            });
-            return;
-          }
-          throw new Error(errorWithCode(error));
-        }
-      },
-    });
-  };
-
-  const mountImport = (): void => {
-    if (!manage) {
-      replaceChildren(importHost, muted("Bank statement import requires bookkeeper, controller or company_owner."));
-      importCtrl = null;
-      return;
-    }
-    if (importCtrl) return;
-    const defaultAccount = accountSet.options.find((label) => label.includes("1010")) ?? accountSet.options[0] ?? "";
-    importCtrl = mountForm(importHost, renderForm, formSpec("bank-import", "Import bank statement", [
-      field("bankAccount", "Bank account", { required: true, control: "select", options: accountSet.options }),
-      field("bankFilename", "Filename", { required: true, type: "text", placeholder: "statement.csv" }),
-      field("bankFormat", "Format", { required: true, control: "select", options: ["csv", "ofx", "qfx", "qif", "mt940"] }),
-      field("bankContent", "Statement content (CSV/OFX/QIF/MT940)", { required: true, control: "textarea", type: "text" }),
-    ]), {
-      initial: {
-        bankAccount: defaultAccount,
-        bankFilename: "statement.csv",
-        bankFormat: "csv",
-        bankContent: "Date,Description,Amount,Reference\n2026-01-15,Deposit,100.00,REF1",
-      },
-      submitLabel: "Import statement",
-      onSubmit: async (values) => {
-        const accountId = accountSet.resolve(val(values, "bankAccount"));
-        if (!accountId) throw new Error("Choose the bank account for this statement.");
-        try {
-          await api("/api/bank/import", {
-            method: "POST",
-            body: {
-              accountId,
-              filename: val(values, "bankFilename"),
-              format: val(values, "bankFormat"),
-              content: val(values, "bankContent"),
-            },
-          });
-          clearConflictBanner();
-          notify("success", "Bank statement imported.");
-          await loadAll();
-        } catch (error) {
-          if (isConflictError(error)) {
-            await ctx.resync(error, async () => {
-              await loadAll();
-            });
-            return;
-          }
-          throw new Error(errorWithCode(error));
-        }
-      },
-    });
-  };
-
   const subscribe = ctx.subscribePush
     ? ctx.subscribePush("subledger", () => {
         void loadAll();
@@ -468,15 +463,29 @@ export function bankScreen(ctx: ScreenContext): ScreenHandle {
   const unsubscribeAccounts = ctx.stores.accounts.subscribe(() => {
     accounts = activeAccounts(ctx);
     accountSet = accountOptions(accounts);
-    renderReconcileForm();
   });
   ctx.onCleanup(unsubscribeAccounts);
 
+  const bankReconcileButton = actionButton("sa-bank-reconcile-open", "Match & Reconcile", openReconcileDialog, { disabled: true });
+  const headerActions: Array<Node | null> = manage
+    ? [
+        actionButton("sa-bank-import-new", "+ Import Bank Statement", openImportDialog, { primary: true }),
+        bankReconcileButton,
+      ]
+    : [];
   replaceChildren(
     root,
-    section("Bank reconciliation", muted("Import CSV/OFX/QFX/QIF/MT940 statements, match candidates and manage reconciliation sessions with account/statement pickers."), summaryHost, filterHost, statementsHost, detailHost),
-    section("Import statement", importHost),
-    section("Match and reconcile", reconcileHost),
+    screenHeader("Treasury", "Bank Reconciliation", ...headerActions),
+    section(
+      "Bank reconciliation",
+      manage
+        ? muted("Import CSV/OFX/QFX/QIF/MT940 statements, match candidates and manage reconciliation sessions from on-demand dialogs; statement/session/rule tables stay list-first.")
+        : muted("Bank import and reconciliation require bookkeeper, controller or company_owner."),
+      summaryHost,
+      filterHost,
+      statementsHost,
+      detailHost,
+    ),
     section("Reconciliation sessions", sessionsHost),
     section("Bank rules", rulesHost),
   );
@@ -504,8 +513,8 @@ export function bankScreen(ctx: ScreenContext): ScreenHandle {
         await loadAll();
       },
     });
-    mountImport();
     await loadAll();
+    bankReconcileButton.disabled = !manage;
   })();
   return { element: root };
 }
@@ -519,10 +528,9 @@ export function budgetsScreen(ctx: ScreenContext): ScreenHandle {
   }
   const budgetManage = canBudgetManage(ctx.session);
   const dimensionManage = canDimensionManage(ctx.session);
-  const budgetFormHost = h("div");
+  const readonlyHost = h("div");
   const varianceHost = h("div", { class: "sa-table-wrap" });
   const budgetsHost = h("div", { class: "sa-table-wrap" });
-  const dimensionFormHost = h("div");
   const dimensionsHost = h("div", { class: "sa-table-wrap" });
   let budgets: Rec[] = [];
   let currencyById = new Map<string, Rec>();
@@ -533,11 +541,8 @@ export function budgetsScreen(ctx: ScreenContext): ScreenHandle {
   let accountSet = makeOptions([], (item) => `${item.code ? `${item.code} ` : ""}${item.name}`, (item) => String(item.id));
   let budgetSet = makeOptions([], (item) => `${item.name} (${item.fiscalYear})`, (item) => String(item.id));
   let customerSet = makeOptions([], (item) => String(item.name), (item) => String(item.id));
-  let budgetCtrl: FormCtrl | null = null;
-  let ccCtrl: FormCtrl | null = null;
-  let jobCtrl: FormCtrl | null = null;
   let selectedBudgetId: string | null = null;
-  let budgetDirty = false;
+  let readonlyValues: Record<string, string> = {};
   let loadSeq = 0;
   let disposed = false;
 
@@ -561,8 +566,7 @@ export function budgetsScreen(ctx: ScreenContext): ScreenHandle {
       customerSet = contactOptions(customers);
       renderBudgets();
       renderDimensions();
-      renderBudgetForm();
-      renderDimensionForms();
+      if (!budgetManage) renderReadOnlyVariance();
     } catch (error) {
       if (disposed || seq !== loadSeq) return;
       notify("error", errorWithCode(error));
@@ -588,25 +592,29 @@ export function budgetsScreen(ctx: ScreenContext): ScreenHandle {
           { name: "amountCount", label: "Amounts" },
           { name: "memo", label: "Accounts" },
         ],
-        rows: budgets.map((budget) => ({
-          id: budget.id,
-          name: budget.name,
-          fiscalYear: String(budget.fiscalYear),
-          status: statusBadge(budget.status),
-          amountCount: Array.isArray(budget.amounts) ? budget.amounts.length : 0,
-          memo: Array.isArray(budget.amounts) && budget.amounts.length > 0
+        rows: budgets.map((budget) => {
+          const amountsText = Array.isArray(budget.amounts) && budget.amounts.length > 0
             ? budget.amounts
                 .slice(0, 4)
                 .map((amount: Rec) => `${String(amount.period)} ${formatRational(amount.amount, budgetAmountDecimals(amount, budget))}`)
                 .join(", ") + (budget.amounts.length > 4 ? "…" : "")
-            : "No amounts yet",
-        })),
+            : "";
+          return {
+            id: budget.id,
+            name: budget.name,
+            fiscalYear: String(budget.fiscalYear),
+            status: statusBadge(budget.status),
+            amountCount: Array.isArray(budget.amounts) ? budget.amounts.length : 0,
+            memo: amountsText ? h("span", { class: "sure-num" }, amountsText) : "No amounts yet",
+          };
+        }),
         idKey: "id",
         selectedId: selectedBudgetId,
         emptyText: "No budgets yet.",
         onRowClick: (row: Rec) => {
           selectedBudgetId = String(row.id);
           renderBudgets();
+          if (budgetManage) openBudgetSetupDialog({ action: "set-amount", budgetId: String(row.id) });
         },
       }) as HTMLElement,
     );
@@ -647,70 +655,63 @@ export function budgetsScreen(ctx: ScreenContext): ScreenHandle {
     );
   };
 
-  const renderBudgetForm = (force = false): void => {
-    if (budgetCtrl && budgetDirty && !force) return;
+  const renderVariance = (result: Rec): void => {
+    const rows = (Array.isArray(result.rows) ? result.rows : []).map((row: Rec, index: number) => ({
+      id: `${String(row.accountId ?? index)}-${String(row.period ?? "")}-${index}`,
+      account: `${row.code ? `${row.code} ` : ""}${row.name ?? ""}`.trim(),
+      period: row.period ?? "",
+      budget: numCell(formatRatFixed({ n: BigInt(row.budget?.num ?? "0"), d: BigInt(row.budget?.denom ?? "1") }, decimalsForFraction(currencyById.get(String(row.currencyId ?? ""))?.fraction))),
+      actual: numCell(formatRatFixed({ n: BigInt(row.actual?.num ?? "0"), d: BigInt(row.actual?.denom ?? "1") }, decimalsForFraction(currencyById.get(String(row.currencyId ?? ""))?.fraction))),
+      variance: numCell(formatRatFixed({ n: BigInt(row.variance?.num ?? "0"), d: BigInt(row.variance?.denom ?? "1") }, decimalsForFraction(currencyById.get(String(row.currencyId ?? ""))?.fraction))),
+    }));
+    replaceChildren(
+      varianceHost,
+      renderTable({
+        columns: [
+          { name: "account", label: "Account" },
+          { name: "period", label: "Period" },
+          { name: "budget", label: "Budget" },
+          { name: "actual", label: "Actual" },
+          { name: "variance", label: "Variance" },
+        ],
+        rows,
+        idKey: "id",
+        emptyText: "No variance rows.",
+      }) as HTMLElement,
+    );
+  };
+
+  const budgetFields = (): Array<Record<string, unknown>> => [
+    field("budgetAction", "Action", { required: true, control: "select", options: ["create", "set-amount", "variance"] }),
+    field("budgetName", "Budget name", { type: "text" }),
+    field("budgetYear", "Fiscal year", { inputType: "number", type: "integer" }),
+    field("budgetId", "Existing budget", { control: "select", options: ["Select budget", ...budgetSet.options] }),
+    field("budgetAccount", "Account", { control: "select", options: accountSet.options }),
+    field("budgetPeriod", "Period", { type: "fiscal-period", placeholder: "2026-01" }),
+    field("budgetAmount", "Amount", { type: "text", inputmode: "decimal" }),
+  ];
+
+  const openBudgetSetupDialog = (prefill: { action?: string; budgetId?: string } = {}): void => {
     if (!budgetManage) {
-      const current = budgetCtrl?.getValues();
-      const options = budgetSet.options.length > 0 ? budgetSet.options : [];
-      budgetCtrl = mountForm(budgetFormHost, renderForm, formSpec("budget-variance-ro", "Budget variance (read-only)", [
-        field("budgetAction", "Action", { required: true, control: "select", options: ["variance"] }),
-        field("budgetId", "Existing budget", { control: "select", options: ["Select budget", ...options] }),
-      ]), {
-        initial: {
-          budgetAction: "variance",
-          budgetId: current?.budgetId && options.some((label) => label === current.budgetId)
-            ? current.budgetId
-            : options[0] ?? "Select budget",
-        },
-        submitLabel: "View variance",
-        onChange: () => {
-          budgetDirty = true;
-        },
-        onSubmit: async (values) => {
-          budgetDirty = false;
-          const budgetLabel = val(values, "budgetId");
-          const budgetId = budgetLabel === "Select budget" ? "" : budgetSet.resolve(budgetLabel);
-          if (!budgetId) throw new Error("Choose an existing budget to view variance.");
-          try {
-            const result = await api<Rec>(`/api/budgets/${encodeURIComponent(budgetId)}/variance`);
-            renderVariance(result);
-            notify("success", "Budget vs actual loaded.");
-          } catch (error) {
-            throw new Error(errorWithCode(error));
-          }
-        },
-      });
+      notify("error", "Budget setup requires bookkeeper, controller or company_owner.");
       return;
     }
-    const current = budgetCtrl?.getValues();
-    budgetCtrl = mountForm(budgetFormHost, renderForm, formSpec("budget-setup", "Budget setup", [
-      field("budgetAction", "Action", { required: true, control: "select", options: ["create", "set-amount", "variance"] }),
-      field("budgetName", "Budget name", { type: "text" }),
-      field("budgetYear", "Fiscal year", { inputType: "number", type: "integer" }),
-      field("budgetId", "Existing budget", { control: "select", options: ["Select budget", ...budgetSet.options] }),
-      field("budgetAccount", "Account", { control: "select", options: accountSet.options }),
-      field("budgetPeriod", "Period", { type: "fiscal-period", placeholder: "2026-01" }),
-      field("budgetAmount", "Amount", { type: "text", inputmode: "decimal" }),
-    ]), {
-      initial: {
-        budgetAction: current?.budgetAction || "create",
-        budgetName: current?.budgetName || "FY Budget",
-        budgetYear: current?.budgetYear || String(new Date().getUTCFullYear()),
-        budgetId: current?.budgetId && budgetSet.options.some((label) => label === current.budgetId)
-          ? current.budgetId
-          : "Select budget",
-        budgetAccount: current?.budgetAccount && accountSet.options.includes(current.budgetAccount)
-          ? current.budgetAccount
-          : accountSet.options[0] || "",
-        budgetPeriod: current?.budgetPeriod || `${new Date().getUTCFullYear()}-01`,
-        budgetAmount: current?.budgetAmount || "100.00",
-      },
+    const chosenLabel = prefill.budgetId ? budgetSet.labelFor(prefill.budgetId) : "";
+    const initial: Record<string, string> = {
+      budgetAction: prefill.action || "create",
+      budgetName: "FY Budget",
+      budgetYear: String(new Date().getUTCFullYear()),
+      budgetId: chosenLabel && budgetSet.options.includes(chosenLabel) ? chosenLabel : "Select budget",
+      budgetAccount: accountSet.options[0] || "",
+      budgetPeriod: `${new Date().getUTCFullYear()}-01`,
+      budgetAmount: "100.00",
+    };
+    void openFormDialog({
+      title: "Budget setup",
+      spec: formSpec("budget-setup", "Budget setup", budgetFields()),
+      initial,
       submitLabel: "Save budget",
-      onChange: () => {
-        budgetDirty = true;
-      },
       onSubmit: async (values) => {
-        budgetDirty = false;
         const action = val(values, "budgetAction");
         const budgetLabel = val(values, "budgetId");
         const budgetId = budgetLabel === "Select budget" ? "" : budgetSet.resolve(budgetLabel);
@@ -758,46 +759,49 @@ export function budgetsScreen(ctx: ScreenContext): ScreenHandle {
     });
   };
 
-  const renderVariance = (result: Rec): void => {
-    const rows = (Array.isArray(result.rows) ? result.rows : []).map((row: Rec, index: number) => ({
-      id: `${String(row.accountId ?? index)}-${String(row.period ?? "")}-${index}`,
-      account: `${row.code ? `${row.code} ` : ""}${row.name ?? ""}`.trim(),
-      period: row.period ?? "",
-      budget: formatRatFixed({ n: BigInt(row.budget?.num ?? "0"), d: BigInt(row.budget?.denom ?? "1") }, decimalsForFraction(currencyById.get(String(row.currencyId ?? ""))?.fraction)),
-      actual: formatRatFixed({ n: BigInt(row.actual?.num ?? "0"), d: BigInt(row.actual?.denom ?? "1") }, decimalsForFraction(currencyById.get(String(row.currencyId ?? ""))?.fraction)),
-      variance: formatRatFixed({ n: BigInt(row.variance?.num ?? "0"), d: BigInt(row.variance?.denom ?? "1") }, decimalsForFraction(currencyById.get(String(row.currencyId ?? ""))?.fraction)),
-    }));
-    replaceChildren(
-      varianceHost,
-      renderTable({
-        columns: [
-          { name: "account", label: "Account" },
-          { name: "period", label: "Period" },
-          { name: "budget", label: "Budget" },
-          { name: "actual", label: "Actual" },
-          { name: "variance", label: "Variance" },
-        ],
-        rows,
-        idKey: "id",
-        emptyText: "No variance rows.",
-      }) as HTMLElement,
-    );
+  const renderReadOnlyVariance = (): void => {
+    const options = budgetSet.options.length > 0 ? budgetSet.options : [];
+    const current = readonlyValues;
+    mountForm(readonlyHost, renderForm, formSpec("budget-variance-ro", "Budget variance (read-only)", [
+      field("budgetAction", "Action", { required: true, control: "select", options: ["variance"] }),
+      field("budgetId", "Existing budget", { control: "select", options: ["Select budget", ...options] }),
+    ]), {
+      initial: {
+        budgetAction: "variance",
+        budgetId: current.budgetId && options.some((label) => label === current.budgetId)
+          ? current.budgetId
+          : options[0] ?? "Select budget",
+      },
+      submitLabel: "View variance",
+      onChange: (name, value) => {
+        readonlyValues[name] = value;
+      },
+      onSubmit: async (values) => {
+        const budgetLabel = val(values, "budgetId");
+        const budgetId = budgetLabel === "Select budget" ? "" : budgetSet.resolve(budgetLabel);
+        if (!budgetId) throw new Error("Choose an existing budget to view variance.");
+        try {
+          const result = await api<Rec>(`/api/budgets/${encodeURIComponent(budgetId)}/variance`);
+          renderVariance(result);
+          notify("success", "Budget vs actual loaded.");
+        } catch (error) {
+          throw new Error(errorWithCode(error));
+        }
+      },
+    });
   };
 
-  const renderDimensionForms = (): void => {
+  const openCostCenterDialog = (): void => {
     if (!dimensionManage) {
-      replaceChildren(dimensionFormHost, muted("Creating cost centers and jobs requires bookkeeper, controller or company_owner."));
-      ccCtrl = null;
-      jobCtrl = null;
+      notify("error", "Creating cost centers and jobs requires bookkeeper, controller or company_owner.");
       return;
     }
-    if (ccCtrl && jobCtrl) return;
-    const ccHost = h("div");
-    const jobHost = h("div");
-    ccCtrl = mountForm(ccHost, renderForm, formSpec("cost-center", "Cost center", [
-      field("ccCode", "Code", { required: true, type: "text", maxLength: 64 }),
-      field("ccName", "Name", { required: true, type: "text", maxLength: 200 }),
-    ]), {
+    void openFormDialog({
+      title: "Cost center",
+      spec: formSpec("cost-center", "Cost center", [
+        field("ccCode", "Code", { required: true, type: "text", maxLength: 64 }),
+        field("ccName", "Name", { required: true, type: "text", maxLength: 200 }),
+      ]),
       initial: { ccCode: "", ccName: "" },
       submitLabel: "Add cost center",
       onSubmit: async (values) => {
@@ -820,11 +824,20 @@ export function budgetsScreen(ctx: ScreenContext): ScreenHandle {
         }
       },
     });
-    jobCtrl = mountForm(jobHost, renderForm, formSpec("job", "Job", [
-      field("jobCode", "Code", { required: true, type: "text", maxLength: 64 }),
-      field("jobName", "Name", { required: true, type: "text", maxLength: 200 }),
-      field("jobCustomer", "Customer", { control: "select", options: ["(none)", ...customerSet.options] }),
-    ]), {
+  };
+
+  const openJobDialog = (): void => {
+    if (!dimensionManage) {
+      notify("error", "Creating cost centers and jobs requires bookkeeper, controller or company_owner.");
+      return;
+    }
+    void openFormDialog({
+      title: "Job",
+      spec: formSpec("job", "Job", [
+        field("jobCode", "Code", { required: true, type: "text", maxLength: 64 }),
+        field("jobName", "Name", { required: true, type: "text", maxLength: 200 }),
+        field("jobCustomer", "Customer", { control: "select", options: ["(none)", ...customerSet.options] }),
+      ]),
       initial: { jobCode: "", jobName: "", jobCustomer: "(none)" },
       submitLabel: "Add job",
       onSubmit: async (values) => {
@@ -849,7 +862,6 @@ export function budgetsScreen(ctx: ScreenContext): ScreenHandle {
         }
       },
     });
-    replaceChildren(dimensionFormHost, h("div", { class: "sa-split-layout" }, ccHost, jobHost));
   };
 
   const subscribe = ctx.subscribePush
@@ -864,20 +876,35 @@ export function budgetsScreen(ctx: ScreenContext): ScreenHandle {
   const unsubscribeAccounts = ctx.stores.accounts.subscribe(() => {
     accounts = activeAccounts(ctx);
     accountSet = accountOptions(accounts);
-    renderBudgetForm();
   });
   ctx.onCleanup(unsubscribeAccounts);
 
+  const budgetButton = actionButton("sa-budget-new", "+ Add Budget", () => openBudgetSetupDialog(), { primary: true, disabled: true });
+  const costCenterButton = actionButton("sa-cost-center-new", "+ New Cost Center", openCostCenterDialog, { disabled: true });
+  const jobButton = actionButton("sa-job-new", "+ New Job", openJobDialog, { disabled: true });
+  const headerActions: Array<Node | null> = budgetManage ? [budgetButton, costCenterButton, jobButton] : [];
   replaceChildren(
     root,
-    section("Budgets & Dimensions", muted("Budget setup, exact variance projections, cost centers and jobs with real account/budget pickers."), budgetsHost, varianceHost),
-    section("Budget setup", budgetFormHost),
-    section("Dimensions", dimensionsHost, dimensionFormHost),
+    screenHeader("Treasury", "Budgets & Dimensions", ...headerActions),
+    section(
+      "Budgets & Dimensions",
+      budgetManage
+        ? muted("List-first budgets, exact variance projections and dimensions; Budget setup and dimension forms open in dialogs via the header actions.")
+        : muted("Budget setup requires bookkeeper, controller or company_owner; read-only variance remains available below."),
+      budgetsHost,
+      varianceHost,
+      budgetManage ? null : readonlyHost,
+    ),
+    section("Dimensions", dimensionsHost),
   );
   void (async () => {
     accounts = activeAccounts(ctx);
     accountSet = accountOptions(accounts);
+    if (!budgetManage) renderReadOnlyVariance();
     await loadAll();
+    budgetButton.disabled = !budgetManage;
+    costCenterButton.disabled = !dimensionManage;
+    jobButton.disabled = !dimensionManage;
   })();
   return { element: root };
 }
@@ -891,8 +918,6 @@ export function scheduledScreen(ctx: ScreenContext): ScreenHandle {
     return { element: root };
   }
   const manage = canScheduledManage(ctx.session);
-  const formHost = h("div");
-  const linesHost = h("div", { class: "sa-table-wrap" });
   const summaryHost = h("h3");
   const listHost = h("div", { class: "sa-table-wrap" });
   const detailHost = h("div");
@@ -902,15 +927,9 @@ export function scheduledScreen(ctx: ScreenContext): ScreenHandle {
   let accounts: Rec[] = [];
   let currencies: Rec[] = [];
   let currencySet = makeOptions([], (item) => String(item.mnemonic), (item) => String(item.id));
-  let headerCtrl: FormCtrl | null = null;
-  let lineCtrl: JournalLinesController | null = null;
   let selectedId: string | null = null;
   let loadSeq = 0;
   let disposed = false;
-  let lines: JournalLineDraft[] = [
-    { accountId: "", memo: "Template line", debit: "", credit: "" },
-    { accountId: "", memo: "Template line", debit: "", credit: "" },
-  ];
 
   const loadAll = async (): Promise<void> => {
     const seq = ++loadSeq;
@@ -928,7 +947,6 @@ export function scheduledScreen(ctx: ScreenContext): ScreenHandle {
       renderList();
       renderDetail();
       renderRuns();
-      if (!headerCtrl) renderComposer();
     } catch (error) {
       if (disposed || seq !== loadSeq) return;
       notify("error", errorWithCode(error));
@@ -1040,81 +1058,83 @@ export function scheduledScreen(ctx: ScreenContext): ScreenHandle {
     );
   };
 
-  const renderLines = (): void => {
-    const currencyLabel = headerCtrl?.getValues().scheduleCurrency ?? currencies[0]?.mnemonic ?? ctx.session.baseCurrency ?? "USD";
-    lineCtrl = renderJournalLines({
-      lines,
-      accounts,
-      currency: String(currencyLabel),
-      submitLabel: "Save schedule lines",
-      onChange: (next) => {
-        lines = next;
-      },
-      onSubmit: async (next) => {
-        lines = next;
-        await submitSchedule(headerCtrl?.getValues() ?? {});
-      },
-    });
-    replaceChildren(linesHost, lineCtrl.element);
-  };
+  interface ScheduledState {
+    lines: JournalLineDraft[];
+    headerCtrl: FormCtrl | null;
+    lineCtrl: JournalLinesController | null;
+    controls: ModalDialogControls;
+    submitting: boolean;
+  }
 
-  const submitSchedule = async (values: Record<string, string>): Promise<void> => {
-    const action = val(values, "scheduleAction") || "create";
+  const saveSchedule = async (state: ScheduledState, values: Record<string, string>): Promise<void> => {
+    if (state.submitting) return;
+    state.submitting = true;
+    state.controls.setError("");
     try {
-      if (action === "create") {
-        const name = val(values, "scheduleName");
-        if (!name) throw new Error("Schedule name is required.");
-        const currencyId = currencySet.resolve(val(values, "scheduleCurrency"));
-        if (!currencyId) throw new Error("Choose a currency for the scheduled journal template.");
-        const currentLines = lineCtrl?.getLines() ?? lines;
-        const splits = currentLines
-          .filter((line) => line.accountId && (String(line.debit).trim() !== "" || String(line.credit).trim() !== ""))
-          .map((line) => {
-            const debit = parseDecimal(line.debit) ?? RAT_ZERO;
-            const credit = parseDecimal(line.credit) ?? RAT_ZERO;
-            const value = subRat(debit, credit);
-            return { accountId: line.accountId, value: wireOf(value), ...(line.memo ? { memo: line.memo } : {}) };
+      const action = val(values, "scheduleAction") || "create";
+      try {
+        if (action === "create") {
+          const name = val(values, "scheduleName");
+          if (!name) throw new Error("Schedule name is required.");
+          const currencyId = currencySet.resolve(val(values, "scheduleCurrency"));
+          if (!currencyId) throw new Error("Choose a currency for the scheduled journal template.");
+          const currentLines = state.lineCtrl?.getLines() ?? state.lines;
+          const splits = currentLines
+            .filter((line) => line.accountId && (String(line.debit).trim() !== "" || String(line.credit).trim() !== ""))
+            .map((line) => {
+              const debit = parseDecimal(line.debit) ?? RAT_ZERO;
+              const credit = parseDecimal(line.credit) ?? RAT_ZERO;
+              const value = subRat(debit, credit);
+              return { accountId: line.accountId, value: wireOf(value), ...(line.memo ? { memo: line.memo } : {}) };
+            });
+          const template = {
+            currencyId,
+            description: val(values, "scheduleDescription") || name,
+            splits,
+          };
+          await api("/api/scheduled", {
+            method: "POST",
+            body: {
+              name,
+              frequency: val(values, "scheduleFrequency"),
+              startDate: val(values, "scheduleStart"),
+              template,
+            },
           });
-        const template = {
-          currencyId,
-          description: val(values, "scheduleDescription") || name,
-          splits,
-        };
-        await api("/api/scheduled", {
-          method: "POST",
-          body: {
-            name,
-            frequency: val(values, "scheduleFrequency"),
-            startDate: val(values, "scheduleStart"),
-            template,
-          },
-        });
-        notify("success", "Recurring journal created.");
-      } else {
-        const result = await api<{ runs: Rec[] }>("/api/scheduled/run", {
-          method: "POST",
-          body: { asOf: val(values, "scheduleRunAsOf") || todayIso() },
-        });
-        notify("success", `Executed ${Array.isArray(result.runs) ? result.runs.length : 0} scheduled occurrence(s).`);
-        void ctx.stores.transactions.fetch().catch(() => undefined);
+          notify("success", "Recurring journal created.");
+        } else {
+          const result = await api<{ runs: Rec[] }>("/api/scheduled/run", {
+            method: "POST",
+            body: { asOf: val(values, "scheduleRunAsOf") || todayIso() },
+          });
+          notify("success", `Executed ${Array.isArray(result.runs) ? result.runs.length : 0} scheduled occurrence(s).`);
+          void ctx.stores.transactions.fetch().catch(() => undefined);
+        }
+        clearConflictBanner();
+        state.controls.setDirty(false);
+        state.controls.close();
+        await loadAll();
+      } catch (error) {
+        if (isConflictError(error)) {
+          state.controls.setDirty(false);
+          await ctx.resync(error, async () => {
+            await loadAll();
+          });
+          state.controls.close();
+          return;
+        }
+        const message = errorWithCode(error);
+        state.controls.setError(message);
+        throw new Error(message);
       }
-      clearConflictBanner();
-      await loadAll();
-    } catch (error) {
-      if (isConflictError(error)) {
-        await ctx.resync(error, async () => {
-          await loadAll();
-        });
-        return;
-      }
-      throw new Error(errorWithCode(error));
+    } finally {
+      state.submitting = false;
     }
   };
 
-  const renderComposer = (): void => {
+  const openScheduleDialog = (): void => {
     if (!manage) {
-      replaceChildren(formHost, muted("Scheduled journals require scheduled:manage."));
-      replaceChildren(linesHost, muted("Read-only role: schedule list and runs remain visible."));
+      notify("error", "Scheduled journals require scheduled:manage.");
       return;
     }
     const currencyLabels = currencySet.options.length > 0 ? currencySet.options : [ctx.session.baseCurrency ?? "USD"];
@@ -1125,33 +1145,70 @@ export function scheduledScreen(ctx: ScreenContext): ScreenHandle {
           const found = currencies.find((currency) => String(currency.mnemonic).toUpperCase() === baseCurrency.toUpperCase());
           return found ? currencySet.labelFor(String(found.id)) || currencyLabels[0]! : currencyLabels[0]!;
         })();
-    headerCtrl = mountForm(formHost, renderForm, formSpec("scheduled-composer", "Recurring journal", [
-      field("scheduleName", "Name", { required: true, type: "text" }),
-      field("scheduleFrequency", "Frequency", { required: true, control: "select", options: ["monthly", "weekly", "daily", "yearly"] }),
-      field("scheduleStart", "Start date", { required: true, inputType: "date", type: "date-iso" }),
-      field("scheduleDescription", "Template description", { type: "text" }),
-      field("scheduleCurrency", "Template currency", { required: true, control: "select", options: currencyLabels }),
-      field("scheduleRunAsOf", "Run due through date", { inputType: "date", type: "date-iso" }),
-      field("scheduleAction", "Action", { required: true, control: "select", options: ["create", "run"] }),
-    ]), {
-      initial: {
-        scheduleName: "Monthly rent",
-        scheduleFrequency: "monthly",
-        scheduleStart: todayIso(),
-        scheduleDescription: "Monthly rent",
-        scheduleCurrency: defaultCurrencyChoice || baseCurrency,
-        scheduleRunAsOf: todayIso(),
-        scheduleAction: "create",
-      },
-      submitLabel: "Run schedule action",
-      onChange: (name, value) => {
-        if (name === "scheduleCurrency") lineCtrl?.setCurrency(value);
-      },
-      onSubmit: async (values) => {
-        await submitSchedule(values);
+    void openModalDialog({
+      title: "Recurring journal",
+      subtitle: "Recurring journal composer with real account pickers and balanced exact split lines; run or pause from the selected schedule.",
+      className: "sa-composer-dialog sa-dialog--wide",
+      onBuild: (controls) => {
+        const headerHost = h("div");
+        const linesHost = h("div", { class: "sa-table-wrap" });
+        replaceChildren(controls.body, headerHost, linesHost);
+        const local: ScheduledState = {
+          lines: [
+            { accountId: "", memo: "Template line", debit: "", credit: "" },
+            { accountId: "", memo: "Template line", debit: "", credit: "" },
+          ],
+          headerCtrl: null,
+          lineCtrl: null,
+          controls,
+          submitting: false,
+        };
+        let linesReady = false;
+        local.headerCtrl = mountForm(headerHost, renderForm, formSpec("scheduled-composer", "Recurring journal", [
+          field("scheduleName", "Name", { required: true, type: "text" }),
+          field("scheduleFrequency", "Frequency", { required: true, control: "select", options: ["monthly", "weekly", "daily", "yearly"] }),
+          field("scheduleStart", "Start date", { required: true, inputType: "date", type: "date-iso" }),
+          field("scheduleDescription", "Template description", { type: "text" }),
+          field("scheduleCurrency", "Template currency", { required: true, control: "select", options: currencyLabels }),
+          field("scheduleRunAsOf", "Run due through date", { inputType: "date", type: "date-iso" }),
+          field("scheduleAction", "Action", { required: true, control: "select", options: ["create", "run"] }),
+        ]), {
+          initial: {
+            scheduleName: "Monthly rent",
+            scheduleFrequency: "monthly",
+            scheduleStart: todayIso(),
+            scheduleDescription: "Monthly rent",
+            scheduleCurrency: defaultCurrencyChoice || baseCurrency,
+            scheduleRunAsOf: todayIso(),
+            scheduleAction: "create",
+          },
+          submitLabel: "Run schedule action",
+          onChange: (name, value) => {
+            controls.setDirty(true);
+            if (name === "scheduleCurrency") local.lineCtrl?.setCurrency(value);
+          },
+          onSubmit: async (values) => {
+            await saveSchedule(local, values);
+          },
+        });
+        local.lineCtrl = renderJournalLines({
+          lines: local.lines,
+          accounts,
+          currency: defaultCurrencyChoice || baseCurrency,
+          submitLabel: "Save schedule lines",
+          onChange: (next) => {
+            local.lines = next;
+            if (linesReady) controls.setDirty(true);
+          },
+          onSubmit: async (next) => {
+            local.lines = next;
+            await saveSchedule(local, local.headerCtrl?.getValues() ?? {});
+          },
+        });
+        replaceChildren(linesHost, local.lineCtrl.element);
+        linesReady = true;
       },
     });
-    renderLines();
   };
 
   const subscribe = ctx.subscribePush
@@ -1165,18 +1222,32 @@ export function scheduledScreen(ctx: ScreenContext): ScreenHandle {
   });
   const unsubscribeAccounts = ctx.stores.accounts.subscribe(() => {
     accounts = activeAccounts(ctx);
-    if (manage && !selectedId) renderLines();
   });
   ctx.onCleanup(unsubscribeAccounts);
 
+  const newButton = actionButton("sa-scheduled-new", "+ New", openScheduleDialog, {
+    primary: true,
+    disabled: true,
+    title: manage ? "New recurring journal" : "Requires scheduled:manage",
+  });
   replaceChildren(
     root,
-    section("Scheduled journals", muted("Recurring journal templates with real account pickers and balanced exact split lines (no raw JSON template input), plus idempotent due runs."), summaryHost, listHost, detailHost, runsHost),
-    section("Recurring journal composer", formHost, linesHost),
+    screenHeader("Treasury", "Scheduled Journals", newButton),
+    section(
+      "Scheduled journals",
+      manage
+        ? muted("List-first recurring journal templates with real account pickers and balanced exact split lines; the composer opens on demand via + New.")
+        : muted("Recurring journal composer requires scheduled:manage. Read-only role: schedule list and runs remain visible."),
+      summaryHost,
+      listHost,
+      detailHost,
+      runsHost,
+    ),
   );
   void (async () => {
     accounts = activeAccounts(ctx);
     await loadAll();
+    newButton.disabled = !manage;
   })();
   return { element: root };
 }
@@ -1190,30 +1261,14 @@ export function fxScreen(ctx: ScreenContext): ScreenHandle {
     return { element: root };
   }
   const manage = canFxManage(ctx.session);
-  const formHost = h("div");
+  const readonlyHost = h("div");
   const statusHost = h("p", { class: "sa-muted", role: "status" });
   const resultHost = h("div", { class: "sa-table-wrap" });
   let currencies: Rec[] = [];
   let currencySet = makeOptions([], (item) => String(item.mnemonic), (item) => String(item.id));
-  let formCtrl: FormCtrl | null = null;
-  let formDirty = false;
+  let fxFormValues: Record<string, string> | null = null;
   let loadSeq = 0;
   let disposed = false;
-
-  const loadCurrenciesForFx = async (): Promise<void> => {
-    const seq = ++loadSeq;
-    try {
-      const loaded = await loadCurrencies(ctx);
-      if (disposed || seq !== loadSeq) return;
-      currencies = loaded.currencies;
-      currencySet = currencyOptions(currencies);
-    } catch {
-      if (disposed || seq !== loadSeq) return;
-      currencies = [{ id: ctx.session.baseCurrencyId ?? "USD", mnemonic: ctx.session.baseCurrency ?? "USD" }];
-      currencySet = currencyOptions(currencies);
-    }
-    renderFxForm();
-  };
 
   const runConsolidation = async (baseCurrency: string, asOf: string): Promise<void> => {
     const result = await api<Rec>(
@@ -1241,7 +1296,7 @@ export function fxScreen(ctx: ScreenContext): ScreenHandle {
             id: `${String(row.accountId ?? index)}-${index}`,
             account: String(row.name ?? row.account ?? row.accountId ?? ""),
             currency: String(row.currency ?? row.mnemonic ?? row.currencyMnemonic ?? ""),
-            amount: row.amount ? (typeof row.amount === "object" ? formatRatFixed({ n: BigInt(row.amount.num), d: BigInt(row.amount.denom) }, decimalsFor(row)) : String(row.amount)) : "",
+            amount: numCell(row.amount ? (typeof row.amount === "object" ? formatRatFixed({ n: BigInt(row.amount.num), d: BigInt(row.amount.denom) }, decimalsFor(row)) : String(row.amount)) : ""),
           })),
           idKey: "id",
           emptyText: "No consolidated rows.",
@@ -1252,62 +1307,71 @@ export function fxScreen(ctx: ScreenContext): ScreenHandle {
     }
   };
 
-  const renderFxForm = (force = false): void => {
-    if (formCtrl && formDirty && !force) return;
-    if (!manage) {
-      const options = currencySet.options.length > 0 ? currencySet.options : [ctx.session.baseCurrency ?? "USD"];
-      const current = formCtrl?.getValues();
-      formCtrl = mountForm(formHost, renderForm, formSpec("fx-readonly", "FX consolidation (read-only)", [
-        field("fxTo", "Base currency", { required: true, control: "select", options }),
-        field("fxDate", "Date", { required: true, inputType: "date", type: "date-iso" }),
-        field("fxAction", "Action", { required: true, control: "select", options: ["consolidate"] }),
-      ]), {
-        initial: {
-          fxTo: current?.fxTo && options.includes(current.fxTo) ? current.fxTo : options.find((label) => label === (ctx.session.baseCurrency ?? "USD")) ?? options[options.length - 1] ?? "USD",
-          fxDate: current?.fxDate || todayIso(),
-          fxAction: "consolidate",
-        },
-        submitLabel: "Run consolidation",
-        onChange: () => {
-          formDirty = true;
-        },
-        onSubmit: async (values) => {
-          formDirty = false;
-          const toMnemonic = currencies.find((currency) => String(currency.id) === currencySet.resolve(val(values, "fxTo")))?.mnemonic;
-          const toCurrency = String(toMnemonic ?? val(values, "fxTo")).toUpperCase();
-          try {
-            await runConsolidation(toCurrency, val(values, "fxDate"));
-            clearConflictBanner();
-            notify("success", "Consolidation loaded.");
-          } catch (error) {
-            throw new Error(errorWithCode(error));
-          }
-        },
-      });
+  const currencyOptionsList = (): string[] => currencySet.options.length > 0 ? currencySet.options : [ctx.session.baseCurrency ?? "USD"];
+
+  const renderReadOnlyForm = (): void => {
+    if (manage) {
+      replaceChildren(readonlyHost);
       return;
     }
-    const options = currencySet.options.length > 0 ? currencySet.options : [ctx.session.baseCurrency ?? "USD"];
-    const current = formCtrl?.getValues();
-    formCtrl = mountForm(formHost, renderForm, formSpec("fx-actions", "Exchange rate / FX actions", [
-      field("fxFrom", "From currency", { required: true, control: "select", options }),
-      field("fxTo", "To currency", { required: true, control: "select", options }),
-      field("fxRate", "Rate (exact decimal or rational)", { required: true, type: "text", inputmode: "decimal" }),
+    const options = currencyOptionsList();
+    mountForm(readonlyHost, renderForm, formSpec("fx-readonly", "FX consolidation (read-only)", [
+      field("fxTo", "Base currency", { required: true, control: "select", options }),
       field("fxDate", "Date", { required: true, inputType: "date", type: "date-iso" }),
-      field("fxAction", "Action", { required: true, control: "select", options: ["set-rate", "revalue", "consolidate"] }),
+      field("fxAction", "Action", { required: true, control: "select", options: ["consolidate"] }),
     ]), {
       initial: {
-        fxFrom: current?.fxFrom && options.includes(current.fxFrom) ? current.fxFrom : options.find((label) => label === "EUR") ?? options[0] ?? "EUR",
-        fxTo: current?.fxTo && options.includes(current.fxTo) ? current.fxTo : options.find((label) => label === (ctx.session.baseCurrency ?? "USD")) ?? options[options.length - 1] ?? "USD",
-        fxRate: current?.fxRate || "1.10",
-        fxDate: current?.fxDate || todayIso(),
-        fxAction: current?.fxAction || "set-rate",
+        fxTo: options.find((label) => label === (ctx.session.baseCurrency ?? "USD")) ?? options[options.length - 1] ?? "USD",
+        fxDate: todayIso(),
+        fxAction: "consolidate",
       },
-      submitLabel: "Run FX action",
-      onChange: () => {
-        formDirty = true;
-      },
+      submitLabel: "Run consolidation",
       onSubmit: async (values) => {
-        formDirty = false;
+        const toMnemonic = currencies.find((currency) => String(currency.id) === currencySet.resolve(val(values, "fxTo")))?.mnemonic;
+        const toCurrency = String(toMnemonic ?? val(values, "fxTo")).toUpperCase();
+        try {
+          await runConsolidation(toCurrency, val(values, "fxDate"));
+          clearConflictBanner();
+          notify("success", "Consolidation loaded.");
+        } catch (error) {
+          throw new Error(errorWithCode(error));
+        }
+      },
+    });
+  };
+
+  const openFxDialog = (): void => {
+    if (!manage) {
+      notify("error", "FX actions require bookkeeper, controller or company_owner.");
+      return;
+    }
+    const options = currencyOptionsList();
+    const defaults = {
+      fxFrom: options.find((label) => label === "EUR") ?? options[0] ?? "EUR",
+      fxTo: options.find((label) => label === (ctx.session.baseCurrency ?? "USD")) ?? options[options.length - 1] ?? "USD",
+      fxRate: "1.10",
+      fxDate: todayIso(),
+      fxAction: "set-rate",
+    };
+    const initial = {
+      fxFrom: fxFormValues?.fxFrom && options.includes(fxFormValues.fxFrom) ? fxFormValues.fxFrom : defaults.fxFrom,
+      fxTo: fxFormValues?.fxTo && options.includes(fxFormValues.fxTo) ? fxFormValues.fxTo : defaults.fxTo,
+      fxRate: fxFormValues?.fxRate || defaults.fxRate,
+      fxDate: fxFormValues?.fxDate || defaults.fxDate,
+      fxAction: fxFormValues?.fxAction || defaults.fxAction,
+    };
+    void openFormDialog({
+      title: "Exchange rate / FX actions",
+      spec: formSpec("fx-actions", "Exchange rate / FX actions", [
+        field("fxFrom", "From currency", { required: true, control: "select", options }),
+        field("fxTo", "To currency", { required: true, control: "select", options }),
+        field("fxRate", "Rate (exact decimal or rational)", { required: true, type: "text", inputmode: "decimal" }),
+        field("fxDate", "Date", { required: true, inputType: "date", type: "date-iso" }),
+        field("fxAction", "Action", { required: true, control: "select", options: ["set-rate", "revalue", "consolidate"] }),
+      ]),
+      initial,
+      submitLabel: "Run FX action",
+      onSubmit: async (values) => {
         const fromMnemonic = currencies.find((currency) => String(currency.id) === currencySet.resolve(val(values, "fxFrom")))?.mnemonic;
         const toMnemonic = currencies.find((currency) => String(currency.id) === currencySet.resolve(val(values, "fxTo")))?.mnemonic;
         const fromCurrency = String(fromMnemonic ?? val(values, "fxFrom")).toUpperCase();
@@ -1334,6 +1398,7 @@ export function fxScreen(ctx: ScreenContext): ScreenHandle {
           } else {
             await runConsolidation(toCurrency, val(values, "fxDate"));
           }
+          fxFormValues = { ...values };
           clearConflictBanner();
           notify("success", "FX action completed.");
         } catch (error) {
@@ -1349,6 +1414,21 @@ export function fxScreen(ctx: ScreenContext): ScreenHandle {
     });
   };
 
+  const loadCurrenciesForFx = async (): Promise<void> => {
+    const seq = ++loadSeq;
+    try {
+      const loaded = await loadCurrencies(ctx);
+      if (disposed || seq !== loadSeq) return;
+      currencies = loaded.currencies;
+      currencySet = currencyOptions(currencies);
+    } catch {
+      if (disposed || seq !== loadSeq) return;
+      currencies = [{ id: ctx.session.baseCurrencyId ?? "USD", mnemonic: ctx.session.baseCurrency ?? "USD" }];
+      currencySet = currencyOptions(currencies);
+    }
+    renderReadOnlyForm();
+  };
+
   const subscribe = ctx.subscribePush
     ? ctx.subscribePush("subledger", () => {
         void loadCurrenciesForFx();
@@ -1359,17 +1439,26 @@ export function fxScreen(ctx: ScreenContext): ScreenHandle {
     disposed = true;
   });
 
+  const fxButton = manage ? actionButton("sa-fx-new", "+ Set FX Rate", openFxDialog, { primary: true, disabled: true }) : null;
   replaceChildren(
     root,
+    screenHeader(
+      "Treasury",
+      "Multi-Currency FX",
+      fxButton,
+    ),
     section(
       "Multi-Currency FX",
-      muted("Exchange rate feed, unrealized/realized FX postings and exact consolidation across advanced-gl prices, using currency pickers."),
-      formHost,
+      muted("Exchange rate / FX actions open on demand via + Set FX Rate; unrealized/realized FX postings and exact consolidation use currency pickers."),
+      readonlyHost,
       statusHost,
       resultHost,
     ),
   );
-  void loadCurrenciesForFx();
+  if (!manage) renderReadOnlyForm();
+  void loadCurrenciesForFx().then(() => {
+    if (fxButton) fxButton.disabled = !manage;
+  });
   return { element: root };
 }
 
@@ -1431,7 +1520,7 @@ export function aiScreen(ctx: ScreenContext): ScreenHandle {
           skillName: item.skillName,
           status: statusBadge(item.status),
           summary: item.proposedPayload?.contactName ?? item.proposedPayload?.description ?? item.proposedPayload?.kind ?? "",
-          confidence: item.confidence ? formatRational(item.confidence, 2) : "",
+          confidence: item.confidence ? numCell(formatRational(item.confidence, 2)) : "",
           createdAt: item.createdAt ?? "",
         })),
         idKey: "id",
@@ -1598,6 +1687,7 @@ export function aiScreen(ctx: ScreenContext): ScreenHandle {
 
   replaceChildren(
     root,
+    screenHeader("Reports", "AI Assistant"),
     section("AI proposals", muted("Optional lazy AI workflows with human review, MFA/RBAC approval, policy-gated GL posting and read-only Q&A."), summaryHost, proposalsHost),
     section("AI document ingestion", ingestHost),
     section("Review AI proposal", reviewHost),
