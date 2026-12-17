@@ -189,3 +189,26 @@ test("layout resolution: auto adapts to viewport, explicit pins the device", () 
   assert.equal(resolveDevice("tablet", 1280), "tablet");
   assert.equal(resolveDevice("phone", 1280), "phone");
 });
+
+test("skins: accessible font overrides, dracula dark parity and dark scrim/phone settings contracts", () => {
+  for (const skin of SKIN_MODULES) {
+    const overlay = skinOverlay(skin);
+    for (const declaration of ["--font-body:", "--font-mono:"]) {
+      if (!overlay.includes(declaration)) continue;
+      const scoped = new RegExp(
+        `:root:not\\(\\[data-theme="vision-atkinson"\\]\\):not\\(\\[data-theme="vision-system"\\]\\)\\s*\\{[^}]*${declaration}`,
+      );
+      assert.match(overlay, scoped, `${skin.id}: ${declaration} must defer to vision accessibility themes`);
+    }
+    assert.match(
+      overlay,
+      /:root\[data-theme="dracula"\]/,
+      `${skin.id}: dark overrides must cover dracula as well as dark`,
+    );
+  }
+  const appCss = readFileSync(resolve(HERE, "..", "src", "app.css"), "utf8");
+  assert.match(appCss, /:root\[data-theme="dark"\], :root\[data-theme="dracula"\]\s*\{\s*--sa-scrim:\s*var\(--bg\);/);
+  assert.match(appCss, /dialog\.sure-dialog::backdrop\s*\{[^}]*var\(--sa-scrim\)/);
+  assert.match(appCss, /html\[data-layout="auto"\]:not\(\[data-device="phone"\]\) dialog\.sure-dialog\.sure-settings/);
+  assert.match(appCss, /html\[data-device="phone"\] dialog\.sure-dialog\.sure-settings\s*\{[^}]*width:\s*100vw/);
+});

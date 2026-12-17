@@ -11,6 +11,13 @@ import { LAYOUT_MODES, THEME_NAMES, type DeviceMode, type LayoutMode, type Theme
 export const THEMES: readonly string[] = THEME_NAMES;
 export const LAYOUT_MODES_ALL: readonly LayoutMode[] = LAYOUT_MODES;
 export const SKIN_IDS: readonly string[] = ["classic", "macos", "windows", "linux"];
+/** Lightweight labels for selectors; avoids importing skin CSS/compose modules. */
+export const SKIN_OPTIONS: ReadonlyArray<{ id: string; name: string }> = [
+  { id: "classic", name: "Classic (Sure Console)" },
+  { id: "macos", name: "macOS" },
+  { id: "windows", name: "Windows" },
+  { id: "linux", name: "Linux" },
+];
 export const DEFAULT_SKIN_ID = "classic";
 export const DEFAULT_LAYOUT: LayoutMode = "auto";
 export const DEFAULT_THEME: ThemeName = "nord";

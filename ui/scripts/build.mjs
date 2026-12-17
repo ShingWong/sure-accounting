@@ -45,7 +45,6 @@ async function generateComponents() {
   const definitions = [
     { file: "form.ts", table: "accounts", component: "form", exportName: "AccountForm" },
     { file: "data-table.ts", table: "transactions", component: "data-table", exportName: "DataTable" },
-    { file: "menu.ts", table: "accounts", component: "horizontal-icon-menu", exportName: "Menu" },
     {
       file: "tree-table.ts",
       table: "accounts",

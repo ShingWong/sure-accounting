@@ -98,6 +98,8 @@ export interface ScreenContext {
 
 export interface ScreenHandle {
   element: HTMLElement;
+  /** Optional Alt+P handler; returns true when it opened a print view. */
+  print?: () => boolean;
 }
 
 function todayIso(): string {
@@ -155,6 +157,10 @@ export function accountsScreen(ctx: ScreenContext): ScreenHandle {
   let templates: Array<{ id: string; name: string; accountCount: number }> = [];
   const accountManage = canAccountManage(ctx.session);
   let filterValues: Record<string, string> = { q: "", status: "All statuses", filterAccountType: "All types" };
+  let disposed = false;
+  ctx.onCleanup(() => {
+    disposed = true;
+  });
 
   const accounts = () => ctx.stores.accounts.items as AccountItem[];
 
@@ -434,10 +440,13 @@ export function accountsScreen(ctx: ScreenContext): ScreenHandle {
     });
     try {
       const coa = await api<{ templates: Array<{ id: string; name: string; accountCount: number }> }>("/api/coa");
+      if (disposed) return;
       templates = coa.templates;
     } catch (error) {
+      if (disposed) return;
       notify("error", errorMessage(error));
     }
+    if (disposed) return;
     renderAll();
     updatePromoCard();
     newAccountButton.disabled = !accountManage;
@@ -748,7 +757,6 @@ export function reportsScreen(ctx: ScreenContext): ScreenHandle {
   let types: Array<{ type: string; title: string; description: string; requiresWorm: boolean }> = [];
   let currencies: Array<{ id: string; mnemonic: string }> = [];
   let defaultCurrency = ctx.session.baseCurrency ?? "USD";
-  let reportForm: ReturnType<typeof mountForm> | null = null;
   let currentQuery = new URLSearchParams();
   let currentResult: Record<string, any> | null = null;
   const presetReport = consumeReportPreset();
@@ -788,6 +796,20 @@ export function reportsScreen(ctx: ScreenContext): ScreenHandle {
     anchor.click();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
     notify("success", `${format.toUpperCase()} report downloaded (${blob.size} bytes).`);
+  };
+
+  const openCurrentPrint = (): boolean => {
+    if (!currentResult) return false;
+    const reportType = String(currentResult.reportType ?? "");
+    if (!reportType) return false;
+    const params = new URLSearchParams(currentQuery);
+    params.set("format", "html");
+    const companyId = String(currentResult.scope?.companyId ?? ctx.session.activeCompanyId ?? "");
+    const bookId = String(currentResult.scope?.bookId ?? ctx.session.activeBookId ?? "");
+    if (companyId) params.set("companyId", companyId);
+    if (bookId) params.set("bookId", bookId);
+    window.open(`/api/reports/${encodeURIComponent(reportType)}?${params.toString()}`, "_blank", "noopener");
+    return true;
   };
 
   const renderResult = (): void => {
@@ -842,13 +864,7 @@ export function reportsScreen(ctx: ScreenContext): ScreenHandle {
         try {
           const [action, format] = actionId.split(":");
           if (action === "print") {
-            const params = new URLSearchParams(currentQuery);
-            params.set("format", "html");
-            const companyId = String(report.scope?.companyId ?? ctx.session.activeCompanyId ?? "");
-            const bookId = String(report.scope?.bookId ?? ctx.session.activeBookId ?? "");
-            if (companyId) params.set("companyId", companyId);
-            if (bookId) params.set("bookId", bookId);
-            window.open(`/api/reports/${encodeURIComponent(reportType)}?${params.toString()}`, "_blank", "noopener");
+            openCurrentPrint();
             return;
           }
           if (action === "download" && format) await download(reportType, format);
@@ -862,7 +878,7 @@ export function reportsScreen(ctx: ScreenContext): ScreenHandle {
   };
 
   const renderReportForm = (): void => {
-    reportForm = mountForm(formHost, renderForm, reportSpec(types, currencies, defaultCurrency), {
+    mountForm(formHost, renderForm, reportSpec(types, currencies, defaultCurrency), {
       initial: currentValues,
       submitLabel: "Run report",
       onChange: (name, value) => {
@@ -927,8 +943,7 @@ export function reportsScreen(ctx: ScreenContext): ScreenHandle {
     return { element: root };
   }
   void load();
-  void reportForm;
-  return { element: root };
+  return { element: root, print: openCurrentPrint };
 }
 
 export function periodsScreen(ctx: ScreenContext): ScreenHandle {
@@ -1144,8 +1159,8 @@ export function periodsScreen(ctx: ScreenContext): ScreenHandle {
   return { element: root };
 }
 
-export function gnucashScreen(_ctx: ScreenContext): ScreenHandle {
-  return { element: renderGnucashPanel(renderForm) };
+export function gnucashScreen(ctx: ScreenContext): ScreenHandle {
+  return { element: renderGnucashPanel(renderForm, ctx.session) };
 }
 
 export function wormScreen(ctx: ScreenContext): ScreenHandle {

@@ -24,7 +24,7 @@ import {
   section,
 } from "./helpers.ts";
 import { renderTryDemoCard } from "./demo-panel.ts";
-import { requestFormOpen } from "./workbench.ts";
+import { loadCurrencies, requestFormOpen } from "./workbench.ts";
 import { addRat, decimalsForFraction, formatRatFixed, ratFromWire, sumRats, type Rat } from "./rational.ts";
 import type { ScreenContext, ScreenHandle } from "./screens.ts";
 import { errorMessage } from "./helpers.ts";
@@ -44,6 +44,7 @@ export function overviewScreen(ctx: ScreenContext): ScreenHandle {
   const statusHost = h("p", { class: "sa-muted", role: "status" });
   let disposed = false;
   let loadedOnce = false;
+  let pendingSeq = 0;
 
   const accounts = () => (ctx.stores.accounts.items as Rec[]) ?? [];
   const transactions = () => (ctx.stores.transactions.items as Rec[]) ?? [];
@@ -93,16 +94,21 @@ export function overviewScreen(ctx: ScreenContext): ScreenHandle {
   };
 
   const currencyMeta = async (): Promise<{ code: string; decimals: number }> => {
-    const code = ctx.session.baseCurrency ?? "USD";
+    const baseCode = typeof ctx.session.baseCurrency === "string" && ctx.session.baseCurrency
+      ? ctx.session.baseCurrency
+      : "";
+    if (!canReportRead(ctx.session)) {
+      return { code: baseCode || "USD", decimals: 2 };
+    }
     try {
-      const reportMeta = await api<{ currencies?: Rec[]; defaultCurrency?: string }>("/api/reports");
-      const currencies = reportMeta.currencies ?? [];
-      const match = currencies.find(
+      const loaded = await loadCurrencies(ctx);
+      const code = baseCode || loaded.defaultCurrency || "USD";
+      const match = loaded.currencies.find(
         (currency) => String(currency.mnemonic).toUpperCase() === code.toUpperCase(),
       );
       return { code, decimals: decimalsForFraction(match?.fraction ?? "100") };
     } catch {
-      return { code, decimals: 2 };
+      return { code: baseCode || "USD", decimals: 2 };
     }
   };
 
@@ -136,7 +142,7 @@ export function overviewScreen(ctx: ScreenContext): ScreenHandle {
             type: "button",
             class: "btn-secondary",
             onclick: () => {
-              requestFormOpen(kind);
+              if (kind) requestFormOpen(kind);
               ctx.navigate(screen);
             },
           },
@@ -148,10 +154,10 @@ export function overviewScreen(ctx: ScreenContext): ScreenHandle {
     add("New Invoice", "invoices", "invoice", canSubledgers(ctx.session) && canReportRead(ctx.session) && canInvoiceManage(ctx.session), "sa-overview-new-invoice");
     add("New Bill", "bills", "bill", canSubledgers(ctx.session) && canReportRead(ctx.session) && canBillManage(ctx.session), "sa-overview-new-bill");
     add("New Account", "accounts", "account", canAccountManage(ctx.session), "sa-overview-new-account");
-    add("New Customer", "customers", "customer", canCustomerManage(ctx.session), "sa-overview-new-customer");
-    add("New Vendor", "vendors", "vendor", canVendorManage(ctx.session), "sa-overview-new-vendor");
-    add("Trial Balance", "trial-balance", "trial-balance", canReportRead(ctx.session), "sa-overview-trial-balance");
-    add("Reports", "reports", "reports", canReportRead(ctx.session), "sa-overview-reports");
+    add("New Customer", "customers", "customer", canCustomerManage(ctx.session) && canReportRead(ctx.session), "sa-overview-new-customer");
+    add("New Vendor", "vendors", "vendor", canVendorManage(ctx.session) && canReportRead(ctx.session), "sa-overview-new-vendor");
+    add("Trial Balance", "trial-balance", "", canReportRead(ctx.session), "sa-overview-trial-balance");
+    add("Reports", "reports", "", canReportRead(ctx.session), "sa-overview-reports");
     replaceChildren(
       quickHost,
       actions.length > 0
@@ -227,18 +233,21 @@ export function overviewScreen(ctx: ScreenContext): ScreenHandle {
   };
 
   const loadPending = async (): Promise<void> => {
+    const seq = ++pendingSeq;
     const drafts = transactions().filter((tx) => tx.status === "draft" || tx.status === "pending_approval").length;
     let unmatchedBank = 0;
     let bankKnown = false;
     if (canSubledgers(ctx.session) && canReportRead(ctx.session)) {
       try {
         const data = await api<{ statements?: Rec[] }>("/api/bank/statements?limit=200");
+        if (disposed || seq !== pendingSeq) return;
         unmatchedBank = (data.statements ?? []).reduce((count, statement) => {
           const lines = Array.isArray(statement.lines) ? statement.lines : [];
           return count + lines.filter((line: Rec) => line.reconcileState === "unmatched").length;
         }, 0);
         bankKnown = true;
       } catch {
+        if (disposed || seq !== pendingSeq) return;
         bankKnown = false;
       }
     }
@@ -246,12 +255,14 @@ export function overviewScreen(ctx: ScreenContext): ScreenHandle {
     if (canSubledgers(ctx.session) && canAiRead(ctx.session)) {
       try {
         const data = await api<{ proposals?: Rec[] }>("/api/ai/proposals");
+        if (disposed || seq !== pendingSeq) return;
         aiPending = (data.proposals ?? []).filter((proposal) => proposal.status === "pending").length;
       } catch {
+        if (disposed || seq !== pendingSeq) return;
         aiPending = null;
       }
     }
-    if (disposed) return;
+    if (disposed || seq !== pendingSeq) return;
     const rows: Rec[] = [
       { id: "drafts", action: "Drafts awaiting approval", count: String(drafts), note: "Journal drafts & pending approvals" },
     ];

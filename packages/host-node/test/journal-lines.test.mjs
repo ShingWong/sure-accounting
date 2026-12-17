@@ -2,7 +2,8 @@
 // Journal split-line composer regressions: totals delegate to the generated
 // sure-factor splitTotals with allowRationals:true, while product validation
 // keeps rejecting malformed, negative, and double-sided lines. Also guards the
-// generated sure-factor menu SVG allowlist hardening.
+// sure-factor menu SVG allowlist hardening via an on-the-fly generated fixture
+// (the product build no longer emits an unused menu client module).
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -11,6 +12,8 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { journalTotals, validateJournalLines } from "../../../ui/src/journal-lines.ts";
 import { splitTotals } from "../../../ui/src/generated/split-line-editor.ts";
+import { generateClientComponent } from "@shing.wong/sure-factor";
+import { buildSchemaInfo } from "@shing.wong/sure-accounting-model";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(here, "..", "..", "..");
@@ -125,8 +128,15 @@ test("journal-lines: source delegates totals without local rational arithmetic",
   assert.doesNotMatch(source, /parseDecimalToMinor|resolveDecimals|addRat|subRat|formatRatFixed|RAT_ZERO/);
 });
 
-test("generated menu: SVG parser hardening allowlists namespace, tags and attributes", () => {
-  const menu = readFileSync(resolve(ROOT, "ui", "src", "generated", "menu.ts"), "utf8");
+test("generated menu fixture: SVG parser hardening allowlists namespace, tags and attributes", () => {
+  const full = buildSchemaInfo({ profile: "all" });
+  const schema = { tables: full.tables.filter((table) => table.tableName === "accounts"), indexes: [] };
+  const output = generateClientComponent(schema, {
+    tier: "production",
+    component: "horizontal-icon-menu",
+    exportName: "Menu",
+  });
+  const menu = output.module;
   assert.ok(menu.includes("/^\\s*(?:javascript|data|vbscript):/i"));
   assert.ok(!menu.includes("/^s*(?:javascript|data|vbscript):/i"));
   assert.ok(menu.includes("const SVG_NAMESPACE = 'http://www.w3.org/2000/svg'"));

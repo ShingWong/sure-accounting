@@ -461,8 +461,12 @@ export function bankScreen(ctx: ScreenContext): ScreenHandle {
     disposed = true;
   });
   const unsubscribeAccounts = ctx.stores.accounts.subscribe(() => {
+    if (disposed) return;
     accounts = activeAccounts(ctx);
     accountSet = accountOptions(accounts);
+    renderStatements();
+    renderDetail();
+    renderSessionsAndRules();
   });
   ctx.onCleanup(unsubscribeAccounts);
 
@@ -494,10 +498,13 @@ export function bankScreen(ctx: ScreenContext): ScreenHandle {
     accountSet = accountOptions(accounts);
     try {
       const loaded = await loadCurrencies(ctx);
+      if (disposed) return;
       currenciesById = new Map(loaded.currencies.map((currency) => [String(currency.id), currency]));
     } catch {
+      if (disposed) return;
       currenciesById = new Map();
     }
+    if (disposed) return;
     mountForm(filterHost, renderForm, formSpec("bank-filters", "Bank statement filters", [
       field("account", "Account", { control: "select", options: ["All accounts", ...accountSet.options] }),
       field("status", "Status", { control: "select", options: ["All statuses", "imported", "reconciled", "locked"] }),
@@ -514,6 +521,7 @@ export function bankScreen(ctx: ScreenContext): ScreenHandle {
       },
     });
     await loadAll();
+    if (disposed) return;
     bankReconcileButton.disabled = !manage;
   })();
   return { element: root };
@@ -1069,6 +1077,7 @@ export function scheduledScreen(ctx: ScreenContext): ScreenHandle {
   const saveSchedule = async (state: ScheduledState, values: Record<string, string>): Promise<void> => {
     if (state.submitting) return;
     state.submitting = true;
+    state.controls.setBusy(true);
     state.controls.setError("");
     try {
       const action = val(values, "scheduleAction") || "create";
@@ -1129,6 +1138,7 @@ export function scheduledScreen(ctx: ScreenContext): ScreenHandle {
       }
     } finally {
       state.submitting = false;
+      state.controls.setBusy(false);
     }
   };
 

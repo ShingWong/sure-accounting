@@ -5,11 +5,26 @@
 import { h, replaceChildren } from "@shing.wong/sure-ui";
 import { api, rawDownload, rawUpload } from "./api.ts";
 import { gnucashExportSpec } from "./forms.ts";
-import { errorMessage, notify, screenHeader, section } from "./helpers.ts";
+import { canGnucashImport, canReportExport, errorMessage, muted, notify, screenHeader, section } from "./helpers.ts";
 
 export function renderGnucashPanel(
   renderForm: (spec: any, options: any) => HTMLElement,
+  session?: Record<string, any>,
 ): HTMLElement {
+  const canExport = canReportExport(session);
+  const canImport = canGnucashImport(session);
+  const root = h("div", { class: "sa-screen" });
+  if (!canExport && !canImport) {
+    replaceChildren(
+      root,
+      screenHeader("Ledger", "GnuCash Import/Export"),
+      section(
+        "GnuCash import / export",
+        muted("GnuCash export requires report:export; import requires account:manage and journal:post."),
+      ),
+    );
+    return root;
+  }
   const exportResult = h("p", { class: "sa-muted", role: "status" }, "No export yet.");
   const exportFormHost = h("div");
   const importResult = h("pre", { class: "sa-pre", role: "status" });
@@ -97,7 +112,7 @@ export function renderGnucashPanel(
     });
     replaceChildren(exportFormHost, form);
   };
-  renderExportForm();
+  if (canExport) renderExportForm();
 
   const importControls = h(
     "div",
@@ -127,12 +142,20 @@ export function renderGnucashPanel(
       templates.textContent = "COA catalog unavailable.";
     });
 
-  return h(
-    "div",
-    { class: "sa-screen" },
-    screenHeader("Ledger", "GnuCash Import/Export"),
-    section("GnuCash import / export (lazy clean-room bridge)", exportFormHost, exportResult),
-    section("Import GnuCash XML or SQLite", importControls, importResult),
-    section("COA catalog", templates, templateList),
-  );
+  const children: Array<Node | null> = [screenHeader("Ledger", "GnuCash Import/Export")];
+  if (canExport) {
+    children.push(section("GnuCash import / export (lazy clean-room bridge)", exportFormHost, exportResult));
+  } else {
+    children.push(section("GnuCash export", muted("GnuCash export requires report:export for this role.")));
+  }
+  if (canImport) {
+    children.push(section("Import GnuCash XML or SQLite", importControls, importResult));
+  } else {
+    children.push(
+      section("GnuCash import", muted("GnuCash import requires account:manage and journal:post for this role.")),
+    );
+  }
+  children.push(section("COA catalog", templates, templateList));
+  replaceChildren(root, ...children);
+  return root;
 }

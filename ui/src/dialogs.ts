@@ -41,9 +41,13 @@ interface ActiveModal {
 }
 
 let activeModal: ActiveModal | null = null;
+let activeConfirm: ActiveModal | null = null;
 
-/** Force-close any open form/composer modal (used on navigation/logout). */
+/** Force-close any open form/composer modal and pending confirm (navigation/logout). */
 export function closeOpenFormDialogs(): void {
+  const currentConfirm = activeConfirm;
+  activeConfirm = null;
+  currentConfirm?.forceClose();
   const current = activeModal;
   activeModal = null;
   current?.forceClose();
@@ -84,6 +88,7 @@ export function openModalDialog(options: ModalDialogOptions): Promise<void> {
     let closed = false;
     let dirty = false;
     let busy = false;
+    let confirming = false;
 
     const finish = (): void => {
       if (closed) return;
@@ -101,16 +106,22 @@ export function openModalDialog(options: ModalDialogOptions): Promise<void> {
     const contentHost = h("div", { class: "sa-dialog__form sa-dialog__content" });
 
     const requestClose = async (): Promise<void> => {
-      if (closed || busy) return;
+      if (closed || busy || confirming) return;
       if (dirty) {
-        const discard = await openConfirmDialog({
-          title: "Discard unsaved changes?",
-          detail: `Your changes to “${options.title}” have not been saved.`,
-          confirmLabel: "Discard changes",
-          cancelLabel: "Keep editing",
-          danger: true,
-        });
-        if (!discard) return;
+        confirming = true;
+        let discard = false;
+        try {
+          discard = await openConfirmDialog({
+            title: "Discard unsaved changes?",
+            detail: `Your changes to “${options.title}” have not been saved.`,
+            confirmLabel: "Discard changes",
+            cancelLabel: "Keep editing",
+            danger: true,
+          });
+        } finally {
+          confirming = false;
+        }
+        if (!discard || closed) return;
       }
       finish();
     };
@@ -194,6 +205,9 @@ export function openModalDialog(options: ModalDialogOptions): Promise<void> {
  */
 export function openConfirmDialog(options: ConfirmDialogOptions): Promise<boolean> {
   return new Promise((resolve) => {
+    const priorConfirm = activeConfirm;
+    activeConfirm = null;
+    priorConfirm?.forceClose();
     const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const danger = Boolean(options.danger);
     const dialog = h("dialog", {
@@ -206,10 +220,13 @@ export function openConfirmDialog(options: ConfirmDialogOptions): Promise<boolea
     const finish = (value: boolean): void => {
       if (settled) return;
       settled = true;
+      if (activeConfirm?.forceClose === forceClose) activeConfirm = null;
       closeAndRemove(dialog);
       restoreFocus(previous);
       resolve(value);
     };
+    const forceClose = (): void => finish(false);
+    activeConfirm = { forceClose };
 
     const cancelButton = h(
       "button",
@@ -323,6 +340,7 @@ export function openFormDialog(options: FormDialogOptions): Promise<void> {
     let closed = false;
     let dirty = false;
     let busy = false;
+    let confirming = false;
 
     const finish = (): void => {
       if (closed) return;
@@ -340,16 +358,22 @@ export function openFormDialog(options: FormDialogOptions): Promise<void> {
     const formHost = h("div", { class: "sa-dialog__form" });
 
     const requestClose = async (): Promise<void> => {
-      if (closed || busy) return;
+      if (closed || busy || confirming) return;
       if (dirty) {
-        const discard = await openConfirmDialog({
-          title: "Discard unsaved changes?",
-          detail: `Your changes to “${options.title}” have not been saved.`,
-          confirmLabel: "Discard changes",
-          cancelLabel: "Keep editing",
-          danger: true,
-        });
-        if (!discard) return;
+        confirming = true;
+        let discard = false;
+        try {
+          discard = await openConfirmDialog({
+            title: "Discard unsaved changes?",
+            detail: `Your changes to “${options.title}” have not been saved.`,
+            confirmLabel: "Discard changes",
+            cancelLabel: "Keep editing",
+            danger: true,
+          });
+        } finally {
+          confirming = false;
+        }
+        if (!discard || closed) return;
       }
       finish();
     };

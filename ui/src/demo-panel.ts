@@ -177,6 +177,15 @@ export function renderDemoPanel(ctx: ScreenContext): HTMLElement {
           if (busy || !canOpen) return;
           busy = true;
           render();
+          const settingsDialog = document.getElementById("sa-settings-dialog") as HTMLDialogElement | null;
+          if (settingsDialog) {
+            try {
+              if (settingsDialog.open) settingsDialog.close();
+              else settingsDialog.remove();
+            } catch {
+              settingsDialog.remove();
+            }
+          }
           try {
             await ctx.setActiveCompany(String(status!.reservedCompanyId ?? "example-company"));
             ctx.navigate("invoices");

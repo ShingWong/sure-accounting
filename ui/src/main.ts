@@ -21,6 +21,7 @@ import {
   canReportRead,
   canSubledgers,
   canVendorManage,
+  canGnucashAccess,
   canWormVerify,
   clearConflictBanner,
   errorMessage,
@@ -47,14 +48,14 @@ import {
 } from "./screens.ts";
 import { journalsScreen } from "./journals-screen.ts";
 import { overviewScreen } from "./overview-screen.ts";
-import { openSettingsDialog } from "./settings-screen.ts";
+import { closeSettingsDialog, openSettingsDialog } from "./settings-screen.ts";
 import { closeOpenFormDialogs } from "./dialogs.ts";
 import { contactsScreen, arPaymentsScreen, paymentBatchesScreen, agingScreen, vendorTaxScreen } from "./contacts-payments-screens.ts";
 import { invoicesScreen, billsScreen } from "./document-workbench.ts";
 import { bankScreen, budgetsScreen, scheduledScreen, fxScreen, aiScreen } from "./treasury-screens.ts";
 import renderForm from "./generated/form.ts";
 import { icon } from "./icons.ts";
-import { initPresentation, toggleSidebar } from "./skins/index.ts";
+import { initPresentation, toggleSidebar } from "./skins/presentation.ts";
 
 const renderLoginForm = renderForm;
 const renderRegisterForm = renderForm;
@@ -87,7 +88,8 @@ let bottomAiBadgeEl: HTMLElement | null = null;
 let docClickHandler: ((event: MouseEvent) => void) | null = null;
 let docKeyHandler: ((event: KeyboardEvent) => void) | null = null;
 let presentationHandler: (() => void) | null = null;
-let badgeTimer: ReturnType<typeof setInterval> | null = null;
+let sessionSeq = 0;
+let currentPrintHandler: (() => boolean) | null = null;
 const shellSubscriptions: Array<() => void> = [];
 
 const SCREEN_TITLES: Record<string, string> = {
@@ -163,9 +165,10 @@ function canAccessScreen(data: SessionData, name: string): boolean {
     case "register":
     case "trial-balance":
     case "periods":
-    case "gnucash":
     case "settings":
       return true;
+    case "gnucash":
+      return canGnucashAccess(data);
     case "reports":
       return canReportRead(data);
     case "worm":
@@ -223,6 +226,16 @@ function navSpec(data: SessionData): NavGroup[] {
   });
   const subledgers = canSubledgers(data) && canReportRead(data);
   const reportRead = canReportRead(data);
+  const ledgerItems: Array<NavLeaf | NavDivider> = [
+    leaf("accounts", "Chart of Accounts", "Chart of accounts"),
+    leaf("journals", "Journals", "Journal entries"),
+    leaf("register", "Account Register", "Account register"),
+    leaf("trial-balance", "Trial Balance", "Trial balance"),
+    leaf("periods", "Periods & Locks", "Accounting periods & locks"),
+  ];
+  if (canGnucashAccess(data)) {
+    ledgerItems.push({ divider: true }, leaf("gnucash", "GnuCash Import/Export", "GnuCash import/export"));
+  }
   const groups: NavGroup[] = [
     { id: "overview", label: "Overview", icon: "overview", title: "Overview", direct: true, screen: "overview" },
     {
@@ -230,15 +243,7 @@ function navSpec(data: SessionData): NavGroup[] {
       label: "Ledger",
       icon: "ledger",
       title: "General Ledger",
-      items: [
-        leaf("accounts", "Chart of Accounts", "Chart of accounts"),
-        leaf("journals", "Journals", "Journal entries"),
-        leaf("register", "Account Register", "Account register"),
-        leaf("trial-balance", "Trial Balance", "Trial balance"),
-        leaf("periods", "Periods & Locks", "Accounting periods & locks"),
-        { divider: true },
-        leaf("gnucash", "GnuCash Import/Export", "GnuCash import/export"),
-      ],
+      items: ledgerItems,
     },
   ];
   if (subledgers) {
@@ -325,6 +330,7 @@ function closeDrawer(): void {
 
 function closeAllDialogs(): void {
   closeOpenFormDialogs();
+  closeSettingsDialog();
   document.querySelectorAll<HTMLDialogElement>("dialog[open]").forEach((dialog) => {
     try {
       dialog.close();
@@ -398,7 +404,7 @@ function renderNav(): void {
         class: "sa-menu__trigger",
         "data-menu-trigger": group.id,
         "aria-haspopup": "menu",
-        "aria-expanded": group.id === "reports" && currentScreen === "reports" ? "true" : "false",
+        "aria-expanded": "false",
         title: group.title ?? group.label,
       },
       h("span", { class: "sa-menu__icon" }, icon(group.icon)),
@@ -462,8 +468,8 @@ function quickNewItems(data: SessionData): QuickNewItem[] {
     items.push({ kind: "bill", screen: "bills", label: "New Bill" });
   }
   if (canAccountManage(data)) items.push({ kind: "account", screen: "accounts", label: "New Account" });
-  if (canCustomerManage(data)) items.push({ kind: "customer", screen: "customers", label: "New Customer" });
-  if (canVendorManage(data)) items.push({ kind: "vendor", screen: "vendors", label: "New Vendor" });
+  if (canCustomerManage(data) && canReportRead(data)) items.push({ kind: "customer", screen: "customers", label: "New Customer" });
+  if (canVendorManage(data) && canReportRead(data)) items.push({ kind: "vendor", screen: "vendors", label: "New Vendor" });
   return items;
 }
 
@@ -551,6 +557,18 @@ function goReports(): void {
     notify("error", "Reports require report:read for this role.");
     return;
   }
+  navigate("reports");
+}
+
+function goPrintOrReports(): void {
+  if (!session) return;
+  closeAllMenus();
+  if (!canReportRead(session)) {
+    notify("error", "Reports require report:read for this role.");
+    return;
+  }
+  if (currentPrintHandler && currentPrintHandler()) return;
+  if (currentScreen === "reports") return;
   navigate("reports");
 }
 
@@ -652,20 +670,22 @@ function renderToolbar(): void {
   });
   children.push(quickNewMenuEl);
 
-  children.push(
-    h(
-      "button",
-      {
-        id: "sa-toolbar-reports",
-        type: "button",
-        class: "sa-tool-btn",
-        title: "Reports / Print (Alt+P)",
-        "aria-label": "Reports / Print (Alt+P)",
-        onclick: goReports,
-      },
-      icon("printer"),
-    ),
-  );
+  if (canReportRead(data)) {
+    children.push(
+      h(
+        "button",
+        {
+          id: "sa-toolbar-reports",
+          type: "button",
+          class: "sa-tool-btn",
+          title: "Reports / Print (Alt+P)",
+          "aria-label": "Reports / Print (Alt+P)",
+          onclick: goReports,
+        },
+        icon("printer"),
+      ),
+    );
+  }
 
   if (canSubledgers(data) && canAiRead(data)) {
     aiBadgeEl = h("span", { id: "sa-ai-badge", class: "sure-menu__badge", hidden: true }, "0") as HTMLElement;
@@ -793,10 +813,6 @@ function disposeShellListeners(): void {
   docClickHandler = null;
   docKeyHandler = null;
   presentationHandler = null;
-  if (badgeTimer) {
-    clearInterval(badgeTimer);
-    badgeTimer = null;
-  }
   while (shellSubscriptions.length > 0) {
     const unsub = shellSubscriptions.pop();
     try {
@@ -833,6 +849,9 @@ function installShellListeners(): void {
       }
       return;
     }
+    // Modal <dialog>s own all keys (shortcuts/menu nav must not close dirty
+    // forms or stack sheets while a modal is open).
+    if (document.querySelector("dialog[open]")) return;
     if (isEditableTarget(event.target)) return;
     if (event.altKey && !event.ctrlKey && !event.metaKey) {
       const key = event.key.toLowerCase();
@@ -850,7 +869,7 @@ function installShellListeners(): void {
       }
       if (key === "p") {
         event.preventDefault();
-        goReports();
+        goPrintOrReports();
         return;
       }
       if (key === "a") {
@@ -1038,15 +1057,17 @@ function renderAuth(): void {
 
 async function reloadCoreStores(): Promise<void> {
   if (!stores) return;
-  await Promise.all([
+  const tasks: Array<Promise<unknown>> = [
     stores.accounts.fetch().catch(() => undefined),
     stores.transactions.fetch().catch(() => undefined),
     stores.periods.fetch().catch(() => undefined),
-    stores.worm.fetch().catch(() => undefined),
-  ]);
+  ];
+  if (session && canWormVerify(session)) tasks.push(stores.worm.fetch().catch(() => undefined));
+  await Promise.all(tasks);
 }
 
 async function enterApp(data: SessionData): Promise<void> {
+  const seq = ++sessionSeq;
   session = data;
   rememberProductionCompany(data);
   currentScreen = "overview";
@@ -1059,8 +1080,9 @@ async function enterApp(data: SessionData): Promise<void> {
   try {
     await Promise.all([stores.accounts.fetch(), stores.transactions.fetch(), stores.periods.fetch()]);
   } catch (error) {
-    notify("error", errorMessage(error));
+    if (seq === sessionSeq) notify("error", errorMessage(error));
   }
+  if (seq !== sessionSeq) return;
   renderShell();
   pushBus.connect({ companyId: data.activeCompanyId ?? "", bookId: data.activeBookId ?? "" });
 }
@@ -1154,6 +1176,7 @@ function navigate(name: string): void {
   currentScreen = name;
   const ctx = createContext();
   const handle = buildScreen(name, ctx);
+  currentPrintHandler = handle.print ?? null;
   replaceChildren(mainHost, handle.element);
   closeDrawer();
   renderNav();
@@ -1164,6 +1187,7 @@ function navigate(name: string): void {
 
 function disposeScreen(): void {
   closeOpenFormDialogs();
+  currentPrintHandler = null;
   for (const fn of currentCleanup) {
     try {
       fn();
@@ -1203,7 +1227,7 @@ function renderDemoBanner(): void {
       id: "sa-demo-settings",
       type: "button",
       class: "btn-secondary",
-      onclick: () => navigate("settings"),
+      onclick: () => openSettingsModal("example-company"),
     },
     "Demo & training settings",
   );
@@ -1345,7 +1369,10 @@ function renderShell(): void {
   disposeShellListeners();
   const priorSettings = document.getElementById("sa-settings-dialog") as HTMLDialogElement | null;
   const reopenSection = priorSettings && priorSettings.open ? priorSettings.dataset.section || null : null;
-  if (priorSettings) priorSettings.remove();
+  if (priorSettings) {
+    closeSettingsDialog();
+    if (priorSettings.isConnected) priorSettings.remove();
+  }
 
   navToggleEl = h(
     "button",
@@ -1449,7 +1476,12 @@ function renderShell(): void {
   if (reopenSection) openSettingsModal(reopenSection);
 }
 
-async function applySession(data: SessionData, options: { forceStores?: boolean } = {}): Promise<void> {
+async function applySession(
+  data: SessionData,
+  seq: number,
+  options: { forceStores?: boolean } = {},
+): Promise<void> {
+  if (seq !== sessionSeq) return;
   if (!data.authenticated) {
     disposeShellListeners();
     disposeScreen();
@@ -1473,10 +1505,12 @@ async function applySession(data: SessionData, options: { forceStores?: boolean 
     setCsrfToken(data.csrfToken);
     if (changedCompany) clearConflictBanner();
     await reloadCoreStores();
+    if (seq !== sessionSeq) return;
   } else {
     setActiveScope(data.activeCompanyId, data.activeBookId);
     setCsrfToken(data.csrfToken);
   }
+  if (seq !== sessionSeq) return;
   if (changedCompany) {
     pushBus.setScope({ companyId: data.activeCompanyId ?? "", bookId: data.activeBookId ?? "" });
   }
@@ -1484,29 +1518,32 @@ async function applySession(data: SessionData, options: { forceStores?: boolean 
 }
 
 async function refreshSession(): Promise<void> {
+  const seq = ++sessionSeq;
   const data = await api<SessionData>("/api/session");
-  await applySession(data);
+  if (seq !== sessionSeq) return;
+  await applySession(data, seq);
 }
 
 async function refreshWorkspace(): Promise<void> {
+  const seq = ++sessionSeq;
   const data = await api<SessionData>("/api/session");
-  await applySession(data, { forceStores: true });
+  if (seq !== sessionSeq) return;
+  await applySession(data, seq, { forceStores: true });
 }
 
 async function setActiveCompany(companyId: string): Promise<void> {
-  const previousCompany = session?.activeCompanyId ?? null;
-  const previousBook = session?.activeBookId ?? null;
-  setActiveScope(companyId, null);
+  const seq = ++sessionSeq;
   try {
-    await refreshSession();
+    const data = await api<SessionData>("/api/session", { headers: { "x-company-id": companyId } });
+    if (seq !== sessionSeq) return;
+    await applySession(data, seq);
   } catch (error) {
-    setActiveScope(previousCompany, previousBook);
-    if (session) setCsrfToken(session.csrfToken ?? "");
-    throw error;
+    if (seq === sessionSeq) throw error;
   }
 }
 
 async function logout(): Promise<void> {
+  const seq = ++sessionSeq;
   let freshCsrf = "";
   try {
     const data = await api<SessionData>("/api/auth/logout", { method: "POST", body: {} });
@@ -1514,6 +1551,7 @@ async function logout(): Promise<void> {
   } catch {
     // clear local state even if the session was already gone
   }
+  if (seq !== sessionSeq) return;
   disposeShellListeners();
   pushBus.close();
   pushBus.clearHandlers();

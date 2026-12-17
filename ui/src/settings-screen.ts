@@ -14,6 +14,8 @@ import {
   actionButton,
   activeCompany,
   canCompanyManage,
+  canDemoRead,
+  canReportRead,
   clearConflictBanner,
   isSystemAdminSession,
   errorMessage,
@@ -35,13 +37,20 @@ import {
 } from "./forms.ts";
 import { renderDemoPanel } from "./demo-panel.ts";
 import { renderBrandingPanel } from "./branding-panel.ts";
-import { SKINS, THEMES, getPresentation, setPreference } from "./skins/index.ts";
-import { icon } from "./icons.ts";
+import { SKIN_OPTIONS, THEMES, getPresentation, setPreference } from "./skins/presentation.ts";
 import { openFormDialog } from "./dialogs.ts";
 import type { ScreenContext, ScreenHandle } from "./screens.ts";
 
 type Rec = Record<string, any>;
-type FormCtrl = ReturnType<typeof mountForm>;
+
+function restoreFocusTo(previous: HTMLElement | null): void {
+  if (!previous || !previous.isConnected) return;
+  try {
+    previous.focus();
+  } catch {
+    // focus restore is best-effort
+  }
+}
 
 function errorWithCode(error: unknown): string {
   if (error && typeof error === "object" && "code" in error) {
@@ -68,11 +77,12 @@ export interface SettingsOptions {
 }
 
 let activeSettingsDialog: HTMLDialogElement | null = null;
+let activeSettingsFinalize: (() => void) | null = null;
 
 export function settingsScreen(ctx: ScreenContext, options: SettingsOptions = {}): ScreenHandle {
   const companyHost = h("div");
-  const demoHost = h("div", { class: "sa-demo-panel-host" }, renderDemoPanel(ctx));
-  const brandingHost = h("div", { class: "sa-branding-panel-host" }, renderBrandingPanel(ctx));
+  const demoHost = h("div", { class: "sa-demo-panel-host" });
+  const brandingHost = h("div", { class: "sa-branding-panel-host" });
   const mfaHost = h("div");
   const usersHost = h("div");
   const modulesHost = h("div", { class: "sa-table-wrap" });
@@ -80,11 +90,12 @@ export function settingsScreen(ctx: ScreenContext, options: SettingsOptions = {}
   let selectedUserId: string | null = null;
   let users: Rec[] = [];
   let dialogClosed = false;
+  const userAdmin = canCompanyManage(ctx.session);
 
   // ── Appearance: Skin · Layout · Theme (live, zero reload, persisted) ──
   const prefs = getPresentation();
   const skinSelect = h("select", { id: "sa-skin-select", name: "skin" }) as HTMLSelectElement;
-  for (const skin of SKINS) {
+  for (const skin of SKIN_OPTIONS) {
     skinSelect.appendChild(h("option", { value: skin.id }, `${skin.name} (${skin.id})`));
   }
   skinSelect.value = prefs.skin;
@@ -121,11 +132,6 @@ export function settingsScreen(ctx: ScreenContext, options: SettingsOptions = {}
     if (layoutSelect.value !== next.layout) layoutSelect.value = next.layout;
     if (themeSelect.value !== next.theme) themeSelect.value = next.theme;
   };
-  try {
-    window.addEventListener("sa:presentation", syncAppearance);
-  } catch {
-    // non-browser test environment
-  }
 
   const appearancePanel = h(
     "div",
@@ -153,7 +159,6 @@ export function settingsScreen(ctx: ScreenContext, options: SettingsOptions = {}
       h("span", { class: "sa-muted" }, "Swaps the layered sure-ui theme stylesheet (/themes/<name>.css) without injection."),
     ),
   );
-  void section;
 
   // ── Companies panel (switch/create/table + demo badges) ──
   const companyList = ctx.session.companies ?? [];
@@ -327,7 +332,6 @@ export function settingsScreen(ctx: ScreenContext, options: SettingsOptions = {}
   };
 
   // ── Users & Roles ──
-  const userAdmin = canCompanyManage(ctx.session);
   const renderUsers = (): void => {
     if (dialogClosed) return;
     if (!ctx.session.authActive) {
@@ -479,7 +483,27 @@ export function settingsScreen(ctx: ScreenContext, options: SettingsOptions = {}
     }) as HTMLElement,
   );
 
-  // ── Panels keyed by section id; only the active panel is shown ──
+  // ── Panels keyed by section id; visible tabs are RBAC/module filtered and
+  // panel data loads lazily on tab activation (no eager admin/demo fetches).
+  const visibleSections = SETTINGS_SECTIONS.filter((item) => {
+    switch (item.id) {
+      case "appearance":
+      case "companies":
+        return true;
+      case "branding":
+        return Boolean(ctx.session.modules?.subledgers) && canReportRead(ctx.session);
+      case "example-company":
+        return canReportRead(ctx.session) && canDemoRead(ctx.session);
+      case "security-mfa":
+        return Boolean(ctx.session.authActive);
+      case "users-roles":
+        return Boolean(ctx.session.authActive) && userAdmin;
+      case "modules":
+        return isSystemAdminSession(ctx.session) || canCompanyManage(ctx.session);
+      default:
+        return false;
+    }
+  });
   const panelContent: Record<string, Node[]> = {
     appearance: [appearancePanel],
     companies: [section("Companies", companyHost)],
@@ -496,7 +520,7 @@ export function settingsScreen(ctx: ScreenContext, options: SettingsOptions = {}
     ],
   };
   const panels = new Map<string, HTMLElement>();
-  for (const item of SETTINGS_SECTIONS) {
+  for (const item of visibleSections) {
     const panel = h(
       "section",
       {
@@ -512,9 +536,28 @@ export function settingsScreen(ctx: ScreenContext, options: SettingsOptions = {}
   }
 
   let activeSection =
-    options.initialSection && SETTINGS_SECTIONS.some((entry) => entry.id === options.initialSection)
+    options.initialSection && visibleSections.some((entry) => entry.id === options.initialSection)
       ? options.initialSection
       : "appearance";
+  let demoBuilt = false;
+  let brandingBuilt = false;
+  let mfaBuilt = false;
+  let usersBuilt = false;
+  const ensurePanelData = (id: string): void => {
+    if (id === "example-company" && !demoBuilt) {
+      demoBuilt = true;
+      replaceChildren(demoHost, renderDemoPanel(ctx));
+    } else if (id === "branding" && !brandingBuilt) {
+      brandingBuilt = true;
+      replaceChildren(brandingHost, renderBrandingPanel(ctx));
+    } else if (id === "security-mfa" && !mfaBuilt) {
+      mfaBuilt = true;
+      if (typeof renderMfa === "function") renderMfa();
+    } else if (id === "users-roles" && !usersBuilt) {
+      usersBuilt = true;
+      void loadUsers();
+    }
+  };
 
   const navButtons = new Map<string, HTMLButtonElement>();
   let dialogEl: HTMLDialogElement | null = null;
@@ -526,11 +569,24 @@ export function settingsScreen(ctx: ScreenContext, options: SettingsOptions = {}
       const selected = key === id;
       button.setAttribute("aria-selected", selected ? "true" : "false");
       button.classList.toggle("is-active", selected);
+      button.tabIndex = selected ? 0 : -1;
     }
     if (dialogEl) dialogEl.dataset.section = id;
+    ensurePanelData(id);
   };
-  const nav = h("div", { class: "sure-settings__nav", role: "tablist", "aria-label": "Settings sections" });
-  for (const item of SETTINGS_SECTIONS) {
+  const nav = h("div", {
+    class: "sure-settings__nav",
+    role: "tablist",
+    "aria-label": "Settings sections",
+    "aria-orientation": "vertical",
+  });
+  const syncNavOrientation = (): void => {
+    nav.setAttribute(
+      "aria-orientation",
+      document.documentElement.dataset.device === "desktop" ? "vertical" : "horizontal",
+    );
+  };
+  for (const item of visibleSections) {
     const button = h(
       "button",
       {
@@ -547,6 +603,22 @@ export function settingsScreen(ctx: ScreenContext, options: SettingsOptions = {}
     navButtons.set(item.id, button);
     nav.appendChild(button);
   }
+  nav.addEventListener("keydown", (event: KeyboardEvent) => {
+    const keys = ["ArrowDown", "ArrowUp", "ArrowLeft", "ArrowRight", "Home", "End"];
+    if (!keys.includes(event.key)) return;
+    const order = visibleSections.map((entry) => entry.id);
+    const index = order.indexOf(activeSection);
+    if (index < 0 || order.length === 0) return;
+    event.preventDefault();
+    let next = index;
+    if (event.key === "ArrowDown" || event.key === "ArrowRight") next = (index + 1) % order.length;
+    else if (event.key === "ArrowUp" || event.key === "ArrowLeft") next = (index - 1 + order.length) % order.length;
+    else if (event.key === "Home") next = 0;
+    else next = order.length - 1;
+    const nextId = order[next]!;
+    activateSection(nextId);
+    navButtons.get(nextId)?.focus();
+  });
   for (const [id, panel] of panels) panel.id = `sa-settings-panel-${id}`;
 
   const dialog = h(
@@ -581,7 +653,10 @@ export function settingsScreen(ctx: ScreenContext, options: SettingsOptions = {}
   ) as HTMLDialogElement;
   dialogEl = dialog;
 
-  const onPresentation = (): void => syncAppearance();
+  const onPresentation = (): void => {
+    syncAppearance();
+    syncNavOrientation();
+  };
   try {
     window.addEventListener("sa:presentation", onPresentation);
   } catch {
@@ -598,10 +673,19 @@ export function settingsScreen(ctx: ScreenContext, options: SettingsOptions = {}
     } catch {
       // ignore
     }
+    if (activeSettingsFinalize === finalize) activeSettingsFinalize = null;
     if (activeSettingsDialog === dialog) activeSettingsDialog = null;
+    if (dialog.open) {
+      try {
+        dialog.close();
+      } catch {
+        // already closed
+      }
+    }
     dialog.remove();
     options.onClose?.();
   };
+  activeSettingsFinalize = finalize;
   const closeDialog = (): void => {
     if (dialog.open) {
       try {
@@ -622,13 +706,33 @@ export function settingsScreen(ctx: ScreenContext, options: SettingsOptions = {}
   });
   dialog.addEventListener("close", () => finalize());
 
+  syncNavOrientation();
   activateSection(activeSection);
-  renderMfa();
-  void loadUsers();
-  // Keep unused icon import reachable for future header decoration without
-  // exporting any DOM factory.
-  void icon;
   return { element: dialog };
+}
+
+/** Deterministically close and finalize the active Settings modal (navigation/logout). */
+export function closeSettingsDialog(): void {
+  if (activeSettingsFinalize) {
+    const finalize = activeSettingsFinalize;
+    finalize();
+    return;
+  }
+  const dialog = activeSettingsDialog;
+  if (!dialog) {
+    const stray = document.getElementById("sa-settings-dialog");
+    if (stray) stray.remove();
+    return;
+  }
+  if (dialog.open) {
+    try {
+      dialog.close();
+    } catch {
+      dialog.dispatchEvent(new Event("close"));
+    }
+  } else {
+    dialog.remove();
+  }
 }
 
 /** Append and show the two-pane Settings modal; returns its controller. */
@@ -649,9 +753,21 @@ export function openSettingsDialog(
     } catch {
       // ignore
     }
-    return { dialog: existing, close: () => existing.close() };
+    return { dialog: existing, close: closeSettingsDialog };
   }
-  const handle = settingsScreen(ctx, options);
+  const previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  const userOnClose = options.onClose;
+  let restored = false;
+  const handle = settingsScreen(ctx, {
+    ...options,
+    onClose: () => {
+      if (!restored) {
+        restored = true;
+        restoreFocusTo(previousFocus);
+      }
+      userOnClose?.();
+    },
+  });
   const dialog = handle.element as HTMLDialogElement;
   activeSettingsDialog = dialog;
   document.body.appendChild(dialog);
@@ -662,9 +778,6 @@ export function openSettingsDialog(
   }
   return {
     dialog,
-    close: () => {
-      if (dialog.open) dialog.close();
-      else dialog.dispatchEvent(new Event("close"));
-    },
+    close: closeSettingsDialog,
   };
 }

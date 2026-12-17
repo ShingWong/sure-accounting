@@ -117,7 +117,7 @@ html[data-nav-mode="sidebar"] .sa-company-menu {
   position: absolute; top: calc(100% + 0.35rem); left: 50%; transform: translateX(-50%);
   min-width: 15rem; padding: 0.35rem; display: flex; flex-direction: column; gap: 0.05rem;
   background: var(--surface); border: 1px solid var(--border); border-radius: 10px;
-  box-shadow: 0 12px 32px color-mix(in srgb, var(--text) 18%, transparent); z-index: 140;
+  box-shadow: 0 12px 32px color-mix(in srgb, var(--sa-scrim, var(--text)) 18%, transparent); z-index: 140;
 }
 .sa-company-switcher { position: relative; }
 .sa-connection-status { display: inline-flex; align-items: center; gap: 0.3rem; font-size: 0.72rem; color: var(--muted); }
@@ -138,11 +138,11 @@ html[data-nav-mode="sidebar"] .sa-company-menu {
   background: var(--accent); color: var(--on-accent); font-size: 0.62rem; font-weight: 700; line-height: 1;
 }
 .sa-menu__item { font-size: 0.82rem; }
-.sa-menu__divider, .sure-menu__divider { height: 1px; margin: 0.3rem 0.25rem; background: var(--border); border: 0; }
+.sure-menu__divider { height: 1px; margin: 0.3rem 0.25rem; background: var(--border); border: 0; }
 html[data-nav-mode="dropdown"] .sa-menu__panel {
   display: none; position: absolute; top: calc(100% + 0.35rem); left: 0; min-width: 14.5rem; padding: 0.35rem;
   flex-direction: column; gap: 0.05rem; background: var(--surface); border: 1px solid var(--border);
-  border-radius: 10px; box-shadow: 0 12px 32px color-mix(in srgb, var(--text) 18%, transparent); z-index: 120;
+  border-radius: 10px; box-shadow: 0 12px 32px color-mix(in srgb, var(--sa-scrim, var(--text)) 18%, transparent); z-index: 120;
 }
 html[data-nav-mode="dropdown"] .sa-menu[data-open="true"] > .sa-menu__panel { display: flex; }
 html[data-nav-mode="dropdown"] .sa-menu__panel--toolbar { left: auto; right: 0; }
@@ -154,18 +154,22 @@ html[data-nav-mode="dropdown"] .sa-menu__trigger, html[data-nav-mode="dropdown"]
 `;
 
 const tokens = `
-/* macOS typography and soft rounded geometry; colours remain sure-ui tokens. */
-:root {
+/* macOS typography and soft rounded geometry; colours remain sure-ui tokens.
+   Accessibility themes (vision-atkinson / vision-system) keep their font stack. */
+:root:not([data-theme="vision-atkinson"]):not([data-theme="vision-system"]) {
   --font-body: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", Arial, sans-serif;
+}
+:root {
   --sa-radius: 12px;
-  --sa-shadow: 0 10px 30px color-mix(in srgb, var(--text) 14%, transparent);
+  --sa-shadow: 0 10px 30px color-mix(in srgb, var(--sa-scrim, var(--text)) 14%, transparent);
 }
 `;
 
 const dark = `
-:root[data-theme="dark"] .sa-section {
+:root[data-theme="dark"] .sa-section,
+:root[data-theme="dracula"] .sa-section {
   border-color: color-mix(in srgb, var(--border) 80%, transparent);
-  box-shadow: 0 1px 0 color-mix(in srgb, var(--text) 6%, transparent);
+  box-shadow: 0 1px 0 color-mix(in srgb, var(--sa-scrim, var(--text)) 6%, transparent);
 }
 `;
 

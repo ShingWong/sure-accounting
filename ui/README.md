@@ -14,7 +14,7 @@ const uiDir = join(dirname(require.resolve("@shing.wong/sure-accounting-ui/packa
 
 Built strictly from the Sure UI stack (`CC-STACK-002`..`004`):
 - Generic controls (form, table, tree-table, split-line editor, approval
-  banner, menu, auth/settings, notifications) are generated at build time by
+  banner, auth/settings, notifications) are generated at build time by
   `@shing.wong/sure-factor@0.8.3` from the shared catalog into
   `src/generated/` (gitignored; never hand-edited).
 - Styled by `@shing.wong/sure-ui@0.5.0` across all 7 themes; every product
@@ -45,7 +45,7 @@ Built strictly from the Sure UI stack (`CC-STACK-002`..`004`):
   retain compact variance/consolidation queries.
 - Real-time multi-user sync via `@shing.wong/sure-state@0.2.0` server-first
   stores with version fencing + WebSocket push and a 409 conflict resync banner.
-- Hosted by `@shing.wong/sure-wasm-helper@0.2.0` single-port loopback host and
+- Hosted by `@shing.wong/sure-wasm-helper@^0.2.1` single-port loopback host and
   packaged into the SEA binary.
 - Zero HTML sinks (`.innerHTML`, etc.) and zero local DOM factories. Product-
   domain modules (`gnucash-panel`, `branding-panel`, `demo-panel`,

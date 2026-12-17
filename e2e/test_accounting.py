@@ -284,7 +284,19 @@ def _wait_form_value(page, selector: str, expected: str, timeout: float = 10.0) 
 
 
 def _no_horizontal_overflow(page) -> bool:
-    return page.evaluate("() => document.documentElement.scrollWidth <= window.innerWidth + 1")
+    return page.evaluate(
+        """() => {
+          if (document.documentElement.scrollWidth > window.innerWidth + 1) return false;
+          for (const dialog of document.querySelectorAll("dialog[open]")) {
+            const rect = dialog.getBoundingClientRect();
+            if (rect.left < -1 || rect.right > window.innerWidth + 1) return false;
+            if (dialog.scrollWidth > dialog.clientWidth + 1) return false;
+            const body = dialog.querySelector(".sure-dialog__body");
+            if (body && body.scrollWidth > body.clientWidth + 1) return false;
+          }
+          return true;
+        }"""
+    )
 
 
 def _assert_unique_ids(page, label: str) -> None:
@@ -894,6 +906,7 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
         _close_form_dialog(page_b)
         _poll(lambda: page_b.locator('section[role="region"] button', has_text="Void").count(), bool, timeout=8, message="void action")
         page_b.locator('section[role="region"] button', has_text="Void").first.click()
+        _accept_confirm(page_b)
         _wait_body(page_b, "voided")
         # Owner reverses the posted entry (confirmation auto-accepted).
         _click_nav(page, "Journals")
@@ -1354,8 +1367,17 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
             message="MFA confirm form",
         )
         page_mfa.fill('form[aria-label="Confirm MFA enrollment"] #field-confirmCode', _safe_totp(secret))
+        page_mfa.evaluate(
+            "() => { const d = document.querySelector('#sa-settings-dialog'); if (d) d.dataset.saStale = 'enroll'; }"
+        )
         _submit(page_mfa, "Confirm MFA enrollment")
         _wait_body(page_mfa, "MFA enabled.")
+        _poll(
+            lambda: page_mfa.evaluate("() => document.querySelector('#sa-settings-dialog')?.dataset.saStale || ''"),
+            lambda value: value == "",
+            timeout=8,
+            message="MFA settings modal did not refresh after enrollment",
+        )
         _click_nav(page_mfa, "Sign out")
         _poll(lambda: page_mfa.locator('form[aria-label="Sign in"]').count(), bool, timeout=10, message="login after MFA enrollment")
         page_mfa.fill('form[aria-label="Sign in"] #field-email', mfa_email)
@@ -1381,8 +1403,17 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
         _click_nav(page_mfa, "Settings")
         _settings_section(page_mfa, "Security & MFA")
         page_mfa.fill('form[aria-label="Disable MFA"] #field-disableCode', enrollment["recoveryCodes"][1])
+        page_mfa.evaluate(
+            "() => { const d = document.querySelector('#sa-settings-dialog'); if (d) d.dataset.saStale = 'disable'; }"
+        )
         _submit(page_mfa, "Disable MFA")
         _wait_body(page_mfa, "MFA disabled.")
+        _poll(
+            lambda: page_mfa.evaluate("() => document.querySelector('#sa-settings-dialog')?.dataset.saStale || ''"),
+            lambda value: value == "",
+            timeout=8,
+            message="MFA settings modal did not refresh after disabling",
+        )
         _click_nav(page_mfa, "Sign out")
         _poll(lambda: page_mfa.locator('form[aria-label="Sign in"]').count(), bool, timeout=10, message="login after disable MFA")
         page_mfa.fill('form[aria-label="Sign in"] #field-email', mfa_email)
@@ -1489,6 +1520,11 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
         _wait_body(page_m, "Appearance")
         if not _no_horizontal_overflow(page_m):
             raise AssertionError("settings screen overflows horizontally on mobile")
+        settings_width = page_m.evaluate(
+            "() => document.querySelector('#sa-settings-dialog')?.getBoundingClientRect().width ?? 0"
+        )
+        if abs(settings_width - 390) > 2:
+            raise AssertionError(f"phone Settings sheet did not resolve to 100vw: width={settings_width}")
         page_m.close()
         return "390x844 mobile: GL/AR/AP/treasury workbenches, forms and settings have no horizontal overflow"
 
@@ -2887,6 +2923,21 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
         if page.locator("#sa-nav button", has_text="WORM").count() != 0:
             raise AssertionError("demo company must not expose WORM navigation/actions")
         _wait_body(page, "DEMO-INV-1001")
+        if page.locator("#sa-settings-dialog").count() != 0:
+            raise AssertionError("#sa-demo-open left the Settings modal open over Invoices")
+        if page.locator("#sa-current-title").inner_text().strip() != "Invoices & Credit Notes":
+            raise AssertionError("Open Example Company did not land on Invoices")
+        page.locator("#sa-demo-settings").first.click()
+        _poll(
+            lambda: page.locator('#sa-settings-dialog [data-settings-panel="example-company"]').is_visible(),
+            bool,
+            timeout=8,
+            message="#sa-demo-settings did not open the Example Company section",
+        )
+        _close_settings(page)
+        _wait_body(page, "DEMO-INV-1001")
+        if page.locator("#sa-current-title").inner_text().strip() != "Invoices & Credit Notes":
+            raise AssertionError("#sa-demo-settings reset the underlying screen away from Invoices")
         _click_nav(page, "AR Aging")
         _wait_body(page, "AR Aging filters")
         page.select_option('form[aria-label="AR Aging filters"] #field-currency', "USD")
@@ -3217,9 +3268,12 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
         _wait_body(page_aud, "Edit branding")
         if page_aud.locator('form[aria-label="Invoice branding"]').count() != 0:
             raise AssertionError("auditor unexpectedly sees branding edit form")
-        _settings_section(page_aud, "Example Company")
-        _wait_body(page_aud, "Demo & Training")
-        if page_aud.locator("#sa-demo-create").count() > 0 and page_aud.locator("#sa-demo-create").first.is_enabled():
+        for hidden_section in ("users-roles", "modules", "example-company"):
+            if page_aud.locator(f'#sa-settings-dialog [data-settings-section="{hidden_section}"]').count() != 0:
+                raise AssertionError(f"auditor unexpectedly sees Settings tab {hidden_section!r}")
+        if page_aud.locator('#sa-nav [data-screen="gnucash"]').count() != 0:
+            raise AssertionError("auditor unexpectedly sees GnuCash navigation")
+        if page_aud.locator("#sa-demo-create").count() != 0:
             raise AssertionError("auditor unexpectedly can create demo company")
         denied_customer = _api(page_aud, "/api/customers", "POST", {"name": "Forbidden Auditor Customer"})
         if denied_customer["status"] != 403 or denied_customer["body"].get("code") != "E_AUTH_DENIED":
@@ -3936,6 +3990,332 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
         return "390x844 mobile + 768x1024 tablet: all 23 screens and 12 workbench dialogs + Settings/nested dialogs zero horizontal overflow, scrolling table wraps, phone sticky first column, unique IDs"
 
     step("mobile and tablet full screen/dialog overflow sweep", full_viewport_no_overflow)
+
+    def ui_review_remediation() -> str:
+        ctrl = controller_page()
+        # REV-ACC-UI-001: strict shell headers on every index spelling and HEAD.
+        for raw_path, method in [
+            ("/index.html", "GET"),
+            ("//", "GET"),
+            ("/./", "GET"),
+            ("/./index.html", "GET"),
+            ("/", "HEAD"),
+        ]:
+            response = page.context.request.fetch(f"{UI_URL}{raw_path}", method=method)
+            headers = response.headers
+            csp = headers.get("content-security-policy", "")
+            if (
+                response.status != 200
+                or "style-src 'self';" not in csp
+                or "unsafe-inline" in csp
+                or "frame-ancestors 'none'" not in csp
+                or headers.get("x-frame-options") != "DENY"
+                or headers.get("x-content-type-options") != "nosniff"
+                or headers.get("referrer-policy") != "no-referrer"
+            ):
+                raise AssertionError(f"shell path {raw_path} {method} missing strict security headers: {response.status} {headers}")
+            if method == "HEAD" and response.body():
+                raise AssertionError("HEAD / returned a response body")
+        for asset in ("/skins/classic.css", "/app.js"):
+            response = page.context.request.fetch(f"{UI_URL}{asset}")
+            if (
+                response.status != 200
+                or response.headers.get("x-content-type-options") != "nosniff"
+                or response.headers.get("referrer-policy") != "no-referrer"
+            ):
+                raise AssertionError(f"static asset {asset} missing nosniff/referrer hardening: {response.status} {response.headers}")
+
+        # REV-ACC-UI-002: aging row selection never renders [object HTMLSpanElement].
+        _click_nav(page, "AR Aging")
+        _wait_body(page, "AR Aging filters")
+        page.fill('form[aria-label="AR Aging filters"] #field-asOf', "2026-12-31")
+        page.select_option('form[aria-label="AR Aging filters"] #field-currency', "USD")
+        _submit(page, "AR Aging filters", "Run AR Aging")
+        _wait_body(page, "Total outstanding")
+        _poll(
+            lambda: page.locator(".sure-table__row", has_text="E2E-DOC-40").count(),
+            bool,
+            timeout=10,
+            message="AR aging open-item rows missing",
+        )
+        page.locator(".sure-table__row", has_text="E2E-DOC-40").first.click()
+        _wait_body(page, "Selected E2E-DOC-40")
+        if "[object HTML" in _body(page):
+            raise AssertionError("AR aging selected row rendered an HTML element as text")
+        if "outstanding " not in _body(page):
+            raise AssertionError("AR aging selected detail missing outstanding amount")
+
+        # REV-ACC-UI-004: editing an invoice draft makes SoD disable Approve in the UI.
+        customer_id = shared["customer_id"]
+        account_id = _account_id(page, "4020")
+        created_sod = _api(
+            page,
+            "/api/invoices",
+            "POST",
+            {
+                "docType": "invoice",
+                "number": "E2E-SOD-EDIT",
+                "contactId": customer_id,
+                "issueDate": "2026-03-15",
+                "dueDate": "2026-04-15",
+                "currencyId": "USD",
+                "memo": "owner draft",
+                "lines": [{"accountId": account_id, "description": "SoD edit", "quantity": "1", "unitPrice": "20.00", "taxAmount": "0.00"}],
+            },
+        )
+        if created_sod["status"] != 200:
+            raise AssertionError(f"create SoD draft failed: {created_sod}")
+        sod_id = created_sod["body"]["data"]["invoice"]["id"]
+        edited_sod = _api(ctrl, f"/api/invoices/{sod_id}", "PATCH", {"memo": "controller edit", "expectedVersion": 1})
+        if edited_sod["status"] != 200:
+            raise AssertionError(f"controller edit SoD draft failed: {edited_sod}")
+        _click_nav(ctrl, "Invoices")
+        _wait_body(ctrl, "E2E-SOD-EDIT")
+        ctrl.locator(".sure-table__row", has_text="E2E-SOD-EDIT").first.click()
+        _form_dialog(ctrl)
+        _close_form_dialog(ctrl)
+        _poll(
+            lambda: ctrl.locator('section[role="region"] button', has_text="Approve").count(),
+            bool,
+            timeout=8,
+            message="SoD draft approve action missing",
+        )
+        sod_approve = ctrl.locator('section[role="region"] button', has_text="Approve").first
+        if sod_approve.is_enabled() or "separation of duties" not in sod_approve.inner_text().lower():
+            raise AssertionError(f"lastEditedBy SoD did not disable approve: {sod_approve.inner_text()!r}")
+
+        # REV-ACC-UI-006: global shortcuts do nothing while a dirty modal is open.
+        _click_nav(page, "Customers")
+        _wait_body(page, "Customer filters")
+        _open_form(page, "#sa-contact-new")
+        page.fill('form[aria-label="Customer"] #field-name', "Unsaved Shortcut Guard")
+        page.locator('#sa-form-dialog button[type="submit"]').first.focus()
+        for shortcut in ("Alt+p", "Alt+a", "Alt+w", "Alt+n", "Alt+,"):
+            page.keyboard.press(shortcut)
+            page.wait_for_timeout(60)
+        if page.locator("#sa-form-dialog").count() != 1 or page.locator("#sa-form-dialog").first.is_visible() is not True:
+            raise AssertionError("global shortcut dismissed the dirty modal")
+        if page.locator("#sa-current-title").inner_text().strip() != "Customers":
+            raise AssertionError("global shortcut navigated under the open modal")
+        page.keyboard.press("Escape")
+        page.locator("#sa-confirm-dialog").wait_for(state="visible", timeout=8000)
+        page.keyboard.press("Escape")
+        _poll(lambda: page.locator("#sa-confirm-dialog").count(), lambda count: count == 0, timeout=5, message="dirty confirm did not cancel")
+        if page.locator('form[aria-label="Customer"] #field-name').input_value() != "Unsaved Shortcut Guard":
+            raise AssertionError("dirty modal state lost after shortcut guard check")
+        page.keyboard.press("Escape")
+        page.locator("#sa-confirm-dialog").wait_for(state="visible", timeout=8000)
+        page.locator("#sa-confirm-confirm").first.click()
+        _wait_form_dialog_closed(page)
+        if page.locator('dialog[open]').count() != 0:
+            raise AssertionError("orphan dialog remained after modal discard")
+        _assert_unique_ids(page, "after shortcut guard discard")
+
+        # REV-ACC-UI-016: Settings a11y (orientation, roving tabs, focus restore).
+        settings_trigger = page.locator("#sa-toolbar-settings").first
+        settings_trigger.focus()
+        settings_trigger.click()
+        _poll(lambda: _settings_visible(page), bool, timeout=8, message="Settings modal did not open for a11y checks")
+        settings_nav = page.locator("#sa-settings-dialog .sure-settings__nav").first
+        if settings_nav.get_attribute("aria-orientation") != "vertical":
+            raise AssertionError(f"Settings tablist aria-orientation wrong: {settings_nav.get_attribute('aria-orientation')!r}")
+        appearance_tab = page.locator('#sa-settings-dialog [data-settings-section="appearance"]').first
+        appearance_tab.focus()
+        page.keyboard.press("ArrowDown")
+        _poll(
+            lambda: page.evaluate("() => document.activeElement?.getAttribute('data-settings-section')"),
+            lambda value: value == "companies",
+            timeout=4,
+            message="ArrowDown did not move Settings tab focus to Companies",
+        )
+        if not page.locator('#sa-settings-dialog [data-settings-panel="companies"]').is_visible():
+            raise AssertionError("ArrowDown did not activate Companies panel")
+        page.keyboard.press("End")
+        _poll(
+            lambda: page.evaluate("() => document.activeElement?.getAttribute('data-settings-section')"),
+            lambda value: value == "modules",
+            timeout=4,
+            message="End did not focus last Settings tab",
+        )
+        page.keyboard.press("Home")
+        _poll(
+            lambda: page.evaluate("() => document.activeElement?.getAttribute('data-settings-section')"),
+            lambda value: value == "appearance",
+            timeout=4,
+            message="Home did not focus first Settings tab",
+        )
+        page.keyboard.press("Escape")
+        _poll(lambda: page.locator("#sa-settings-dialog").count(), lambda count: count == 0, timeout=6, message="Settings did not close with Escape")
+        _poll(
+            lambda: page.evaluate("() => document.activeElement?.id || ''"),
+            lambda value: value == "sa-toolbar-settings",
+            timeout=6,
+            message="Settings close did not restore focus to its trigger",
+        )
+
+        # Closed Reports menu trigger never claims aria-expanded=true on Reports.
+        _click_nav(page, "Reports")
+        _wait_body(page, "Reports & exports")
+        reports_trigger = page.locator('#sa-nav .sa-menu[data-menu="reports"] .sa-menu__trigger').first
+        if reports_trigger.get_attribute("aria-expanded") != "false":
+            raise AssertionError("closed Reports menu trigger reported aria-expanded=true")
+
+        # REV-ACC-UI-016: Alt+P opens print view on a report and on an invoice.
+        _poll(lambda: page.locator('form[aria-label="Generate report"]').count(), bool, timeout=10, message="report form missing")
+        _submit(page, "Generate report")
+        _poll(lambda: page.locator('button', has_text="Open print view").count(), bool, timeout=10, message="report preview did not load")
+        with page.expect_popup() as report_print_info:
+            page.keyboard.press("Alt+p")
+        report_popup = report_print_info.value
+        report_popup.wait_for_load_state("load")
+        if "/api/reports/" not in report_popup.url or "format=html" not in report_popup.url:
+            raise AssertionError(f"Alt+P did not open report print view: {report_popup.url}")
+        report_popup.close()
+        _click_nav(page, "Invoices")
+        _wait_body(page, "Invoice filters")
+        _poll(
+            lambda: page.locator(".sure-table__row", has_text="E2E-INV-1").count(),
+            bool,
+            timeout=10,
+            message="E2E-INV-1 missing for Alt+P check",
+        )
+        page.locator(".sure-table__row", has_text="E2E-INV-1").first.click()
+        _wait_body(page, "Invoice E2E-INV-1")
+        with page.expect_popup() as invoice_print_info:
+            page.keyboard.press("Alt+p")
+        invoice_popup = invoice_print_info.value
+        invoice_popup.wait_for_load_state("load")
+        if "/api/invoices/" not in invoice_popup.url or "/document" not in invoice_popup.url or "format=html" not in invoice_popup.url:
+            raise AssertionError(f"Alt+P did not open invoice print view: {invoice_popup.url}")
+        invoice_popup.close()
+
+        # REV-ACC-UI-003/013: busy/double-submit lock + disabled-until-loaded batch trigger.
+        vendor_id = shared["vendor_id"]
+        expense_id = _account_id(page, "5100")
+        remedy_bill = _api(
+            page,
+            "/api/bills",
+            "POST",
+            {
+                "docType": "bill",
+                "number": "E2E-REMED-BILL",
+                "contactId": vendor_id,
+                "issueDate": "2026-03-16",
+                "dueDate": "2026-04-16",
+                "currencyId": "USD",
+                "memo": "Remediation busy lock",
+                "lines": [{"accountId": expense_id, "description": "Busy lock", "quantity": "1", "unitPrice": "12.34", "taxAmount": "0.00"}],
+            },
+        )
+        if remedy_bill["status"] != 200:
+            raise AssertionError(f"create remediation bill failed: {remedy_bill}")
+        remedy_bill_id = remedy_bill["body"]["data"]["invoice"]["id"]
+        approved_remedy = _api(ctrl, f"/api/bills/{remedy_bill_id}/approve", "POST", {"expectedVersion": 1})
+        if approved_remedy["status"] != 200:
+            raise AssertionError(f"approve remediation bill failed: {approved_remedy}")
+        posted_remedy = _api(ctrl, f"/api/bills/{remedy_bill_id}/post", "POST", {})
+        if posted_remedy["status"] != 200:
+            raise AssertionError(f"post remediation bill failed: {posted_remedy}")
+        _click_nav(page, "Payment Batches")
+        _wait_body(page, "Payment batches")
+        new_batch = page.locator("#sa-batch-new").first
+        _poll(lambda: new_batch.is_enabled(), bool, timeout=10, message="batch trigger did not enable after loadAll")
+        new_batch.click()
+        batch_dialog = _form_dialog(page)
+        batch_dialog.locator('input[aria-label="Include E2E-REMED-BILL"]').first.wait_for(state="visible", timeout=10000)
+        batch_dialog.locator('input[aria-label="Include E2E-REMED-BILL"]').first.check()
+        batch_create = batch_dialog.locator("#sa-batch-create").first
+        _poll(lambda: batch_create.is_enabled(), bool, timeout=8, message="batch create stayed disabled after selection")
+        page.evaluate(
+            """() => {
+              const orig = window.fetch;
+              window.__saOrigBatchFetch = orig;
+              window.__saBatchPosts = 0;
+              window.__saBatchBusy = null;
+              window.fetch = async (input, init) => {
+                const url = typeof input === "string" ? input : input.url;
+                const method = ((init && init.method) || "GET").toUpperCase();
+                if (url === "/api/payment-batches" && method === "POST") {
+                  window.__saBatchPosts += 1;
+                  await new Promise((resolve) => setTimeout(resolve, 500));
+                  const dlg = document.getElementById("sa-form-dialog");
+                  window.__saBatchBusy = dlg ? dlg.getAttribute("aria-busy") : null;
+                }
+                return orig(input, init);
+              };
+            }"""
+        )
+        batch_create.evaluate("el => { el.click(); el.click(); }")
+        page.wait_for_timeout(100)
+        page.keyboard.press("Escape")
+        if page.locator("#sa-form-dialog").count() != 1:
+            raise AssertionError("busy payment batch dialog was dismissed by Escape")
+        _wait_form_dialog_closed(page)
+        batch_stats = page.evaluate(
+            """() => {
+              if (window.__saOrigBatchFetch) window.fetch = window.__saOrigBatchFetch;
+              return { posts: window.__saBatchPosts, busy: window.__saBatchBusy };
+            }"""
+        )
+        if batch_stats["posts"] != 1 or batch_stats["busy"] != "true":
+            raise AssertionError(f"payment batch double-submit/busy lock failed: {batch_stats}")
+
+        # REV-ACC-UI-007: rapid company switch discards a stale slower response.
+        race_ctx = new_context(viewport={"width": 1280, "height": 900})
+        race_page = race_ctx.new_page()
+        track(race_page, "company-race")
+        _login(race_page, OWNER_EMAIL, OWNER_PASSWORD)
+        companies = _api(race_page, "/api/companies")["body"]["data"]["companies"]
+        for cid, legal in (("race-company-a", "Race Company A"), ("race-company-b", "Race Company B")):
+            if not any(company.get("id") == cid for company in companies):
+                created_race = _api(
+                    race_page,
+                    "/api/companies",
+                    "POST",
+                    {"id": cid, "slug": cid, "legalName": legal, "baseCurrency": "USD", "fiscalYearStartMonth": 1},
+                )
+                if created_race["status"] != 200:
+                    raise AssertionError(f"create race company {cid} failed: {created_race}")
+        race_page.reload(wait_until="load")
+        _poll(lambda: race_page.locator("#sa-nav").count(), bool, timeout=20, message="race page shell missing")
+        _poll(lambda: race_page.locator("#sa-connection-status").inner_text(), lambda text: text == "Live", timeout=10, message="race page WS not live")
+        race_page.evaluate(
+            """() => {
+              const orig = window.fetch;
+              window.fetch = async (input, init) => {
+                const url = typeof input === "string" ? input : input.url;
+                const headers = (init && init.headers) || {};
+                const company = headers["x-company-id"] || headers["X-Company-Id"];
+                if (url === "/api/session" && company === "race-company-a" && (!init || !init.method || init.method === "GET")) {
+                  await new Promise((resolve) => setTimeout(resolve, 700));
+                }
+                return orig(input, init);
+              };
+            }"""
+        )
+
+        def switch_company(cid: str) -> None:
+            race_page.locator("#sa-active-company").first.click()
+            item = race_page.locator(f'.sa-company-menu [data-company-id="{cid}"]').first
+            item.wait_for(state="visible", timeout=5000)
+            item.click()
+
+        switch_company("race-company-a")
+        race_page.wait_for_timeout(80)
+        switch_company("race-company-b")
+        _poll(
+            lambda: race_page.locator("#sa-active-company").get_attribute("data-company-id"),
+            lambda value: value == "race-company-b",
+            timeout=10,
+            message="fast company switch did not apply",
+        )
+        race_page.wait_for_timeout(1000)
+        if race_page.locator("#sa-active-company").get_attribute("data-company-id") != "race-company-b":
+            raise AssertionError("stale slower company response overwrote the latest active company")
+        race_ctx.close()
+        return "shell headers, aging text, SoD lastEditedBy, shortcut modal guard, Settings a11y/focus, closed Reports trigger, Alt+P report/invoice print, batch busy/double-submit and company-switch race"
+
+    step("pre-v1.0.0 UI-overhaul remediation regressions", ui_review_remediation)
 
     def logout_step() -> str:
         _click_nav(page, "Sign out")

@@ -122,6 +122,23 @@ export function canJournalApprove(session: any): boolean {
 
 export const canJournalPost = canJournalApprove;
 
+/** Roles holding report:export (controller / company_owner / system_admin). */
+export function canReportExport(session: any): boolean {
+  if (!session?.authActive) return true;
+  return hasAnyRole(session, ["controller", "company_owner"]);
+}
+
+/** GnuCash import requires account:manage + journal:post. */
+export function canGnucashImport(session: any): boolean {
+  return canAccountManage(session) && canJournalPost(session);
+}
+
+/** GnuCash screen visibility: export or import authority, module enabled. */
+export function canGnucashAccess(session: any): boolean {
+  if (session?.modules?.gnucash === false) return false;
+  return canReportExport(session) || canGnucashImport(session);
+}
+
 export function canBankManage(session: any): boolean {
   return Boolean(session?.modules?.subledgers) && hasAnyRole(session, ["bookkeeper", "controller", "company_owner"]);
 }

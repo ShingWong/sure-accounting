@@ -352,6 +352,19 @@ export function documentWorkbenchScreen(ctx: ScreenContext, side: "ar" | "ap"): 
 
   const selectedDoc = (): Rec | null => docs.find((doc) => String(doc.id) === selectedId) ?? null;
 
+  const openSelectedPrint = (): boolean => {
+    const doc = selectedDoc();
+    if (!doc) return false;
+    try {
+      const params = new URLSearchParams({ format: "html" });
+      openScopedPrint(ctx, `${endpoint}/${encodeURIComponent(String(doc.id))}/document`, params);
+      return true;
+    } catch (error) {
+      notify("error", errorWithCode(error));
+      return true;
+    }
+  };
+
   const renderEntries = (doc: Rec): HTMLElement => {
     const decimals = currencyDecimals(doc.currencyId);
     const rows = (Array.isArray(doc.entries) ? doc.entries : []).map((entry: Rec, index: number) => ({
@@ -444,7 +457,11 @@ export function documentWorkbenchScreen(ctx: ScreenContext, side: "ar" | "ap"): 
       replaceChildren(detailHost, muted("Select a document row to inspect totals, line items and lifecycle actions."));
       return;
     }
-    const sameCreator = Boolean(authActive && doc.createdBy && doc.createdBy === (ctx.session.user?.id ?? ""));
+    const sameCreator = Boolean(
+      authActive &&
+        ((doc.createdBy && doc.createdBy === (ctx.session.user?.id ?? "")) ||
+          (doc.lastEditedBy && doc.lastEditedBy === (ctx.session.user?.id ?? ""))),
+    );
     const isCredit = doc.docType === creditDocType;
     const isBase = doc.docType === baseDocType;
     const actions: Array<Rec> = [];
@@ -567,12 +584,7 @@ export function documentWorkbenchScreen(ctx: ScreenContext, side: "ar" | "ap"): 
             return;
           }
           if (actionId === "print") {
-            try {
-              const params = new URLSearchParams({ format: "html" });
-              openScopedPrint(ctx, `${endpoint}/${encodeURIComponent(String(doc.id))}/document`, params);
-            } catch (error) {
-              notify("error", errorWithCode(error));
-            }
+            openSelectedPrint();
             return;
           }
           if (actionId.startsWith("download:")) {
@@ -668,6 +680,7 @@ export function documentWorkbenchScreen(ctx: ScreenContext, side: "ar" | "ap"): 
   const saveDoc = async (local: DocDialogState, values: Record<string, string>): Promise<void> => {
     if (local.submitting) return;
     local.submitting = true;
+    local.controls.setBusy(true);
     local.controls.setError("");
     try {
       const docType = local.mode === "new" ? docTypeFromLabel(val(values, "docType") || allowedDocTypeLabel(local.docType)) : local.docType;
@@ -744,6 +757,7 @@ export function documentWorkbenchScreen(ctx: ScreenContext, side: "ar" | "ap"): 
       }
     } finally {
       local.submitting = false;
+      local.controls.setBusy(false);
     }
   };
 
@@ -1029,6 +1043,7 @@ export function documentWorkbenchScreen(ctx: ScreenContext, side: "ar" | "ap"): 
   void (async () => {
     try {
       const [currencyData] = await Promise.all([loadCurrencies(ctx), loadContacts(), loadDimensions(), loadBranding()]);
+      if (disposed) return;
       currencies = currencyData.currencies;
       currencySet = currencyOptions(currencies);
       currencyById = new Map(currencies.map((currency) => [String(currency.id), currency]));
@@ -1039,6 +1054,7 @@ export function documentWorkbenchScreen(ctx: ScreenContext, side: "ar" | "ap"): 
           currencies[0]?.id ??
           "");
       await loadList();
+      if (disposed) return;
       mountFilters();
       if (newDocButton) newDocButton.disabled = false;
       if (selectedId) {
@@ -1048,14 +1064,16 @@ export function documentWorkbenchScreen(ctx: ScreenContext, side: "ar" | "ap"): 
       } else {
         renderDetail();
       }
+      if (disposed) return;
       const requested = consumeFormOpen(isAr ? "invoice" : "bill");
       if (requested && manage) openNew();
     } catch (error) {
+      if (disposed) return;
       notify("error", errorWithCode(error));
       replaceChildren(listHost, muted(errorWithCode(error)));
     }
   })();
-  return { element: root };
+  return { element: root, print: openSelectedPrint };
 }
 
 export function invoicesScreen(ctx: ScreenContext): ScreenHandle {

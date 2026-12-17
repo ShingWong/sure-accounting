@@ -38,11 +38,13 @@ export interface ApiRequestOptions {
 export async function api<T = Record<string, unknown>>(path: string, options: ApiRequestOptions = {}): Promise<T> {
   const method = options.method ?? "GET";
   const headers: Record<string, string> = { ...(options.headers ?? {}) };
-  if (activeCompanyId) headers["x-company-id"] = activeCompanyId;
-  if (activeBookId) headers["x-book-id"] = activeBookId;
+  const hasHeader = (name: string): boolean =>
+    Object.keys(headers).some((key) => key.toLowerCase() === name);
+  if (activeCompanyId && !hasHeader("x-company-id")) headers["x-company-id"] = activeCompanyId;
+  if (activeBookId && !hasHeader("x-book-id")) headers["x-book-id"] = activeBookId;
   if (method !== "GET") {
     headers["x-csrf-token"] = csrfToken;
-    if (options.body !== undefined) headers["content-type"] = "application/json";
+    if (options.body !== undefined && !hasHeader("content-type")) headers["content-type"] = "application/json";
   }
   let response: Response;
   try {

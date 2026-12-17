@@ -44,7 +44,7 @@ html[data-nav-mode="dropdown"] .sa-menu__caret { font-size: 0.6rem; color: var(-
 html[data-nav-mode="dropdown"] .sa-menu__panel {
   display: none; position: absolute; top: calc(100% + 0.3rem); left: 0; min-width: 14rem; padding: 0.3rem;
   flex-direction: column; gap: 0.04rem; background: var(--surface); border: 1px solid var(--border);
-  border-radius: 6px; box-shadow: 0 6px 18px color-mix(in srgb, var(--text) 14%, transparent); z-index: 120;
+  border-radius: 6px; box-shadow: 0 6px 18px color-mix(in srgb, var(--sa-scrim, var(--text)) 14%, transparent); z-index: 120;
 }
 html[data-nav-mode="dropdown"] .sa-menu[data-open="true"] > .sa-menu__panel { display: flex; }
 html[data-nav-mode="dropdown"] .sa-menu__panel--toolbar { left: auto; right: 0; }
@@ -57,7 +57,7 @@ html[data-nav-mode="dropdown"] .sa-menu__panel--toolbar { left: auto; right: 0; 
 .sa-menu__item[aria-current="page"], .sa-menu__item.is-active {
   background: color-mix(in srgb, var(--accent) 15%, transparent); font-weight: 600;
 }
-.sa-menu__divider, .sure-menu__divider { height: 1px; margin: 0.28rem 0.2rem; background: var(--border); border: 0; }
+.sure-menu__divider { height: 1px; margin: 0.28rem 0.2rem; background: var(--border); border: 0; }
 .sa-toolbar__divider { width: 1px; height: 1.3rem; margin: 0 0.15rem; background: var(--border); }
 .sa-tool-btn {
   width: 1.95rem; height: 1.95rem; display: inline-flex; align-items: center; justify-content: center;
@@ -81,7 +81,7 @@ html[data-nav-mode="dropdown"] .sa-menu__panel--toolbar { left: auto; right: 0; 
   position: absolute; top: calc(100% + 0.3rem); left: 50%; transform: translateX(-50%);
   min-width: 14.5rem; padding: 0.3rem; display: flex; flex-direction: column; gap: 0.04rem;
   background: var(--surface); border: 1px solid var(--border); border-radius: 6px;
-  box-shadow: 0 6px 18px color-mix(in srgb, var(--text) 14%, transparent); z-index: 140;
+  box-shadow: 0 6px 18px color-mix(in srgb, var(--sa-scrim, var(--text)) 14%, transparent); z-index: 140;
 }
 .sa-company-switcher { position: relative; }
 .sa-connection-status { display: inline-flex; align-items: center; gap: 0.3rem; font-size: 0.7rem; color: var(--muted); }
@@ -127,16 +127,20 @@ html[data-sidebar="collapsed"][data-nav-mode="sidebar"] .sa-sidebar-toggle { dis
 `;
 
 const tokens = `
-/* Linux Adwaita typography and compact session sizing. */
-:root {
+/* Linux Adwaita typography and compact session sizing. Accessibility themes
+   (vision-atkinson / vision-system) keep their font stacks. */
+:root:not([data-theme="vision-atkinson"]):not([data-theme="vision-system"]) {
   --font-body: Cantarell, "Noto Sans", "Liberation Sans", system-ui, sans-serif;
   --font-mono: "Cascadia Mono", "DejaVu Sans Mono", ui-monospace, monospace;
+}
+:root {
   --sa-radius: 6px;
 }
 `;
 
 const dark = `
-:root[data-theme="dark"] .sa-section { background: var(--surface); border-color: var(--border); }
+:root[data-theme="dark"] .sa-section,
+:root[data-theme="dracula"] .sa-section { background: var(--surface); border-color: var(--border); }
 `;
 
 const mobile = `

@@ -93,11 +93,3 @@ export function icon(name: string, size = 18): SVGSVGElement {
   for (const shape of SHAPES[name] ?? SHAPES.overview!) appendShape(svg, shape);
   return svg;
 }
-
-/** Element used as a hit area for an icon (no HTML strings, no handlers). */
-export function iconHost(name: string, size = 18): HTMLElement {
-  const span = document.createElement("span");
-  span.className = "sa-icon-host";
-  span.appendChild(icon(name, size));
-  return span;
-}

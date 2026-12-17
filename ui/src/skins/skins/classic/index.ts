@@ -55,12 +55,11 @@ html[data-nav-mode="dropdown"] .sa-menu__panel {
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--sa-radius, 8px);
-  box-shadow: 0 10px 28px color-mix(in srgb, var(--text) 16%, transparent);
+  box-shadow: 0 10px 28px color-mix(in srgb, var(--sa-scrim, var(--text)) 16%, transparent);
   z-index: 120;
 }
 html[data-nav-mode="dropdown"] .sa-menu[data-open="true"] > .sa-menu__panel { display: flex; }
 html[data-nav-mode="dropdown"] .sa-menu__panel--toolbar { left: auto; right: 0; }
-html[data-nav-mode="dropdown"] .sa-menu__panel--wide { min-width: 16.5rem; }
 .sa-menu__item {
   display: flex; align-items: center; gap: 0.5rem;
   width: 100%; text-align: left;
@@ -70,7 +69,7 @@ html[data-nav-mode="dropdown"] .sa-menu__panel--wide { min-width: 16.5rem; }
 }
 .sa-menu__item:hover, .sa-menu__item:focus-visible { background: color-mix(in srgb, var(--text) 8%, transparent); }
 .sa-menu__item[aria-current="page"], .sa-menu__item.is-active { background: color-mix(in srgb, var(--accent) 14%, transparent); color: var(--text); font-weight: 600; }
-.sa-menu__divider, .sure-menu__divider {
+.sure-menu__divider {
   height: 1px; margin: 0.3rem 0.25rem; background: var(--border); border: 0;
 }
 .sa-toolbar__divider { width: 1px; height: 1.4rem; margin: 0 0.15rem; background: var(--border); }
@@ -100,7 +99,7 @@ html[data-nav-mode="dropdown"] .sa-menu__panel--wide { min-width: 16.5rem; }
   position: absolute; top: calc(100% + 0.35rem); left: 50%; transform: translateX(-50%);
   min-width: 15rem; padding: 0.35rem; display: flex; flex-direction: column; gap: 0.05rem;
   background: var(--surface); border: 1px solid var(--border); border-radius: 8px;
-  box-shadow: 0 10px 28px color-mix(in srgb, var(--text) 16%, transparent); z-index: 140;
+  box-shadow: 0 10px 28px color-mix(in srgb, var(--sa-scrim, var(--text)) 16%, transparent); z-index: 140;
 }
 .sa-company-switcher { position: relative; }
 .sa-connection-status {
@@ -127,7 +126,8 @@ const tokens = `
 
 const dark = `
 /* Classic dark keeps the flat 44px bar with a subtle top highlight. */
-:root[data-theme="dark"] .sa-header {
+:root[data-theme="dark"] .sa-header,
+:root[data-theme="dracula"] .sa-header {
   background: var(--surface);
   border-bottom-color: var(--border);
 }

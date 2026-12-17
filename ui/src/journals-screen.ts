@@ -386,6 +386,14 @@ export function journalsScreen(ctx: ScreenContext): ScreenHandle {
                 danger: true,
               });
               if (!confirmed) return;
+            } else if (actionId === "void") {
+              const confirmed = await openConfirmDialog({
+                title: "Void journal?",
+                detail: `Void journal ${String(tx.id).slice(0, 8)}? This cannot be undone.`,
+                confirmLabel: "Void journal",
+                danger: true,
+              });
+              if (!confirmed) return;
             }
             try {
               await api(`/api/transactions/${encodeURIComponent(String(tx.id))}/${actionId}`, {
@@ -473,6 +481,7 @@ export function journalsScreen(ctx: ScreenContext): ScreenHandle {
   async function saveDraft(state: ComposerState, headerValues: Record<string, string>): Promise<void> {
     if (state.submitting) return;
     state.submitting = true;
+    state.controls.setBusy(true);
     state.controls.setError("");
     try {
       const lineValues = state.linesCtrl?.getLines() ?? state.lines;
@@ -521,6 +530,7 @@ export function journalsScreen(ctx: ScreenContext): ScreenHandle {
       throw new Error(message);
     } finally {
       state.submitting = false;
+      state.controls.setBusy(false);
     }
   }
 
@@ -720,6 +730,7 @@ export function journalsScreen(ctx: ScreenContext): ScreenHandle {
       accounts = ((ctx.stores.accounts.items as Rec[]) ?? []).filter((account) => !account.archived && !account.placeholder && account.accountType !== "ROOT");
       accountSet = makeOptions(accounts, (item) => `${item.code ? `${item.code} ` : ""}${item.name}`, (item) => String(item.id));
       const currencyData = await loadCurrencies(ctx);
+      if (disposed) return;
       currencies = currencyData.currencies;
       currencySet = currencyOptions(currencies);
       const filterAccount = makeOptions(accounts, (item) => `${item.code ? `${item.code} ` : ""}${item.name}`, (item) => String(item.id));
@@ -742,6 +753,7 @@ export function journalsScreen(ctx: ScreenContext): ScreenHandle {
         },
       });
       await loadList();
+      if (disposed) return;
       newJournalButton.disabled = !draftAllowed;
       if (consumeFormOpen("journal") && draftAllowed) openNewDraft();
     } catch (error) {
@@ -749,6 +761,5 @@ export function journalsScreen(ctx: ScreenContext): ScreenHandle {
       replaceChildren(listHost, muted(errorWithCode(error)));
     }
   })();
-  void activeState;
   return { element: root };
 }
