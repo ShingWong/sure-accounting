@@ -2849,3 +2849,17 @@ no version bump, tag, npm publication, GitHub release, or `sure-master` edit).
   generated `ui/src/generated/` remains gitignored; `sure-master` was not
   edited. Dedicated `v1.0.0` UI/Security/Skin review remains with Master
   Control.
+
+### 25.3 GitHub CI & Security Gate
+
+- **Code/tests/docs HEAD `3b8ba23`** (commits `66114c2` + `27a2b18` +
+  `3b8ba23` on top of Stage 1 `ef4a79f`):
+  - GitHub **CI** run **`50106689271`** — **SUCCESS** (verify job complete:
+    build, 255/255 tests, docs, skill, security, cold/report benches, SEA
+    package/bench/smoke; separate e2e job 47/47).
+  - GitHub **Security gate** run **`50106690874`** — **SUCCESS** (pinned
+    `sure-ci-gate@2d4e0465...`, denylist + reachable-history scan).
+- **Dedicated brain:** consolidation summary written to Positronic
+  `sure-accounting` (episode `83ebf183-0467-4d0d-8e77-a1e4d84e461d`); no
+  private IPs, credentials, or local paths recorded; `.positronic/` remains
+  gitignored.
