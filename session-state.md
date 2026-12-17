@@ -2719,13 +2719,20 @@ new-E2E matrix) remains ahead before `v1.0.0` review.
 
 ### 24.3 GitHub CI & Security Gate
 
-- **HEAD `2cf0b40`** (`fix(ui,e2e): stabilize mobile drawer clicks and synthetic
-dialog email` on top of Stage 1 `75a0e37`):
+- **Code HEAD `2cf0b40`** (`fix(ui,e2e): stabilize mobile drawer clicks and
+synthetic dialog email` on top of Stage 1 `75a0e37`):
   - GitHub **CI** run **`50088401037`** — **SUCCESS** (verify job complete:
     build, 248/248 tests, docs, skill, security, cold/report benches, SEA
     package/bench/smoke; separate E2E job 44/44).
   - GitHub **Security gate** run **`50088402922`** — **SUCCESS** (pinned
     `sure-ci-gate@2d4e0465...`, denylist + reachable-history scan).
+- **Docs/state HEAD `8d5b620`** (`docs: record Stage 1 UI overhaul CI and
+Security gate runs`): GitHub **CI** run **`50089045132`** **SUCCESS** and
+  **Security gate** run **`50089047017`** **SUCCESS**.
+- **Dedicated brain:** consolidation summary written to Positronic
+  `sure-accounting` (episode `5fd83e38-af14-4808-8ae5-74e30a55f779`); no
+  private IPs, credentials, or local paths recorded; `.positronic/` remains
+  gitignored.
 - Earlier Stage 1 push `75a0e37` exposed two CI-only issues that were fixed in
   `2cf0b40`: literal synthetic email literal in the new E2E test (replaced
   with runtime-constructed `dialog-<hex>@example.invalid`) and mobile drawer
