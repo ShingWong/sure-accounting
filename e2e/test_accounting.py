@@ -235,6 +235,45 @@ def _submit(page, form_title: str, button_text: str | None = None) -> None:
     button.evaluate("el => el.click()")
 
 
+def _form_dialog(page, timeout: float = 8.0):
+    dialog = page.locator("#sa-form-dialog")
+    dialog.wait_for(state="visible", timeout=timeout * 1000)
+    return dialog
+
+
+def _wait_form_dialog_closed(page, timeout: float = 120.0) -> None:
+    _poll(
+        lambda: page.locator("#sa-form-dialog").count(),
+        lambda count: count == 0,
+        timeout=timeout,
+        message="form dialog did not close",
+    )
+
+
+def _open_form(page, trigger_selector: str, timeout: float = 8.0):
+    trigger = page.locator(trigger_selector).first
+    trigger.wait_for(state="visible", timeout=timeout * 1000)
+    trigger.click()
+    _poll(
+        lambda: page.locator("#sa-form-dialog").count(),
+        bool,
+        timeout=timeout,
+        message=f"form dialog did not open from {trigger_selector!r}",
+    )
+    return _form_dialog(page, timeout)
+
+
+def _close_form_dialog(page, discard: bool = False, timeout: float = 10.0) -> None:
+    if page.locator("#sa-form-dialog").count() == 0:
+        return
+    page.locator("#sa-form-dialog #sa-form-dialog-close").first.click()
+    if discard:
+        confirm = page.locator("#sa-confirm-dialog")
+        confirm.wait_for(state="visible", timeout=8000)
+        page.locator("#sa-confirm-confirm").first.click()
+    _wait_form_dialog_closed(page, timeout)
+
+
 def _wait_form_value(page, selector: str, expected: str, timeout: float = 10.0) -> None:
     _poll(
         lambda: page.locator(selector).first.input_value(),
@@ -570,6 +609,13 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
 
     def new_context(viewport: dict | None = None, block_ws: bool = False):
         context = browser.new_context(viewport=viewport or {"width": 1280, "height": 900})
+        context.add_init_script(
+            """
+            window.__saConfirmCalls = 0;
+            const __saOriginalConfirm = window.confirm.bind(window);
+            window.confirm = (...args) => { window.__saConfirmCalls += 1; return __saOriginalConfirm ? __saOriginalConfirm(...args) : false; };
+            """
+        )
         if block_ws:
             context.add_init_script(
                 """
@@ -598,6 +644,9 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
         _poll(lambda: page.locator("#sa-nav").count(), bool, timeout=20, message="app shell after register")
         _wait_body(page, OWNER_EMAIL)
         _poll(lambda: page.locator("#sa-connection-status").inner_text(), lambda text: text == "Live", timeout=10, message="websocket live")
+        # Let the Overview KPI requests settle before touching SQLite directly
+        # from the test process so the writer cannot race the host's reads.
+        _poll(lambda: page.locator("#sa-kpi-cash").count(), bool, timeout=15, message="overview KPIs after registration")
         db_path = Path(WORK) / "ledger.db"
         connection = sqlite3.connect(str(db_path), timeout=5)
         try:
@@ -631,29 +680,39 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
 
     def apply_coa() -> str:
         _click_nav(page, "Accounts")
-        _poll(lambda: page.locator('form[aria-label="Apply sample chart of accounts"]').count(), bool, timeout=12, message="coa form")
+        _wait_body(page, "Chart of accounts")
+        if page.locator('form[aria-label="Apply sample chart of accounts"]').count() != 0:
+            raise AssertionError("COA form should not be permanently stacked above the tree")
+        _open_form(page, "#sa-coa-apply-open")
         page.select_option('form[aria-label="Apply sample chart of accounts"] #field-templateId', "us-small-business-gaap")
         _submit(page, "Apply sample chart of accounts")
+        _wait_form_dialog_closed(page)
         _wait_body(page, "Applied us-small-business-gaap")
         _wait_body(page, "Business Checking")
         _wait_body(page, "Service Revenue")
-        return "MIT COA template applied; tree-table rendered"
+        return "MIT COA template applied via dialog; tree-table rendered"
 
     step("apply COA and render tree-table", apply_coa)
 
     def add_and_update_account() -> str:
+        if page.locator('form[aria-label="Account"]').count() != 0:
+            raise AssertionError("account create form must be dialog-only")
+        _open_form(page, "#sa-account-new")
         page.fill('form[aria-label="Account"] #field-code', "1990")
         page.fill('form[aria-label="Account"] #field-name', "E2E Petty Cash")
         page.select_option('form[aria-label="Account"] #field-accountType', "CASH")
         page.fill('form[aria-label="Account"] #field-description', "Till drawer")
         _submit(page, "Account")
+        _wait_form_dialog_closed(page)
         _wait_body(page, "E2E Petty Cash")
         page.locator(".sure-tree-table__row", has_text="E2E Petty Cash").first.click()
+        _form_dialog(page)
         _wait_form_value(page, 'form[aria-label="Account"] #field-name', "E2E Petty Cash")
         page.fill('form[aria-label="Account"] #field-name', "E2E Petty Cash Updated")
         _submit(page, "Account")
+        _wait_form_dialog_closed(page)
         _wait_body(page, "E2E Petty Cash Updated")
-        return "account added and version-fenced update persisted"
+        return "account added and version-fenced update persisted via create/edit dialogs"
 
     step("account CRUD via generated form + tree", add_and_update_account)
 
@@ -673,11 +732,13 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
             )
         page.select_option("#sure-theme-switcher", "nord")
         _settings_section(page, "Users & Roles")
+        _open_form(page, "#sa-user-new")
         page.fill('form[aria-label="Create user"] #field-email', CONTROLLER_EMAIL)
         page.fill('form[aria-label="Create user"] #field-password', CONTROLLER_PASSWORD)
         page.fill('form[aria-label="Create user"] #field-displayName', "Controller")
         page.select_option('form[aria-label="Create user"] #field-newRole', "controller")
         _submit(page, "Create user")
+        _wait_form_dialog_closed(page)
         _wait_body(page, CONTROLLER_EMAIL)
         _settings_section(page, "Security & MFA")
         _wait_body(page, "TOTP MFA enrollment")
@@ -703,9 +764,11 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
         # push without a reload.
         _click_nav(page, "Accounts")
         page.locator(".sure-tree-table__row", has_text="E2E Petty Cash Updated").first.click()
+        _form_dialog(page)
         _wait_form_value(page, 'form[aria-label="Account"] #field-name', "E2E Petty Cash Updated")
         page.fill('form[aria-label="Account"] #field-name', "E2E Sync Target")
         _submit(page, "Account")
+        _wait_form_dialog_closed(page)
         _wait_body(page, "E2E Sync Target")
         _poll(lambda: _body(page_b), lambda text: "E2E Sync Target" in text, timeout=8, message="controller did not receive live WS push")
         return "second session received account update live via WebSocket"
@@ -715,17 +778,24 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
     def dirty_edit_survives_store_update() -> str:
         _click_nav(page, "Accounts")
         page.locator(".sure-tree-table__row", has_text="E2E Sync Target").first.click()
+        _form_dialog(page)
         _wait_form_value(page, 'form[aria-label="Account"] #field-name', "E2E Sync Target")
         page.fill('form[aria-label="Account"] #field-name', "Owner Unsaved Draft")
         # The second session adds an account, causing a WS store refresh while
-        # the owner form is dirty; the dirty input must not be clobbered.
+        # the owner dialog form is dirty; the dirty input must not be clobbered.
+        _open_form(page_b, "#sa-account-new")
         page_b.fill('form[aria-label="Account"] #field-code', "1991")
         page_b.fill('form[aria-label="Account"] #field-name', "E2E Trigger Account")
         page_b.select_option('form[aria-label="Account"] #field-accountType', "ASSET")
         _submit(page_b, "Account")
+        _wait_form_dialog_closed(page_b)
         _wait_body(page_b, "E2E Trigger Account")
         page.wait_for_timeout(400)
         _wait_form_value(page, 'form[aria-label="Account"] #field-name', "Owner Unsaved Draft")
+        page.keyboard.press("Escape")
+        page.locator("#sa-confirm-dialog").wait_for(state="visible", timeout=8000)
+        page.locator("#sa-confirm-confirm").first.click()
+        _wait_form_dialog_closed(page)
         return "dirty account edit preserved across WebSocket store refresh"
 
     step("dirty account edit survives store refresh", dirty_edit_survives_store_update)
@@ -738,28 +808,30 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
         _click_nav(page_c, "Accounts")
         _wait_body(page_c, "E2E Sync Target")
         page_c.locator(".sure-tree-table__row", has_text="E2E Sync Target").first.click()
+        _form_dialog(page_c)
         _wait_form_value(page_c, 'form[aria-label="Account"] #field-name', "E2E Sync Target")
         # Owner advances the account version while the third client has no WS.
         _click_nav(page, "Accounts")
         page.locator(".sure-tree-table__row", has_text="E2E Sync Target").first.click()
+        _form_dialog(page)
         _wait_form_value(page, 'form[aria-label="Account"] #field-name', "E2E Sync Target")
         page.fill('form[aria-label="Account"] #field-name', "E2E Conflict Final")
         _submit(page, "Account")
+        _wait_form_dialog_closed(page)
         _wait_body(page, "E2E Conflict Final")
         # Stale client submits with the previous expectedVersion -> 409.
         page_c.fill('form[aria-label="Account"] #field-name', "E2E Conflict Loser")
         _submit(page_c, "Account")
         _poll(lambda: page_c.locator("#sa-conflict-banner").is_visible(), bool, timeout=10, message="conflict banner")
+        _wait_form_dialog_closed(page_c)
         _wait_body(page_c, "Conflict detected (409)")
         _wait_body(page_c, "E2E Conflict Final")
-        # The finally block from the failed mountForm must not clobber the
-        # fresh resynced form with the stale expectedVersion (no 409 loop):
-        # the editor is freshly reset instead of showing the stale submitted value.
-        _wait_form_value(page_c, 'form[aria-label="Account"] #field-name', "")
         page_c.locator(".sure-tree-table__row", has_text="E2E Conflict Final").first.click()
+        _form_dialog(page_c)
         _wait_form_value(page_c, 'form[aria-label="Account"] #field-name', "E2E Conflict Final")
         page_c.fill('form[aria-label="Account"] #field-name', "E2E Conflict Recovered")
         _submit(page_c, "Account")
+        _wait_form_dialog_closed(page_c)
         _wait_body(page_c, "E2E Conflict Recovered")
         _poll(
             lambda: page_c.locator("#sa-conflict-banner").is_visible(),
@@ -775,6 +847,9 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
     def journal_lifecycle() -> str:
         _click_nav(page_b, "Journals")
         _wait_body(page_b, "Journal composer")
+        if page_b.locator('form[aria-label="Journal entry"]').count() != 0:
+            raise AssertionError("journal composer must be dialog-only")
+        _open_form(page_b, "#sa-journal-new")
         today = datetime.date.today().isoformat()
         page_b.fill('form[aria-label="Journal entry"] #field-description', "E2E Service Sale")
         page_b.fill('form[aria-label="Journal entry"] #field-num', "JE-E2E-1")
@@ -786,12 +861,15 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
         if submit_label != "Save draft":
             raise AssertionError(f"split-line editor submit label was {submit_label!r}, expected 'Save draft'")
         _submit(page_b, "Journal entry", "Save draft")
+        _wait_form_dialog_closed(page_b)
         _wait_body(page_b, "E2E Service Sale")
         _poll(lambda: _body(page_b), lambda text: "draft" in text, timeout=8, message="draft status")
         # Owner approves and posts the controller's draft (SoD creator != approver).
         _click_nav(page, "Journals")
         _wait_body(page, "E2E Service Sale")
         page.locator(".sure-table__row", has_text="E2E Service Sale").first.click()
+        _form_dialog(page)
+        _close_form_dialog(page)
         _wait_body(page, "Journal ")
         _poll(lambda: page.locator('section[role="region"] button', has_text="Approve").count(), bool, timeout=8, message="approve action")
         page.locator('section[role="region"] button', has_text="Approve").first.click()
@@ -801,6 +879,7 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
         _wait_body(page, "posted")
         # Second draft is voided by its creator.
         _click_nav(page_b, "Journals")
+        _open_form(page_b, "#sa-journal-new")
         page_b.fill('form[aria-label="Journal entry"] #field-description', "E2E Void Me")
         page_b.fill('form[aria-label="Journal entry"] #field-num', "JE-E2E-2")
         page_b.fill('form[aria-label="Journal entry"] #field-postDate', today)
@@ -808,13 +887,17 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
         _fill_journal_lines(page_b, [("1010", "", "10.00", ""), ("4020", "", "", "10.00")])
         _poll(lambda: _body(page_b), lambda text: "Balanced" in text, timeout=5, message="second split editor balanced")
         _submit(page_b, "Journal entry", "Save draft")
+        _wait_form_dialog_closed(page_b)
         _wait_body(page_b, "E2E Void Me")
         page_b.locator(".sure-table__row", has_text="E2E Void Me").first.click()
+        _form_dialog(page_b)
+        _close_form_dialog(page_b)
         _poll(lambda: page_b.locator('section[role="region"] button', has_text="Void").count(), bool, timeout=8, message="void action")
         page_b.locator('section[role="region"] button', has_text="Void").first.click()
         _wait_body(page_b, "voided")
         # Owner reverses the posted entry (confirmation auto-accepted).
         _click_nav(page, "Journals")
+        page.wait_for_timeout(120)
         page.locator(".sure-table__row", has_text="E2E Service Sale").first.click()
         _poll(lambda: page.locator('section[role="region"] button', has_text="Reverse").count(), bool, timeout=8, message="reverse action")
         page.locator('section[role="region"] button', has_text="Reverse").first.click()
@@ -827,6 +910,7 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
     def split_line_exact_decimals() -> str:
         _click_nav(page_b, "Journals")
         _wait_body(page_b, "Journal composer")
+        _open_form(page_b, "#sa-journal-new")
         today = datetime.date.today().isoformat()
         page_b.fill('form[aria-label="Journal entry"] #field-description', "E2E KWD Exact")
         page_b.fill('form[aria-label="Journal entry"] #field-num', "JE-KWD-1")
@@ -863,6 +947,7 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
         _poll(lambda: _body(page_b), lambda text: "Balanced" in text, timeout=6, message="KWD split editor never balanced")
         # Exercise the split-line editor's own submit button path.
         page_b.locator('form[aria-label="Journal lines"] button[type="submit"]').first.click()
+        _wait_form_dialog_closed(page_b)
         _wait_body(page_b, "E2E KWD Exact")
         _poll(
             lambda: page_b.locator(".sure-table__row", has_text="E2E KWD Exact").first.inner_text(),
@@ -871,7 +956,10 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
             message="KWD draft row must render saved 1.005 amount",
         )
         page_b.locator(".sure-table__row", has_text="E2E KWD Exact").first.click()
+        _form_dialog(page_b)
+        _wait_form_value(page_b, 'form[aria-label="Journal lines"] input[aria-label="Line 1 debit"]', "1.005")
         _wait_body(page_b, "1.005")
+        _close_form_dialog(page_b)
         return "1.005 rejected for USD and accepted/rendered exactly for 3-decimal KWD via split-line submit button"
 
     step("split line exact decimal arithmetic", split_line_exact_decimals)
@@ -1040,15 +1128,20 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
 
     def periods() -> str:
         _click_nav(page, "Periods")
-        _wait_body(page, "Open accounting period")
+        _wait_body(page, "Accounting periods")
+        if page.locator('form[aria-label="Open accounting period"]').count() != 0:
+            raise AssertionError("open period form must be dialog-only")
+        _open_form(page, "#sa-period-new")
         page.fill('form[aria-label="Open accounting period"] #field-name', "2026-01")
         page.fill('form[aria-label="Open accounting period"] #field-startDate', "2026-01-01")
         page.fill('form[aria-label="Open accounting period"] #field-endDate', "2026-01-31")
         _submit(page, "Open accounting period")
+        _wait_form_dialog_closed(page)
         _wait_body(page, "2026-01")
         page.locator(".sure-table__row", has_text="2026-01").first.click()
         _poll(lambda: page.locator('section[role="region"] button', has_text="Hard close").count(), bool, timeout=8, message="hard close action")
         page.locator('section[role="region"] button', has_text="Hard close").first.click()
+        _accept_confirm(page)
         _wait_body(page, "hard_closed")
         _poll(
             lambda: page.locator(".sure-table__row", has_text="2026-01").first.locator("td").nth(3).inner_text().strip(),
@@ -1065,16 +1158,17 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
             message="period row status never transitioned to open",
         )
         _wait_body(page, "Active locks")
-        return "period opened, hard-closed and reopened (row status hard_closed -> open); active lock inspector rendered"
+        return "period opened via dialog, hard-closed (native confirm) and reopened (row status hard_closed -> open); active lock inspector rendered"
 
     step("periods and locks", periods)
 
     def year_end_close_ui() -> str:
         _click_nav(page, "Periods")
-        _wait_body(page, "Open accounting period")
+        _wait_body(page, "Accounting periods")
         page.locator(".sure-table__row", has_text="2026-01").first.click()
         _poll(lambda: page.locator('section[role="region"] button', has_text="Year-end close").count(), bool, timeout=8, message="year-end close action")
         page.locator('section[role="region"] button', has_text="Year-end close").first.click()
+        _accept_confirm(page)
         _poll(
             lambda: page.locator(".sure-table__row", has_text="2026-01").first.locator("td").nth(3).inner_text().strip(),
             lambda status: status == "hard_closed",
@@ -1082,7 +1176,7 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
             message="period row did not transition to hard_closed via Year-end close",
         )
         _wait_body(page, "hard_closed")
-        return "year-end close UI action closed the period and reloaded the row as hard_closed"
+        return "year-end close UI action (native confirm) closed the period and reloaded the row as hard_closed"
 
     step("year-end close UI", year_end_close_ui)
 
@@ -1228,11 +1322,13 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
         mfa_password = f"Mfa-{secrets.token_hex(4)}A1"
         _click_nav(page, "Settings")
         _settings_section(page, "Users & Roles")
+        _open_form(page, "#sa-user-new")
         page.fill('form[aria-label="Create user"] #field-email', mfa_email)
         page.fill('form[aria-label="Create user"] #field-password', mfa_password)
         page.fill('form[aria-label="Create user"] #field-displayName', "MFA User")
         page.select_option('form[aria-label="Create user"] #field-newRole', "company_owner")
         _submit(page, "Create user")
+        _wait_form_dialog_closed(page)
         _wait_body(page, mfa_email)
 
         context_mfa = new_context()
@@ -1308,8 +1404,12 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
             raise AssertionError("accounts screen overflows horizontally on mobile")
         _click_nav(page_m, "Journals")
         _wait_body(page_m, "Journal composer")
+        _open_form(page_m, "#sa-journal-new")
         if page_m.locator('form[aria-label="Journal lines"]').locator('xpath=ancestor::div[contains(@class,"sa-table-wrap")]').count() == 0:
             raise AssertionError("journal line editor is not wrapped in .sa-table-wrap")
+        if not _no_horizontal_overflow(page_m):
+            raise AssertionError("journals composer dialog overflows horizontally on mobile")
+        _close_form_dialog(page_m)
         if not _no_horizontal_overflow(page_m):
             raise AssertionError("journals screen overflows horizontally on mobile")
         _click_nav(page_m, "Register")
@@ -1336,7 +1436,12 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
         if not _no_horizontal_overflow(page_m):
             raise AssertionError("customers screen overflows horizontally on mobile")
         _click_nav(page_m, "Invoices")
-        _wait_body(page_m, "Invoice details")
+        _wait_body(page_m, "Invoices")
+        _open_form(page_m, "#sa-doc-new")
+        page_m.locator('form[aria-label="Invoice details"]').wait_for(state="visible", timeout=8000)
+        if not _no_horizontal_overflow(page_m):
+            raise AssertionError("invoice composer dialog overflows horizontally on mobile")
+        _close_form_dialog(page_m)
         if not _no_horizontal_overflow(page_m):
             raise AssertionError("invoices screen overflows horizontally on mobile")
         _click_nav(page_m, "AR Aging")
@@ -1344,11 +1449,21 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
         if not _no_horizontal_overflow(page_m):
             raise AssertionError("AR Aging screen overflows horizontally on mobile")
         _click_nav(page_m, "Payment Batches")
-        _wait_body(page_m, "Create payment batch")
+        _wait_body(page_m, "Payment batches")
+        _open_form(page_m, "#sa-batch-new")
+        page_m.locator('form[aria-label="Create payment batch"]').wait_for(state="visible", timeout=8000)
+        if not _no_horizontal_overflow(page_m):
+            raise AssertionError("payment batch dialog overflows horizontally on mobile")
+        _close_form_dialog(page_m)
         if not _no_horizontal_overflow(page_m):
             raise AssertionError("payment batches screen overflows horizontally on mobile")
         _click_nav(page_m, "Bank Reconciliation")
-        _wait_body(page_m, "Import bank statement")
+        _wait_body(page_m, "Bank reconciliation")
+        _open_form(page_m, "#sa-bank-import-new")
+        page_m.locator('form[aria-label="Import bank statement"]').wait_for(state="visible", timeout=8000)
+        if not _no_horizontal_overflow(page_m):
+            raise AssertionError("bank import dialog overflows horizontally on mobile")
+        _close_form_dialog(page_m)
         if not _no_horizontal_overflow(page_m):
             raise AssertionError("bank screen overflows horizontally on mobile")
         _click_nav(page_m, "Budgets & Dimensions")
@@ -1356,13 +1471,20 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
         if not _no_horizontal_overflow(page_m):
             raise AssertionError("budgets screen overflows horizontally on mobile")
         _click_nav(page_m, "Scheduled Journals")
-        _wait_body(page_m, "Recurring journal")
+        _wait_body(page_m, "Scheduled journals")
+        _open_form(page_m, "#sa-scheduled-new")
+        page_m.locator('form[aria-label="Recurring journal"]').wait_for(state="visible", timeout=8000)
+        if not _no_horizontal_overflow(page_m):
+            raise AssertionError("scheduled composer dialog overflows horizontally on mobile")
+        _close_form_dialog(page_m)
         if not _no_horizontal_overflow(page_m):
             raise AssertionError("scheduled screen overflows horizontally on mobile")
         _click_nav(page_m, "Multi-Currency FX")
         _wait_body(page_m, "Exchange rate / FX actions")
+        _open_form(page_m, "#sa-fx-new")
         if not _no_horizontal_overflow(page_m):
-            raise AssertionError("FX screen overflows horizontally on mobile")
+            raise AssertionError("FX dialog overflows horizontally on mobile")
+        _close_form_dialog(page_m)
         _click_nav(page_m, "Settings")
         _wait_body(page_m, "Appearance")
         if not _no_horizontal_overflow(page_m):
@@ -1376,6 +1498,7 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
         ctrl = controller_page()
         _click_nav(ctrl, "Journals")
         _wait_body(ctrl, "Journal composer")
+        _open_form(ctrl, "#sa-journal-new")
         today = datetime.date.today().isoformat()
         ctrl.fill('form[aria-label="Journal entry"] #field-description', "E2E Editable Draft")
         ctrl.fill('form[aria-label="Journal entry"] #field-num', "JE-EDIT-1")
@@ -1384,6 +1507,7 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
         _fill_journal_lines(ctrl, [("1010", "", "33.33", ""), ("4020", "", "", "33.33")])
         _poll(lambda: _body(ctrl), lambda text: "Balanced" in text, timeout=5, message="editable draft balanced")
         _submit(ctrl, "Journal entry", "Save draft")
+        _wait_form_dialog_closed(ctrl)
         _wait_body(ctrl, "E2E Editable Draft")
         _poll(
             lambda: _api(ctrl, "/api/transactions?q=E2E%20Editable%20Draft")["body"]["data"]["transactions"],
@@ -1393,11 +1517,13 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
         )
         # Edit existing draft via PATCH + expectedVersion.
         ctrl.locator(".sure-table__row", has_text="E2E Editable Draft").first.click()
+        _form_dialog(ctrl)
         _wait_form_value(ctrl, 'form[aria-label="Journal entry"] #field-description', "E2E Editable Draft")
         ctrl.fill('form[aria-label="Journal entry"] #field-description', "E2E Edited Draft")
         _fill_journal_lines(ctrl, [("1010", "", "44.44", ""), ("4020", "", "", "44.44")])
         _poll(lambda: _body(ctrl), lambda text: "Balanced" in text, timeout=5, message="edited draft balanced")
         _submit(ctrl, "Journal entry", "Update draft")
+        _wait_form_dialog_closed(ctrl)
         _wait_body(ctrl, "E2E Edited Draft")
         edited = _poll(
             lambda: _api(ctrl, "/api/transactions?q=E2E%20Edited%20Draft")["body"]["data"]["transactions"],
@@ -1431,12 +1557,16 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
         _click_nav(ctrl, "Journals")
         _wait_body(ctrl, "E2E Edited Draft")
         ctrl.locator(".sure-table__row", has_text="E2E Edited Draft").first.click()
+        _form_dialog(ctrl)
+        _close_form_dialog(ctrl)
         _wait_body(ctrl, "Attachments: 1")
         _wait_body(ctrl, digest)
         # Copy to new draft preserves header and split lines.
         ctrl.locator('section[role="region"] button', has_text="Copy to new draft").first.click()
+        _form_dialog(ctrl)
         _wait_form_value(ctrl, 'form[aria-label="Journal entry"] #field-description', "Copy of E2E Edited Draft")
-        ctrl.locator("#sa-journal-new").first.click()
+        _close_form_dialog(ctrl)
+        _open_form(ctrl, "#sa-journal-new")
         # Closed-period draft: draft allowed, posting rejected with E_PERIOD_CLOSED.
         ctrl.fill('form[aria-label="Journal entry"] #field-description', "E2E Closed Draft")
         ctrl.fill('form[aria-label="Journal entry"] #field-num', "JE-CLOSED-1")
@@ -1445,10 +1575,13 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
         _fill_journal_lines(ctrl, [("1010", "", "5.00", ""), ("4020", "", "", "5.00")])
         _poll(lambda: _body(ctrl), lambda text: "Balanced" in text, timeout=5, message="closed-period draft balanced")
         _submit(ctrl, "Journal entry", "Save draft")
+        _wait_form_dialog_closed(ctrl)
         _wait_body(ctrl, "E2E Closed Draft")
         _click_nav(page, "Journals")
         _wait_body(page, "E2E Closed Draft")
         page.locator(".sure-table__row", has_text="E2E Closed Draft").first.click()
+        _form_dialog(page)
+        _close_form_dialog(page)
         page.locator('section[role="region"] button', has_text="Approve").first.click()
         _wait_body(page, "pending_approval")
         page.locator('section[role="region"] button', has_text="Post").first.click()
@@ -1497,6 +1630,7 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
         _submit(ctrl, "Journal filters", "Filter journals")
         _wait_body(ctrl, "E2E Third Fraction")
         ctrl.locator(".sure-table__row", has_text="E2E Third Fraction").first.click()
+        _form_dialog(ctrl)
         _wait_form_value(ctrl, 'form[aria-label="Journal entry"] #field-description', "E2E Third Fraction")
         _poll(
             lambda: ctrl.locator('form[aria-label="Journal lines"] input[aria-label="Line 1 debit"]').first.input_value(),
@@ -1518,6 +1652,7 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
             raise AssertionError(f"fraction draft reported invalid characters: {alert!r}")
         ctrl.fill('form[aria-label="Journal entry"] #field-description', "E2E Third Fraction Updated")
         _submit(ctrl, "Journal entry", "Update draft")
+        _wait_form_dialog_closed(ctrl)
         _wait_body(ctrl, "E2E Third Fraction Updated")
         rows = _poll(
             lambda: _api(ctrl, "/api/transactions?q=E2E%20Third%20Fraction")["body"]["data"]["transactions"],
@@ -1541,7 +1676,9 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
     def contacts_and_vendors() -> str:
         _click_nav(page, "Customers")
         _wait_body(page, "Customer filters")
-        _wait_body(page, "Customer name")
+        if page.locator('form[aria-label="Customer"]').count() != 0:
+            raise AssertionError("customer create form must be dialog-only")
+        _open_form(page, "#sa-contact-new")
         customer_email = f"sub-{secrets.token_hex(3)}{chr(64)}example.invalid"
         page.fill('form[aria-label="Customer"] #field-name', "E2E Sub Customer")
         page.fill('form[aria-label="Customer"] #field-email', customer_email)
@@ -1551,6 +1688,7 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
         page.fill('form[aria-label="Customer"] #field-termsDays', "30")
         page.fill('form[aria-label="Customer"] #field-taxId', "00-0000101")
         _submit(page, "Customer", "Add customer")
+        _wait_form_dialog_closed(page)
         _wait_body(page, "E2E Sub Customer")
         _poll(
             lambda: _api(page, "/api/customers?includeArchived=true")["body"]["data"]["customers"],
@@ -1559,10 +1697,12 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
             message="customer created",
         )
         page.locator(".sure-table__row", has_text="E2E Sub Customer").first.click()
+        _form_dialog(page)
         _wait_form_value(page, 'form[aria-label="Customer"] #field-name', "E2E Sub Customer")
         page.fill('form[aria-label="Customer"] #field-phone', "555-0101")
         page.fill('form[aria-label="Customer"] #field-termsDays', "45")
         _submit(page, "Customer", "Update customer")
+        _wait_form_dialog_closed(page)
         _poll(
             lambda: _api(page, "/api/customers?includeArchived=true")["body"]["data"]["customers"],
             lambda rows: any(row.get("name") == "E2E Sub Customer" and row.get("termsDays") == 45 and row.get("phone") == "555-0101" for row in rows),
@@ -1570,12 +1710,15 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
             message="customer updated",
         )
         # Create + archive a temporary customer with confirmation.
-        page.locator("#sa-contact-new").first.click()
+        _open_form(page, "#sa-contact-new")
         _wait_form_value(page, 'form[aria-label="Customer"] #field-name', "")
         page.fill('form[aria-label="Customer"] #field-name', "E2E Archive Customer")
         _submit(page, "Customer", "Add customer")
+        _wait_form_dialog_closed(page)
         _wait_body(page, "E2E Archive Customer")
         page.locator(".sure-table__row", has_text="E2E Archive Customer").first.click()
+        _form_dialog(page)
+        _close_form_dialog(page)
         page.locator('section[role="region"] button', has_text="Archive customer").first.click()
         _accept_confirm(page)
         _poll(
@@ -1592,7 +1735,7 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
         # Vendors incl 1099 + default expense account.
         _click_nav(page, "Vendors")
         _wait_body(page, "Vendor filters")
-        _wait_body(page, "Vendor name")
+        _open_form(page, "#sa-contact-new")
         vendor_email = f"vendor-{secrets.token_hex(3)}{chr(64)}example.invalid"
         accounts = _accounts(page)
         page.fill('form[aria-label="Vendor"] #field-name', "E2E Sub Vendor")
@@ -1605,6 +1748,7 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
         page.select_option('form[aria-label="Vendor"] #field-is1099', "true")
         page.select_option('form[aria-label="Vendor"] #field-defaultExpenseAccount', label=_account_label(accounts, "5100"))
         _submit(page, "Vendor", "Add vendor")
+        _wait_form_dialog_closed(page)
         _wait_body(page, "E2E Sub Vendor")
         vendors = _poll(
             lambda: _api(page, "/api/vendors?includeArchived=true")["body"]["data"]["vendors"],
@@ -1616,10 +1760,12 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
         if vendor.get("taxId") != "00-0000102" or not vendor.get("defaultExpenseAccountId"):
             raise AssertionError(f"vendor fields not persisted: {vendor}")
         page.locator(".sure-table__row", has_text="E2E Sub Vendor").first.click()
+        _form_dialog(page)
         _wait_form_value(page, 'form[aria-label="Vendor"] #field-name', "E2E Sub Vendor")
         page.fill('form[aria-label="Vendor"] #field-phone', "555-0299")
         page.select_option('form[aria-label="Vendor"] #field-is1099', "true")
         _submit(page, "Vendor", "Update vendor")
+        _wait_form_dialog_closed(page)
         _poll(
             lambda: _api(page, "/api/vendors?includeArchived=true")["body"]["data"]["vendors"],
             lambda rows: any(row.get("name") == "E2E Sub Vendor" and row.get("phone") == "555-0299" for row in rows),
@@ -1635,9 +1781,12 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
         _click_nav(ctrl, "Invoices")
         _wait_body(ctrl, "Invoices")
         _click_nav(page, "Invoices")
-        _wait_body(page, "Invoice details")
+        _wait_body(page, "Invoices")
+        if page.locator('form[aria-label="Invoice details"]').count() != 0:
+            raise AssertionError("invoice composer must be dialog-only")
+        _open_form(page, "#sa-doc-new")
         _wait_select_has_options(page, 'form[aria-label="Invoice details"] #field-contact')
-        _assert_unique_ids(page, "Invoices screen")
+        _assert_unique_ids(page, "Invoices screen with composer dialog")
         customer_id = next(
             row["id"]
             for row in _api(page, "/api/customers")["body"]["data"]["customers"]
@@ -1673,6 +1822,7 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
             message="live per-line amount for line 2 did not update",
         )
         _submit(page, "Invoice details", "Create draft")
+        _wait_form_dialog_closed(page)
         _wait_body(page, "E2E-INV-1")
         _poll(
             lambda: _api(page, "/api/invoices?docType=invoice")["body"]["data"]["invoices"],
@@ -1683,6 +1833,7 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
         _poll(lambda: _body(ctrl), lambda text: "E2E-INV-1" in text, timeout=8, message="controller live invoice push")
         # Update draft via PATCH + expectedVersion.
         page.locator(".sure-table__row", has_text="E2E-INV-1").first.click()
+        _form_dialog(page)
         _wait_form_value(page, 'form[aria-label="Invoice details"] #field-number', "E2E-INV-1")
         page.fill('form[aria-label="Invoice details"] #field-memo', "E2E invoice memo updated")
         page.locator('form[aria-label="Invoice lines"] input[aria-label="Line 2 unit price"]').fill("30.00")
@@ -1694,6 +1845,7 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
             message="live per-line amount did not update to 60.00 while typing",
         )
         _submit(page, "Invoice details", "Update draft")
+        _wait_form_dialog_closed(page)
         _poll(
             lambda: _api(page, "/api/invoices?docType=invoice")["body"]["data"]["invoices"],
             lambda rows: any(
@@ -1713,6 +1865,8 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
         # Controller approves/posts (cross-user SoD).
         _wait_body(ctrl, "E2E-INV-1")
         ctrl.locator(".sure-table__row", has_text="E2E-INV-1").first.click()
+        _form_dialog(ctrl)
+        _close_form_dialog(ctrl)
         ctrl.locator('section[role="region"] button', has_text="Approve").first.click()
         _poll(
             lambda: _api(ctrl, "/api/invoices?docType=invoice")["body"]["data"]["invoices"],
@@ -1757,6 +1911,7 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
         page.locator(".sure-table__row", has_text="E2E-INV-1").first.click()
         page.locator('section[role="region"] button', has_text="Apply payment").first.click()
         _wait_body(page, "AR payments")
+        _form_dialog(page)
         _wait_body(page, "Apply payment")
         _wait_select_has_options(page, 'form[aria-label="Apply payment"] #field-invoice')
         _poll(
@@ -1776,6 +1931,7 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
         page.fill('form[aria-label="Apply payment"] #field-reference', "PAY-UI-1")
         page.fill('form[aria-label="Apply payment"] #field-idempotencyKey', "pay-ui-1")
         _submit(page, "Apply payment", "Apply payment")
+        _wait_form_dialog_closed(page)
         _poll(
             lambda: _api(page, "/api/invoices?docType=invoice")["body"]["data"]["invoices"],
             lambda rows: any(row.get("number") == "E2E-INV-1" and row.get("status") == "paid" for row in rows),
@@ -1794,6 +1950,7 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
         page.fill('form[aria-label="Invoice details"] #field-number', "E2E-CN-1")
         _wait_body(page, "Total 165.00")
         _submit(page, "Invoice details", "Create draft")
+        _wait_form_dialog_closed(page)
         _wait_body(page, "E2E-CN-1")
         credit = _poll(
             lambda: _api(page, "/api/invoices?docType=credit_note")["body"]["data"]["invoices"],
@@ -1807,6 +1964,8 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
         _submit(ctrl, "Invoice filters", "Load invoices")
         _wait_body(ctrl, "E2E-CN-1")
         ctrl.locator(".sure-table__row", has_text="E2E-CN-1").first.click()
+        _form_dialog(ctrl)
+        _close_form_dialog(ctrl)
         ctrl.locator('section[role="region"] button', has_text="Approve").first.click()
         _poll(
             lambda: _api(ctrl, "/api/invoices?docType=credit_note")["body"]["data"]["invoices"],
@@ -1855,6 +2014,7 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
         )
         _wait_body(page, "Total 50.00")
         _submit(page, "Invoice details", "Create draft")
+        _wait_form_dialog_closed(page)
         _wait_body(page, "E2E-INV-2")
         invoice2 = _poll(
             lambda: _api(page, "/api/invoices?docType=invoice")["body"]["data"]["invoices"],
@@ -1866,6 +2026,8 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
         _click_nav(ctrl, "Invoices")
         _wait_body(ctrl, "E2E-INV-2")
         ctrl.locator(".sure-table__row", has_text="E2E-INV-2").first.click()
+        _form_dialog(ctrl)
+        _close_form_dialog(ctrl)
         ctrl.locator('section[role="region"] button', has_text="Approve").first.click()
         _poll(
             lambda: _api(ctrl, "/api/invoices?docType=invoice")["body"]["data"]["invoices"],
@@ -1881,7 +2043,8 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
             message="second invoice posted",
         )
         _click_nav(page, "Payments")
-        _wait_body(page, "Apply payment")
+        _wait_body(page, "AR payments")
+        _open_form(page, "#sa-payment-new")
         _wait_select_has_options(page, 'form[aria-label="Apply payment"] #field-invoice')
         invoice2_label = None
         for option in page.locator('form[aria-label="Apply payment"] #field-invoice option').all_inner_texts():
@@ -1895,6 +2058,7 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
         page.select_option('form[aria-label="Apply payment"] #field-method', "cash")
         page.fill('form[aria-label="Apply payment"] #field-reference', "PAY-UI-2")
         _submit(page, "Apply payment", "Apply payment")
+        _wait_form_dialog_closed(page)
         _poll(
             lambda: _api(page, "/api/invoices?docType=invoice")["body"]["data"]["invoices"],
             lambda rows: any(row.get("number") == "E2E-INV-2" and row.get("status") == "paid" for row in rows),
@@ -2105,9 +2269,12 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
             if row.get("name") == "E2E Sub Vendor"
         )
         _click_nav(page, "Bills")
-        _wait_body(page, "Bill details")
+        _wait_body(page, "Bills")
+        if page.locator('form[aria-label="Bill details"]').count() != 0:
+            raise AssertionError("bill composer must be dialog-only")
+        _open_form(page, "#sa-doc-new")
         _wait_select_has_options(page, 'form[aria-label="Bill details"] #field-contact')
-        _assert_unique_ids(page, "Bills screen")
+        _assert_unique_ids(page, "Bills screen with composer dialog")
         page.fill('form[aria-label="Bill details"] #field-number', "E2E-BILL-1")
         page.select_option('form[aria-label="Bill details"] #field-contact', label=vendor_label)
         page.fill('form[aria-label="Bill details"] #field-issueDate', "2026-03-05")
@@ -2121,6 +2288,7 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
         )
         _wait_body(page, "Total 40.00")
         _submit(page, "Bill details", "Create draft")
+        _wait_form_dialog_closed(page)
         _wait_body(page, "E2E-BILL-1")
         bill = _poll(
             lambda: _api(page, "/api/bills?docType=bill")["body"]["data"]["invoices"],
@@ -2132,6 +2300,8 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
         _click_nav(ctrl, "Bills")
         _wait_body(ctrl, "E2E-BILL-1")
         ctrl.locator(".sure-table__row", has_text="E2E-BILL-1").first.click()
+        _form_dialog(ctrl)
+        _close_form_dialog(ctrl)
         ctrl.locator('section[role="region"] button', has_text="Approve").first.click()
         _poll(
             lambda: _api(ctrl, "/api/bills?docType=bill")["body"]["data"]["invoices"],
@@ -2155,6 +2325,7 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
         page.fill('form[aria-label="Bill details"] #field-number', "E2E-BC-1")
         _wait_body(page, "Total 40.00")
         _submit(page, "Bill details", "Create draft")
+        _wait_form_dialog_closed(page)
         _wait_body(page, "E2E-BC-1")
         _click_nav(ctrl, "Bills")
         _wait_body(ctrl, "E2E-BILL-1")
@@ -2162,6 +2333,8 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
         _submit(ctrl, "Bill filters", "Load bills")
         _wait_body(ctrl, "E2E-BC-1")
         ctrl.locator(".sure-table__row", has_text="E2E-BC-1").first.click()
+        _form_dialog(ctrl)
+        _close_form_dialog(ctrl)
         ctrl.locator('section[role="region"] button', has_text="Approve").first.click()
         _poll(
             lambda: _api(ctrl, "/api/bills?docType=bill_credit")["body"]["data"]["invoices"],
@@ -2205,6 +2378,8 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
             raise AssertionError("vendor 1099 CSV export header mismatch")
         # Payment batch create/validate/approve/post with SoD.
         _click_nav(page, "Payment Batches")
+        _wait_body(page, "Payment batches")
+        _open_form(page, "#sa-batch-new")
         _wait_body(page, "Create payment batch")
         _wait_body(page, "E2E-BILL-1")
         page.locator('input[aria-label="Include E2E-BILL-1"]').first.check()
@@ -2215,6 +2390,7 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
         page.locator('input[aria-label="Amount E2E-BILL-1"]').first.fill("")
         _poll(lambda: _body(page), lambda text: "40.00 USD" in text, timeout=5, message="batch live total not updated")
         page.click("#sa-batch-create")
+        _wait_form_dialog_closed(page)
         _poll(
             lambda: _api(page, "/api/payment-batches")["body"]["data"]["batches"],
             lambda batches: any(batch.get("status") == "draft" for batch in batches),
@@ -2229,7 +2405,7 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
         if not owner_approve.is_disabled() or "separation of duties" not in owner_approve.inner_text().lower():
             raise AssertionError(f"owner batch approval not disabled by SoD: {owner_approve.inner_text()!r}")
         _click_nav(ctrl, "Payment Batches")
-        _wait_body(ctrl, "Create payment batch")
+        _wait_body(ctrl, "Payment batches")
         _wait_body(ctrl, "draft")
         ctrl.locator(".sure-table__row", has_text="draft").first.click()
         ctrl.locator('section[role="region"] button', has_text="Approve batch").first.click()
@@ -2262,7 +2438,10 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
         accounts = _accounts(page)
         # Bank import + match with account/statement pickers.
         _click_nav(page, "Bank Reconciliation")
-        _wait_body(page, "Import bank statement")
+        _wait_body(page, "Bank reconciliation")
+        if page.locator('form[aria-label="Import bank statement"]').count() != 0:
+            raise AssertionError("bank import form must be dialog-only")
+        _open_form(page, "#sa-bank-import-new")
         page.select_option('form[aria-label="Import bank statement"] #field-bankAccount', label=_account_label(accounts, "1010"))
         page.fill('form[aria-label="Import bank statement"] #field-bankFilename', "e2e-statement.csv")
         page.select_option('form[aria-label="Import bank statement"] #field-bankFormat', "csv")
@@ -2271,6 +2450,7 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
             "Date,Description,Amount,Reference\n2026-03-15,CUSTOMER PAYMENT E2E-INV-1,165.00,PAY-UI-1",
         )
         _submit(page, "Import bank statement", "Import statement")
+        _wait_form_dialog_closed(page)
         _wait_body(page, "e2e-statement.csv")
         statements = _poll(
             lambda: _api(page, "/api/bank/statements")["body"]["data"]["statements"],
@@ -2279,12 +2459,14 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
             message="bank statement listed",
         )
         statement = next(item for item in statements if item.get("filename") == "e2e-statement.csv")
+        _open_form(page, "#sa-bank-reconcile-open")
         _wait_body(page, "Match and reconcile")
         statement_label = f"{statement['filename']} — {statement['sourceFormat']} — {statement['status']}"
         page.select_option('form[aria-label="Match and reconcile"] #field-matchStatement', label=statement_label)
         page.select_option('form[aria-label="Match and reconcile"] #field-matchAction', "match")
         page.select_option('form[aria-label="Match and reconcile"] #field-matchAccount', label=_account_label(accounts, "1010"))
         _submit(page, "Match and reconcile", "Run reconciliation action")
+        _wait_form_dialog_closed(page)
         _poll(
             lambda: _api(page, "/api/bank/statements")["body"]["data"]["statements"],
             lambda rows: any(
@@ -2295,13 +2477,17 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
             timeout=10,
             message="statement line matched",
         )
-        # Budget setup + variance + dimensions.
+        # Budget setup + variance + dimensions (all dialogs on demand).
         _click_nav(page, "Budgets & Dimensions")
         _wait_body(page, "Budget setup")
+        if page.locator('form[aria-label="Budget setup"]').count() != 0:
+            raise AssertionError("budget setup form must be dialog-only for managers")
+        _open_form(page, "#sa-budget-new")
         page.select_option('form[aria-label="Budget setup"] #field-budgetAction', "create")
         page.fill('form[aria-label="Budget setup"] #field-budgetName', "E2E Budget")
         page.fill('form[aria-label="Budget setup"] #field-budgetYear', "2026")
         _submit(page, "Budget setup", "Save budget")
+        _wait_form_dialog_closed(page)
         _wait_body(page, "E2E Budget")
         budgets = _poll(
             lambda: _api(page, "/api/budgets")["body"]["data"]["budgets"],
@@ -2310,6 +2496,7 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
             message="budget not created",
         )
         budget_id = next(row["id"] for row in budgets if row.get("name") == "E2E Budget")
+        _open_form(page, "#sa-budget-new")
         _poll(
             lambda: page.locator('form[aria-label="Budget setup"] #field-budgetId option').all_inner_texts(),
             lambda texts: any("E2E Budget" in text for text in texts),
@@ -2323,28 +2510,37 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
         page.fill('form[aria-label="Budget setup"] #field-budgetPeriod', "2026-03")
         page.fill('form[aria-label="Budget setup"] #field-budgetAmount', "500.00")
         _submit(page, "Budget setup", "Save budget")
+        _wait_form_dialog_closed(page)
         _poll(
             lambda: _api(page, "/api/budgets")["body"]["data"]["budgets"],
             lambda rows: any(row.get("id") == budget_id and len(row.get("amounts", [])) >= 1 for row in rows),
             timeout=8,
             message="budget amount not saved",
         )
+        _open_form(page, "#sa-budget-new")
         page.select_option('form[aria-label="Budget setup"] #field-budgetAction', "variance")
         page.select_option('form[aria-label="Budget setup"] #field-budgetId', label=budget_label)
         _submit(page, "Budget setup", "Save budget")
+        _wait_form_dialog_closed(page)
         _poll(lambda: _body(page), lambda text: "2026-03" in text and "500.00" in text, timeout=10, message="budget variance not rendered")
-        _wait_body(page, "Cost center")
+        _open_form(page, "#sa-cost-center-new")
         page.fill('form[aria-label="Cost center"] #field-ccCode', "CC-E2E")
         page.fill('form[aria-label="Cost center"] #field-ccName', "E2E Cost Center")
         _submit(page, "Cost center", "Add cost center")
+        _wait_form_dialog_closed(page)
         _wait_body(page, "CC-E2E")
+        _open_form(page, "#sa-job-new")
         page.fill('form[aria-label="Job"] #field-jobCode', "JOB-E2E")
         page.fill('form[aria-label="Job"] #field-jobName', "E2E Job")
         _submit(page, "Job", "Add job")
+        _wait_form_dialog_closed(page)
         _wait_body(page, "JOB-E2E")
         # Scheduled journal create + idempotent run (balanced line editor, no JSON).
         _click_nav(page, "Scheduled Journals")
-        _wait_body(page, "Recurring journal")
+        _wait_body(page, "Scheduled journals")
+        if page.locator('form[aria-label="Recurring journal"]').count() != 0:
+            raise AssertionError("scheduled journal composer must be dialog-only")
+        _open_form(page, "#sa-scheduled-new")
         page.fill('form[aria-label="Recurring journal"] #field-scheduleName', "E2E Monthly Rent")
         page.select_option('form[aria-label="Recurring journal"] #field-scheduleFrequency', "monthly")
         page.fill('form[aria-label="Recurring journal"] #field-scheduleStart', "2026-03-01")
@@ -2353,10 +2549,13 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
         _fill_journal_lines(page, [("5100", "Rent", "50.00", ""), ("1010", "", "", "50.00")])
         _poll(lambda: _body(page), lambda text: "Balanced" in text, timeout=5, message="schedule template lines balanced")
         _submit(page, "Recurring journal", "Run schedule action")
+        _wait_form_dialog_closed(page)
         _wait_body(page, "E2E Monthly Rent")
+        _open_form(page, "#sa-scheduled-new")
         page.fill('form[aria-label="Recurring journal"] #field-scheduleRunAsOf', "2026-03-20")
         page.select_option('form[aria-label="Recurring journal"] #field-scheduleAction', "run")
         _submit(page, "Recurring journal", "Run schedule action")
+        _wait_form_dialog_closed(page)
         _poll(
             lambda: _api(page, "/api/scheduled/runs")["body"]["data"].get("runs", []),
             lambda runs: len(runs) >= 1,
@@ -2365,18 +2564,24 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
         )
         # FX rate feed + consolidation using currency pickers.
         _click_nav(page, "Multi-Currency FX")
-        _wait_body(page, "Exchange rate / FX actions")
+        _wait_body(page, "Multi-Currency FX")
+        if page.locator('form[aria-label="Exchange rate / FX actions"]').count() != 0:
+            raise AssertionError("FX actions form must be dialog-only for managers")
+        _open_form(page, "#sa-fx-new")
         page.select_option('form[aria-label="Exchange rate / FX actions"] #field-fxFrom', "KWD")
         page.select_option('form[aria-label="Exchange rate / FX actions"] #field-fxTo', "USD")
         page.fill('form[aria-label="Exchange rate / FX actions"] #field-fxRate', "3.25")
         page.fill('form[aria-label="Exchange rate / FX actions"] #field-fxDate', "2026-03-31")
         page.select_option('form[aria-label="Exchange rate / FX actions"] #field-fxAction', "set-rate")
         _submit(page, "Exchange rate / FX actions", "Run FX action")
+        _wait_form_dialog_closed(page)
         _wait_body(page, "Rate KWD/USD stored for 2026-03-31.")
+        _open_form(page, "#sa-fx-new")
         page.select_option('form[aria-label="Exchange rate / FX actions"] #field-fxAction', "consolidate")
         _submit(page, "Exchange rate / FX actions", "Run FX action")
+        _wait_form_dialog_closed(page)
         _wait_body(page, "Consolidation USD")
-        return "bank import+match pickers, budget setup/variance/dimensions, scheduled journal balanced template+run, FX rate/consolidation"
+        return "bank import+match dialogs, budget setup/variance/dimensions dialogs, scheduled journal balanced template+run dialog, FX rate/consolidation dialog"
 
     step("bank, budgets/dimensions, scheduled journals and FX screens", treasury_bank_budget_schedule_fx)
 
@@ -2616,13 +2821,17 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
         shared["primary_company_id"] = primary_id
         _click_nav(page, "Settings")
         _settings_section(page, "Companies")
-        _wait_body(page, "Create company")
+        _wait_body(page, "Companies")
+        if page.locator('form[aria-label="Create company"]').count() != 0:
+            raise AssertionError("create company form must be dialog-only")
+        _open_form(page, "#sa-company-new")
         page.fill('form[aria-label="Create company"] #field-newCompanyId', "ui-prod-co")
         page.fill('form[aria-label="Create company"] #field-newCompanySlug', "ui-prod-co")
         page.fill('form[aria-label="Create company"] #field-newCompanyLegalName', "UI Production Co")
         page.fill('form[aria-label="Create company"] #field-newCompanyBaseCurrency', "USD")
         page.select_option('form[aria-label="Create company"] #field-newCompanyFiscalYearStartMonth', "1")
         _submit(page, "Create company", "Create company")
+        _wait_form_dialog_closed(page)
         _poll(
             lambda: _api(page, "/api/session")["body"]["data"]["activeCompanyId"],
             lambda value: value == "ui-prod-co",
@@ -2838,6 +3047,7 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
         _settings_section(page, "Invoice Branding")
         _wait_body(page, "Invoice branding")
         page.locator("#sa-branding-logo-remove").first.click()
+        _accept_confirm(page)
         _poll(
             lambda: _api(page, "/api/branding")["body"]["data"]["branding"].get("logoSvg"),
             lambda value: value is None,
@@ -2981,11 +3191,13 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
         auditor_password = f"Aud-{secrets.token_hex(4)}A1"
         _click_nav(page, "Settings")
         _settings_section(page, "Users & Roles")
+        _open_form(page, "#sa-user-new")
         page.fill('form[aria-label="Create user"] #field-email', auditor_email)
         page.fill('form[aria-label="Create user"] #field-password', auditor_password)
         page.fill('form[aria-label="Create user"] #field-displayName', "Auditor")
         page.select_option('form[aria-label="Create user"] #field-newRole', "auditor")
         _submit(page, "Create user")
+        _wait_form_dialog_closed(page)
         _wait_body(page, auditor_email)
         context_aud = new_context()
         page_aud = context_aud.new_page()
@@ -3275,11 +3487,13 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
         # Non-Escape shortcuts are ignored while focus is inside a form field.
         _click_nav(page, "Journals")
         _wait_body(page, "Journal composer")
+        _open_form(page, "#sa-journal-new")
         page.locator('form[aria-label="Journal entry"] #field-description').first.focus()
         page.keyboard.press("Alt+p")
         page.wait_for_timeout(250)
         if "Journal composer" not in _body(page) or "Reports & exports" in _body(page):
             raise AssertionError("Alt+P should be ignored while focus is in an input")
+        _close_form_dialog(page)
         # Live AI pending-proposal badge updates from the existing push event.
         ingested = _api(page, "/api/ai/ingest", "POST", {
             "filename": "badge-e2e.txt",
@@ -3308,6 +3522,8 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
         _click_nav(page, "Customers")
         _wait_body(page, "E2E Native Dialog Customer")
         page.locator(".sure-table__row", has_text="E2E Native Dialog Customer").first.click()
+        _form_dialog(page)
+        _close_form_dialog(page)
         archive_button = page.locator('section[role="region"] button', has_text="Archive customer").first
         archive_button.click()
         dialog = page.locator("#sa-confirm-dialog")
@@ -3392,6 +3608,334 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
         return "768x1024 tablet shell, drawer navigation, settings modal and workbenches have zero horizontal overflow"
 
     step("tablet shell and settings zero horizontal overflow", tablet_shell_no_overflow)
+
+    def list_first_dialog_triggers() -> str:
+        _click_nav(page, "Overview")
+        _wait_body(page, "Quick Actions")
+
+        def check_header(expected_section: str, expected_title: str) -> None:
+            headers = page.locator(".sa-screen-header")
+            _poll(lambda: headers.count(), lambda count: count == 1, timeout=8, message=f"workbench header missing for {expected_title}")
+            text = headers.first.inner_text()
+            if expected_section.lower() not in text.lower() or expected_title.lower() not in text.lower():
+                raise AssertionError(f"header mismatch: expected {expected_section}/{expected_title}, got {text!r}")
+
+        def open_trigger(trigger_id: str, form_labels: list[str], screen_name: str) -> None:
+            trigger = page.locator(trigger_id).first
+            trigger.wait_for(state="visible", timeout=8000)
+            _poll(lambda: trigger.is_enabled(), bool, timeout=10, message=f"{screen_name}: trigger {trigger_id} stayed disabled")
+            trigger.focus()
+            trigger.evaluate("el => el.click()")
+            dialog = _form_dialog(page)
+            for label in form_labels:
+                dialog.locator(f'form[aria-label="{label}"]').first.wait_for(state="visible", timeout=8000)
+            if page.locator("dialog#sa-form-dialog").count() != 1:
+                raise AssertionError(f"{screen_name}: expected a single active form dialog")
+            _assert_unique_ids(page, f"{screen_name} dialog {form_labels[0]}")
+            page.keyboard.press("Escape")
+            _wait_form_dialog_closed(page)
+            restored = _poll(
+                lambda: page.evaluate("() => document.activeElement?.id || ''"),
+                lambda value: value == trigger_id.lstrip("#"),
+                timeout=6,
+                message=f"{screen_name}: Escape did not restore focus to {trigger_id}",
+            )
+            if not restored:
+                raise AssertionError(f"{screen_name}: focus restore failed")
+
+        _click_nav(page, "Accounts")
+        _wait_body(page, "Chart of accounts")
+        check_header("Ledger", "Chart of Accounts")
+        open_trigger("#sa-account-new", ["Account"], "Accounts")
+
+        _click_nav(page, "Journals")
+        _wait_body(page, "Journal filters")
+        check_header("Ledger", "Journals")
+        if page.locator(".sa-table-wrap .sure-num").count() == 0 and page.locator(".sure-table__row .sure-num").count() == 0:
+            raise AssertionError("Journals list monetary cells missing .sure-num")
+        open_trigger("#sa-journal-new", ["Journal entry", "Journal lines"], "Journals")
+
+        _click_nav(page, "Customers")
+        _wait_body(page, "Customer filters")
+        check_header("Receivables", "Customers")
+        open_trigger("#sa-contact-new", ["Customer"], "Customers")
+
+        _click_nav(page, "Vendors")
+        _wait_body(page, "Vendor filters")
+        check_header("Payables", "Vendors")
+        open_trigger("#sa-contact-new", ["Vendor"], "Vendors")
+
+        _click_nav(page, "Invoices")
+        _wait_body(page, "Invoice filters")
+        check_header("Receivables", "Invoices")
+        if page.locator(".sa-table-wrap .sure-num, .sure-table__row .sure-num").count() == 0:
+            raise AssertionError("Invoices list monetary cells missing .sure-num")
+        open_trigger("#sa-doc-new", ["Invoice details", "Invoice lines"], "Invoices")
+
+        _click_nav(page, "Bills")
+        _wait_body(page, "Bill filters")
+        check_header("Payables", "Bills")
+        open_trigger("#sa-doc-new", ["Bill details", "Bill lines"], "Bills")
+
+        _click_nav(page, "Periods")
+        _wait_body(page, "Accounting periods")
+        check_header("Ledger", "Periods & Locks")
+        open_trigger("#sa-period-new", ["Open accounting period"], "Periods")
+
+        _click_nav(page, "Bank Reconciliation")
+        _wait_body(page, "Bank statement filters")
+        check_header("Treasury", "Bank Reconciliation")
+        open_trigger("#sa-bank-import-new", ["Import bank statement"], "Bank import")
+        open_trigger("#sa-bank-reconcile-open", ["Match and reconcile"], "Bank reconcile")
+
+        _click_nav(page, "Budgets & Dimensions")
+        _wait_body(page, "Budgets & Dimensions")
+        check_header("Treasury", "Budgets & Dimensions")
+        open_trigger("#sa-budget-new", ["Budget setup"], "Budgets")
+        open_trigger("#sa-cost-center-new", ["Cost center"], "Cost center")
+        open_trigger("#sa-job-new", ["Job"], "Job")
+
+        _click_nav(page, "Scheduled Journals")
+        _wait_body(page, "Scheduled journals")
+        check_header("Treasury", "Scheduled Journals")
+        open_trigger("#sa-scheduled-new", ["Recurring journal", "Journal lines"], "Scheduled journals")
+
+        _click_nav(page, "Multi-Currency FX")
+        _wait_body(page, "Multi-Currency FX")
+        check_header("Treasury", "Multi-Currency FX")
+        open_trigger("#sa-fx-new", ["Exchange rate / FX actions"], "FX")
+
+        _click_nav(page, "Payments")
+        _wait_body(page, "AR payments")
+        check_header("Receivables", "Customer Payments")
+        open_trigger("#sa-payment-new", ["Apply payment"], "Record payment")
+
+        _click_nav(page, "Settings")
+        _wait_body(page, "Appearance")
+        _settings_section(page, "Companies")
+        company_trigger = page.locator("#sa-company-new").first
+        company_trigger.wait_for(state="visible", timeout=8000)
+        _poll(lambda: company_trigger.is_enabled(), bool, timeout=10, message="company create trigger stayed disabled")
+        company_trigger.evaluate("el => el.click()")
+        _form_dialog(page)
+        page.locator('form[aria-label="Create company"]').wait_for(state="visible", timeout=8000)
+        _assert_unique_ids(page, "Create company dialog")
+        page.keyboard.press("Escape")
+        _wait_form_dialog_closed(page)
+        _settings_section(page, "Users & Roles")
+        user_trigger = page.locator("#sa-user-new").first
+        user_trigger.wait_for(state="visible", timeout=8000)
+        _poll(lambda: user_trigger.is_enabled(), bool, timeout=10, message="user create trigger stayed disabled")
+        user_trigger.evaluate("el => el.click()")
+        _form_dialog(page)
+        page.locator('form[aria-label="Create user"]').wait_for(state="visible", timeout=8000)
+        _assert_unique_ids(page, "Create user dialog")
+        page.keyboard.press("Escape")
+        _wait_form_dialog_closed(page)
+        _close_settings(page)
+
+        # Toolbar Quick New navigates and opens the destination create dialog.
+        _click_nav(page, "Overview")
+        _wait_body(page, "Quick Actions")
+        page.locator("#sa-toolbar-new").click()
+        quick = page.locator(".sa-tool-menu[data-menu='quick-new']").first
+        _poll(lambda: quick.get_attribute("data-open"), lambda value: value == "true", timeout=4, message="Quick New menu did not open")
+        quick.locator('[data-quick-new="account"]').first.click()
+        _wait_body(page, "Chart of accounts")
+        _form_dialog(page)
+        page.locator('form[aria-label="Account"]').wait_for(state="visible", timeout=8000)
+        _close_form_dialog(page)
+        if page.evaluate("() => window.__saConfirmCalls") != 0:
+            raise AssertionError("window.confirm was invoked during list-first dialog checks")
+        return "list-first Section / Title headers, .sure-num monetary cells, + New dialog triggers across all workbenches (incl Settings/Quick New), single modal, Escape + focus restore, unique IDs"
+
+    step("list-first headers, + New dialog triggers and focus restore", list_first_dialog_triggers)
+
+    def dialog_dirty_guard_and_escape() -> str:
+        _click_nav(page, "Customers")
+        _wait_body(page, "Customer filters")
+        trigger = page.locator("#sa-contact-new").first
+        trigger.wait_for(state="visible", timeout=8000)
+        _poll(lambda: trigger.is_enabled(), bool, timeout=10, message="customer create trigger stayed disabled")
+        trigger.focus()
+        trigger.evaluate("el => el.click()")
+        dialog = _form_dialog(page)
+        page.fill('form[aria-label="Customer"] #field-name', "Unsaved E2E Guard Draft")
+        page.keyboard.press("Escape")
+        confirm = page.locator("#sa-confirm-dialog")
+        confirm.wait_for(state="visible", timeout=8000)
+        if page.evaluate("() => document.activeElement?.id") != "sa-confirm-cancel":
+            raise AssertionError("dirty-guard confirm did not focus Cancel")
+        page.keyboard.press("Escape")
+        _poll(lambda: page.locator("#sa-confirm-dialog").count(), lambda count: count == 0, timeout=5, message="Escape did not cancel dirty-guard confirm")
+        if not dialog.is_visible() or page.locator('form[aria-label="Customer"] #field-name').input_value() != "Unsaved E2E Guard Draft":
+            raise AssertionError("dirty form state was lost after cancelling discard confirm")
+        if page.evaluate("() => window.__saConfirmCalls") != 0:
+            raise AssertionError("window.confirm was invoked during dirty guard")
+        page.keyboard.press("Escape")
+        confirm.wait_for(state="visible", timeout=8000)
+        page.locator("#sa-confirm-confirm").first.click()
+        _wait_form_dialog_closed(page)
+        _poll(
+            lambda: page.evaluate("() => document.activeElement?.id || ''"),
+            lambda value: value == "sa-contact-new",
+            timeout=6,
+            message="focus was not restored to trigger after dirty discard",
+        )
+        names = [row.get("name") for row in _api(page, "/api/customers")["body"]["data"]["customers"]]
+        if "Unsaved E2E Guard Draft" in names:
+            raise AssertionError("dirty guard discarded form unexpectedly created a customer")
+        # Clean Escape closes immediately without confirm and restores focus.
+        trigger.focus()
+        trigger.evaluate("el => el.click()")
+        _form_dialog(page)
+        page.keyboard.press("Escape")
+        _wait_form_dialog_closed(page)
+        _poll(
+            lambda: page.evaluate("() => document.activeElement?.id || ''"),
+            lambda value: value == "sa-contact-new",
+            timeout=6,
+            message="clean Escape did not restore focus to trigger",
+        )
+        if page.evaluate("() => window.__saConfirmCalls") != 0:
+            raise AssertionError("window.confirm was invoked during clean Escape")
+        return "native dialog Escape/dirty-guard/focus restore: Cancel-focused discard confirm, state preserved, clean Escape, zero window.confirm"
+
+    step("dialog Escape, dirty guard and focus restore", dialog_dirty_guard_and_escape)
+
+    def full_viewport_no_overflow() -> str:
+        screens = [
+            ("Overview", "Quick Actions"),
+            ("Accounts", "Chart of accounts"),
+            ("Journals", "Journal filters"),
+            ("Register", "Account register"),
+            ("Trial Balance", "Trial balance"),
+            ("Reports", "Generate report"),
+            ("Periods", "Accounting periods"),
+            ("GnuCash", "GnuCash import / export"),
+            ("WORM", "WORM archival"),
+            ("Customers", "Customer filters"),
+            ("Vendors", "Vendor filters"),
+            ("Invoices", "Invoice filters"),
+            ("Bills", "Bill filters"),
+            ("Payments", "AR payments"),
+            ("Payment Batches", "Payment batch filters"),
+            ("AR Aging", "AR Aging filters"),
+            ("AP Aging", "AP Aging filters"),
+            ("Vendor 1099/Tax", "Vendor 1099 filters"),
+            ("Bank Reconciliation", "Bank statement filters"),
+            ("Budgets & Dimensions", "Budgets & Dimensions"),
+            ("Scheduled Journals", "Scheduled journals"),
+            ("Multi-Currency FX", "Multi-Currency FX"),
+            ("AI", "AI proposals"),
+        ]
+        dialogs = [
+            ("Accounts", "Chart of accounts", "#sa-account-new", ["Account"]),
+            ("Journals", "Journal filters", "#sa-journal-new", ["Journal entry", "Journal lines"]),
+            ("Customers", "Customer filters", "#sa-contact-new", ["Customer"]),
+            ("Vendors", "Vendor filters", "#sa-contact-new", ["Vendor"]),
+            ("Invoices", "Invoice filters", "#sa-doc-new", ["Invoice details", "Invoice lines"]),
+            ("Bills", "Bill filters", "#sa-doc-new", ["Bill details", "Bill lines"]),
+            ("Periods", "Accounting periods", "#sa-period-new", ["Open accounting period"]),
+            ("Bank Reconciliation", "Bank statement filters", "#sa-bank-import-new", ["Import bank statement"]),
+            ("Payments", "AR payments", "#sa-payment-new", ["Apply payment"]),
+            ("Budgets & Dimensions", "Budgets & Dimensions", "#sa-budget-new", ["Budget setup"]),
+            ("Scheduled Journals", "Scheduled journals", "#sa-scheduled-new", ["Recurring journal", "Journal lines"]),
+            ("Multi-Currency FX", "Multi-Currency FX", "#sa-fx-new", ["Exchange rate / FX actions"]),
+        ]
+
+        def sweep(width: int, height: int, label: str, mobile: bool) -> None:
+            context = new_context(viewport={"width": width, "height": height})
+            p = context.new_page()
+            track(p, label)
+            _login(p, OWNER_EMAIL, OWNER_PASSWORD)
+            for nav_label, needle in screens:
+                _click_nav(p, nav_label)
+                _wait_body(p, needle)
+                _poll(
+                    lambda p=p: p.locator(".sa-screen-header").count(),
+                    lambda count: count >= 1,
+                    timeout=8,
+                    message=f"{label}: missing screen header on {nav_label}",
+                )
+                if "/" not in p.locator(".sa-screen-header").first.inner_text():
+                    raise AssertionError(f"{label}: header lacks Section / Title on {nav_label}")
+                if not _no_horizontal_overflow(p):
+                    raise AssertionError(f"{label}: {nav_label} overflows horizontally")
+                _assert_unique_ids(p, f"{label} {nav_label}")
+                if nav_label in ("Customers", "Invoices"):
+                    _poll(
+                        lambda p=p: p.locator(".sa-table-wrap table").count(),
+                        bool,
+                        timeout=8,
+                        message=f"{label}: {nav_label} table did not render",
+                    )
+                    table_info = p.evaluate(
+                        """() => {
+                          const wrap = document.querySelector('.sa-table-wrap');
+                          const table = wrap ? wrap.querySelector('table') : null;
+                          const first = table ? table.querySelector('tbody tr td, thead tr th') : null;
+                          return {
+                            overflowX: wrap ? getComputedStyle(wrap).overflowX : null,
+                            position: first ? getComputedStyle(first).position : null,
+                          };
+                        }"""
+                    )
+                    if table_info.get("overflowX") not in ("auto", "scroll"):
+                        raise AssertionError(f"{label}: {nav_label} table wrap is not horizontally scrollable: {table_info}")
+                    if mobile and table_info.get("position") != "sticky":
+                        raise AssertionError(f"{label}: {nav_label} phone sticky first column missing: {table_info}")
+            for nav_label, needle, trigger_id, form_labels in dialogs:
+                _click_nav(p, nav_label)
+                _wait_body(p, needle)
+                trigger = p.locator(trigger_id).first
+                trigger.wait_for(state="visible", timeout=8000)
+                _poll(lambda trigger=trigger: trigger.is_enabled(), bool, timeout=10, message=f"{label}: {trigger_id} stayed disabled")
+                trigger.evaluate("el => el.click()")
+                dialog = _form_dialog(p)
+                for form_label in form_labels:
+                    dialog.locator(f'form[aria-label="{form_label}"]').first.wait_for(state="visible", timeout=8000)
+                if not _no_horizontal_overflow(p):
+                    raise AssertionError(f"{label}: {nav_label} dialog overflows horizontally")
+                _assert_unique_ids(p, f"{label} {nav_label} dialog")
+                _close_form_dialog(p)
+                if not _no_horizontal_overflow(p):
+                    raise AssertionError(f"{label}: {nav_label} overflowed after dialog close")
+            # Settings modal + nested create dialogs.
+            _open_settings(p)
+            _wait_body(p, "Appearance")
+            if not _no_horizontal_overflow(p):
+                raise AssertionError(f"{label}: Settings modal overflows horizontally")
+            _settings_section(p, "Companies")
+            company_trigger = p.locator("#sa-company-new").first
+            company_trigger.wait_for(state="visible", timeout=8000)
+            _poll(lambda: company_trigger.is_enabled(), bool, timeout=10, message=f"{label}: company create trigger stayed disabled")
+            company_trigger.evaluate("el => el.click()")
+            _form_dialog(p)
+            p.locator('form[aria-label="Create company"]').wait_for(state="visible", timeout=8000)
+            if not _no_horizontal_overflow(p):
+                raise AssertionError(f"{label}: Create company dialog overflows horizontally")
+            _close_form_dialog(p)
+            _settings_section(p, "Users & Roles")
+            user_trigger = p.locator("#sa-user-new").first
+            user_trigger.wait_for(state="visible", timeout=8000)
+            _poll(lambda: user_trigger.is_enabled(), bool, timeout=10, message=f"{label}: user create trigger stayed disabled")
+            user_trigger.evaluate("el => el.click()")
+            _form_dialog(p)
+            p.locator('form[aria-label="Create user"]').wait_for(state="visible", timeout=8000)
+            if not _no_horizontal_overflow(p):
+                raise AssertionError(f"{label}: Create user dialog overflows horizontally")
+            _close_form_dialog(p)
+            _close_settings(p)
+            if p.evaluate("() => window.__saConfirmCalls") != 0:
+                raise AssertionError(f"{label}: window.confirm was invoked during overflow sweep")
+            context.close()
+
+        sweep(390, 844, "mobile-overflow", True)
+        sweep(768, 1024, "tablet-overflow", False)
+        return "390x844 mobile + 768x1024 tablet: all 23 screens and 12 workbench dialogs + Settings/nested dialogs zero horizontal overflow, scrolling table wraps, phone sticky first column, unique IDs"
+
+    step("mobile and tablet full screen/dialog overflow sweep", full_viewport_no_overflow)
 
     def logout_step() -> str:
         _click_nav(page, "Sign out")
