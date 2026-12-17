@@ -2,7 +2,7 @@
 # `sure-accounting` — Session State
 
 **Updated:** 2026-12-16
-**Current Phase:** **Release Candidate 2 (`0.1.0-rc.2`) — RELEASE PREPARED & VERIFIED; PUBLICATION/TAG PENDING (2026-12-16).** Work Orders A/B/C deliver the optional synthetic Example Company (Demo & Training), custom invoice branding and branded invoice/credit-note/bill documents, and dedicated GL/AR/AP/Planning data-entry workbenches (see §17–§18). Root and all six scoped MIT packages are bumped to `0.1.0-rc.2` with aligned lockfile/internal deps and upstream `sure-document@^0.3.1`; local full CI (SQLite/Turso/PostgreSQL), live LAN S3 WORM, Playwright 36/36, benches, SEA smoke and tarball-install smoke are green (see §19). Release Candidate 1 (`0.1.0-rc.1`) was the first public MIT publication (see §16). Phase 6B offline flagship is COMPLETE; all 26 Phase 6B review findings `REV-ACC-6B-001`..`026` plus verification-addendum residual P1s/P2 cleanups (see §15); upstream `sure-worm` is consumed at `^0.1.3`. Live AI/mail provider backends remain env-gated, Windows SEA must run on a Windows host, Android APK remains blocked upstream, and the `v1.0.0` stable release + independent security audit remain ahead (not claimed). All 16 Phase 6A review findings `REV-ACC-6A-001..016` are closed with regression coverage: standalone HTML doctype/utf-8/title/style/@page shell + compact print cell padding and regenerated goldens, fail-closed WORM certificate verification/receipts/sanitization, multi-year trial-balance close preservation and current-period adjustment scope, strict archived `tx.posted` status, multi-currency year-end-close closing-ID union, GAAP cash-flow classification with metadata overrides and prior-currency detection, exact BigInt identity assertions + bounded guard scaling + tightened empty-row YAML guards, CSV formula neutralization + plain-decimal `moneyCsv`, Company B print-view query scope, CSP/framing headers, CLI `--out` symlink/sidecar/atomic safety, strict `generatedAt`/title/accounts/row+transaction ceilings and single-format materialization, residual Phase 5 edge cases, report query/view/rational edges, CLI/HTTP/UI scoping/RBAC/hygiene polish, and auth-active CLI/E2E/SEA regression coverage. Phase 4A/4B/5 invariants, live LAN S3 WORM suite, cold/SEA performance gates and all prior gates remain green (see §12.4 and §14).
+**Current Phase:** **Release Candidate 2 (`0.1.0-rc.2`) — PUBLISHED (2026-12-16).** All six scoped MIT workspace packages (`@shing.wong/sure-accounting-{model,core,reports,host-node,cli,ui}`) are published on npm at `0.1.0-rc.2` (`latest`), annotated tag `v0.1.0-rc.2` (release/tag commit `c1cad55`) and GitHub pre-release are created, `ShingWong/sure-accounting` is public under MIT, and CI + pinned Security gate are green on main and tag pushes (see §19). Work Orders A/B/C deliver the optional synthetic Example Company (Demo & Training), custom invoice branding and branded invoice/credit-note/bill documents, and dedicated GL/AR/AP/Planning data-entry workbenches (see §17–§18). Root and all six scoped MIT packages are bumped to `0.1.0-rc.2` with aligned lockfile/internal deps and upstream `sure-document@^0.3.1`; local full CI (SQLite/Turso/PostgreSQL), live LAN S3 WORM, Playwright 36/36, benches, SEA smoke and tarball-install/registry smokes are green (see §19). Release Candidate 1 (`0.1.0-rc.1`) was the first public MIT publication (see §16). Phase 6B offline flagship is COMPLETE; all 26 Phase 6B review findings `REV-ACC-6B-001`..`026` plus verification-addendum residual P1s/P2 cleanups (see §15); upstream `sure-worm` is consumed at `^0.1.3`. Live AI/mail provider backends remain env-gated, Windows SEA must run on a Windows host, Android APK remains blocked upstream, and the `v1.0.0` stable release + independent security audit remain ahead (not claimed). All 16 Phase 6A review findings `REV-ACC-6A-001..016` are closed with regression coverage: standalone HTML doctype/utf-8/title/style/@page shell + compact print cell padding and regenerated goldens, fail-closed WORM certificate verification/receipts/sanitization, multi-year trial-balance close preservation and current-period adjustment scope, strict archived `tx.posted` status, multi-currency year-end-close closing-ID union, GAAP cash-flow classification with metadata overrides and prior-currency detection, exact BigInt identity assertions + bounded guard scaling + tightened empty-row YAML guards, CSV formula neutralization + plain-decimal `moneyCsv`, Company B print-view query scope, CSP/framing headers, CLI `--out` symlink/sidecar/atomic safety, strict `generatedAt`/title/accounts/row+transaction ceilings and single-format materialization, residual Phase 5 edge cases, report query/view/rational edges, CLI/HTTP/UI scoping/RBAC/hygiene polish, and auth-active CLI/E2E/SEA regression coverage. Phase 4A/4B/5 invariants, live LAN S3 WORM suite, cold/SEA performance gates and all prior gates remain green (see §12.4 and §14).
 **License:** MIT (public GitHub repository `ShingWong/sure-accounting` since Release Candidate 1 `0.1.0-rc.1`; currently Release Candidate 2 `0.1.0-rc.2`; `v1.0.0` stable and independent security audit still ahead)
 **Project Brain:** `sure-accounting` (`profile: long_term`, `embed: local`, `uuid: 36cb171f-a59d-43a6-b17d-61a72d987fa4`, BGE & Qwen verified `ok`)
 **Control Topology:** `sure-master` controls the hub registry/docs; this dedicated `sure-accounting` session owns product build commits. Phase 4A product implementation lives in `packages/model`, `packages/core`, `packages/host-node` (+ lazy `./gnucash` subpath), `packages/cli`, and `catalog/coa/`.
@@ -30,7 +30,7 @@
 | **Release Candidate 1 (`0.1.0-rc.1`) public release** | Consume `sure-worm@^0.1.3`; bump all packages to `0.1.0-rc.1`; publish metadata/assets for six scoped packages with package-local UI/COA resolution; Windows path-to-URL script fixes; CHANGELOG/docs/status; npm publish, `v0.1.0-rc.1` tag/GitHub pre-release and public MIT repo flip | **COMPLETE (2026-12-16)** — six packages published at `0.1.0-rc.1`, tag/release/public repo live; see §16 |
 | **Release Candidate 2 Work Order A (Backend/CLI/Docs foundation)** | Schema `/is_demo` + `company_branding`, company list/create, Example Company demo generator/lifecycle, branding module/API/CLI, branded invoice document (`sure-document@^0.3.1`), draft update/filter APIs, 116 CLI commands, demo/branding docs | **COMPLETE (2026-12-16)** — 219/219 tests + live S3 1/1, gates green; see §17 |
 | **Release Candidate 2 Work Order B (Web UI workbenches, demo/branding UI, Playwright E2E)** | Grouped GL/AR/AP/Planning workbenches with real pickers + reusable exact document/journal line editors, Settings Demo & Training/empty-state/banner/company create-switch/Invoice branding panel, branded invoice preview/download/print scope, backend document query scope + bank sessions picker API, 36-flow Playwright matrix, docs; no rc.2 bump/tag/publish | **COMPLETE (2026-12-16)** — 219/219 tests + live LAN S3 1/1, Playwright 36/36, all CI/benches/SEA/Security/stack gates green; see §18 |
-| **Release Candidate 2 Work Order C (`0.1.0-rc.2` release)** | Version bump root + six scoped packages/lock/CLI/server, CHANGELOG/README/docs/package READMEs, pre-release CI/live S3/Playwright/stack/tarball-install smoke, commit/push, publish six packages, tag `v0.1.0-rc.2` + GitHub pre-release, post-publish state | **IN PROGRESS (2026-12-16)** — local verification and tarball smoke green; publication/tag/evidence to follow; see §19 |
+| **Release Candidate 2 Work Order C (`0.1.0-rc.2` release)** | Version bump root + six scoped packages/lock/CLI/server, CHANGELOG/README/docs/package READMEs, pre-release CI/live S3/Playwright/stack/tarball-install smoke, commit/push, publish six packages, tag `v0.1.0-rc.2` + GitHub pre-release, post-publish state | **COMPLETE (2026-12-16)** — release commit/tag `c1cad55`; all six packages published at `0.1.0-rc.2` (`latest`, public); tag/GitHub pre-release live; main + tag CI/Security gates green; see §19 |
 
 ---
 
@@ -2195,3 +2195,42 @@ No `v1.0.0` tag, stable audit claim or Android APK claim is made.
 - **Windows path sanity:** no new path/URL logic was introduced in Work Order C;
   RC1 `pathToFileURL()` fixes in schema export, golden updates and skill drift
   remain in place; no Windows host was available for a fresh SEA build.
+
+### 19.3 Publication, Tag, GitHub Pre-Release & Final Gate Evidence (2026-12-16)
+
+- **Release/tag commit:** `c1cad55ba8119d0a55fa175bd944a32251757176`
+  (`release: prepare and verify 0.1.0-rc.2 release candidate`) on `main`; tag
+  `v0.1.0-rc.2` is annotated (tag object
+  `7af85dff21bc9395e025383003bf891806e409e1`) and points to `c1cad55`. No
+  `v1.0.0` tag exists; no history rewrite was performed for RC2.
+- **GitHub Actions on release/tag commit `c1cad55`:** main push `CI` run
+  `49941359275` and pinned `Security gate` run `49941359885` (`history: true`,
+  history scan enabled) both succeeded; tag push `CI` run `49941929398` and
+  `Security gate` run `49941931511` also succeeded.
+- **npm publication:** all six scoped packages were published with
+  `npm publish --workspace <pkg> --access public` as the authenticated
+  `shing.wong` account (default `latest` tag). After npm's asynchronous
+  processing completed, `npm view <pkg> version dist-tags` reports
+  `version: 0.1.0-rc.2` and `dist-tags.latest: 0.1.0-rc.2` for every package,
+  and `npm access get status` reports `public` for all six:
+  `@shing.wong/sure-accounting-{model,core,reports,host-node,cli,ui}`. Root
+  `sure-accounting` remains private/unpublished.
+- **Published-registry install smoke:** a fresh temporary directory installing
+  `@shing.wong/sure-accounting-cli@0.1.0-rc.2` from npm passed `--version`
+  (`sure-accounting 0.1.0-rc.2`), `--agent doctor` (meta version, zero-I/O core,
+  imports 0, SQLite/Turso/PostgreSQL), `demo create`/`demo status` (`isDemo` /
+  `wormEnabled:false`, no auth/worm modules, 10 reports validated), `branding
+  show` (inline SVG logo + SHA-256), `report invoice` HTML (inline SVG, no
+  `<img>`, 8 guards), and verified installed UI `dist/index.html` + bundled 7
+  COA catalog files resolve inside the installed packages.
+- **Tag and GitHub Release:** annotated tag `v0.1.0-rc.2` pushed; GitHub
+  pre-release `https://github.com/ShingWong/sure-accounting/releases/tag/v0.1.0-rc.2`
+  created with `isPrerelease=true`, `isDraft=false`, concise notes linking
+  CHANGELOG/README/docs.
+- **Repository visibility:** `gh repo view` and the unauthenticated GitHub API
+  both report `private:false`, `visibility:public`, MIT license and HTTP 200;
+  description updated to Release Candidate 2 (`0.1.0-rc.2`, MIT).
+- **Post-publish docs/state commit:** this evidence update is committed after
+  the tag without moving `v0.1.0-rc.2` (like RC1); the tag remains at
+  `c1cad55`. Final release/tag HEAD is `c1cad55`; the post-publish docs/state
+  evidence commit is the then-current `main` HEAD on origin.
