@@ -2863,3 +2863,134 @@ no version bump, tag, npm publication, GitHub release, or `sure-master` edit).
   `sure-accounting` (episode `83ebf183-0467-4d0d-8e77-a1e4d84e461d`); no
   private IPs, credentials, or local paths recorded; `.positronic/` remains
   gitignored.
+
+## 26. Pre-`v1.0.0` UI-Overhaul Review Remediation (`REV-ACC-UI-001`..`017`) — 2026-12-17
+
+**Status:** COMPLETE on `main` (version remains `0.1.0-rc.3`; no version bump,
+tag, npm publish, GitHub release, or `sure-master` edit). All 17 independent
+pre-`v1.0.0` UI-overhaul review findings (1 P0, 8 P1, 8 P2) are fixed with
+unit/contract, host HTTP, isolated SEA smoke, and Playwright E2E regressions.
+
+### 26.1 Per-Finding Fixes & Regressions
+
+- **`REV-ACC-UI-001` (P0):** `packages/host-node/src/server.ts` now safely
+  decodes/normalizes request paths (malformed encoding rejects 400), serves
+  `GET`/`HEAD` for `/` and `/index.html` with the full strict shell header set
+  (CSP `style-src 'self'`, `X-Frame-Options: DENY`, `nosniff`,
+  `Referrer-Policy: no-referrer`, COOP/COEP; HEAD empty body), canonicalizes
+  raw `//` targets before the upstream loopback parser, and adds
+  `nosniff`/`no-referrer` to static shell assets. Tests: host
+  `web.test.mjs` (alternate paths, HEAD, malformed `%zz`, CSS/themes/JS
+  headers) and `scripts/smoke-sea.mjs` (isolated packaged binary).
+- **`REV-ACC-UI-002` (P1):** AR/AP aging mapped rows preserve
+  `outstandingText` and render `.sure-num` from it; selected-row note
+  interpolates `outstandingText`. Regression: UI remediation test + E2E AR
+  aging row selection asserts no `[object HTML`.
+- **`REV-ACC-UI-003` (P1):** `controls.setBusy(true/false)` wraps journal
+  `saveDraft`, document `saveDoc`, scheduled `saveSchedule`, and payment batch
+  create; batch create has `submitting` lock + disabled button preventing
+  duplicate POSTs and Escape/backdrop dismissal mid-write. Regression: source
+  contract + E2E delayed-fetch batch double-click/Escape/busy check.
+- **`REV-ACC-UI-004` (P1):** Invoice/bill UI SoD compares both `createdBy`
+  and `lastEditedBy` against the current user. Regression: E2E controller-edited
+  draft disables Approve with separation-of-duties notice.
+- **`REV-ACC-UI-005` (P1):** Removed permanent Settings `sa:presentation`
+  listener; exported deterministic `closeSettingsDialog()` finalizer used by
+  shell rerender/logout/close paths. Regression: source contract + E2E
+  Settings close/focus flows.
+- **`REV-ACC-UI-006` (P1):** Global keyboard/menu shortcut block in
+  `docKeyHandler` returns whenever any `dialog[open]` exists. Regression:
+  source contract + E2E dirty modal ignores `Alt+P/A/W/N/,` and preserves
+  state/navigation.
+- **`REV-ACC-UI-007` (P1):** Added monotonic `sessionSeq` guards across
+  `enterApp`/session/workspace/company/logout awaits; `setActiveCompany`
+  passes explicit `x-company-id` to `/api/session` without pre-mutating global
+  scope; `api.ts` honors per-request company/book header overrides; overview
+  pending actions use `pendingSeq`. Regression: unit `api.ts` header override,
+  source sequence contracts, SPA/HTTP behavior, and E2E rapid company-switch
+  stale-response race.
+- **`REV-ACC-UI-008` (P1):** macOS/Windows/Linux `--font-body` (and Linux
+  `--font-mono`) scoped with
+  `:root:not([data-theme="vision-atkinson"]):not([data-theme="vision-system"])`.
+  Regression: `skins.test.mjs` contract assertion.
+- **`REV-ACC-UI-009` (P1):** Overview `currencyMeta()` gated by
+  `canReportRead` and reuses cached `loadCurrencies` (`defaultCurrency`
+  fallback); WORM store fetch gated by `canWormVerify`; Settings tabs filtered
+  by RBAC/modules with lazy panel loading; toolbar Reports, Quick New
+  Customer/Vendor and GnuCash export/import controls gated; demo-open closes
+  Settings before navigating and demo-settings opens `example-company` without
+  resetting the underlying screen. Regressions: source contracts + E2E auditor
+  hidden tabs/GnuCash, demo open/settings routing, owner Settings flow.
+- **`REV-ACC-UI-010` (P2):** Lightweight `SKIN_OPTIONS` exported from
+  `skins/presentation.ts`; Settings and shell import presentation directly so
+  skin CSS/compose code leaves `app.js` (`299,191 B → ~269.6 KB`). Regression:
+  source contract + bundle-size evidence.
+- **`REV-ACC-UI-011` (P2):** Journal `void` routes through native
+  `openConfirmDialog({ danger: true, ... })`; E2E updated to confirm dialog.
+- **`REV-ACC-UI-012` (P2):** `dialogs.ts` tracks `activeConfirm`
+  (settles prior confirm false on new open and `closeOpenFormDialogs`) and
+  guards `requestClose` re-entrancy with `confirming`. Regression: source
+  contract + E2E no orphan/unique-ID checks.
+- **`REV-ACC-UI-013` (P2):** Payment batch draft state scoped inside each
+  `openBatchDialog` invocation; New Payment Batch trigger stays disabled until
+  `loadAll()` resolves. Regressions: source contract + E2E trigger enable.
+- **`REV-ACC-UI-014` (P2):** Added disposed guards after awaits in screen init
+  paths (`screens.ts`, `journals-screen.ts`, `document-workbench.ts`,
+  `contacts-payments-screens.ts`, accounts cleanup), `selectBatch` stale
+  selection guard, and bank account-store dependent panel re-render.
+  Regression: source contract.
+- **`REV-ACC-UI-015` (P2):** Added `:root[data-theme="dracula"]` to all skin
+  dark blocks, introduced `--sa-scrim` (`var(--text)` light /
+  dark+dracula `var(--bg)`) for backdrops/shadows, and fixed phone Settings
+  `100vw` specificity. Regressions: skins/CSS assertions + E2E computed width
+  on phone Settings sheet.
+- **`REV-ACC-UI-016` (P2):** Settings restores focus to trigger on close,
+  tablist has `aria-orientation` + roving Arrow/Home/End + tabindex; closed
+  Reports trigger stays `aria-expanded="false"`; `Alt+P` prints current
+  invoice/report (fallback Reports); E2E overflow helper inspects open dialogs
+  and `.sure-dialog__body`. Regressions: source contracts + E2E keyboard/
+  focus/Alt+P checks.
+- **`REV-ACC-UI-017` (P2):** Removed dead `iconHost()`, stopped generating
+  unused `menu.ts` (journal-lines hardening test now generates fixture from
+  sure-factor), pruned dead CSS/TS symbols, refreshed stale docs
+  (`docs/WEB-UI.md`, `ui/README.md`). Regression: remediation contract test +
+  updated generated-menu fixture test.
+
+### 26.2 Verification Evidence (local, 2026-12-17)
+
+- **Full CI (`SURE_ACCOUNTING_WORM_LIVE=1 SURE_ACCOUNTING_REQUIRE_ALL_ENGINES=1 npm run ci`):**
+  **PASS** — build clean (UI 5 generated components / 7 themes / 4 skins /
+  `app.js` 269,628 B); **270/270 tests PASS** (SQLite/Turso/PostgreSQL incl.
+  live LAN S3 WORM); `verify:docs` OK (287 files); `verify:skill` OK (116
+  commands); `security:check` OK (261 files); `bench:cold` 5-run median
+  **120.3 ms** (<150 ms; runs 120.3 / 128.3 / 114.6 / 122.2 / 109.1 ms);
+  `bench:reports` Trial Balance **3.894 ms** / GL Detail **2.809 ms**
+  (<10 ms); packaged SEA **121.4 MB** (`ui-46a721a16fbc616a`); `bench:sea`
+  5-run median **234.4 ms** (<300 ms; runs 2456.3 / 810.2 / 203.0 / 204.3 /
+  234.4 ms); isolated `smoke:sea` PASS (strict CSP on shell + alternate paths/
+  HEAD, skins/themes asset headers).
+- **Playwright E2E:** `SURE_WEB_TESTING_SRC=... python3 e2e/run_tests.py`
+  **48/48 PASS**, zero page/console errors incl CSP (47 flows + new
+  remediation flow covering shell headers, aging text, SoD `lastEditedBy`,
+  shortcut modal guard, Settings a11y/focus, closed Reports trigger, Alt+P
+  report/invoice print, batch busy/double-submit and company-switch race;
+  updated auditor gating/demo/void-confirm/mobile phone Settings width).
+- **Stack reuse:** `sure-master/scripts/check-stack-reuse.mjs` reports
+  `sure-accounting` conformant with **0 findings** (only pre-existing sure-mail
+  and positronic-management exceptions reported).
+- **Caveats:** version stays `0.1.0-rc.3`; no `v1.0.0` tag/publish; generated
+  `ui/src/generated/` remains gitignored; `sure-master` was not edited; real
+  TOTP E2E step now waits for post-refresh Settings DOM so sign-out checks are
+  deterministic.
+
+### 26.3 GitHub CI & Security Gate
+
+- **Code/tests/docs HEAD `08c37f8`** (commits `dcb23fd` + `08c37f8`):
+  - GitHub **CI** run **`50132597452`** — **SUCCESS** (verify job + separate
+    e2e job 48/48).
+  - GitHub **Security gate** run **`50132599203`** — **SUCCESS** (pinned
+    `sure-ci-gate`, denylist + reachable-history scan).
+- **Dedicated brain:** consolidation summary written to Positronic
+  `sure-accounting` (episode `b7561881-6494-402d-96bd-ff1900f6e4a1`); no
+  private IPs, credentials, or local paths recorded; `.positronic/` remains
+  gitignored.
