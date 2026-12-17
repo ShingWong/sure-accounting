@@ -45,6 +45,6 @@
     "@shing.wong/sure-ui": "^0.5.0"
   },
   "devDependencies": {
-    "@shing.wong/sure-factor": "^0.8.2"
+    "@shing.wong/sure-factor": "^0.8.3"
   }
 }

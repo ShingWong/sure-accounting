@@ -160,9 +160,10 @@ test("RC3 addendum: UI source guards for decimals, WS RBAC, rational drafts, agi
   assert.ok(!screens.includes('decimalsForFraction(currencyById.get(String(ctx.session.baseCurrencyId ?? ""))?.fraction)'));
 
   const journalLines = read("journal-lines.ts");
-  assert.match(journalLines, /function journalTotals\(/);
-  assert.match(journalLines, /text\.includes\("\/"\)/);
-  assert.match(journalLines, /parseDecimalToMinor/);
+  assert.match(journalLines, /export function journalTotals\(/);
+  assert.match(journalLines, /splitTotals\(mapped, \{ currency, allowRationals: true \}\)/);
+  assert.match(journalLines, /export function validateJournalLines\(/);
+  assert.doesNotMatch(journalLines, /parseDecimalToMinor|resolveDecimals|addRat|subRat|formatRatFixed|RAT_ZERO/);
 
   const docs = read("document-workbench.ts");
   assert.match(docs, /if \(String\(doc\.status\) !== "posted"\) return false;/);
