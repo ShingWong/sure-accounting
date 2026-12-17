@@ -15,7 +15,7 @@
   ],
   "scripts": {
     "build": "npm run build -w @shing.wong/sure-accounting-model && npm run build -w @shing.wong/sure-accounting-core && npm run build -w @shing.wong/sure-accounting-reports && npm run build -w @shing.wong/sure-accounting-host-node && npm run build -w @shing.wong/sure-accounting-cli && npm run build -w @shing.wong/sure-accounting-ui",
-    "test": "node --test packages/model/test/*.test.mjs packages/core/test/*.test.mjs packages/reports/test/*.test.mjs packages/host-node/test/*.test.mjs packages/cli/test/*.test.mjs",
+    "test": "node --test packages/model/test/*.test.mjs packages/core/test/*.test.mjs packages/reports/test/*.test.mjs packages/host-node/test/*.test.mjs packages/cli/test/*.test.mjs ui/test/*.test.mjs",
     "test:parity": "SURE_ACCOUNTING_REQUIRE_ALL_ENGINES=1 node --test packages/host-node/test/parity.test.mjs",
     "verify:docs": "node scripts/verify-docs.mjs",
     "verify:skill": "node scripts/verify-skill.mjs",

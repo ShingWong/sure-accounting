@@ -12,7 +12,9 @@ import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
 import { generateClientComponent } from "@shing.wong/sure-factor";
 import { convert } from "@shing.wong/sure-factor/serialize";
-import { compose } from "@shing.wong/sure-ui/compose";
+import { COMPONENTS, MAIL_COMPONENTS, compose } from "@shing.wong/sure-ui/compose";
+import { SKIN_MODULES } from "../src/skins/skins/index.ts";
+import { skinOverlay } from "../src/skins/engine.ts";
 import { buildSchemaInfo } from "@shing.wong/sure-accounting-model";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -21,6 +23,7 @@ const DIST = join(UI_ROOT, "dist");
 const GENERATED = join(UI_ROOT, "src", "generated");
 const require = createRequire(import.meta.url);
 const THEMES = ["nord", "forest", "dracula", "dark", "positronic", "vision-system", "vision-atkinson"];
+const UI_COMPONENTS = COMPONENTS.filter((name) => !MAIL_COMPONENTS.includes(name));
 
 function schemaFor(tableName) {
   const full = buildSchemaInfo({ profile: "all" });
@@ -81,6 +84,7 @@ async function generateComponents() {
 async function main() {
   await rm(DIST, { recursive: true, force: true });
   await mkdir(join(DIST, "themes"), { recursive: true });
+  await mkdir(join(DIST, "skins"), { recursive: true });
   const generatedCount = await generateComponents();
   await build({
     absWorkingDir: resolve(UI_ROOT, ".."),
@@ -98,16 +102,24 @@ async function main() {
   await cp(join(UI_ROOT, "index.html"), join(DIST, "index.html"));
   await cp(join(UI_ROOT, "src", "app.css"), join(DIST, "app.css"));
   for (const theme of THEMES) {
-    const css = compose({ theme });
+    // Explicit non-mail component list unlocks sure-ui's opt-in shared
+    // families (settings, tabs, num, tree-table) plus dialog/modal inside
+    // @layer sure.tokens, sure.components, sure.mobile.
+    const css = compose({ theme, components: UI_COMPONENTS, mobile: true });
     const comment = `/* SPDX-License-Identifier: MIT — sure-ui ${theme} theme */\n`;
     await writeFile(join(DIST, "themes", `${theme}.css`), comment + css, "utf8");
     if (theme === "nord") await writeFile(join(DIST, "theme.css"), comment + css, "utf8");
+  }
+  // Platform skins are consumer/unlayered overlays compiled at build time.
+  for (const skin of SKIN_MODULES) {
+    const comment = `/* SPDX-License-Identifier: MIT — sure-accounting ${skin.id} skin overlay */\n`;
+    await writeFile(join(DIST, "skins", `${skin.id}.css`), comment + skinOverlay(skin) + "\n", "utf8");
   }
   const uiPkg = dirname(dirname(require.resolve("@shing.wong/sure-ui")));
   const fonts = join(uiPkg, "fonts");
   if (existsSync(fonts)) await cp(fonts, join(DIST, "fonts"), { recursive: true });
   const app = await stat(join(DIST, "app.js"));
-  console.log(`build:ui: ${generatedCount} generated components · ${THEMES.length} themes · app.js ${app.size} B`);
+  console.log(`build:ui: ${generatedCount} generated components · ${THEMES.length} themes · ${SKIN_MODULES.length} skins · app.js ${app.size} B`);
 }
 
 main().catch((error) => {

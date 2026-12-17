@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: MIT
-// Settings workspace grouped into focused cards: Appearance, Company
-// management (switch/create/company table with demo badges), Demo & Training,
-// Invoice branding, Authentication & MFA, Users & roles and Modules.
+// Two-pane Settings modal (.sure-dialog.sure-settings): 13rem left section
+// list on desktop, top tabs on tablet/phone, Esc/Close button. Sections:
+// Appearance (Skin · Layout · Theme), Companies, Invoice Branding, Example
+// Company, Security & MFA, Users & Roles and Modules & integrations.
+// Preserves RBAC/module gating and unique DOM IDs across every panel.
 
 import { h, replaceChildren } from "@shing.wong/sure-ui";
 import renderForm from "./generated/form.ts";
@@ -32,6 +34,8 @@ import {
 } from "./forms.ts";
 import { renderDemoPanel } from "./demo-panel.ts";
 import { renderBrandingPanel } from "./branding-panel.ts";
+import { SKINS, THEMES, getPresentation, setPreference } from "./skins/index.ts";
+import { icon } from "./icons.ts";
 import type { ScreenContext, ScreenHandle } from "./screens.ts";
 
 type Rec = Record<string, any>;
@@ -46,25 +50,111 @@ function errorWithCode(error: unknown): string {
   return errorMessage(error);
 }
 
-export function settingsScreen(ctx: ScreenContext): ScreenHandle {
-  const root = h("div", { class: "sa-screen" });
-  const themeHost = h("div");
+export const SETTINGS_SECTIONS: ReadonlyArray<{ id: string; label: string }> = [
+  { id: "appearance", label: "Appearance" },
+  { id: "companies", label: "Companies" },
+  { id: "branding", label: "Invoice Branding" },
+  { id: "example-company", label: "Example Company" },
+  { id: "security-mfa", label: "Security & MFA" },
+  { id: "users-roles", label: "Users & Roles" },
+  { id: "modules", label: "Modules & integrations" },
+];
+
+export interface SettingsOptions {
+  initialSection?: string;
+  onClose?: () => void;
+}
+
+let activeSettingsDialog: HTMLDialogElement | null = null;
+
+export function settingsScreen(ctx: ScreenContext, options: SettingsOptions = {}): ScreenHandle {
   const companyHost = h("div");
-  const demoHost = h("section", { class: "sa-section" }, h("h2", null, "Demo & Training"), renderDemoPanel(ctx));
-  const brandingHost = h("section", { class: "sa-section" }, h("h2", null, "Invoice branding"), renderBrandingPanel(ctx));
+  const demoHost = h("div", { class: "sa-demo-panel-host" }, renderDemoPanel(ctx));
+  const brandingHost = h("div", { class: "sa-branding-panel-host" }, renderBrandingPanel(ctx));
   const mfaHost = h("div");
   const usersHost = h("div");
   const modulesHost = h("div", { class: "sa-table-wrap" });
   const mfaResult = h("pre", { class: "sa-pre", role: "status" });
   let selectedUserId: string | null = null;
   let users: Rec[] = [];
+  let dialogClosed = false;
 
-  const themeTarget = h("div", { id: "sa-theme-switcher" });
-  replaceChildren(themeHost, themeTarget);
+  // ── Appearance: Skin · Layout · Theme (live, zero reload, persisted) ──
+  const prefs = getPresentation();
+  const skinSelect = h("select", { id: "sa-skin-select", name: "skin" }) as HTMLSelectElement;
+  for (const skin of SKINS) {
+    skinSelect.appendChild(h("option", { value: skin.id }, `${skin.name} (${skin.id})`));
+  }
+  skinSelect.value = prefs.skin;
+  skinSelect.addEventListener("change", () => {
+    setPreference("skin", skinSelect.value);
+  });
 
-  const companyList = activeCompany(ctx.session)
-    ? (ctx.session.companies ?? [])
-    : (ctx.session.companies ?? []);
+  const layoutSelect = h("select", { id: "sa-layout-select", name: "layout" }) as HTMLSelectElement;
+  for (const [value, label] of [
+    ["auto", "Auto (responsive)"],
+    ["desktop", "Desktop"],
+    ["tablet", "Tablet"],
+    ["phone", "Phone"],
+  ] as Array<[string, string]>) {
+    layoutSelect.appendChild(h("option", { value }, label));
+  }
+  layoutSelect.value = prefs.layout;
+  layoutSelect.addEventListener("change", () => {
+    setPreference("layout", layoutSelect.value);
+  });
+
+  const themeSelect = h("select", { id: "sure-theme-switcher", name: "theme" }) as HTMLSelectElement;
+  for (const theme of THEMES) {
+    themeSelect.appendChild(h("option", { value: theme }, theme));
+  }
+  themeSelect.value = prefs.theme;
+  themeSelect.addEventListener("change", () => {
+    setPreference("theme", themeSelect.value);
+  });
+
+  const syncAppearance = (): void => {
+    const next = getPresentation();
+    if (skinSelect.value !== next.skin) skinSelect.value = next.skin;
+    if (layoutSelect.value !== next.layout) layoutSelect.value = next.layout;
+    if (themeSelect.value !== next.theme) themeSelect.value = next.theme;
+  };
+  try {
+    window.addEventListener("sa:presentation", syncAppearance);
+  } catch {
+    // non-browser test environment
+  }
+
+  const appearancePanel = h(
+    "div",
+    { class: "sa-appearance-panel" },
+    muted("Platform skin, device layout preview and sure-ui color theme are independent axes. Changes apply live with zero reload and persist across reloads."),
+    h(
+      "label",
+      { class: "sa-field", for: "sa-skin-select" },
+      h("span", { class: "sure-form__label" }, "Skin"),
+      skinSelect,
+      h("span", { class: "sa-muted" }, "Classic (Sure Console), macOS, Windows or Linux (Adwaita)."),
+    ),
+    h(
+      "label",
+      { class: "sa-field", for: "sa-layout-select" },
+      h("span", { class: "sure-form__label" }, "Layout"),
+      layoutSelect,
+      h("span", { class: "sa-muted" }, "Auto adapts to the viewport; Desktop/Tablet/Phone preview those shells explicitly."),
+    ),
+    h(
+      "label",
+      { class: "sa-field", for: "sure-theme-switcher" },
+      h("span", { class: "sure-form__label" }, "Theme"),
+      themeSelect,
+      h("span", { class: "sa-muted" }, "Swaps the layered sure-ui theme stylesheet (/themes/<name>.css) without injection."),
+    ),
+  );
+  void section;
+
+  // ── Companies panel (switch/create/table + demo badges) ──
+  const companyList = ctx.session.companies ?? [];
   const active = activeCompany(ctx.session);
   const activeSummary = h(
     "div",
@@ -170,6 +260,7 @@ export function settingsScreen(ctx: ScreenContext): ScreenHandle {
     createCompanyHost,
   );
 
+  // ── Security & MFA ──
   const renderMfa = (): void => {
     if (!ctx.session.authActive) {
       replaceChildren(mfaHost, muted("MFA is available when the opt-in auth module is enabled."));
@@ -221,8 +312,10 @@ export function settingsScreen(ctx: ScreenContext): ScreenHandle {
     replaceChildren(mfaHost, enrollBanner, mfaResult, confirmHost, disableHost);
   };
 
+  // ── Users & Roles ──
   const userAdmin = canCompanyManage(ctx.session);
   const renderUsers = (): void => {
+    if (dialogClosed) return;
     if (!ctx.session.authActive) {
       replaceChildren(usersHost, muted("User management is enabled with the opt-in auth module."));
       return;
@@ -331,6 +424,7 @@ export function settingsScreen(ctx: ScreenContext): ScreenHandle {
   };
 
   const loadUsers = async (): Promise<void> => {
+    if (dialogClosed) return;
     if (!ctx.session.authActive || !userAdmin) {
       renderUsers();
       return;
@@ -345,6 +439,7 @@ export function settingsScreen(ctx: ScreenContext): ScreenHandle {
     renderUsers();
   };
 
+  // ── Modules & integrations ──
   const modulesRows = Object.entries(ctx.session.modules).map(([name, enabled]) => ({
     id: name,
     module: name,
@@ -362,29 +457,192 @@ export function settingsScreen(ctx: ScreenContext): ScreenHandle {
     }) as HTMLElement,
   );
 
-  replaceChildren(
-    root,
-    section("Appearance", themeHost),
-    section("Company", companyHost),
-    demoHost,
-    brandingHost,
-    section("Authentication & MFA", mfaHost),
-    section("Users & roles", usersHost),
-    section("Modules & integrations", modulesHost, muted("WORM, Mail and AI adapters stay opt-in and lazy-loaded.")),
-  );
+  // ── Panels keyed by section id; only the active panel is shown ──
+  const panelContent: Record<string, Node[]> = {
+    appearance: [appearancePanel],
+    companies: [section("Companies", companyHost)],
+    branding: [section("Invoice Branding", brandingHost)],
+    "example-company": [section("Example Company (Demo & Training)", demoHost)],
+    "security-mfa": [section("Security & MFA", mfaHost)],
+    "users-roles": [section("Users & Roles", usersHost)],
+    modules: [
+      section(
+        "Modules & integrations",
+        modulesHost,
+        muted("WORM, Mail and AI adapters stay opt-in and lazy-loaded."),
+      ),
+    ],
+  };
+  const panels = new Map<string, HTMLElement>();
+  for (const item of SETTINGS_SECTIONS) {
+    const panel = h(
+      "section",
+      {
+        class: "sa-settings__panel",
+        role: "tabpanel",
+        "data-settings-panel": item.id,
+        "aria-label": item.label,
+      },
+      ...(panelContent[item.id] ?? []),
+    );
+    panel.hidden = true;
+    panels.set(item.id, panel);
+  }
+
+  let activeSection =
+    options.initialSection && SETTINGS_SECTIONS.some((entry) => entry.id === options.initialSection)
+      ? options.initialSection
+      : "appearance";
+
+  const navButtons = new Map<string, HTMLButtonElement>();
+  let dialogEl: HTMLDialogElement | null = null;
+  const activateSection = (id: string): void => {
+    if (!panels.has(id)) return;
+    activeSection = id;
+    for (const [key, panel] of panels) panel.hidden = key !== id;
+    for (const [key, button] of navButtons) {
+      const selected = key === id;
+      button.setAttribute("aria-selected", selected ? "true" : "false");
+      button.classList.toggle("is-active", selected);
+    }
+    if (dialogEl) dialogEl.dataset.section = id;
+  };
+  const nav = h("div", { class: "sure-settings__nav", role: "tablist", "aria-label": "Settings sections" });
+  for (const item of SETTINGS_SECTIONS) {
+    const button = h(
+      "button",
+      {
+        type: "button",
+        class: "sure-settings__tab sa-settings__tab",
+        role: "tab",
+        "data-settings-section": item.id,
+        "aria-controls": `sa-settings-panel-${item.id}`,
+        "aria-selected": "false",
+        onclick: () => activateSection(item.id),
+      },
+      item.label,
+    ) as HTMLButtonElement;
+    navButtons.set(item.id, button);
+    nav.appendChild(button);
+  }
+  for (const [id, panel] of panels) panel.id = `sa-settings-panel-${id}`;
+
+  const dialog = h(
+    "dialog",
+    {
+      id: "sa-settings-dialog",
+      class: "sure-dialog sure-settings",
+      "aria-labelledby": "sa-settings-title",
+    },
+    h(
+      "div",
+      { class: "sure-dialog__header sa-settings__header" },
+      h("span", { id: "sa-settings-title", class: "sure-dialog__title" }, "Settings"),
+      h(
+        "button",
+        {
+          id: "sa-settings-close",
+          type: "button",
+          class: "sure-dialog__close sa-settings__close",
+          "aria-label": "Close settings",
+          onclick: () => closeDialog(),
+        },
+        "Close",
+      ),
+    ),
+    h(
+      "div",
+      { class: "sure-settings__body sure-settings__body--two-pane" },
+      nav,
+      h("div", { class: "sa-settings__panels" }, ...[...panels.values()]),
+    ),
+  ) as HTMLDialogElement;
+  dialogEl = dialog;
+
+  const onPresentation = (): void => syncAppearance();
+  try {
+    window.addEventListener("sa:presentation", onPresentation);
+  } catch {
+    // non-DOM tests
+  }
+
+  let finalized = false;
+  const finalize = (): void => {
+    if (finalized) return;
+    finalized = true;
+    dialogClosed = true;
+    try {
+      window.removeEventListener("sa:presentation", onPresentation);
+    } catch {
+      // ignore
+    }
+    if (activeSettingsDialog === dialog) activeSettingsDialog = null;
+    dialog.remove();
+    options.onClose?.();
+  };
+  const closeDialog = (): void => {
+    if (dialog.open) {
+      try {
+        dialog.close();
+      } catch {
+        finalize();
+      }
+    } else {
+      finalize();
+    }
+  };
+  dialog.addEventListener("cancel", (event) => {
+    event.preventDefault();
+    closeDialog();
+  });
+  dialog.addEventListener("click", (event) => {
+    if (event.target === dialog) closeDialog();
+  });
+  dialog.addEventListener("close", () => finalize());
+
+  activateSection(activeSection);
   renderMfa();
   void loadUsers();
-  // Mount the shared sure-ui theme switcher once the host is in the DOM.
-  queueMicrotask(() => {
-    if (!themeTarget.isConnected) return;
-    void import("@shing.wong/sure-ui").then((ui) => {
-      ui.mountThemeSwitcher({
-        target: themeTarget,
-        label: "Theme",
-        storageKey: "sure-accounting-theme",
-        defaultTheme: "nord",
-      });
-    });
-  });
-  return { element: root };
+  // Keep unused icon import reachable for future header decoration without
+  // exporting any DOM factory.
+  void icon;
+  return { element: dialog };
+}
+
+/** Append and show the two-pane Settings modal; returns its controller. */
+export function openSettingsDialog(
+  ctx: ScreenContext,
+  options: SettingsOptions = {},
+): { dialog: HTMLDialogElement; close: () => void } {
+  if (activeSettingsDialog && activeSettingsDialog.isConnected) {
+    const existing = activeSettingsDialog;
+    if (options.initialSection) {
+      const tab = existing.querySelector<HTMLButtonElement>(
+        `[data-settings-section="${options.initialSection}"]`,
+      );
+      tab?.click();
+    }
+    try {
+      existing.focus();
+    } catch {
+      // ignore
+    }
+    return { dialog: existing, close: () => existing.close() };
+  }
+  const handle = settingsScreen(ctx, options);
+  const dialog = handle.element as HTMLDialogElement;
+  activeSettingsDialog = dialog;
+  document.body.appendChild(dialog);
+  try {
+    dialog.showModal();
+  } catch {
+    dialog.setAttribute("open", "");
+  }
+  return {
+    dialog,
+    close: () => {
+      if (dialog.open) dialog.close();
+      else dialog.dispatchEvent(new Event("close"));
+    },
+  };
 }

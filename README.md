@@ -19,8 +19,12 @@ An agentic-friendly, multi-platform double-entry accounting system built on the
   `sure-store`, GL/COA/journal/period/register/trial-balance workflows, 7 MIT
   COA templates, clean-room GnuCash XML/SQLite interchange, and lazy opt-in
   auth/MFA/RBAC/SoD/lease locks via `sure-state`.
-- **Web UI and packaging (Phase 4B + RC2 workbenches):** server-hosted
+- **Web UI and packaging (Phase 4B + RC2 workbenches + Stage 1 shell):** server-hosted
   zero-hydration UI built from `sure-factor` generated components and
+  `sure-ui` (strict `style-src 'self'` shell, 4 platform skins ×
+  auto/desktop/tablet/phone layouts × 7 themes with zero-reload switching,
+  Overview landing KPIs, native `<dialog>` confirmations and two-pane Settings
+  modal), and
   `sure-ui` `h()`, CSRF/origin checks, durable SQL users/MFA/RBAC, server-first
   `sure-state` sync with WS push and 409 conflict resync, grouped GL / AR / AP
   / Planning & Treasury workbenches with pickers and reusable exact line-item

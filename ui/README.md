@@ -18,7 +18,19 @@ Built strictly from the Sure UI stack (`CC-STACK-002`..`004`):
   `@shing.wong/sure-factor@0.8.3` from the shared catalog into
   `src/generated/` (gitignored; never hand-edited).
 - Styled by `@shing.wong/sure-ui@0.5.0` across all 7 themes; every product
-  source file imports the shared safe DOM factory `h()` from sure-ui.
+  source file imports the shared safe DOM factory `h()` from sure-ui. The app
+  shell serves strict CSP (`style-src 'self'`), swaps `/themes/<name>.css`
+  links live, and loads unlayered platform skin overlays from `/skins/*.css`.
+- Stage 1 shell foundation: `classic`/`macos`/`windows`/`linux` skins ×
+  `auto`/`desktop`/`tablet`/`phone` layouts × 7 themes with zero-reload
+  switching and persistence (`sure-accounting-{skin,layout,theme}` +
+  `?skin=&layout=&theme=`); adaptive top-left accounting menus/groups, center
+  company switcher + WS dot, top-right monochrome toolbar (`Alt+N/P/A/W/,`),
+  default Overview landing screen, shared native `<dialog>` confirm/form
+  primitives (`ui/src/dialogs.ts`) replacing every `window.confirm`, and a
+  two-pane Settings modal (`Appearance`, `Companies`, `Invoice Branding`,
+  `Example Company`, `Security & MFA`, `Users & Roles`, `Modules &
+  integrations`).
 - Real-time multi-user sync via `@shing.wong/sure-state@0.2.0` server-first
   stores with version fencing + WebSocket push and a 409 conflict resync banner.
 - Hosted by `@shing.wong/sure-wasm-helper@0.2.0` single-port loopback host and

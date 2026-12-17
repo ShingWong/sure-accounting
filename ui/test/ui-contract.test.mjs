@@ -1,0 +1,90 @@
+// SPDX-License-Identifier: MIT
+// Static contract checks for the Stage 1 UI shell:
+//   - zero window.confirm / synchronous confirmAction in product sources;
+//   - shared native <dialog> primitives exported;
+//   - main.ts does not import generated renderMenu or sure-ui applyTheme;
+//   - strict app CSP in server.ts (report/print CSP untouched).
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync, readdirSync, statSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+const ROOT = resolve(HERE, "..", "..");
+
+function sourceFiles(dir) {
+  const out = [];
+  for (const name of readdirSync(dir)) {
+    const full = join(dir, name);
+    if (statSync(full).isDirectory()) {
+      if (name === "generated") continue;
+      out.push(...sourceFiles(full));
+    } else if (name.endsWith(".ts")) {
+      out.push(full);
+    }
+  }
+  return out;
+}
+
+test("no window.confirm / synchronous confirmAction remains in ui/src", () => {
+  for (const file of sourceFiles(join(ROOT, "ui", "src"))) {
+    const text = readFileSync(file, "utf8");
+    assert.ok(!/window\.confirm\s*\(/.test(text), `${file}: window.confirm found`);
+    assert.ok(!/\bconfirmAction\s*\(/.test(text), `${file}: confirmAction found`);
+  }
+});
+
+test("dialogs.ts exports the shared confirm + form dialog primitives", () => {
+  const text = readFileSync(join(ROOT, "ui", "src", "dialogs.ts"), "utf8");
+  assert.match(text, /export function openConfirmDialog/);
+  assert.match(text, /export function openFormDialog/);
+  assert.match(text, /dialog/);
+  assert.match(text, /role="alert"|role: "alert"|"role": "alert"/);
+});
+
+test("main.ts avoids inline-style theme/menu code paths and builds its own shell", () => {
+  const text = readFileSync(join(ROOT, "ui", "src", "main.ts"), "utf8");
+  assert.ok(!text.includes("./generated/menu.ts"), "generated renderMenu must not be imported");
+  assert.ok(!/\brenderMenu\s*\(/.test(text));
+  assert.ok(!/\bapplyTheme\s*\(/.test(text));
+  assert.ok(!/\bmountThemeSwitcher\s*\(/.test(text));
+  assert.match(text, /openSettingsDialog/);
+  assert.match(text, /overviewScreen/);
+  assert.match(text, /data-screen/);
+  assert.match(text, /Alt\+N/);
+  assert.match(text, /Alt\+P/);
+  assert.match(text, /Alt\+A/);
+  assert.match(text, /Alt\+W/);
+});
+
+test("server app shell CSP is strict style-src 'self' with report/print CSP untouched", () => {
+  const text = readFileSync(join(ROOT, "packages", "host-node", "src", "server.ts"), "utf8");
+  assert.match(
+    text,
+    /"content-security-policy": "default-src 'self'; script-src 'self'; style-src 'self'; /,
+  );
+  assert.match(text, /"default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; sandbox"/);
+  // No app-shell CSP still allows unsafe-inline.
+  assert.ok(!/default-src 'self';[^"]*style-src 'self' 'unsafe-inline'/.test(text));
+});
+
+test("settings modal exposes appearance controls and two-pane sections", () => {
+  const text = readFileSync(join(ROOT, "ui", "src", "settings-screen.ts"), "utf8");
+  for (const needle of [
+    'id: "sa-skin-select"',
+    'id: "sa-layout-select"',
+    'id: "sure-theme-switcher"',
+    "sure-settings",
+    "sure-settings__nav",
+    "Appearance",
+    "Companies",
+    "Invoice Branding",
+    "Example Company",
+    "Security & MFA",
+    "Users & Roles",
+    "Modules & integrations",
+  ]) {
+    assert.ok(text.includes(needle), `settings-screen.ts missing ${needle}`);
+  }
+});

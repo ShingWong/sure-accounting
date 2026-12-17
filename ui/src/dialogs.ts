@@ -1,0 +1,284 @@
+// SPDX-License-Identifier: MIT
+// Shared native-<dialog> primitives built with sure-ui h() and zero HTML
+// sinks. Used for destructive confirmation (replacing window.confirm) and
+// modal form dialogs with dirty-guard, busy state, inline role=alert errors
+// and focus restoration to the trigger.
+
+import { h, replaceChildren } from "@shing.wong/sure-ui";
+import renderForm from "./generated/form.ts";
+import { errorMessage, mountForm, notify } from "./helpers.ts";
+
+export interface ConfirmDialogOptions {
+  title: string;
+  detail: string;
+  confirmLabel: string;
+  cancelLabel?: string;
+  danger?: boolean;
+  requirePhrase?: string;
+}
+
+function restoreFocus(previous: HTMLElement | null): void {
+  if (!previous) return;
+  if (!previous.isConnected) return;
+  try {
+    previous.focus();
+  } catch {
+    // focus restore is best-effort
+  }
+}
+
+function closeAndRemove(dialog: HTMLDialogElement): void {
+  try {
+    if (dialog.open) dialog.close();
+  } catch {
+    // already closed
+  }
+  dialog.remove();
+}
+
+/**
+ * Modal confirmation. Resolves true only on explicit confirm; Escape,
+ * backdrop click and Cancel resolve false. Destructive actions focus Cancel
+ * by default and optional requirePhrase gates the confirm button.
+ */
+export function openConfirmDialog(options: ConfirmDialogOptions): Promise<boolean> {
+  return new Promise((resolve) => {
+    const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const danger = Boolean(options.danger);
+    const dialog = h("dialog", {
+      id: "sa-confirm-dialog",
+      class: "sure-dialog sa-confirm-dialog",
+      "aria-labelledby": "sa-confirm-dialog-title",
+    }) as HTMLDialogElement;
+    let settled = false;
+
+    const finish = (value: boolean): void => {
+      if (settled) return;
+      settled = true;
+      closeAndRemove(dialog);
+      restoreFocus(previous);
+      resolve(value);
+    };
+
+    const cancelButton = h(
+      "button",
+      { id: "sa-confirm-cancel", type: "button", class: "btn-secondary" },
+      options.cancelLabel ?? "Cancel",
+    );
+    cancelButton.addEventListener("click", () => finish(false));
+
+    const confirmButton = h(
+      "button",
+      {
+        id: "sa-confirm-confirm",
+        type: "button",
+        class: `btn-primary${danger ? " sa-btn--danger" : ""}`,
+      },
+      options.confirmLabel,
+    );
+    confirmButton.addEventListener("click", () => {
+      if (confirmButton.disabled) return;
+      finish(true);
+    });
+
+    let phraseInput: HTMLInputElement | null = null;
+    const bodyChildren: Array<Node | string | null> = [
+      h("p", { id: "sa-confirm-dialog-detail", class: "sa-dialog__detail" }, options.detail),
+    ];
+    if (options.requirePhrase) {
+      const phrase = options.requirePhrase;
+      phraseInput = h("input", {
+        id: "sa-confirm-phrase",
+        type: "text",
+        autocomplete: "off",
+        "aria-describedby": "sa-confirm-phrase-help",
+      }) as HTMLInputElement;
+      confirmButton.disabled = true;
+      phraseInput.addEventListener("input", () => {
+        confirmButton.disabled = (phraseInput?.value ?? "") !== phrase;
+      });
+      bodyChildren.push(
+        h(
+          "label",
+          { class: "sa-dialog__phrase", for: "sa-confirm-phrase" },
+          "Type the confirmation phrase to continue",
+        ),
+        phraseInput,
+        h("p", { id: "sa-confirm-phrase-help", class: "sa-muted" }, `Required phrase: ${phrase}`),
+      );
+    }
+
+    replaceChildren(
+      dialog,
+      h(
+        "div",
+        { class: "sure-dialog__header" },
+        h("span", { id: "sa-confirm-dialog-title", class: "sure-dialog__title" }, options.title),
+      ),
+      h("div", { class: "sure-dialog__body" }, ...bodyChildren),
+      h("div", { class: "sa-dialog__actions" }, cancelButton, confirmButton),
+    );
+
+    dialog.addEventListener("cancel", (event) => {
+      event.preventDefault();
+      finish(false);
+    });
+    dialog.addEventListener("click", (event) => {
+      if (event.target === dialog) finish(false);
+    });
+    dialog.addEventListener("close", () => {
+      if (!settled) finish(false);
+    });
+
+    document.body.appendChild(dialog);
+    try {
+      dialog.showModal();
+    } catch {
+      dialog.setAttribute("open", "");
+    }
+    if (danger || phraseInput) {
+      (danger ? cancelButton : (phraseInput ?? cancelButton)).focus();
+    } else {
+      confirmButton.focus();
+    }
+  });
+}
+
+export interface FormDialogOptions {
+  title: string;
+  subtitle?: string;
+  spec: Record<string, unknown>;
+  initial?: Record<string, string>;
+  submitLabel?: string;
+  onSubmit: (values: Record<string, string>) => Promise<void> | void;
+}
+
+/**
+ * Modal form dialog wrapping mountForm/renderForm. Keeps the dialog open on
+ * error with an inline role=alert message, marks busy while submitting and
+ * guards Escape/backdrop/close with a discard confirmation when dirty.
+ * Resolves when the dialog closes.
+ */
+export function openFormDialog(options: FormDialogOptions): Promise<void> {
+  return new Promise((resolve) => {
+    const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const dialog = h("dialog", {
+      id: "sa-form-dialog",
+      class: "sure-dialog sa-form-dialog",
+      "aria-labelledby": "sa-form-dialog-title",
+      "data-form-id": String((options.spec as { id?: unknown })?.id ?? ""),
+    }) as HTMLDialogElement;
+    let closed = false;
+    let dirty = false;
+    let busy = false;
+
+    const finish = (): void => {
+      if (closed) return;
+      closed = true;
+      closeAndRemove(dialog);
+      restoreFocus(previous);
+      resolve();
+    };
+
+    const errorBox = h("div", { class: "sure-form__error sa-dialog__error", role: "alert" });
+    errorBox.hidden = true;
+    const formHost = h("div", { class: "sa-dialog__form" });
+
+    const requestClose = async (): Promise<void> => {
+      if (closed || busy) return;
+      if (dirty) {
+        const discard = await openConfirmDialog({
+          title: "Discard unsaved changes?",
+          detail: `Your changes to “${options.title}” have not been saved.`,
+          confirmLabel: "Discard changes",
+          cancelLabel: "Keep editing",
+          danger: true,
+        });
+        if (!discard) return;
+      }
+      finish();
+    };
+
+    const closeButton = h(
+      "button",
+      {
+        type: "button",
+        class: "sure-dialog__close",
+        "aria-label": "Close dialog",
+        onclick: () => void requestClose(),
+      },
+      "×",
+    );
+
+    const bodyChildren: Array<Node | string | null> = [errorBox, formHost];
+    if (options.subtitle) {
+      bodyChildren.unshift(h("p", { class: "sa-muted sa-dialog__subtitle" }, options.subtitle));
+    }
+
+    replaceChildren(
+      dialog,
+      h(
+        "div",
+        { class: "sure-dialog__header" },
+        h("span", { id: "sa-form-dialog-title", class: "sure-dialog__title" }, options.title),
+        closeButton,
+      ),
+      h("div", { class: "sure-dialog__body" }, ...bodyChildren),
+    );
+
+    mountForm(formHost, renderForm, options.spec, {
+      initial: options.initial ?? {},
+      ...(options.submitLabel ? { submitLabel: options.submitLabel } : {}),
+      onChange: () => {
+        dirty = true;
+      },
+      onCancel: () => {
+        void requestClose();
+      },
+      onSubmit: async (values) => {
+        if (busy || closed) return;
+        busy = true;
+        dirty = false;
+        errorBox.hidden = true;
+        errorBox.textContent = "";
+        dialog.dataset.busy = "true";
+        dialog.setAttribute("aria-busy", "true");
+        try {
+          await options.onSubmit(values);
+          busy = false;
+          finish();
+        } catch (error) {
+          const message = errorMessage(error);
+          dirty = true;
+          errorBox.textContent = message;
+          errorBox.hidden = false;
+          notify("error", message);
+        } finally {
+          busy = false;
+          dialog.dataset.busy = "false";
+          dialog.removeAttribute("aria-busy");
+        }
+      },
+    });
+
+    dialog.addEventListener("cancel", (event) => {
+      event.preventDefault();
+      void requestClose();
+    });
+    dialog.addEventListener("click", (event) => {
+      if (event.target === dialog) void requestClose();
+    });
+    dialog.addEventListener("close", () => {
+      if (!closed) finish();
+    });
+
+    document.body.appendChild(dialog);
+    try {
+      dialog.showModal();
+    } catch {
+      dialog.setAttribute("open", "");
+    }
+    const first = dialog.querySelector<HTMLElement>("input, select, textarea, button");
+    first?.focus();
+  });
+}

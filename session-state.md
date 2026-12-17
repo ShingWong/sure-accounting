@@ -35,6 +35,7 @@
 | **Release Candidate 3 (`0.1.0-rc.3` release)** | Version bump root + six scoped packages/lock/CLI/server, CHANGELOG/README/docs/package READMEs RC3 remediation notes, pre-release CI/live S3/Playwright/stack/tarball-install smoke, commit/push, publish six packages, tag `v0.1.0-rc.3` + GitHub pre-release, post-publish state | **COMPLETE (2026-12-17)** — release/tag commit `c5bf416`; all six packages published at `0.1.0-rc.3` (`latest`, public); tag/GitHub pre-release live; main + tag CI/Security gates green; tarball + registry install smokes green; see §21 |
 | **RC3 Verification Addendum Remediation (`REV-ACC-RC2-015/020/021` residuals + minor notes)** | Fix 3 minor UI residuals (KWD decimals in payment batches/budgets/trial balance; WS callback RBAC guards; non-terminating rational drafts submittable + paid aging exclusion) plus tx-action auth order, branding clear expectedVersion and demo copy on `main` with regression tests; no version bump/tag/publish | **COMPLETE (2026-12-17 on `main`)** — 231/231 tests (3 engines), 39/39 Playwright zero console/page errors, live LAN S3 1/1, CI/Security/stack gates, benches/SEA; see §22 |
 | **Part B — Upstream `sure-factor` 0.8.3 consumption + journal-lines simplification** | Bump `@shing.wong/sure-factor` to `^0.8.3` (root/ui/reports dev + lock), regenerate gitignored UI components, delegate journal totals to generated `splitTotals(..., { allowRationals: true })` while keeping line-level validation, verify hardened generated `menu.ts`, add regressions/docs/state; no version bump/tag/publish | **COMPLETE (2026-12-17 on `main`)** — 236/236 tests (3 engines), live LAN S3 1/1, 39/39 Playwright zero console/page errors, CI/Security/stack gates, benches/SEA; see §23 |
+| **Stage 1 — Pre-v1.0.0 UI overhaul foundation (shell/skins/dialogs/Overview/Settings modal)** | sure-ui opt-in component blocks; strict CSP `style-src 'self'`; 4 platform skins × auto/desktop/tablet/phone layouts × 7 themes zero reload + persistence; shared native `<dialog>` confirm/form primitives replacing all `window.confirm`; adaptive nav menus/toolbar/shortcuts, Overview landing KPIs/onboarding, two-pane Settings modal; unit/E2E/SEA smoke coverage; no version bump/tag/publish | **COMPLETE (2026-12-17 on `main`)** — 248/248 tests (3 engines + 12 UI tests), live LAN S3 1/1, 44/44 Playwright zero console/page errors, strict-CSP zero violations, CI/Security/stack gates, benches/SEA; see §24 |
 
 ---
 
@@ -2597,3 +2598,125 @@ rational-totals workaround from `ui/src/journal-lines.ts`.
   `sure-master` edits in Part B; generated `ui/src/generated/` remains
   gitignored and rebuilt by `npm run build`; earlier `sure-factor` 0.8.2 notes
   in historical sections remain historical.
+
+---
+
+## 24. Stage 1 — Pre-`v1.0.0` UI Overhaul Foundation — 2026-12-17
+
+**Status:** COMPLETE on `main` (Stage 1 checkpoint; version remains `0.1.0-rc.3`;
+no version bump, tag, npm publication, GitHub release, or `sure-master` edit).
+Stage 2 (exhaustive list-first workbench/form-dialog conversions and final
+new-E2E matrix) remains ahead before `v1.0.0` review.
+
+### 24.1 Changes
+
+- **sure-ui opt-in composition + static assets:** `ui/scripts/build.mjs` imports
+  `COMPONENTS, MAIL_COMPONENTS, compose` and passes the explicit non-mail list
+  to `compose({ theme, components: UI_COMPONENTS, mobile: true })` for all 7
+  themes, activating `settings`, `tabs`, `num`, `tree-table`, `dialog` and
+  `modal` inside `@layer sure.tokens, sure.components, sure.mobile;`. Builds
+  unlayered `ui/dist/skins/{classic,macos,windows,linux}.css` overlays plus
+  `ui/dist/theme.css` (nord) and `ui/dist/themes/*.css` (all 7, byte-identical
+  to explicit `compose()` outputs). `ui/index.html` adds
+  `<link id="sure-skin-link" rel="stylesheet" href="/skins/classic.css" />`
+  after `/app.css`.
+- **Strict CSP shell:** `packages/host-node/src/server.ts` app HTML route now
+  serves `style-src 'self'` (zero `'unsafe-inline'`); report/print HTML CSP
+  remains sandboxed with `style-src 'unsafe-inline'` for sure-document. The
+  shell drops generated `renderMenu` and sure-ui `applyTheme` /
+  `mountThemeSwitcher`; theme switches swap `<link id="sure-theme-link">` to
+  `/themes/<name>.css` and set `data-theme`; monochrome icons are built via
+  `createElementNS` in `ui/src/icons.ts` (not `h.ts`/`dom.ts`, no `h` export).
+  Generated CSSOM style objects remain; Chromium reports zero CSP console
+  errors.
+- **Skin × Layout × Theme engine:** `ui/src/skins/` implements the `SkinSpec`
+  contract (`types.ts`, pure `engine.ts` with `UI_COMPONENTS`/`skinOverlay`/
+  `composeSkin`, `registry.ts`, `skins/index.ts`, and folder specs for
+  `classic`, `macos`, `windows`, `linux`) plus `presentation.ts` resolving URL
+  params → localStorage → defaults, setting `data-skin`/`data-layout`/
+  `data-theme`/`data-device`/`data-nav-mode`/`data-sidebar` with zero reload,
+  persisting `sure-accounting-skin`, `sure-accounting-layout`,
+  `sure-accounting-theme` and syncing `?skin=&layout=&theme=`. Classic default
+  44px top bar/max-width 1400px; macOS translucent toolbar + 220px/52px
+  sidebar; Windows Fluent NavigationView rail + 4px corners; Linux Adwaita
+  dense tables/tabular nums/focus rings. Tablet adds 48px header, drawer
+  toggle, 40px touch icons, 44px targets, drawer and top settings tabs; phone
+  adds 48px header, fixed 56px bottom bar (Overview/New/Reports/AI/Settings),
+  slide-up sheets, sticky first table columns. All colors via sure-ui tokens.
+- **Shared dialogs (`ui/src/dialogs.ts`):** native `<dialog class="sure-dialog">`
+  `openConfirmDialog` (backdrop/Escape cancel, Cancel focus on destructive
+  actions, optional `requirePhrase`, focus restore) and `openFormDialog`
+  (wraps `mountForm`, busy state, inline `role="alert"`, dirty-guard discard
+  confirm, focus restore). Replaced 100% of `window.confirm`/`confirmAction`
+  call sites (demo reset/remove, account/contact archive, document void,
+  journal reverse) and removed `confirmAction`.
+- **Shell/nav/toolbar/Overview:** adaptive single-DOM top-left groups
+  (Overview, Ledger, Receivables, Payables, Treasury, Reports with report
+  deep-link presets), RBAC/module filtering, keyboard Esc/arrows/Home/End and
+  outside-click close; center company switcher chip (`#sa-active-company` with
+  data attrs/DEMO badge/switch/one-click production return) + live WS dot
+  (`#sa-connection-status`: Live/connecting/disconnected); top-right SVG
+  toolbar (Quick New `Alt+N`, Reports/Print `Alt+P`, AI `Alt+A` live pending
+  proposal badge, WORM `Alt+W` pending outbox badge, Settings `Alt+,`, Sign
+  out; non-Escape ignored in form fields, listeners cleaned up on logout).
+  New default landing `ui/src/overview-screen.ts`: 4 exact-rational KPI cards
+  (Cash, Open AR, Open AP, Net Income YTD from existing trial-balance/aging/
+  income-statement APIs), Pending Actions (drafts, unmatched bank lines,
+  pending AI proposals), Quick Actions, empty-book onboarding with COA setup +
+  `renderTryDemoCard` (`#sa-try-demo-create`/`#sa-try-demo-open`, “Try the
+  Example Company”).
+- **Two-pane Settings modal:** `ui/src/settings-screen.ts` is now a native
+  `.sure-dialog.sure-settings` modal with a 13rem left section list on desktop
+  (top tabs tablet/phone), Esc/Close, and Appearance (Skin/Layout/Theme with
+  `#sa-skin-select`, `#sa-layout-select`, `#sure-theme-switcher` over all 7
+  themes), Companies, Invoice Branding, Example Company, Security & MFA,
+  Users & Roles and Modules & integrations panels preserving RBAC/module
+  gating and unique DOM IDs (renamed the accounts filter field to
+  `filterAccountType` to avoid a cross-modal duplicate ID). Existing
+  company/user/role/MFA/demo/branding flows remain intact; settings route
+  renders Overview behind the dialog.
+- **Tests/docs:** added `ui/test/skins.test.mjs` (7 tests: compiled skins,
+  no `@layer`, theme layer/stripLayers purity, composeSkin byte-identity,
+  preferences/layout resolution) and `ui/test/ui-contract.test.mjs` (5 tests:
+  zero `window.confirm`/`confirmAction`, dialog exports, main shell contract,
+  strict app CSP, settings sections); root `npm test` includes
+  `ui/test/*.test.mjs`; host `web.test.mjs` asserts strict CSP + skin/theme
+  asset serving; packaged `smoke-sea.mjs` asserts strict CSP and all
+  `/skins/*.css` + `/themes/*.css`; docs updated (`CHANGELOG.md`, `README.md`,
+  `docs/WEB-UI.md`, `ui/README.md`); Playwright matrix expanded from 39 to 44
+  flows (Overview KPIs, full 4×3×2 zero-reload/persistence matrix, keyboard
+  menus/toolbar shortcuts/live badge, native dialog confirm + two-pane
+  Settings, tablet zero-overflow).
+
+### 24.2 Verification Evidence (2026-12-17)
+
+- **Full CI (all engines + live S3):** `SURE_ACCOUNTING_WORM_LIVE=1
+  SURE_ACCOUNTING_REQUIRE_ALL_ENGINES=1 npm run ci` **PASS** — build clean
+  (`core.wasm` 3,956 B / 0 imports; 12 document parts; UI 6 generated
+  components / 7 themes / 4 skins / `app.js` 290,062 B); **248/248 tests
+  PASS** across SQLite/Turso/PostgreSQL + 12 UI tests (0 fail, 0 skipped,
+  includes live LAN S3 WORM **1/1**); `verify:docs` OK (286 files);
+  `verify:skill` OK (116 commands); `security:check` OK (260 tracked files); `bench:cold` 5-run median **92.2 ms** (<150 ms);
+  `bench:reports` 100-row Trial Balance **3.716 ms** / GL Detail **2.608 ms**
+  (<10 ms); packaged SEA **121.4 MB** (`ui-a6ae082a747f64f1`); `bench:sea`
+  5-run median **205.0 ms** (<300 ms); isolated `smoke:sea` PASS (strict CSP +
+  all skins/themes assets).
+- **Playwright E2E:** `python3 e2e/run_tests.py` **44/44 PASS**, zero
+  console/page errors (39 original flows + 5 Stage 1 coverage flows; skin
+  matrix 4 skins × 3 layouts × 2 themes with zero reload; keyboard shortcut
+  and live AI badge; native `<dialog>` confirm with Escape cancel and zero
+  `window.confirm`; tablet 768×1024 zero horizontal overflow).
+- **Stack reuse:** `sure-master/scripts/check-stack-reuse.mjs` reports
+  `sure-accounting` conformant with **0 findings** (pre-existing sure-mail /
+  positronic-management exceptions only).
+- **GitHub CI / Security gate:** recorded in §24.3 after push.
+- **Caveats / Stage 2 remaining:** exhaustive list-first workbench/form-dialog
+  conversions (`openFormDialog` adoption for short create/utility forms and
+  on-demand multi-line composers) and the final thorough overflow/RBAC/E2E
+  matrix remain for Stage 2; no version bump/tag/publish; generated
+  `ui/src/generated/` stays gitignored and rebuilt by `npm run build`;
+  `sure-master` was not edited.
+
+### 24.3 GitHub CI & Security Gate
+
+- Pending push of Stage 1 commits; run IDs recorded here once workflows finish.

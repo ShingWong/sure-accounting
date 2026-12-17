@@ -20,7 +20,6 @@ import {
   canReportRead,
   canSubledgers,
   clearConflictBanner,
-  confirmAction,
   errorMessage,
   field,
   formatRational,
@@ -64,6 +63,7 @@ import {
   type DocumentLinesController,
 } from "./document-lines.ts";
 import type { ScreenContext, ScreenHandle } from "./screens.ts";
+import { openConfirmDialog } from "./dialogs.ts";
 
 type FormCtrl = ReturnType<typeof mountForm>;
 
@@ -635,7 +635,13 @@ export function documentWorkbenchScreen(ctx: ScreenContext, side: "ar" | "ap"): 
           }
           if (actionId === "approve" || actionId === "post" || actionId === "void") {
             if (actionId === "void") {
-              if (!confirmAction(`Void ${singular.toLowerCase()} ${String(doc.number)}? This cannot be undone for posted documents.`)) return;
+              const confirmed = await openConfirmDialog({
+                title: `Void ${singular.toLowerCase()}?`,
+                detail: `Void ${singular.toLowerCase()} ${String(doc.number)}? This cannot be undone for posted documents.`,
+                confirmLabel: `Void ${singular.toLowerCase()}`,
+                danger: true,
+              });
+              if (!confirmed) return;
             }
             try {
               await api(`${endpoint}/${encodeURIComponent(String(doc.id))}/${actionId}`, {

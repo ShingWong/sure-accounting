@@ -58,9 +58,158 @@ def _wait_body(page, needle: str, timeout: float = 12.0) -> str:
     return _poll(lambda: _body(page), lambda text: needle in text, timeout=timeout, message=f"body never contained {needle!r}")
 
 
+_NAV_SCREEN = {
+    "Overview": "overview",
+    "Accounts": "accounts",
+    "Chart of Accounts": "accounts",
+    "Journals": "journals",
+    "Register": "register",
+    "Account Register": "register",
+    "Trial Balance": "trial-balance",
+    "Periods": "periods",
+    "Periods & Locks": "periods",
+    "GnuCash": "gnucash",
+    "GnuCash Import/Export": "gnucash",
+    "Reports": "reports",
+    "All Financial Reports": "reports",
+    "WORM": "worm",
+    "WORM & Backups": "worm",
+    "AI": "ai",
+    "AI Assistant": "ai",
+    "Settings": "settings",
+    "Customers": "customers",
+    "Vendors": "vendors",
+    "Invoices": "invoices",
+    "Invoices & Credit Notes": "invoices",
+    "Payments": "ar-payments",
+    "Customer Payments": "ar-payments",
+    "AR Aging": "ar-aging",
+    "Bills": "bills",
+    "Bills & Bill Credits": "bills",
+    "Payment Batches": "payment-batches",
+    "AP Aging": "ap-aging",
+    "Vendor 1099/Tax": "vendor-tax",
+    "Bank Reconciliation": "bank",
+    "Budgets & Dimensions": "budgets",
+    "Scheduled Journals": "scheduled",
+    "Multi-Currency FX": "fx",
+    "Sign out": "logout",
+}
+
+_SETTINGS_SECTIONS = {
+    "Appearance": "appearance",
+    "Companies": "companies",
+    "Company": "companies",
+    "Invoice Branding": "branding",
+    "Invoice branding": "branding",
+    "Example Company": "example-company",
+    "Demo & Training": "example-company",
+    "Security & MFA": "security-mfa",
+    "Authentication & MFA": "security-mfa",
+    "Users & Roles": "users-roles",
+    "Users & roles": "users-roles",
+    "Modules & integrations": "modules",
+}
+
+
+def _settings_visible(page) -> bool:
+    dlg = page.locator("#sa-settings-dialog")
+    return dlg.count() > 0 and dlg.first.is_visible()
+
+
+def _close_settings(page) -> None:
+    if not _settings_visible(page):
+        return
+    page.locator("#sa-settings-dialog #sa-settings-close").first.click()
+    _poll(
+        lambda: page.locator("#sa-settings-dialog").count(),
+        lambda count: count == 0,
+        timeout=6,
+        message="settings dialog did not close",
+    )
+
+
+def _open_settings(page, section: str | None = None):
+    if not _settings_visible(page):
+        page.locator("#sa-toolbar-settings").first.click()
+        _poll(
+            lambda: _settings_visible(page),
+            bool,
+            timeout=8,
+            message="settings modal did not open",
+        )
+    if section:
+        return _settings_section(page, section)
+    return page.locator("#sa-settings-dialog").first
+
+
+def _settings_section(page, section: str):
+    if not _settings_visible(page):
+        _open_settings(page)
+    section_id = _SETTINGS_SECTIONS.get(section, section)
+    tab = page.locator(f'#sa-settings-dialog [data-settings-section="{section_id}"]').first
+    tab.wait_for(state="visible", timeout=8000)
+    tab.click()
+    page.wait_for_timeout(80)
+    panel = page.locator(f'#sa-settings-dialog [data-settings-panel="{section_id}"]').first
+    panel.wait_for(state="visible", timeout=6000)
+    _wait_body(page, section)
+    return panel
+
+
+def _accept_confirm(page, timeout: float = 8.0) -> None:
+    dialog = page.locator("#sa-confirm-dialog")
+    dialog.wait_for(state="visible", timeout=timeout * 1000)
+    page.locator("#sa-confirm-confirm").first.click()
+    _poll(
+        lambda: page.locator("#sa-confirm-dialog").count(),
+        lambda count: count == 0,
+        timeout=6,
+        message="native confirm dialog did not close",
+    )
+
+
 def _click_nav(page, label: str) -> None:
-    page.locator("#sa-nav button", has_text=label).first.click()
-    page.wait_for_timeout(120)
+    if label == "Settings":
+        _open_settings(page)
+        return
+    if _settings_visible(page):
+        _close_settings(page)
+    if label == "Sign out":
+        page.locator("#sa-toolbar-logout").first.click()
+        page.wait_for_timeout(120)
+        return
+    screen = _NAV_SCREEN.get(label, label)
+    page.locator("#sa-nav").wait_for(state="attached", timeout=10000)
+    selector = f'#sa-nav [data-screen="{screen}"]'
+    _poll(
+        lambda: page.locator(selector).count(),
+        bool,
+        timeout=8,
+        message=f"nav target {label!r} ({screen}) not rendered",
+    )
+    target = page.locator(selector).first
+    toggle = page.locator("#sa-nav-toggle")
+    if toggle.count() and toggle.first.is_visible() and not target.is_visible():
+        toggle.first.click()
+        _poll(
+            lambda: target.is_visible(),
+            bool,
+            timeout=5,
+            message=f"navigation drawer did not reveal {label!r}",
+        )
+    if not target.is_visible():
+        menu = target.locator(
+            'xpath=ancestor::div[contains(concat(" ", normalize-space(@class), " "), " sa-menu ")][1]'
+        )
+        if menu.count():
+            trigger = menu.locator(".sa-menu__trigger").first
+            if trigger.count():
+                trigger.click()
+                page.wait_for_timeout(110)
+    target.wait_for(state="visible", timeout=6000)
+    target.click()
+    page.wait_for_timeout(140)
 
 
 def _submit(page, form_title: str, button_text: str | None = None) -> None:
@@ -389,6 +538,13 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
 
     _ok(mgr.launch(headless=True, viewport={"width": 1280, "height": 900}), "launch")
     page = mgr.get_page()
+    page.add_init_script(
+        """
+        window.__saConfirmCalls = 0;
+        const __saOriginalConfirm = window.confirm.bind(window);
+        window.confirm = (...args) => { window.__saConfirmCalls += 1; return __saOriginalConfirm ? __saOriginalConfirm(...args) : false; };
+        """
+    )
     track(page, "owner", ignore=("status of 409", "status of 503", "status of 422"))
     browser = page.context.browser
     extra_contexts = []
@@ -403,6 +559,7 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
             page_ctrl = context_ctrl.new_page()
             track(page_ctrl, "controller-workbench")
             _login(page_ctrl, CONTROLLER_EMAIL, CONTROLLER_PASSWORD)
+            _click_nav(page_ctrl, "Accounts")
             _wait_body(page_ctrl, "E2E Conflict Recovered")
         return page_ctrl
 
@@ -468,6 +625,7 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
     step("empty-state demo prompt", empty_state_demo_prompt)
 
     def apply_coa() -> str:
+        _click_nav(page, "Accounts")
         _poll(lambda: page.locator('form[aria-label="Apply sample chart of accounts"]').count(), bool, timeout=12, message="coa form")
         page.select_option('form[aria-label="Apply sample chart of accounts"] #field-templateId', "us-small-business-gaap")
         _submit(page, "Apply sample chart of accounts")
@@ -496,31 +654,35 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
 
     def settings_users_and_themes() -> str:
         _click_nav(page, "Settings")
-        _wait_body(page, "Users & roles")
+        _wait_body(page, "Appearance")
         theme_names = ["nord", "forest", "dracula", "dark", "positronic", "vision-system", "vision-atkinson"]
         for theme in theme_names:
             page.select_option("#sure-theme-switcher", theme)
             _poll(
-                lambda: page.evaluate("() => document.getElementById('sure-ui-theme')?.dataset.sureTheme"),
-                lambda value, theme=theme: value == theme,
-                timeout=3,
-                message=f"theme {theme}",
+                lambda: page.evaluate(
+                    "() => ({ theme: document.documentElement.dataset.theme, href: document.getElementById('sure-theme-link')?.getAttribute('href') })"
+                ),
+                lambda value, theme=theme: value.get("theme") == theme and value.get("href") == f"/themes/{theme}.css",
+                timeout=4,
+                message=f"theme {theme} did not swap stylesheet / data-theme",
             )
         page.select_option("#sure-theme-switcher", "nord")
+        _settings_section(page, "Users & Roles")
         page.fill('form[aria-label="Create user"] #field-email', CONTROLLER_EMAIL)
         page.fill('form[aria-label="Create user"] #field-password', CONTROLLER_PASSWORD)
         page.fill('form[aria-label="Create user"] #field-displayName', "Controller")
         page.select_option('form[aria-label="Create user"] #field-newRole', "controller")
         _submit(page, "Create user")
         _wait_body(page, CONTROLLER_EMAIL)
+        _settings_section(page, "Security & MFA")
         _wait_body(page, "TOTP MFA enrollment")
-        unique_ids = page.evaluate(
-            "() => { const ids = [...document.querySelectorAll('[id]')].map((el) => el.id); "
-            "return ids.length === new Set(ids).size; }"
+        duplicate_ids = page.evaluate(
+            "() => { const ids = [...document.querySelectorAll('[id]')].map((el) => el.id).filter(Boolean); "
+            "return ids.filter((id, index) => ids.indexOf(id) !== index); }"
         )
-        if not unique_ids:
-            raise AssertionError("settings screen rendered duplicate DOM ids")
-        return "7 sure-ui themes switched; controller user created; unique DOM ids"
+        if duplicate_ids:
+            raise AssertionError(f"settings modal rendered duplicate DOM ids: {duplicate_ids[:6]!r}")
+        return "7 sure-ui themes swap via stylesheet link (zero reload); controller user created; unique DOM ids"
 
     step("settings themes and user management", settings_users_and_themes)
 
@@ -530,11 +692,11 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
         page_b = context_b.new_page()
         track(page_b, "controller")
         _login(page_b, CONTROLLER_EMAIL, CONTROLLER_PASSWORD)
+        _click_nav(page_b, "Accounts")
         _wait_body(page_b, "E2E Petty Cash Updated")
         # Both clients are on Accounts; owner renames and controller sees the
         # push without a reload.
-        page.locator("#sa-nav button", has_text="Accounts").first.click()
-        page.wait_for_timeout(150)
+        _click_nav(page, "Accounts")
         page.locator(".sure-tree-table__row", has_text="E2E Petty Cash Updated").first.click()
         _wait_form_value(page, 'form[aria-label="Account"] #field-name', "E2E Petty Cash Updated")
         page.fill('form[aria-label="Account"] #field-name', "E2E Sync Target")
@@ -546,8 +708,7 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
     step("live WebSocket push between two sessions", live_websocket_update)
 
     def dirty_edit_survives_store_update() -> str:
-        page.locator("#sa-nav button", has_text="Accounts").first.click()
-        page.wait_for_timeout(150)
+        _click_nav(page, "Accounts")
         page.locator(".sure-tree-table__row", has_text="E2E Sync Target").first.click()
         _wait_form_value(page, 'form[aria-label="Account"] #field-name', "E2E Sync Target")
         page.fill('form[aria-label="Account"] #field-name', "Owner Unsaved Draft")
@@ -569,12 +730,12 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
         page_c = context_c.new_page()
         track(page_c, "stale-client", ignore=("status of 409",))
         _login(page_c, CONTROLLER_EMAIL, CONTROLLER_PASSWORD)
+        _click_nav(page_c, "Accounts")
         _wait_body(page_c, "E2E Sync Target")
         page_c.locator(".sure-tree-table__row", has_text="E2E Sync Target").first.click()
         _wait_form_value(page_c, 'form[aria-label="Account"] #field-name', "E2E Sync Target")
         # Owner advances the account version while the third client has no WS.
-        page.locator("#sa-nav button", has_text="Accounts").first.click()
-        page.wait_for_timeout(150)
+        _click_nav(page, "Accounts")
         page.locator(".sure-tree-table__row", has_text="E2E Sync Target").first.click()
         _wait_form_value(page, 'form[aria-label="Account"] #field-name', "E2E Sync Target")
         page.fill('form[aria-label="Account"] #field-name', "E2E Conflict Final")
@@ -652,6 +813,7 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
         page.locator(".sure-table__row", has_text="E2E Service Sale").first.click()
         _poll(lambda: page.locator('section[role="region"] button', has_text="Reverse").count(), bool, timeout=8, message="reverse action")
         page.locator('section[role="region"] button', has_text="Reverse").first.click()
+        _accept_confirm(page)
         _poll(lambda: _body(page), lambda text: "Reversal of E2E Service Sale" in text, timeout=10, message="reversal row")
         return "draft -> approve -> post -> void -> reverse lifecycle across two users"
 
@@ -809,9 +971,10 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
             raise AssertionError(f"seed_company_b failed: {seeded.stdout}{seeded.stderr}")
         ids = json.loads(seeded.stdout.strip().splitlines()[-1])
         page.reload(wait_until="load")
+        _click_nav(page, "Accounts")
         _wait_body(page, "E2E Conflict Recovered")
         _click_nav(page, "Settings")
-        _wait_body(page, "Users & roles")
+        _settings_section(page, "Companies")
         _poll(
             lambda: page.locator('form[aria-label="Active company"]').count(),
             bool,
@@ -851,7 +1014,7 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
         popup.close()
         # Switch back to the primary company for subsequent steps.
         _click_nav(page, "Settings")
-        _wait_body(page, "Users & roles")
+        _settings_section(page, "Companies")
         _poll(
             lambda: page.locator('form[aria-label="Active company"]').count(),
             bool,
@@ -995,7 +1158,8 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
             raise AssertionError("restore did not invalidate sessions")
         # Restore invalidates all sessions; sign the owner back in for later steps.
         _login(page, OWNER_EMAIL, OWNER_PASSWORD)
-        _wait_body(page, "WORM")
+        _click_nav(page, "WORM")
+        _wait_body(page, "WORM archival")
         return "WORM screen: status strict, sync, full verify, proof export, encrypted backup and replay=true restore (sessions invalidated)"
 
     step("WORM archival UI flows", worm_ui)
@@ -1058,7 +1222,7 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
         mfa_email = "mfa-e2e@example.test"
         mfa_password = f"Mfa-{secrets.token_hex(4)}A1"
         _click_nav(page, "Settings")
-        _wait_body(page, "Users & roles")
+        _settings_section(page, "Users & Roles")
         page.fill('form[aria-label="Create user"] #field-email', mfa_email)
         page.fill('form[aria-label="Create user"] #field-password', mfa_password)
         page.fill('form[aria-label="Create user"] #field-displayName', "MFA User")
@@ -1071,6 +1235,7 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
         track(page_mfa, "mfa-user")
         _login(page_mfa, mfa_email, mfa_password)
         _click_nav(page_mfa, "Settings")
+        _settings_section(page_mfa, "Security & MFA")
         _wait_body(page_mfa, "TOTP MFA enrollment")
         page_mfa.locator('section[role="region"] button', has_text="Enroll MFA").first.click()
         enrollment_text = _poll(
@@ -1113,7 +1278,7 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
         _submit(page_mfa, "Two-factor verification")
         _poll(lambda: page_mfa.locator("#sa-nav").count(), bool, timeout=15, message="app shell after MFA verify")
         _click_nav(page_mfa, "Settings")
-        _wait_body(page_mfa, "Users & roles")
+        _settings_section(page_mfa, "Security & MFA")
         page_mfa.fill('form[aria-label="Disable MFA"] #field-disableCode', enrollment["recoveryCodes"][1])
         _submit(page_mfa, "Disable MFA")
         _wait_body(page_mfa, "MFA disabled.")
@@ -1132,6 +1297,7 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
         page_m = context_m.new_page()
         track(page_m, "mobile")
         _login(page_m, OWNER_EMAIL, OWNER_PASSWORD)
+        _click_nav(page_m, "Accounts")
         _wait_body(page_m, "E2E Conflict Recovered")
         if not _no_horizontal_overflow(page_m):
             raise AssertionError("accounts screen overflows horizontally on mobile")
@@ -1406,6 +1572,7 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
         _wait_body(page, "E2E Archive Customer")
         page.locator(".sure-table__row", has_text="E2E Archive Customer").first.click()
         page.locator('section[role="region"] button', has_text="Archive customer").first.click()
+        _accept_confirm(page)
         _poll(
             lambda: _api(page, "/api/customers?includeArchived=true")["body"]["data"]["customers"],
             lambda rows: any(row.get("name") == "E2E Archive Customer" and row.get("status") == "archived" for row in rows),
@@ -2356,6 +2523,7 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
         ctrl = controller_page()
         # Real TOTP enrollment for controller so AI approval satisfies MFA policy.
         _click_nav(ctrl, "Settings")
+        _settings_section(ctrl, "Security & MFA")
         _wait_body(ctrl, "TOTP MFA enrollment")
         if ctrl.locator('section[role="region"] button', has_text="Enroll MFA").count() == 0:
             raise AssertionError("controller MFA enrollment action missing")
@@ -2442,6 +2610,7 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
         primary_id = session["activeCompanyId"]
         shared["primary_company_id"] = primary_id
         _click_nav(page, "Settings")
+        _settings_section(page, "Companies")
         _wait_body(page, "Create company")
         page.fill('form[aria-label="Create company"] #field-newCompanyId', "ui-prod-co")
         page.fill('form[aria-label="Create company"] #field-newCompanySlug', "ui-prod-co")
@@ -2476,6 +2645,7 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
     def demo_create_open_banner() -> str:
         primary_id = shared["primary_company_id"]
         _click_nav(page, "Settings")
+        _settings_section(page, "Example Company")
         _wait_body(page, "Demo & Training")
         _wait_body(page, "NO WORM")
         page.locator("#sa-demo-create").first.click()
@@ -2533,7 +2703,7 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
     def demo_branding_invoice() -> str:
         # Open Example Company again for branding + branded invoice tests.
         _click_nav(page, "Settings")
-        _wait_body(page, "Demo & Training")
+        _settings_section(page, "Example Company")
         page.locator("#sa-demo-open").first.click()
         _poll(
             lambda: _api(page, "/api/session")["body"]["data"]["activeCompanyId"],
@@ -2543,8 +2713,8 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
         )
         _wait_body(page, "Example Company — synthetic training data")
         _click_nav(page, "Settings")
+        _settings_section(page, "Invoice Branding")
         _wait_body(page, "Invoice branding")
-        _wait_body(page, "Example Company (Demo & Training)")
         if page.locator("#sa-branding-wordmark").count() == 0 or page.locator('[data-preview="light"] svg').count() == 0:
             raise AssertionError("demo branding preview/logo not rendered")
         # Text edit.
@@ -2660,6 +2830,7 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
             raise AssertionError("branded invoice JSON missing sanitized logo hash")
         # Clear logo -> wordmark fallback preview + invoice document fallback.
         _click_nav(page, "Settings")
+        _settings_section(page, "Invoice Branding")
         _wait_body(page, "Invoice branding")
         page.locator("#sa-branding-logo-remove").first.click()
         _poll(
@@ -2684,6 +2855,7 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
         fallback_popup.close()
         # Paste SVG upload flow (no file input).
         _click_nav(page, "Settings")
+        _settings_section(page, "Invoice Branding")
         _wait_body(page, "Invoice branding")
         page.fill("#sa-branding-svg", safe_svg.replace("#1f5f8b", "#005577"))
         page.fill("#sa-branding-alt", "Demo UI paste logo")
@@ -2704,9 +2876,9 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
         page_m = context_m.new_page()
         track(page_m, "mobile-demo")
         _login(page_m, OWNER_EMAIL, OWNER_PASSWORD)
-        _wait_body(page_m, "E2E Conflict Recovered")
+        _wait_body(page_m, "Quick Actions")
         _click_nav(page_m, "Settings")
-        _wait_body(page_m, "Demo & Training")
+        _settings_section(page_m, "Example Company")
         page_m.locator("#sa-demo-open").first.click()
         _poll(
             lambda: _api(page_m, "/api/session")["body"]["data"]["activeCompanyId"],
@@ -2737,11 +2909,12 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
 
     def demo_reset_remove_and_rbac() -> str:
         _click_nav(page, "Settings")
-        _wait_body(page, "Demo & Training")
+        _settings_section(page, "Example Company")
         mutated = _api(page, "/api/bills/demo-bill-draft", "PATCH", {"expectedVersion": 1, "memo": "E2E mutation to reset"})
         if mutated["status"] != 200:
             raise AssertionError(f"could not mutate demo draft before reset: {mutated}")
         page.locator("#sa-demo-reset").first.click()
+        _accept_confirm(page)
         _poll(
             lambda: _api(page, "/api/demo/status")["body"]["data"]["status"]["seeded"],
             lambda value: value is True,
@@ -2757,6 +2930,7 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
         if reset_bill.get("memo") == "E2E mutation to reset" or int(reset_bill.get("version", 0)) != 1:
             raise AssertionError(f"demo reset did not revert prior draft mutation: {reset_bill}")
         page.locator("#sa-demo-remove").first.click()
+        _accept_confirm(page)
         _poll(
             lambda: _api(page, "/api/session")["body"]["data"],
             lambda data: data.get("activeCompanyId") != "example-company"
@@ -2785,6 +2959,7 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
             raise AssertionError("production companies missing after demo removal")
         # Switch to primary production to assert data survived.
         if session["activeCompanyId"] != shared["primary_company_id"]:
+            _settings_section(page, "Companies")
             page.select_option('form[aria-label="Active company"] #field-companyId', label=_company_label(page, shared["primary_company_id"]))
             _submit(page, "Active company", "Switch company")
             _poll(
@@ -2800,7 +2975,7 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
         auditor_email = f"auditor-{secrets.token_hex(3)}{chr(64)}example.invalid"
         auditor_password = f"Aud-{secrets.token_hex(4)}A1"
         _click_nav(page, "Settings")
-        _wait_body(page, "Users & roles")
+        _settings_section(page, "Users & Roles")
         page.fill('form[aria-label="Create user"] #field-email', auditor_email)
         page.fill('form[aria-label="Create user"] #field-password', auditor_password)
         page.fill('form[aria-label="Create user"] #field-displayName', "Auditor")
@@ -2821,10 +2996,12 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
         if page_aud.locator('form[aria-label="Invoice details"]').count() != 0:
             raise AssertionError("auditor unexpectedly sees invoice mutation form")
         _click_nav(page_aud, "Settings")
-        _wait_body(page_aud, "Demo & Training")
-        _wait_body(page_aud, "Invoice branding")
+        _settings_section(page_aud, "Invoice Branding")
+        _wait_body(page_aud, "Edit branding")
         if page_aud.locator('form[aria-label="Invoice branding"]').count() != 0:
             raise AssertionError("auditor unexpectedly sees branding edit form")
+        _settings_section(page_aud, "Example Company")
+        _wait_body(page_aud, "Demo & Training")
         if page_aud.locator("#sa-demo-create").count() > 0 and page_aud.locator("#sa-demo-create").first.is_enabled():
             raise AssertionError("auditor unexpectedly can create demo company")
         denied_customer = _api(page_aud, "/api/customers", "POST", {"name": "Forbidden Auditor Customer"})
@@ -2903,6 +3080,312 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
         return "demo reset/remove confirmations keep production data intact; auditor read-only workbenches and 403 E_AUTH_DENIED for customer/demo/branding mutations"
 
     step("demo reset/remove and auditor RBAC denial", demo_reset_remove_and_rbac)
+
+    def overview_kpis_and_onboarding() -> str:
+        _click_nav(page, "Overview")
+        _wait_body(page, "Pending Actions")
+        for kpi_id, label in (
+            ("sa-kpi-cash", "Cash"),
+            ("sa-kpi-ar", "Open AR"),
+            ("sa-kpi-ap", "Open AP"),
+            ("sa-kpi-net-income", "Net Income YTD"),
+        ):
+            card = page.locator(f"#{kpi_id}")
+            _poll(lambda: card.count(), bool, timeout=6, message=f"overview KPI {kpi_id} missing")
+            if label.upper() not in card.inner_text().upper():
+                raise AssertionError(f"overview KPI {kpi_id} missing label {label!r}: {card.inner_text()!r}")
+            value = card.locator(".sa-kpi-card__value").inner_text().strip()
+            if not value:
+                raise AssertionError(f"overview KPI {kpi_id} rendered an empty value")
+        if page.locator("text=Pending Actions").count() == 0:
+            raise AssertionError("overview Pending Actions card missing")
+        for action_id in ("sa-overview-new-journal", "sa-overview-new-invoice", "sa-overview-new-bill"):
+            if page.locator(f"#{action_id}").count() == 0:
+                raise AssertionError(f"overview Quick Action {action_id} missing")
+        return "Overview renders 4 live KPI cards, Pending Actions and Quick Actions"
+
+    step("overview KPI cards, pending actions and quick actions", overview_kpis_and_onboarding)
+
+    def skin_layout_theme_zero_reload() -> str:
+        _click_nav(page, "Overview")
+        _open_settings(page)
+        _settings_section(page, "Appearance")
+        page.evaluate("() => { window.__saNoReload = 'stay'; }")
+        skins = ["classic", "macos", "windows", "linux"]
+        layouts = ["desktop", "tablet", "phone"]
+        themes = ["positronic", "nord"]
+        for skin in skins:
+            for layout in layouts:
+                for theme in themes:
+                    page.select_option("#sa-skin-select", skin)
+                    page.select_option("#sa-layout-select", layout)
+                    page.select_option("#sure-theme-switcher", theme)
+                    _poll(
+                        lambda page=page: page.evaluate(
+                            """() => ({
+                              skin: document.documentElement.dataset.skin,
+                              layout: document.documentElement.dataset.layout,
+                              theme: document.documentElement.dataset.theme,
+                              device: document.documentElement.dataset.device,
+                              navMode: document.documentElement.dataset.navMode,
+                              skinHref: document.getElementById('sure-skin-link')?.getAttribute('href'),
+                              themeHref: document.getElementById('sure-theme-link')?.getAttribute('href'),
+                              marker: window.__saNoReload,
+                            })"""
+                        ),
+                        lambda value, skin=skin, layout=layout, theme=theme: (
+                            value.get("skin") == skin
+                            and value.get("layout") == layout
+                            and value.get("theme") == theme
+                            and value.get("device") == layout
+                            and value.get("skinHref") == f"/skins/{skin}.css"
+                            and value.get("themeHref") == f"/themes/{theme}.css"
+                            and value.get("marker") == "stay"
+                        ),
+                        timeout=5,
+                        message=f"zero-reload switch {skin}/{layout}/{theme}",
+                    )
+        if not _no_horizontal_overflow(page):
+            raise AssertionError("settings modal overflowed horizontally during skin/layout loop")
+        # Persist across reload through localStorage (strip query params first).
+        page.evaluate("() => history.replaceState(null, '', location.pathname)")
+        page.reload(wait_until="load")
+        _poll(
+            lambda: page.evaluate(
+                "() => ({ skin: document.documentElement.dataset.skin, layout: document.documentElement.dataset.layout, theme: document.documentElement.dataset.theme })"
+            ),
+            lambda value: value == {"skin": "linux", "layout": "phone", "theme": "nord"},
+            timeout=10,
+            message="presentation preferences did not persist across reload",
+        )
+        if not page.locator("#sa-bottom-bar").is_visible():
+            raise AssertionError("phone layout did not render sticky bottom action bar")
+        if not _no_horizontal_overflow(page):
+            raise AssertionError("phone overview overflowed horizontally after persisted reload")
+        # URL params apply live (and persist): tablet + windows + dracula.
+        page.goto(UI_URL + "?skin=windows&layout=tablet&theme=dracula", wait_until="load")
+        _poll(
+            lambda: page.evaluate(
+                """() => ({
+                  skin: document.documentElement.dataset.skin,
+                  layout: document.documentElement.dataset.layout,
+                  theme: document.documentElement.dataset.theme,
+                  device: document.documentElement.dataset.device,
+                  skinHref: document.getElementById('sure-skin-link')?.getAttribute('href'),
+                  themeHref: document.getElementById('sure-theme-link')?.getAttribute('href'),
+                })"""
+            ),
+            lambda value: value == {
+                "skin": "windows",
+                "layout": "tablet",
+                "theme": "dracula",
+                "device": "tablet",
+                "skinHref": "/skins/windows.css",
+                "themeHref": "/themes/dracula.css",
+            },
+            timeout=10,
+            message="URL params did not select skin/layout/theme",
+        )
+        if not page.locator("#sa-nav-toggle").is_visible():
+            raise AssertionError("tablet layout missing drawer toggle")
+        if not _no_horizontal_overflow(page):
+            raise AssertionError("tablet overview overflowed horizontally")
+        # Reset to classic/auto/nord for the remaining steps.
+        page.goto(UI_URL + "?skin=classic&layout=auto&theme=nord", wait_until="load")
+        _poll(
+            lambda: page.evaluate(
+                "() => [document.documentElement.dataset.skin, document.documentElement.dataset.layout, document.documentElement.dataset.theme, document.documentElement.dataset.device].join('/')"
+            ),
+            lambda value: value == "classic/auto/nord/desktop",
+            timeout=10,
+            message="reset to classic/auto/nord failed",
+        )
+        return "4 skins × 3 explicit layouts × 2 themes switched live with zero reload; persisted in localStorage and URL params"
+
+    step("Skin × Layout × Theme zero-reload switching and persistence", skin_layout_theme_zero_reload)
+
+    def keyboard_menus_toolbar_shortcuts() -> str:
+        _click_nav(page, "Overview")
+        # Keyboard-accessible nav dropdown: Enter opens, Arrow/Home/End move, Escape closes + restores focus.
+        trigger = page.locator('#sa-nav [data-menu-trigger="ledger"]').first
+        trigger.focus()
+        page.keyboard.press("Enter")
+        menu = page.locator('#sa-nav .sa-menu[data-menu="ledger"]').first
+        _poll(lambda: menu.get_attribute("data-open"), lambda value: value == "true", timeout=4, message="ledger menu did not open via keyboard")
+        focused_first = page.evaluate("() => document.activeElement?.getAttribute('data-screen')")
+        if focused_first != "accounts":
+            raise AssertionError(f"Enter did not focus first menu item: {focused_first!r}")
+        page.keyboard.press("ArrowDown")
+        focused_screen = page.evaluate("() => document.activeElement?.getAttribute('data-screen')")
+        if focused_screen != "journals":
+            raise AssertionError(f"ArrowDown did not move to second menu item: {focused_screen!r}")
+        page.keyboard.press("End")
+        focused_end = page.evaluate("() => document.activeElement?.getAttribute('data-screen')")
+        if focused_end != "gnucash":
+            raise AssertionError(f"End did not focus last menu item: {focused_end!r}")
+        page.keyboard.press("Home")
+        focused_home = page.evaluate("() => document.activeElement?.getAttribute('data-screen')")
+        if focused_home != "accounts":
+            raise AssertionError(f"Home did not focus first menu item: {focused_home!r}")
+        page.keyboard.press("Escape")
+        _poll(lambda: menu.get_attribute("data-open"), lambda value: value == "false", timeout=4, message="Escape did not close nav menu")
+        restored = page.evaluate("() => document.activeElement?.getAttribute('data-menu-trigger')")
+        if restored != "ledger":
+            raise AssertionError(f"Escape did not restore focus to menu trigger: {restored!r}")
+        # Outside click closes an open nav dropdown.
+        trigger.click()
+        _poll(lambda: menu.get_attribute("data-open"), lambda value: value == "true", timeout=4, message="ledger menu did not open on click")
+        page.locator(".sa-brand").first.click()
+        _poll(lambda: menu.get_attribute("data-open"), lambda value: value == "false", timeout=4, message="outside click did not close nav menu")
+        # Toolbar tooltips + Quick New dropdown + shortcuts.
+        if page.locator("#sa-toolbar-new").get_attribute("title") != "Quick New (Alt+N)":
+            raise AssertionError("Quick New toolbar tooltip mismatch")
+        if page.locator("#sa-toolbar-reports").get_attribute("title") != "Reports / Print (Alt+P)":
+            raise AssertionError("Reports toolbar tooltip mismatch")
+        if page.locator("#sa-toolbar-settings").get_attribute("title") != "Settings (Alt+,)":
+            raise AssertionError("Settings toolbar tooltip mismatch")
+        page.locator("#sa-toolbar-new").click()
+        quick = page.locator(".sa-tool-menu[data-menu='quick-new']").first
+        _poll(lambda: quick.get_attribute("data-open"), lambda value: value == "true", timeout=4, message="quick new menu did not open")
+        if "New Journal Draft" not in quick.inner_text() or "New Account" not in quick.inner_text():
+            raise AssertionError("quick new menu missing RBAC-gated items")
+        page.keyboard.press("Escape")
+        _poll(lambda: quick.get_attribute("data-open"), lambda value: value == "false", timeout=4, message="Escape did not close quick new menu")
+        page.keyboard.press("Alt+n")
+        _poll(lambda: quick.get_attribute("data-open"), lambda value: value == "true", timeout=4, message="Alt+N did not open quick new menu")
+        page.keyboard.press("Escape")
+        page.evaluate("() => { window.__saShortcutMarker = 'stay'; }")
+        page.keyboard.press("Alt+p")
+        _wait_body(page, "Reports & exports")
+        page.keyboard.press("Alt+a")
+        _wait_body(page, "AI proposals")
+        page.keyboard.press("Alt+w")
+        _wait_body(page, "WORM archival")
+        if page.evaluate("() => window.__saShortcutMarker") != "stay":
+            raise AssertionError("toolbar keyboard shortcut caused a page reload")
+        page.keyboard.press("Alt+,")
+        _poll(lambda: page.locator("#sa-settings-dialog").count(), bool, timeout=5, message="Alt+, did not open Settings")
+        page.keyboard.press("Escape")
+        _poll(lambda: page.locator("#sa-settings-dialog").count(), lambda count: count == 0, timeout=5, message="Escape did not close Settings modal")
+        # Non-Escape shortcuts are ignored while focus is inside a form field.
+        _click_nav(page, "Journals")
+        _wait_body(page, "Journal composer")
+        page.locator('form[aria-label="Journal entry"] #field-description').first.focus()
+        page.keyboard.press("Alt+p")
+        page.wait_for_timeout(250)
+        if "Journal composer" not in _body(page) or "Reports & exports" in _body(page):
+            raise AssertionError("Alt+P should be ignored while focus is in an input")
+        # Live AI pending-proposal badge updates from the existing push event.
+        ingested = _api(page, "/api/ai/ingest", "POST", {
+            "filename": "badge-e2e.txt",
+            "mimeType": "text/plain",
+            "content": "Vendor: Badge Vendor\nDate: 2026-04-01\nTotal: 12.00\nAccount: 5100\n",
+        })
+        if ingested["status"] != 200:
+            raise AssertionError(f"AI badge proposal ingest failed: {ingested}")
+        _poll(
+            lambda: page.locator("#sa-ai-badge").inner_text() if page.locator("#sa-ai-badge").count() else "",
+            lambda value: value.isdigit() and int(value) >= 1,
+            timeout=10,
+            message="live pending AI proposal badge did not update",
+        )
+        if page.evaluate("() => window.__saConfirmCalls") != 0:
+            raise AssertionError("window.confirm was invoked during the UI flows")
+        return "keyboard nav menus, quick-new dropdown, Alt+N/P/A/W/,, Esc, input focus guard, live AI badge and zero window.confirm"
+
+    step("keyboard menus, toolbar shortcuts and live badge", keyboard_menus_toolbar_shortcuts)
+
+    def native_dialog_and_two_pane_settings() -> str:
+        created = _api(page, "/api/customers", "POST", {"name": "E2E Native Dialog Customer", "email": "dialog@example.invalid"})
+        if created["status"] != 200:
+            raise AssertionError(f"dialog test customer create failed: {created}")
+        _click_nav(page, "Customers")
+        _wait_body(page, "E2E Native Dialog Customer")
+        page.locator(".sure-table__row", has_text="E2E Native Dialog Customer").first.click()
+        archive_button = page.locator('section[role="region"] button', has_text="Archive customer").first
+        archive_button.click()
+        dialog = page.locator("#sa-confirm-dialog")
+        dialog.wait_for(state="visible", timeout=8000)
+        if page.evaluate("() => document.activeElement?.id") != "sa-confirm-cancel":
+            raise AssertionError("destructive native dialog did not focus Cancel by default")
+        page.keyboard.press("Escape")
+        _poll(lambda: page.locator("#sa-confirm-dialog").count(), lambda count: count == 0, timeout=5, message="Escape did not cancel native confirm dialog")
+        still_active = _poll(
+            lambda: _api(page, "/api/customers?includeArchived=true")["body"]["data"]["customers"],
+            lambda rows: any(row.get("name") == "E2E Native Dialog Customer" and row.get("status") == "active" for row in rows),
+            timeout=6,
+            message="Escape cancelled confirm dialog but customer was archived",
+        )
+        if not still_active:
+            raise AssertionError("customer state missing after cancelled dialog")
+        archive_button.click()
+        dialog.wait_for(state="visible", timeout=8000)
+        page.locator("#sa-confirm-confirm").click()
+        _poll(
+            lambda: _api(page, "/api/customers?includeArchived=true")["body"]["data"]["customers"],
+            lambda rows: any(row.get("name") == "E2E Native Dialog Customer" and row.get("status") == "archived" for row in rows),
+            timeout=8,
+            message="native dialog confirm did not archive customer",
+        )
+        if page.evaluate("() => window.__saConfirmCalls") != 0:
+            raise AssertionError("window.confirm was invoked instead of the native <dialog> primitive")
+        # Two-pane Settings modal: 7 tabs, 13rem nav on desktop, unique IDs, appearance controls.
+        _click_nav(page, "Overview")
+        _open_settings(page)
+        _settings_section(page, "Appearance")
+        modal = page.locator("#sa-settings-dialog")
+        if modal.locator('[data-settings-section]').count() != 7:
+            raise AssertionError("Settings modal does not list all 7 sections")
+        modal_layout = page.evaluate(
+            """() => {
+              const body = document.querySelector('.sure-settings__body--two-pane');
+              const nav = document.querySelector('.sure-settings__nav');
+              const cs = body ? getComputedStyle(body) : null;
+              const ns = nav ? getComputedStyle(nav) : null;
+              return { display: cs?.display, columns: cs?.gridTemplateColumns, navWidth: nav?.getBoundingClientRect().width, nsWidth: ns?.width };
+            }"""
+        )
+        if modal_layout["display"] != "grid" or modal_layout["navWidth"] < 180 or modal_layout["navWidth"] > 230:
+            raise AssertionError(f"Settings modal is not two-pane desktop with ~13rem nav: {modal_layout}")
+        options = page.locator("#sure-theme-switcher option").all_inner_texts()
+        if options != ["positronic", "nord", "forest", "dracula", "dark", "vision-system", "vision-atkinson"]:
+            raise AssertionError(f"unexpected theme options: {options}")
+        duplicate_ids = page.evaluate(
+            "() => { const ids = [...document.querySelectorAll('[id]')].map((el) => el.id).filter(Boolean); "
+            "return ids.filter((id, index) => ids.indexOf(id) !== index); }"
+        )
+        if duplicate_ids:
+            raise AssertionError(f"duplicate DOM ids with Settings modal open: {duplicate_ids[:6]!r}")
+        _close_settings(page)
+        return "two-pane 13rem Settings modal (7 sections/tabs, 7 themes) + native <dialog> confirm with Escape cancel, Cancel focus and zero window.confirm"
+
+    step("native dialog confirm and two-pane Settings modal", native_dialog_and_two_pane_settings)
+
+    def tablet_shell_no_overflow() -> str:
+        context_t = new_context(viewport={"width": 768, "height": 1024})
+        page_t = context_t.new_page()
+        track(page_t, "tablet")
+        _login(page_t, OWNER_EMAIL, OWNER_PASSWORD)
+        _wait_body(page_t, "Quick Actions")
+        if not _no_horizontal_overflow(page_t):
+            raise AssertionError("tablet overview overflows horizontally")
+        _open_settings(page_t)
+        _wait_body(page_t, "Appearance")
+        if not _no_horizontal_overflow(page_t):
+            raise AssertionError("tablet settings modal overflows horizontally")
+        _close_settings(page_t)
+        _click_nav(page_t, "Accounts")
+        _wait_body(page_t, "Chart of accounts")
+        if not _no_horizontal_overflow(page_t):
+            raise AssertionError("tablet accounts screen overflows horizontally")
+        _click_nav(page_t, "Reports")
+        _wait_body(page_t, "Reports & exports")
+        if not _no_horizontal_overflow(page_t):
+            raise AssertionError("tablet reports screen overflows horizontally")
+        page_t.close()
+        return "768x1024 tablet shell, drawer navigation, settings modal and workbenches have zero horizontal overflow"
+
+    step("tablet shell and settings zero horizontal overflow", tablet_shell_no_overflow)
 
     def logout_step() -> str:
         _click_nav(page, "Sign out")

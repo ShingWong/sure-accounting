@@ -95,13 +95,43 @@ export function idOptions(items: readonly Rec[], labelFn: (item: Rec) => string)
 }
 
 const currencyCache = new Map<string, Promise<{ currencies: Rec[]; defaultCurrency: string }>>();
+let pendingFormOpen: string | null = null;
+let pendingReportPreset: string | null = null;
 
 export function clearWorkbenchCaches(): void {
   currencyCache.clear();
   pendingInvoiceOpen = null;
   pendingPaymentInvoiceId = null;
+  pendingFormOpen = null;
+  pendingReportPreset = null;
   setActiveScope(null, null);
   setCsrfToken("");
+}
+
+/** Queue a pending "open new form" request consumed by the destination screen. */
+export function requestFormOpen(kind: string): void {
+  pendingFormOpen = kind;
+}
+
+/** Consume a pending open-form request (optionally matching one kind). */
+export function consumeFormOpen(kind?: string): string | null {
+  if (!pendingFormOpen) return null;
+  if (kind && pendingFormOpen !== kind) return null;
+  const value = pendingFormOpen;
+  pendingFormOpen = null;
+  return value;
+}
+
+/** Queue a report type preset for the next Reports screen render. */
+export function requestReportPreset(type: string): void {
+  pendingReportPreset = type;
+}
+
+/** Consume a pending report-type preset (deep link from the Reports menu). */
+export function consumeReportPreset(): string | null {
+  const value = pendingReportPreset;
+  pendingReportPreset = null;
+  return value;
 }
 
 export async function loadCurrencies(ctx: ScreenContext): Promise<{ currencies: Rec[]; defaultCurrency: string }> {

@@ -242,6 +242,24 @@ try {
   if (!appResponse.ok || (await appResponse.arrayBuffer()).byteLength < 1000) {
     throw new Error("GET /app.js UI path failed");
   }
+  const uiCsp = rootResponse.headers.get("content-security-policy") ?? "";
+  if (!uiCsp.includes("style-src 'self';") || uiCsp.includes("unsafe-inline")) {
+    throw new Error(`app shell CSP is not strict style-src 'self': ${uiCsp}`);
+  }
+  for (const asset of ["/skins/classic.css", "/skins/macos.css", "/skins/windows.css", "/skins/linux.css"]) {
+    const skin = await call(asset);
+    const skinText = await skin.text();
+    if (!skin.ok || !skinText.includes("SPDX-License-Identifier: MIT") || skinText.includes("@layer")) {
+      throw new Error(`packaged skin asset ${asset} missing or layered (status ${skin.status})`);
+    }
+  }
+  for (const themeName of ["nord", "positronic", "forest", "dracula", "dark", "vision-system", "vision-atkinson"]) {
+    const theme = await call(`/themes/${themeName}.css`);
+    const themeText = await theme.text();
+    if (!theme.ok || !themeText.includes("@layer sure.tokens, sure.components, sure.mobile;")) {
+      throw new Error(`packaged theme asset /themes/${themeName}.css missing (status ${theme.status})`);
+    }
+  }
 
   const exportResponse = await call("/api/gnucash/export?format=xml");
   if (!exportResponse.ok) throw new Error(`GET /api/gnucash/export -> ${exportResponse.status}`);
@@ -345,7 +363,7 @@ try {
   }
 
   console.log(
-    "smoke:sea PASS — isolated COA GET/apply, accounts, subledger customer/invoice/post/ar-aging, report HTTP API (JSON/HTML + CSP sandbox), UI assets, GnuCash export/import dry-run, packaged coa + report CLI (human + --agent, @page HTML/JSON)",
+    "smoke:sea PASS — isolated COA GET/apply, accounts, subledger customer/invoice/post/ar-aging, report HTTP API (JSON/HTML + CSP sandbox), UI assets + strict CSP + skins/themes assets, GnuCash export/import dry-run, packaged coa + report CLI (human + --agent, @page HTML/JSON)",
   );
 } catch (error) {
   console.error(`smoke:sea FAILED — ${error instanceof Error ? error.message : String(error)}`);

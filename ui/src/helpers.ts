@@ -155,10 +155,6 @@ export function statusBadge(status: string | null | undefined): HTMLElement {
   return h("span", { class: `sa-badge sa-badge--${slug}`, "data-status": value }, value);
 }
 
-export function confirmAction(message: string): boolean {
-  return typeof window !== "undefined" && typeof window.confirm === "function" ? window.confirm(message) : true;
-}
-
 export function section(title: string, ...children: Array<Node | string | null | undefined>): HTMLElement {
   return h("section", { class: "sa-section" }, h("h2", null, title), ...children);
 }

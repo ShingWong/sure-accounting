@@ -15,7 +15,6 @@ import {
   canJournalPost,
   canReportRead,
   clearConflictBanner,
-  confirmAction,
   errorMessage,
   field,
   formatRational,
@@ -43,6 +42,7 @@ import {
 import { renderJournalLines, type JournalLineDraft, type JournalLinesController } from "./journal-lines.ts";
 import { decimalsForFraction, formatRatFixed } from "./rational.ts";
 import type { ScreenContext, ScreenHandle } from "./screens.ts";
+import { openConfirmDialog } from "./dialogs.ts";
 
 type FormCtrl = ReturnType<typeof mountForm>;
 
@@ -380,8 +380,14 @@ export function journalsScreen(ctx: ScreenContext): ScreenHandle {
             return;
           }
           if (actionId === "reverse" || actionId === "approve" || actionId === "post" || actionId === "void") {
-            if (actionId === "reverse" && !confirmAction(`Reverse posted journal ${String(tx.id).slice(0, 8)}? A new linked reversal entry will be posted.`)) {
-              return;
+            if (actionId === "reverse") {
+              const confirmed = await openConfirmDialog({
+                title: "Reverse posted journal?",
+                detail: `Reverse posted journal ${String(tx.id).slice(0, 8)}? A new linked reversal entry will be posted.`,
+                confirmLabel: "Reverse journal",
+                danger: true,
+              });
+              if (!confirmed) return;
             }
             try {
               await api(`/api/transactions/${encodeURIComponent(String(tx.id))}/${actionId}`, {

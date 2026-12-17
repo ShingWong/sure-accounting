@@ -20,7 +20,6 @@ import {
   canSubledgers,
   canVendorManage,
   clearConflictBanner,
-  confirmAction,
   errorMessage,
   field,
   formatRational,
@@ -60,6 +59,7 @@ import {
   wireOf,
 } from "./rational.ts";
 import type { ScreenContext, ScreenHandle } from "./screens.ts";
+import { openConfirmDialog } from "./dialogs.ts";
 
 type FormCtrl = ReturnType<typeof mountForm>;
 
@@ -362,7 +362,13 @@ export function contactsScreen(ctx: ScreenContext, kind: "customer" | "vendor"):
             return;
           }
           if (actionId === "archive") {
-            if (!confirmAction(`Archive ${singular.toLowerCase()} "${selected.name}"? Existing documents remain intact.`)) return;
+            const confirmed = await openConfirmDialog({
+              title: `Archive ${singular.toLowerCase()}?`,
+              detail: `Archive ${singular.toLowerCase()} "${selected.name}"? Existing documents remain intact.`,
+              confirmLabel: `Archive ${singular.toLowerCase()}`,
+              danger: true,
+            });
+            if (!confirmed) return;
             try {
               await api(`${endpoint}/${encodeURIComponent(String(selected.id))}/archive`, {
                 method: "POST",

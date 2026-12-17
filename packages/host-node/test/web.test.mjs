@@ -92,8 +92,28 @@ test("web host: simple mode CSRF/Origin guards, account 409 and UI assets", asyn
 
   const root = await fetch(`${base}/`);
   assert.equal(root.status, 200);
+  const rootCsp = root.headers.get("content-security-policy") ?? "";
+  assert.match(rootCsp, /style-src 'self';/);
+  assert.ok(!rootCsp.includes("unsafe-inline"), `app CSP must not allow unsafe-inline: ${rootCsp}`);
   assert.match(await root.text(), /sure-accounting/);
   assert.equal(root.headers.get("access-control-allow-origin"), null);
+
+  // Strict-CSP shell assets: layered sure-ui themes + unlayered skin overlays.
+  const themeCss = await fetch(`${base}/themes/nord.css`);
+  assert.equal(themeCss.status, 200);
+  const themeText = await themeCss.text();
+  assert.match(themeText, /@layer sure\.tokens, sure\.components, sure\.mobile;/);
+  assert.match(themeText, /\.sure-dialog/);
+  assert.match(themeText, /\.sure-settings/);
+  const skinCss = await fetch(`${base}/skins/classic.css`);
+  assert.equal(skinCss.status, 200);
+  const skinText = await skinCss.text();
+  assert.ok(!skinText.includes("@layer"), "skin overlay must stay unlayered");
+  assert.match(skinText, /--sa-header-h:\s*44px/);
+  for (const skin of ["macos", "windows", "linux"]) {
+    const response = await fetch(`${base}/skins/${skin}.css`);
+    assert.equal(response.status, 200, `missing skin ${skin}`);
+  }
 
   const session = await c.request("/api/session");
   assert.equal(session.status, 200);

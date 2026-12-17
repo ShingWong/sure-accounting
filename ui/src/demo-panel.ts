@@ -11,12 +11,12 @@ import {
   canDemoRead,
   canReportRead,
   clearConflictBanner,
-  confirmAction,
   errorMessage,
   muted,
   notify,
 } from "./helpers.ts";
 import type { ScreenContext } from "./screens.ts";
+import { openConfirmDialog } from "./dialogs.ts";
 
 type Rec = Record<string, any>;
 
@@ -199,13 +199,13 @@ export function renderDemoPanel(ctx: ScreenContext): HTMLElement {
         disabled: busy || !admin || !exists,
         onclick: async () => {
           if (busy || !admin || !exists) return;
-          if (
-            !confirmAction(
-              "Reset demo data? This permanently deletes and recreates ONLY the Example Company synthetic dataset. Production companies are untouched.",
-            )
-          ) {
-            return;
-          }
+          const confirmed = await openConfirmDialog({
+            title: "Reset Example Company data?",
+            detail: "Reset demo data? This permanently deletes and recreates ONLY the Example Company synthetic dataset. Production companies are untouched.",
+            confirmLabel: "Reset demo data",
+            danger: true,
+          });
+          if (!confirmed) return;
           busy = true;
           setActionError("");
           render();
@@ -234,13 +234,13 @@ export function renderDemoPanel(ctx: ScreenContext): HTMLElement {
         disabled: busy || !admin || !exists,
         onclick: async () => {
           if (busy || !admin || !exists) return;
-          if (
-            !confirmAction(
-              "Remove Example Company? This permanently deletes ONLY the example-company synthetic dataset. Production companies, books, accounts and transactions are untouched.",
-            )
-          ) {
-            return;
-          }
+          const confirmed = await openConfirmDialog({
+            title: "Remove Example Company?",
+            detail: "Remove Example Company? This permanently deletes ONLY the example-company synthetic dataset. Production companies, books, accounts and transactions are untouched.",
+            confirmLabel: "Remove Example Company",
+            danger: true,
+          });
+          if (!confirmed) return;
           busy = true;
           setActionError("");
           render();

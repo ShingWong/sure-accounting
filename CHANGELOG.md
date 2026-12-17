@@ -4,6 +4,60 @@
 All notable changes to `sure-accounting` are documented here. This project
 follows semantic versioning for its scoped packages.
 
+## [Unreleased] — 2026-12-17 (Stage 1 pre-v1.0.0 UI overhaul: shell, skins, dialogs, Overview, Settings modal)
+
+No version bump, tag, npm publication or GitHub release is part of this change.
+
+- **Strict CSP shell:** the app HTML route now serves `style-src 'self'` (zero
+  `'unsafe-inline'`); report/print HTML CSP remains sandboxed with
+  `style-src 'unsafe-inline'` for sure-document. The shell stops using
+  generated `renderMenu`/sure-ui `applyTheme`+`mountThemeSwitcher` inline-style
+  paths, swaps `<link id="sure-theme-link">` to `/themes/<name>.css`, builds
+  18×18 1-stroke monochrome inline SVG icons with `createElementNS`, and logs
+  zero console/page CSP errors in Chromium.
+- **Skin × Layout × Theme axes (zero reload):** `ui/src/skins/` adds the
+  `SkinSpec` registry/engine for `classic` (default Sure Console 44px top bar),
+  `macos` (translucent toolbar + 220px/52px collapsible sidebar), `windows`
+  (Fluent header + NavigationView rail, 4px corners) and `linux` (Adwaita
+  headerbar, dense tables, mono tabular nums/focus rings); explicit layouts
+  `auto`/`desktop`/`tablet`/`phone` resolve to `data-device`/`data-nav-mode`
+  with phone bottom action bar, slide-up sheets, tablet drawer/tabs and sticky
+  first table columns; seven themes persist with `?skin=&layout=&theme=` and
+  `sure-accounting-{skin,layout,theme}` localStorage keys. Build compiles
+  unlayered `ui/dist/skins/*.css` overlays and composes all 7 themes with the
+  explicit non-mail sure-ui component list (unlocking `settings`, `tabs`,
+  `num`, `tree-table`, `dialog`, `modal`).
+- **Shared dialogs:** `ui/src/dialogs.ts` adds native `<dialog>` primitives
+  `openConfirmDialog` (Escape cancels, destructive actions focus Cancel,
+  optional `requirePhrase`, focus restore) and `openFormDialog` (wraps
+  `mountForm`, busy state, inline `role="alert"`, dirty-guard discard confirm,
+  focus restore). 100% of `window.confirm`/`confirmAction` call sites
+  (demo reset/remove, account/contact archive, document void, journal reverse)
+  route through `openConfirmDialog`; `confirmAction` is removed.
+- **Shell/navigation/Overview:** single adaptive DOM with top-left accounting
+  menus/groups (RBAC/module filtered, report deep-links pre-select report type,
+  keyboard Esc, arrow keys, Home, End and outside-click), centered clickable company
+  switcher with DEMO badge + live WS dot (`#sa-connection-status`), top-right
+  monochrome toolbar (Quick New `Alt+N`, Reports/Print `Alt+P`, AI `Alt+A`,
+  WORM `Alt+W`, Settings `Alt+,`, Sign out; live badge counters) and new default
+  **Overview** landing screen with 4 live rational KPI cards (Cash, Open AR,
+  Open AP, Net Income YTD), Pending Actions, Quick Actions and first-run
+  onboarding (`Try the Example Company` + COA setup) computed from existing
+  APIs only.
+- **Two-pane Settings modal:** `ui/src/settings-screen.ts` becomes a
+  `.sure-dialog.sure-settings` modal with 13rem left section list desktop /
+  top tabs tablet+phone, Esc/Close, and Appearance (Skin · Layout · Theme),
+  Companies, Invoice Branding, Example Company, Security & MFA, Users & Roles
+  and Modules & integrations panels preserving RBAC/module gating and unique
+  DOM IDs.
+- **Tests/docs:** added `ui/test/skins.test.mjs` and
+  `ui/test/ui-contract.test.mjs` (12 tests) wired into root `npm test`;
+  extended host `web.test.mjs` and packaged SEA `smoke-sea.mjs` for strict CSP
+  and `/skins/*.css` + `/themes/*.css` serving; Playwright matrix expanded
+  with Overview KPIs, full skin×layout×theme zero-reload/persistence matrix,
+  keyboard menus/toolbar shortcuts/live badge, native dialog confirm + two-pane
+  Settings, and tablet zero-overflow coverage.
+
 ## [Unreleased] — 2026-12-17 (Part B: sure-factor 0.8.3 + journal-lines simplification)
 
 No version bump, tag, npm publication or GitHub release is part of this change.

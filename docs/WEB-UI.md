@@ -27,7 +27,71 @@ the Sure stack:
 There is no React/Vue/Svelte runtime, no hydration bundle, and no hand-rolled
 HTML markup strings. Every product source file imports `h` from
 `@shing.wong/sure-ui`; the only committed HTML is the minimal document shell
-(`ui/index.html`) that loads the generated stylesheet and bundle.
+(`ui/index.html`) that loads the theme/app/skin stylesheets and bundle.
+
+## Shell, Skins × Layouts × Themes, Dialogs & Settings (Stage 1)
+
+The app HTML route enforces a strict `Content-Security-Policy` with
+`style-src 'self'` (no `'unsafe-inline'`); report/print HTML keeps its separate
+sandboxed `default-src 'none'; style-src 'unsafe-inline'` document policy.
+Theme changes swap `<link id="sure-theme-link">` to `/themes/<name>.css`;
+platform skin overlays compile to unlayered `/skins/<id>.css` loaded after
+`/app.css` (never inside sure-ui `@layer sure.*`). All seven sure-ui themes
+are composed with the explicit non-mail component list so `settings`, `tabs`,
+`num`, `tree-table`, `dialog` and `modal` CSS blocks are active inside
+`@layer sure.tokens, sure.components, sure.mobile;`.
+
+- **Platform skins (`data-skin`):** `classic` (default Sure Console: 44px top
+  bar, top-left accounting dropdown menus, centered company chip, top-right
+  monochrome toolbar, 1400px workspace), `macos` (translucent vibrancy toolbar,
+  220px expanded / 52px icon-rail collapsible sidebar, rounded sheets),
+  `windows` (Fluent header + collapsible NavigationView rail, 4px corners,
+  elevation shadows), `linux` (Adwaita flat headerbar, dense tables, monospace
+  tabular numbers and focus rings).
+- **Layouts (`data-layout` preference + resolved `data-device`):** `auto`
+  (responsive), `desktop`, `tablet` (48px bar, drawer toggle, 40px touch icons,
+  44px targets, slide-over navigation drawer, top settings tabs) and `phone`
+  (48px header, sticky 56px bottom action bar, slide-up sheets, horizontally
+  scrollable `.sa-table-wrap` with sticky first column). URL params
+  `?skin=<id>&layout=<mode>&theme=<name>` and localStorage keys
+  `sure-accounting-skin`, `sure-accounting-layout`, `sure-accounting-theme`
+  persist selections and apply with zero reload.
+- **Shared dialogs (`ui/src/dialogs.ts`):** native `<dialog class="sure-dialog">`
+  primitives `openConfirmDialog()` (Escape/backdrop cancel, Cancel focused by
+  default for destructive actions, optional `requirePhrase`, focus restore)
+  and `openFormDialog()` (wraps `mountForm`, busy state, inline `role="alert"`
+  errors, dirty-guard confirm discard, 409 resync via caller callbacks, focus
+  restore). All `window.confirm`/`confirmAction` call sites use
+  `openConfirmDialog`; the synchronous helper was removed.
+- **Navigation & toolbar:** top-left menus/groups **Overview**, **Ledger ▾**
+  (Chart of Accounts, Journals, Account Register, Trial Balance, Periods &
+  Locks, GnuCash Import/Export), **Receivables ▾**, **Payables ▾**,
+  **Treasury ▾** and **Reports ▾** (all financial reports plus deep-links
+  pre-selecting Trial Balance / Income Statement / Balance Sheet / Cash Flows,
+  WORM and AI) with RBAC/module filtering and keyboard Esc, arrow keys, Home and End +
+  outside-click close. Center company switcher chip (`#sa-active-company` with
+  `data-company-id`/`data-book-id`/`data-demo`, DEMO badge, switch dropdown and
+  one-click production return) and live WS dot `#sa-connection-status`
+  (`Live`/`connecting`/`disconnected`). Top-right monochrome toolbar: Quick New
+  (`Alt+N`: journal/invoice/bill/account/customer/vendor), Reports/Print
+  (`Alt+P`), AI & Approvals (`Alt+A`, live pending proposal badge), WORM
+  (`Alt+W`, pending outbox badge), Settings (`Alt+,`) and Sign out (`⎋` when
+  auth active); non-Escape shortcuts are ignored inside form fields.
+- **Overview (default landing):** four live exact-rational KPI cards (Cash from
+  trial-balance cash/bank accounts, Open AR/Open AP from aging reports, Net
+  Income YTD from income-statement `ytdNetIncome`), Pending Actions (drafts /
+  pending approval, unmatched bank lines, pending AI proposals), Quick Actions
+  and empty-book onboarding (COA setup + `renderTryDemoCard` preserving
+  `#sa-try-demo-create`/`#sa-try-demo-open` and “Try the Example Company”),
+  all computed from existing APIs with RBAC/module guards.
+- **Settings modal:** two-pane `.sure-dialog.sure-settings` with a 13rem left
+  section list on desktop (top tabs on tablet/phone), Esc/Close, and sections
+  **Appearance (Skin · Layout · Theme)**, **Companies**, **Invoice Branding**,
+  **Example Company**, **Security & MFA**, **Users & Roles**, and **Modules &
+  integrations**. Appearance selects (`#sa-skin-select`, `#sa-layout-select`,
+  `#sure-theme-switcher`) apply live and persist; `navigate("settings")`
+  renders Overview behind the modal while the toolbar gear opens it over the
+  current screen.
 
 ## Build and run
 
@@ -66,16 +130,18 @@ MFA verification revokes the pre-MFA session after 5 failed codes.
 
 ## Screens
 
-Navigation is grouped into **General Ledger** (Accounts, Journals, Register,
-Trial Balance, Periods, GnuCash), **Receivables (AR)** (Customers, Invoices,
-Payments, AR Aging), **Payables (AP)** (Vendors, Bills, Payment Batches,
-AP Aging, Vendor 1099/Tax), **Planning & Treasury** (Bank Reconciliation,
-Budgets & Dimensions, Scheduled Journals, Multi-Currency FX) and
-**Reports, WORM, AI & Settings**. Every route is guarded by module flags and
-active-company RBAC in `navigate()`/`refreshSession()`; unauthorized tabs are
-hidden and redirect safely to Accounts. When the active company is the Example
-Company, WORM is hidden entirely and a persistent demo banner is shown above
-the navigation.
+Navigation is grouped into the Overview landing screen plus **Ledger**
+(Chart of Accounts, Journals, Account Register, Trial Balance, Periods & Locks,
+GnuCash Import/Export), **Receivables** (Customers, Invoices & Credit Notes,
+Customer Payments, AR Aging), **Payables** (Vendors, Bills & Bill Credits,
+Payment Batches, AP Aging, Vendor 1099/Tax), **Treasury** (Bank Reconciliation,
+Budgets & Dimensions, Scheduled Journals, Multi-Currency FX) and **Reports**
+(All Financial Reports, report deep-links, WORM, AI) plus the toolbar Settings
+modal. Every route is guarded by module flags and active-company RBAC in
+`navigate()`/`refreshSession()`; unauthorized items are omitted and redirect
+safely to Overview. When the active company is the Example Company, WORM is
+hidden entirely, a DEMO badge appears on the company chip, and a persistent
+demo banner is shown under the header.
 
 All workbenches share the same data-entry UX: filtered/paginated master list
 with status badges and totals → selected detail with a `renderApprovalBanner`
@@ -107,7 +173,8 @@ errors, accessible labels and `.sa-table-wrap` responsive tables/forms.
 | Multi-Currency FX | generated `form`, `data-table` | currency pickers for FX rate set, revaluation and consolidation date/base currency, status summary and result table |
 | AI (optional) | generated `form`, `data-table`, `approval-banner` | proposal list, ingestion/categorization form, proposal picker approve/reject with post flag (MFA/RBAC/SoD server-enforced), read-only Q&A and month-end checklist; visible only with `modules.ai` + `ai:read` |
 | GnuCash | generated `form` + product-domain `ui/src/gnucash-panel.ts` | lazy clean-room XML/SQLite export download and import file upload (dry-run supported) |
-| Settings | sure-ui `mountThemeSwitcher` + generated `form`/`data-table`/`approval-banner`, product-domain `ui/src/demo-panel.ts`, `ui/src/branding-panel.ts` | all 7 themes; active company table with demo/production badges + switch form + Create company form (`id`/`slug`/`legalName`/`baseCurrency`/`fiscalYearStartMonth`, auto-refreshes session/switches); Demo & Training card (status, synthetic dataset counts, NO WORM note, Create/Open Example Company, confirmed Reset/Remove, RBAC disabled reasons); Invoice branding panel (read-only summary + edit form, logo file/paste upload/replace/remove, sanitized light/print + monochrome/currentColor previews, alt/maxHeight/monochrome controls, E_SVG/E_BRANDING_INVALID errors, 409 resync, wordmark fallback); TOTP MFA; users/roles/status; modules |
+| Overview | sure-ui `h()` + generated `data-table`, product-domain `ui/src/overview-screen.ts` | default landing; 4 live exact-rational KPI cards (Cash, Open AR, Open AP, Net Income YTD); Pending Actions (drafts/pending approval, unmatched bank lines, pending AI proposals) and Quick Actions; RBAC/module-guarded; empty-book onboarding with COA setup and Example Company prompt (`#sa-try-demo-create`/`#sa-try-demo-open`) |
+| Settings modal | sure-ui `h()` + generated `form`/`data-table`/`approval-banner`, product-domain `ui/src/settings-screen.ts`, `ui/src/demo-panel.ts`, `ui/src/branding-panel.ts` | two-pane `.sure-dialog.sure-settings` (13rem desktop left list, top tabs tablet/phone, Esc/Close); Appearance (Skin/Layout/Theme live selectors persisted with zero reload); Companies (table + switch + Create company); Example Company (Demo & Training status, counts, NO WORM, Create/Open/confirmed Reset/Remove); Invoice Branding preview/edit/logo; Security & MFA (TOTP); Users & Roles; Modules & integrations |
 
 Product-domain UI modules (all markup still comes from generated sure-factor
 components or shared `sure-ui` `h()`; no HTML strings, HTML sinks or local DOM

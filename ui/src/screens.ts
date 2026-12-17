@@ -30,9 +30,9 @@ import {
 } from "./forms.ts";
 import { renderGnucashPanel } from "./gnucash-panel.ts";
 import { renderTryDemoCard } from "./demo-panel.ts";
+import { openConfirmDialog } from "./dialogs.ts";
 import {
   clearConflictBanner,
-  confirmAction,
   errorMessage,
   field,
   formatRational,
@@ -53,7 +53,7 @@ import {
 } from "./helpers.ts";
 import type { AppStores, AccountItem, TransactionItem, PeriodItem } from "./stores.ts";
 import { decimalsForFraction, formatRatFixed } from "./rational.ts";
-import { loadCurrencies } from "./workbench.ts";
+import { consumeReportPreset, loadCurrencies } from "./workbench.ts";
 
 export interface SessionData {
   authActive: boolean;
@@ -166,7 +166,7 @@ export function accountsScreen(ctx: ScreenContext): ScreenHandle {
   let accountFormKey: string | null = null;
   let accountFormDirty = false;
   const accountManage = canAccountManage(ctx.session);
-  let filterValues: Record<string, string> = { q: "", status: "All statuses", accountType: "All types" };
+  let filterValues: Record<string, string> = { q: "", status: "All statuses", filterAccountType: "All types" };
 
   const accounts = () => ctx.stores.accounts.items as AccountItem[];
 
@@ -211,7 +211,7 @@ export function accountsScreen(ctx: ScreenContext): ScreenHandle {
   const filteredAccounts = (): AccountItem[] => {
     const q = String(filterValues.q ?? "").trim().toLowerCase();
     const status = filterValues.status ?? "All statuses";
-    const type = filterValues.accountType ?? "All types";
+    const type = filterValues.filterAccountType ?? "All types";
     return accounts().filter((account) => {
       if (q && !`${account.code ?? ""} ${account.name}`.toLowerCase().includes(q)) return false;
       if (status === "active" && (account.archived || account.placeholder)) return false;
@@ -290,7 +290,13 @@ export function accountsScreen(ctx: ScreenContext): ScreenHandle {
             return;
           }
           if (id === "archive") {
-            if (!confirmAction(`Archive account ${selected.code ? `${selected.code} ` : ""}${selected.name}? Existing posted entries remain intact.`)) return;
+            const confirmed = await openConfirmDialog({
+              title: "Archive account?",
+              detail: `Archive account ${selected.code ? `${selected.code} ` : ""}${selected.name}? Existing posted entries remain intact.`,
+              confirmLabel: "Archive account",
+              danger: true,
+            });
+            if (!confirmed) return;
             try {
               await api(`/api/accounts/${encodeURIComponent(selected.id)}/archive`, {
                 method: "POST",
@@ -408,7 +414,7 @@ export function accountsScreen(ctx: ScreenContext): ScreenHandle {
       fields: [
         field("q", "Search code or name", { type: "text" }),
         field("status", "Status", { control: "select", options: ["All statuses", "active", "archived", "placeholder"] }),
-        field("accountType", "Account type", {
+        field("filterAccountType", "Account type", {
           control: "select",
           options: ["All types", "ASSET", "BANK", "CASH", "RECEIVABLE", "LIABILITY", "CREDIT", "PAYABLE", "EQUITY", "INCOME", "EXPENSE", "TRADING", "ROOT"],
         }),
@@ -731,8 +737,9 @@ export function reportsScreen(ctx: ScreenContext): ScreenHandle {
   let reportForm: ReturnType<typeof mountForm> | null = null;
   let currentQuery = new URLSearchParams();
   let currentResult: Record<string, any> | null = null;
+  const presetReport = consumeReportPreset();
   let currentValues: Record<string, string> = {
-    reportType: "",
+    reportType: presetReport ?? "",
     currency: defaultCurrency,
     fromDate: "",
     toDate: "",
@@ -866,7 +873,9 @@ export function reportsScreen(ctx: ScreenContext): ScreenHandle {
       types = data.reports;
       currencies = data.currencies.length > 0 ? data.currencies : [{ id: "", mnemonic: data.defaultCurrency }];
       defaultCurrency = data.defaultCurrency || ctx.session.baseCurrency || "USD";
-      if (!currentValues.reportType) currentValues.reportType = types[0]?.type ?? "";
+      if (!currentValues.reportType || !types.some((item) => item.type === currentValues.reportType)) {
+        currentValues.reportType = types[0]?.type ?? "";
+      }
       if (!currentValues.currency) currentValues.currency = defaultCurrency;
       renderReportForm();
       if (types.length === 0) {
