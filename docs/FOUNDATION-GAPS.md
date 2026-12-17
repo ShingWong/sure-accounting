@@ -13,8 +13,9 @@ targeted Phase 2 enhancements required.
 > `@shing.wong/sure-accounting-*` packages are published at `0.1.0-rc.3`,
 > packaging the completed RC2 review remediation (all 22 `REV-ACC-RC2-001`..`022`
 > findings) with unchanged upstream ranges (`sure-worm@^0.1.3`,
-> `sure-document@^0.3.1`). The upstream `sure-factor` menu regex issue remains
-> a documented upstream follow-up.
+> `sure-document@^0.3.1`). The upstream `sure-factor` menu regex issue was
+> fixed upstream in `sure-factor@0.8.3` (PR #51); Part B consumes `^0.8.3`
+> with `split-line-editor` rational opt-in and hardened `menu` SVG parsing.
 >
 > **Release Candidate 2 consumption note (2026-12-16):** all six
 > `@shing.wong/sure-accounting-*` packages are published at `0.1.0-rc.2` (first

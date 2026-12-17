@@ -185,7 +185,7 @@ packages below are public (`publishConfig.access=public`) and depend on matching
 | `@shing.wong/sure-accounting-reports` | `packages/reports` | 11 deterministic `sure-document` reports plus branded invoice/credit-note/bill documents with closed-grammar `E_GUARD` checks, exact-rational HTML/JSON/CSV output and a `< 10 ms` 100-row projection gate. |
 | `@shing.wong/sure-accounting-host-node` | `packages/host-node` | SQLite/Turso/PostgreSQL `StoreDriver` adapters, `AccountingStore`, lazy auth/MFA/RBAC/locks, WORM/backup engine, REST/WS server and lazy `./subledgers`, `./bank-import`, `./ai-workflows`, `./branding`, `./demo` modules. |
 | `@shing.wong/sure-accounting-cli` | `packages/cli` | Dual human + `--agent` CLI (116 documented commands), bundled `SKILL.md`, `doctor`, `init`, `db`, GL/COA/GnuCash/report/WORM/subledger/AI/company/demo/branding verbs and `serve`. |
-| `@shing.wong/sure-accounting-ui` | `ui` | Zero-hydration server-hosted UI generated from `sure-factor@0.8.2` and styled by `sure-ui@0.5.0` across 7 themes, with server-first stores/WS sync, grouped GL/AR/AP/treasury data-entry workbenches, Demo & Training/banner, Invoice branding and Reports screens. |
+| `@shing.wong/sure-accounting-ui` | `ui` | Zero-hydration server-hosted UI generated from `sure-factor@0.8.3` and styled by `sure-ui@0.5.0` across 7 themes, with server-first stores/WS sync, grouped GL/AR/AP/treasury data-entry workbenches, Demo & Training/banner, Invoice branding and Reports screens. |
 
 ## Key Design Goals
 

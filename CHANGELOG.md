@@ -4,6 +4,32 @@
 All notable changes to `sure-accounting` are documented here. This project
 follows semantic versioning for its scoped packages.
 
+## [Unreleased] — 2026-12-17 (Part B: sure-factor 0.8.3 + journal-lines simplification)
+
+No version bump, tag, npm publication or GitHub release is part of this change.
+
+- **Upstream dependency:** bumped `@shing.wong/sure-factor` from `^0.8.2` to
+  `^0.8.3` in root `package.json`, `ui/package.json`,
+  `packages/reports/package.json` (devDependency) and reconciled
+  `package-lock.json` to a single `0.8.3` resolution with no stale `0.8.2`
+  entries. Regenerated the gitignored `ui/src/generated/` modules via
+  `npm run build -w @shing.wong/sure-accounting-ui`; generated
+  `split-line-editor.ts` now exposes `allowRationals` exact BigInt rational
+  totals, and generated `menu.ts` `parseSvgIcon` uses an explicit SVG
+  namespace/tag/attribute allowlist with the `^\s*` scheme regex fix.
+- **Journal line totals:** `ui/src/journal-lines.ts` removed its local
+  rational-arithmetic duplicate (`addRat`/`subRat`/`formatRatFixed`/`rat`
+  imports and manual fraction parsing) and now delegates totals directly to
+  generated `splitTotals(mapped, { currency, allowRationals: true })`. Product
+  `validateJournalLines()` retains line-level account, empty-side, malformed
+  decimal/fraction, non-negative debit/credit, both-sides and one-side-only
+  validation.
+- **Regressions:** added `packages/host-node/test/journal-lines.test.mjs`
+  covering exact `1/3` totals, `1/3` vs `2/3`, KWD/USD precision, no `-0.00`,
+  generated-path `1/0` and negative-fraction rejection, product validation
+  rules, and generated `menu.ts` SVG allowlist hardening; updated the RC3
+  source guard in `rc3-addendum.test.mjs`.
+
 ## [0.1.0-rc.3] — 2026-12-17 (Release Candidate 3)
 
 Release Candidate 3 of the six scoped packages:

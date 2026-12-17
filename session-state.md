@@ -34,6 +34,7 @@
 | **Release Candidate 2 Review Remediation (`REV-ACC-RC2-001`..`022`)** | Close all 22 RC2 review findings (4 P0, 12 P1, 6 P2) on `main` with regression tests; no version bump/tag/publish/release | **COMPLETE (2026-12-17 on main)** — all 22 fixed; 228/228 tests (3 engines), 37/37 Playwright flows zero console/page errors, live LAN S3 1/1, CI/Security/stack gates, benches/SEA; see §20 |
 | **Release Candidate 3 (`0.1.0-rc.3` release)** | Version bump root + six scoped packages/lock/CLI/server, CHANGELOG/README/docs/package READMEs RC3 remediation notes, pre-release CI/live S3/Playwright/stack/tarball-install smoke, commit/push, publish six packages, tag `v0.1.0-rc.3` + GitHub pre-release, post-publish state | **COMPLETE (2026-12-17)** — release/tag commit `c5bf416`; all six packages published at `0.1.0-rc.3` (`latest`, public); tag/GitHub pre-release live; main + tag CI/Security gates green; tarball + registry install smokes green; see §21 |
 | **RC3 Verification Addendum Remediation (`REV-ACC-RC2-015/020/021` residuals + minor notes)** | Fix 3 minor UI residuals (KWD decimals in payment batches/budgets/trial balance; WS callback RBAC guards; non-terminating rational drafts submittable + paid aging exclusion) plus tx-action auth order, branding clear expectedVersion and demo copy on `main` with regression tests; no version bump/tag/publish | **COMPLETE (2026-12-17 on `main`)** — 231/231 tests (3 engines), 39/39 Playwright zero console/page errors, live LAN S3 1/1, CI/Security/stack gates, benches/SEA; see §22 |
+| **Part B — Upstream `sure-factor` 0.8.3 consumption + journal-lines simplification** | Bump `@shing.wong/sure-factor` to `^0.8.3` (root/ui/reports dev + lock), regenerate gitignored UI components, delegate journal totals to generated `splitTotals(..., { allowRationals: true })` while keeping line-level validation, verify hardened generated `menu.ts`, add regressions/docs/state; no version bump/tag/publish | **COMPLETE (2026-12-17 on `main`)** — 236/236 tests (3 engines), live LAN S3 1/1, 39/39 Playwright zero console/page errors, CI/Security/stack gates, benches/SEA; see §23 |
 
 ---
 
@@ -2506,3 +2507,93 @@ addendum in `sure-master/spec/reviews/sure-accounting-rc2.md`.
   decimal strings — product wrapper handles exact rationals and upstream
   rational support is recommended; upstream `menu.ts` regex typo noted in
   §20/§21).
+
+---
+
+## 23. Part B — Upstream `sure-factor` 0.8.3 Consumption & Journal-Lines Simplification — 2026-12-17
+
+**Status:** COMPLETE on `main` (unreleased; version remains `0.1.0-rc.3`; no bump,
+tag, npm publication, GitHub release, or `sure-master` edit). Consumes live
+`@shing.wong/sure-factor@0.8.3` (PR #51 merge `e79a36a`) and removes the local
+rational-totals workaround from `ui/src/journal-lines.ts`.
+
+### 23.1 Changes
+
+- **Dependency bump + lock reconciliation:** `@shing.wong/sure-factor` bumped
+  from `^0.8.2` to `^0.8.3` in root `package.json`, `ui/package.json`, and
+  `packages/reports/package.json` (workspace devDependency); `npm install`
+  reconciled `package-lock.json` to a single `node_modules/@shing.wong/sure-factor`
+  entry resolved to `0.8.3` with `^0.8.3` in all three package entries and no
+  stale `0.8.2` references. `npm ls @shing.wong/sure-factor` reports `0.8.3`
+  deduped for root, reports and UI workspaces.
+- **Generated modules regenerated (not hand-edited; gitignored):**
+  `npm run build -w @shing.wong/sure-accounting-ui` regenerated all six modules
+  in `ui/src/generated/` (`app.js` 334,111 B). Generated
+  `split-line-editor.ts` now exports `SplitLineEditorOptions.allowRationals`,
+  includes it in `SplitDecimalOptions`, parses exact reduced BigInt rational
+  fractions in `parseRationalValue`/`splitRationalTotals`, rejects negative
+  fractions and zero denominators fail-closed, and keeps decimal-only behavior
+  for input without `/`. Generated `menu.ts` `parseSvgIcon` now enforces the
+  explicit `SVG_NAMESPACE` (`http://www.w3.org/2000/svg`), `SVG_ALLOWED_TAGS`
+  (`svg`, `g`, `path`, `rect`, `circle`, `ellipse`, `line`, `polyline`,
+  `polygon`, `title`, `desc` — excludes `style`/`use`/`image`/`script`/
+  `foreignObject`), `SVG_ALLOWED_ATTRIBUTES` (excludes `id`, `style`, `href`,
+  `xlink:href`, and event handlers), and control-character-stripped unsafe
+  value checks (`javascript:`, `data:`, `vbscript:`, `url(`, `expression(`,
+  `@import`, `..`) with the fixed `/^\s*(?:javascript|data|vbscript):/i`
+  regex (no `/^s*/` typo).
+- **`ui/src/journal-lines.ts` simplification:** removed the local
+  `journalTotals()` rational-arithmetic duplicate and unused imports
+  (`addRat`, `subRat`, `formatRatFixed`, `rat`, `RAT_ZERO`, `Rat`,
+  `parseDecimalToMinor`, `resolveDecimals`). `journalTotals()` now maps lines
+  to `{ accountCode, memo, debit, credit }` and delegates directly to generated
+  `splitTotals(mapped, { currency, allowRationals: true })`. Product
+  `validateJournalLines()` (used by `renderJournalLines`) retains line-level
+  validation: valid account, non-empty side, malformed decimal/fraction
+  rejection (`1/0`, `1/`, scientific notation, letters), non-negative
+  debit/credit for decimals and rationals (via `parseDecimal`), both-sides and
+  one-side-only rules. Over-precision decimals remain rejected through
+  generated `splitTotals` errors; `rational.ts` stays for other UI modules.
+- **Tests:** added `packages/host-node/test/journal-lines.test.mjs` (5 tests):
+  decimal/KWD/USD generated totals, exact `1/3 + 1/3 + 1/3 = 1.00`, `1/3` vs
+  `2/3` unbalanced, no `-0.00`, generated-path `1/0` and negative-fraction
+  rejection, `allowRationals` off rejects `/`, product validation rules for
+  negative decimals/fractions, malformed fractions, both-sides/one-side-only,
+  missing account and empty amounts, source delegation guard, and generated
+  `menu.ts` SVG allowlist regression assertions. Updated the RC3 source guard
+  in `packages/host-node/test/rc3-addendum.test.mjs` to assert the generated
+  delegation and removal of local rational arithmetic.
+- **Docs/state:** added the `[Unreleased]` CHANGELOG section; updated current
+  `sure-factor` version/upstream notes in `README.md`, `ui/README.md`,
+  `docs/WEB-UI.md`, `docs/PLAN.md`, `docs/ARCHITECTURE.md`,
+  `docs/STACK-STRENGTHS.md`, `docs/FOUNDATION-GAPS.md`; recorded this section
+  and the phase-status row.
+
+### 23.2 Verification Evidence (2026-12-17)
+
+- **Full CI (all engines + live S3):** `SURE_ACCOUNTING_WORM_LIVE=1
+  SURE_ACCOUNTING_REQUIRE_ALL_ENGINES=1 npm run ci` **PASS** — build clean
+  (`core.wasm` 3,956 B / 0 imports; 12 document parts; UI 6 components / 7
+  themes / `app.js` 334,111 B); **236/236 tests PASS** across
+  SQLite/Turso/PostgreSQL (0 fail, 0 skipped, includes live LAN S3 test);
+  `verify:docs` OK (271 files); `verify:skill` OK (116 commands);
+  `security:check` OK (245 tracked files scanned);
+  `bench:cold` 5-run median **106.0 ms** (<150 ms); `bench:reports` 100-row
+  Trial Balance **4.137 ms** / GL Detail **2.724 ms** (<10 ms); packaged SEA
+  **121.4 MB** (`ui-a4c1b496259d29b3`); `bench:sea` 5-run median **226.7 ms**
+  (<300 ms); isolated `smoke:sea` PASS.
+- **Live LAN S3 WORM harness:** `SURE_ACCOUNTING_WORM_LIVE=1 node --test
+  packages/host-node/test/worm-live.test.mjs` **PASS (1/1)** via gitignored
+  `.env.local` (no endpoint/credentials printed or committed); clean-env CI
+  skips it.
+- **Playwright E2E:** `SURE_WEB_TESTING_SRC=.../sure-web-testing/src python3
+  e2e/run_tests.py` **39/39 PASS**, zero console/page errors, including the
+  non-terminating `"1/3"` draft load/balance/update flow and split-line
+  precision flows.
+- **Stack reuse:** `sure-master/scripts/check-stack-reuse.mjs` reports
+  `sure-accounting` conformant with **0 findings** (pre-existing sure-mail /
+  positronic-management exceptions only).
+- **Caveats:** no version bump/tag/npm publish/GitHub release and no
+  `sure-master` edits in Part B; generated `ui/src/generated/` remains
+  gitignored and rebuilt by `npm run build`; earlier `sure-factor` 0.8.2 notes
+  in historical sections remain historical.

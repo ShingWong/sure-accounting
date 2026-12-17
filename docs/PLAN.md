@@ -38,7 +38,7 @@ foundational gaps, and scaffold `/sure-accounting`.
 
 > **Status (2026-12-15): code complete.** Published packages now consumed:
 > `sure-store@^0.6.1`, `sure-state@0.2.0`, `sure-ui@0.5.0`,
-> `sure-factor@^0.8.2`, `sure-wasm-helper@^0.2.1`, `sure-worm@^0.1.3`, and
+> `sure-factor@^0.8.3`, `sure-wasm-helper@^0.2.1`, `sure-worm@^0.1.3`, and
 > `sure-document@^0.2.2`. Separate `sure-store-driver-*` packages remain
 > unpublished; host-node consumes the `sure-store@0.6.x` contract directly.**
 
@@ -429,7 +429,8 @@ certificates using `@shing.wong/sure-document` (zero headless browser).
 > packages are published at `0.1.0-rc.3` with annotated tag `v0.1.0-rc.3` and
 > GitHub pre-release; the four remediation commits were rewritten once on
 > unchanged base `59b066b` to purge test-only literals, and the upstream
-> `sure-factor` menu regex remains a known upstream follow-up; see
+> `sure-factor` menu regex follow-up was later fixed upstream in
+> `sure-factor@0.8.3` (consumed in Part B, see `session-state.md` §23); see
 > `session-state.md` §21.
 >
 > **Still deferred / gated:** live Qwen-VL/Positronic/`sure-gentic` provider

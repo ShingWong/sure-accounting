@@ -296,7 +296,7 @@ spec-driven UI/documents** pattern established by `sure-mail`,
   `@shing.wong/sure-wasm-helper/bench-cold`.
 - **Upstream versions consumed (all published on npm, no vendored runtime
   code):** `@shing.wong/sure-store` `^0.6.1`, `@shing.wong/sure-state`
-  `^0.2.0`, `@shing.wong/sure-ui` `^0.5.0`, `@shing.wong/sure-factor` `^0.8.2`,
+  `^0.2.0`, `@shing.wong/sure-ui` `^0.5.0`, `@shing.wong/sure-factor` `^0.8.3`,
   `@shing.wong/sure-wasm-helper` `^0.2.1`, `@shing.wong/sure-worm` `^0.1.3`,
   `@shing.wong/sure-document` `^0.3.1`.
 

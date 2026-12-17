@@ -6,12 +6,15 @@ the Sure stack:
 
 - `@shing.wong/sure-wasm-helper@0.2.1` (`createLoopbackHost`) serves the static
   UI, the single-port same-origin WebSocket channel and the HTTP API;
-- `@shing.wong/sure-factor@0.8.2` generates every generic control module at
+- `@shing.wong/sure-factor@0.8.3` generates every generic control module at
   build time (`form`, `data-table`, `menu`, `tree-table`, `split-line-editor`,
   `approval-banner`) into `ui/src/generated/` (gitignored, never hand-edited);
   its `split-line-editor` uses exact BigInt decimal string parsing (no float
-  math), supports 3-decimal ISO currencies like KWD/BHD, and accepts a
-  `submitLabel` override (the journal composer renders "Save draft");
+  math), supports 3-decimal ISO currencies like KWD/BHD, supplies a
+  `submitLabel` override (the journal composer renders "Save draft"), and
+  opts in to exact BigInt rational fractions with `allowRationals: true`; its
+  `menu` parser hardens caller SVG icons with an explicit SVG namespace/tag/
+  attribute allowlist and control-character-stripped scheme checks;
 - `@shing.wong/sure-ui@0.5.0` supplies the shared safe DOM factory
   (`h()`/`el()`), seven themes and notifications;
 - `@shing.wong/sure-state@0.2.0/core` supplies `createEntityStore` with
@@ -232,9 +235,15 @@ and the `SURE_STORE_CONTRACTS` override for packaged hosts (upstream commits
 `6018415`, `bdfd3dd`, `01e8a2d`). `sure-accounting` consumes it directly from
 npm; the temporary `vendor/` tarball was removed (`HUB-VER-002`).
 
-The published `@shing.wong/sure-factor@^0.8.2` generator fixes the
-`auth-login`/`auth-register` classification heuristic and emits an exact
-string→BigInt decimal `split-line-editor` (no IEEE-754 `Number` math).
+The published `@shing.wong/sure-factor@^0.8.3` generator fixes the
+`auth-login`/`auth-register` classification heuristic, emits an exact
+string→BigInt decimal `split-line-editor` (no IEEE-754 `Number` math), adds
+opt-in exact reduced BigInt rational totals via `allowRationals: true`, and
+hardens the `horizontal-icon-menu` `parseSvgIcon` path with an explicit SVG
+namespace/tag/attribute allowlist plus `^\s*` scheme stripping (0.8.3,
+resolving the earlier `/^s*/` regex typo). `ui/src/journal-lines.ts` now
+delegates totals directly to generated `splitTotals(mapped, { currency,
+allowRationals: true })` and retains only product line-level validation.
 
 ## Review hardening notes (Phase 4B remediation)
 
