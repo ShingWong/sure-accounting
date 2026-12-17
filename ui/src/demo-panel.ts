@@ -265,7 +265,7 @@ export function renderDemoPanel(ctx: ScreenContext): HTMLElement {
       ? exists
         ? "Example Company is installed. Opening it switches the active company; Reset/Remove require confirmation."
         : "Create the Example Company to explore AR/AP, banking, FX, budgets and branded invoices with fictional data."
-      : "Demo create/reset/remove require system_admin or company_owner. Status is read-only for this role.";
+      : "Demo create/reset/remove require system_admin. Status is read-only for this role.";
   };
 
   const load = async (): Promise<void> => {

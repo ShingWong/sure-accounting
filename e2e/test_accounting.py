@@ -1290,6 +1290,74 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
 
     step("GL journal edit/filter/closed-period/voucher", gl_editor_filters_and_errors)
 
+    def non_terminating_rational_draft() -> str:
+        ctrl = controller_page()
+        today = datetime.date.today().isoformat()
+        created = _api(
+            ctrl,
+            "/api/transactions/draft",
+            "POST",
+            {
+                "postDate": today,
+                "description": "E2E Third Fraction",
+                "num": "JE-FRAC-1",
+                "currency": "USD",
+                "splits": [
+                    {"accountId": _account_id(ctrl, "1010"), "debit": "1/3"},
+                    {"accountId": _account_id(ctrl, "4020"), "credit": "1/3"},
+                ],
+            },
+        )
+        if created["status"] != 200:
+            raise AssertionError(f"fraction draft creation failed: {created}")
+        _click_nav(ctrl, "Journals")
+        _wait_body(ctrl, "Journal composer")
+        filter_form = 'form[aria-label="Journal filters"]'
+        ctrl.fill(f'{filter_form} #field-q', "E2E Third Fraction")
+        _submit(ctrl, "Journal filters", "Filter journals")
+        _wait_body(ctrl, "E2E Third Fraction")
+        ctrl.locator(".sure-table__row", has_text="E2E Third Fraction").first.click()
+        _wait_form_value(ctrl, 'form[aria-label="Journal entry"] #field-description', "E2E Third Fraction")
+        _poll(
+            lambda: ctrl.locator('form[aria-label="Journal lines"] input[aria-label="Line 1 debit"]').first.input_value(),
+            lambda value: value == "1/3",
+            timeout=8,
+            message="non-terminating debit fraction did not load as 1/3",
+        )
+        _poll(
+            lambda: ctrl.locator('form[aria-label="Journal lines"] input[aria-label="Line 2 credit"]').first.input_value(),
+            lambda value: value == "1/3",
+            timeout=8,
+            message="non-terminating credit fraction did not load as 1/3",
+        )
+        _poll(lambda: _body(ctrl), lambda text: "Balanced" in text, timeout=5, message="fraction draft never balanced")
+        if not ctrl.locator('form[aria-label="Journal lines"] button[type="submit"]').first.is_enabled():
+            raise AssertionError("fraction draft submit disabled despite balanced 1/3 lines")
+        alert = ctrl.locator('form[aria-label="Journal lines"] [role="alert"]').first.inner_text()
+        if "invalid characters" in alert.lower():
+            raise AssertionError(f"fraction draft reported invalid characters: {alert!r}")
+        ctrl.fill('form[aria-label="Journal entry"] #field-description', "E2E Third Fraction Updated")
+        _submit(ctrl, "Journal entry", "Update draft")
+        _wait_body(ctrl, "E2E Third Fraction Updated")
+        rows = _poll(
+            lambda: _api(ctrl, "/api/transactions?q=E2E%20Third%20Fraction")["body"]["data"]["transactions"],
+            lambda items: any(item.get("description") == "E2E Third Fraction Updated" and int(item.get("version", 0)) >= 2 for item in items),
+            timeout=8,
+            message="fraction draft update did not persist",
+        )
+        tx = next(item for item in rows if item.get("description") == "E2E Third Fraction Updated")
+        debit_split = next(split for split in tx["splits"] if int(split["value"]["num"]) > 0)
+        credit_split = next(split for split in tx["splits"] if int(split["value"]["num"]) < 0)
+        if int(debit_split["value"]["num"]) * 3 != int(debit_split["value"]["denom"]):
+            raise AssertionError(f"fraction debit was altered on update: {debit_split}")
+        if int(credit_split["value"]["num"]) * 3 != -int(credit_split["value"]["denom"]):
+            raise AssertionError(f"fraction credit was altered on update: {credit_split}")
+        ctrl.fill(f'{filter_form} #field-q', "")
+        _submit(ctrl, "Journal filters", "Filter journals")
+        return "existing 1/3 draft loads as exact fraction inputs, reports balanced without invalid-character errors, and updates/submits preserving 1/3"
+
+    step("non-terminating rational draft", non_terminating_rational_draft)
+
     def contacts_and_vendors() -> str:
         _click_nav(page, "Customers")
         _wait_body(page, "Customer filters")
@@ -1685,6 +1753,22 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
         posted3 = _api(ctrl, f"/api/invoices/{inv3_id}/post", "POST", {})
         if posted3["status"] != 200:
             raise AssertionError(f"post aging invoice failed: {posted3}")
+        # Document workbench aging filter excludes fully paid documents.
+        _click_nav(page, "Invoices")
+        _wait_body(page, "Invoice filters")
+        page.select_option('form[aria-label="Invoice filters"] #field-filterDocType', label="Invoices")
+        page.select_option('form[aria-label="Invoice filters"] #field-filterAging', "90_plus")
+        _submit(page, "Invoice filters", "Load invoices")
+        _poll(
+            lambda: page.locator(".sure-table__row", has_text="E2E-INV-3").count(),
+            bool,
+            timeout=8,
+            message="posted invoice missing from aging filter",
+        )
+        if page.locator(".sure-table__row", has_text="E2E-INV-1").count() != 0 or page.locator(".sure-table__row", has_text="E2E-INV-2").count() != 0:
+            raise AssertionError("paid invoices must be excluded from overdue aging buckets")
+        page.select_option('form[aria-label="Invoice filters"] #field-filterAging', "Any aging")
+        _submit(page, "Invoice filters", "Load invoices")
         # AR aging filters, buckets, drill-down and exports.
         _click_nav(page, "AR Aging")
         _wait_body(page, "AR Aging filters")
@@ -1714,7 +1798,7 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
         aging_popup.close()
         page.locator('section[role="region"] button', has_text="Open selected invoice").first.click()
         _wait_body(page, "E2E-INV-3")
-        return "apply payment (pre-select, overpayment guard, idempotency), credit note flow/filter, blank full payment, AR aging buckets/drill-down/export/print scope"
+        return "apply payment (pre-select, overpayment guard, idempotency), credit note flow/filter, blank full payment, paid-doc aging exclusion, AR aging buckets/drill-down/export/print scope"
 
     step("AR payments, credit notes and AR aging", ar_payments_credit_aging)
 
@@ -2111,6 +2195,150 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
         return "bank import+match pickers, budget setup/variance/dimensions, scheduled journal balanced template+run, FX rate/consolidation"
 
     step("bank, budgets/dimensions, scheduled journals and FX screens", treasury_bank_budget_schedule_fx)
+
+    def kwd_currency_decimals() -> str:
+        currencies = _api(page, "/api/reports")["body"]["data"].get("currencies", [])
+        kwd = next((currency for currency in currencies if str(currency.get("mnemonic")).upper() == "KWD"), None)
+        if kwd is None:
+            raise AssertionError(f"seeded KWD commodity missing from report currencies: {currencies}")
+        kwd_id = str(kwd["id"])
+
+        def ensure_kwd_account(code: str, name: str, account_type: str) -> str:
+            existing = next((account for account in _accounts(page) if str(account.get("code")) == code), None)
+            if existing is not None:
+                return str(existing["id"])
+            created = _api(
+                page,
+                "/api/accounts",
+                "POST",
+                {"code": code, "name": name, "accountType": account_type, "commodityId": kwd_id},
+            )
+            if created["status"] != 200:
+                raise AssertionError(f"KWD account {code} creation failed: {created}")
+            return str(created["body"]["data"]["account"]["id"])
+
+        kwd_expense_id = ensure_kwd_account("5110", "E2E KWD Expense", "EXPENSE")
+        ensure_kwd_account("2110", "E2E KWD Payable", "PAYABLE")
+        vendor_id = next(
+            row["id"]
+            for row in _api(page, "/api/vendors?includeArchived=true&limit=1000")["body"]["data"]["vendors"]
+            if row.get("name") == "E2E Sub Vendor"
+        )
+
+        # KWD payment batch: API metadata + UI 3-decimal list/detail totals.
+        bill_resp = _api(
+            page,
+            "/api/bills",
+            "POST",
+            {
+                "docType": "bill",
+                "number": "E2E-KWD-BILL-1",
+                "contactId": vendor_id,
+                "issueDate": "2026-03-10",
+                "dueDate": "2026-04-10",
+                "currencyId": kwd_id,
+                "memo": "KWD batch source bill",
+                "lines": [
+                    {
+                        "accountId": kwd_expense_id,
+                        "description": "KWD supplies",
+                        "quantity": "1",
+                        "unitPrice": "1.005",
+                        "taxAmount": "0.00",
+                    }
+                ],
+            },
+        )
+        if bill_resp["status"] != 200:
+            raise AssertionError(f"KWD bill creation failed: {bill_resp}")
+        bill_id = bill_resp["body"]["data"]["invoice"]["id"]
+        ctrl = controller_page()
+        approved_bill = _api(ctrl, f"/api/bills/{bill_id}/approve", "POST", {"expectedVersion": 1})
+        if approved_bill["status"] != 200:
+            raise AssertionError(f"KWD bill approval failed: {approved_bill}")
+        posted_bill = _api(ctrl, f"/api/bills/{bill_id}/post", "POST", {})
+        if posted_bill["status"] != 200:
+            raise AssertionError(f"KWD bill posting failed: {posted_bill}")
+        batch_resp = _api(
+            page,
+            "/api/payment-batches",
+            "POST",
+            {
+                "batchDate": "2026-03-20",
+                "memo": "E2E KWD batch",
+                "items": [{"invoiceId": bill_id}],
+            },
+        )
+        if batch_resp["status"] != 200:
+            raise AssertionError(f"KWD payment batch creation failed: {batch_resp}")
+        batch = batch_resp["body"]["data"]["batch"]
+        if batch.get("currencyId") != kwd_id:
+            raise AssertionError(f"payment batch missing KWD currencyId: {batch}")
+        if batch.get("total") != {"num": "201", "denom": "200"}:
+            raise AssertionError(f"KWD payment batch total mismatch: {batch.get('total')}")
+        _click_nav(page, "Payment Batches")
+        _wait_body(page, "Payment batches")
+        _poll(
+            lambda: page.locator(".sure-table__row", has_text="E2E KWD batch").first.inner_text(),
+            lambda text: "1.005" in text and "1.01" not in text,
+            timeout=10,
+            message="KWD payment batch list did not render 3-decimal total",
+        )
+        page.locator(".sure-table__row", has_text="E2E KWD batch").first.click()
+        _poll(
+            lambda: _body(page),
+            lambda text: "total 1.005" in text,
+            timeout=10,
+            message="KWD payment batch detail did not render 3-decimal total",
+        )
+
+        # KWD budget preview: 3-decimal amount from account currency metadata.
+        budget_resp = _api(page, "/api/budgets", "POST", {"name": "E2E KWD Budget", "fiscalYear": 2026})
+        if budget_resp["status"] != 200:
+            raise AssertionError(f"KWD budget creation failed: {budget_resp}")
+        budget_id = budget_resp["body"]["data"]["budget"]["id"]
+        amount_resp = _api(
+            page,
+            f"/api/budgets/{budget_id}/amounts",
+            "POST",
+            {"accountId": kwd_expense_id, "period": "2026-03", "amount": "1.005"},
+        )
+        if amount_resp["status"] != 200:
+            raise AssertionError(f"KWD budget amount failed: {amount_resp}")
+        if amount_resp["body"]["data"]["amount"].get("currencyId") != kwd_id:
+            raise AssertionError(f"budget amount missing KWD currencyId: {amount_resp}")
+        _click_nav(page, "Budgets & Dimensions")
+        _wait_body(page, "E2E KWD Budget")
+        _poll(
+            lambda: page.locator(".sure-table__row", has_text="E2E KWD Budget").first.inner_text(),
+            lambda text: "2026-03 1.005" in text and "2026-03 1.01" not in text,
+            timeout=10,
+            message="KWD budget preview did not render 3-decimal amount",
+        )
+
+        # Post the earlier KWD draft and verify queried-currency trial balance totals.
+        txs = _api(page, "/api/transactions?q=E2E%20KWD%20Exact")["body"]["data"]["transactions"]
+        kwd_tx = next((row for row in txs if row.get("description") == "E2E KWD Exact"), None)
+        if kwd_tx is None:
+            raise AssertionError("E2E KWD Exact draft missing for trial balance check")
+        if kwd_tx.get("status") == "draft":
+            tx_approve = _api(page, f"/api/transactions/{kwd_tx['id']}/approve", "POST", {"expectedVersion": kwd_tx["version"]})
+            if tx_approve["status"] != 200:
+                raise AssertionError(f"KWD journal approve failed: {tx_approve}")
+            tx_post = _api(page, f"/api/transactions/{kwd_tx['id']}/post", "POST", {})
+            if tx_post["status"] != 200:
+                raise AssertionError(f"KWD journal post failed: {tx_post}")
+        _click_nav(page, "Trial Balance")
+        _wait_body(page, "Trial balance")
+        page.fill('form[aria-label="Trial balance"] #field-currency', "KWD")
+        _submit(page, "Trial balance")
+        _wait_body(page, "BALANCED")
+        _wait_body(page, "debit 2.010")
+        _wait_body(page, "credit 2.010")
+        _wait_body(page, "difference 0.000")
+        return "KWD 3-decimal totals rendered in payment batch list/detail, budget preview and queried-currency trial balance summary"
+
+    step("KWD currency decimals across batch, budget and trial balance", kwd_currency_decimals)
 
     def ai_workflow() -> str:
         ctrl = controller_page()
@@ -2603,6 +2831,42 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
             raise AssertionError("auditor unexpectedly can start a new journal draft")
         if page_aud.locator('form[aria-label="Journal entry"]').count() != 0:
             raise AssertionError("auditor unexpectedly sees journal composer form")
+        if page_aud.locator('form[aria-label="Journal lines"]').count() != 0:
+            raise AssertionError("auditor unexpectedly sees journal line composer form")
+        # Trigger an account store WS update while the auditor stays on Journals.
+        trigger_account = next((account for account in _accounts(page) if str(account.get("code")) == "1991"), None)
+        if trigger_account is None:
+            trigger_account = _accounts(page)[0]
+        trigger_update = _api(
+            page,
+            f"/api/accounts/{trigger_account['id']}",
+            "PATCH",
+            {"description": "Auditor WS RBAC guard trigger", "expectedVersion": trigger_account.get("version")},
+        )
+        if trigger_update["status"] != 200:
+            raise AssertionError(f"could not trigger account WS update: {trigger_update}")
+        page_aud.wait_for_timeout(600)
+        if page_aud.locator('form[aria-label="Journal lines"]').count() != 0:
+            raise AssertionError("auditor Journals WS callback rendered journal lines composer")
+        _click_nav(page_aud, "Scheduled Journals")
+        _wait_body(page_aud, "Recurring journal composer")
+        _wait_body(page_aud, "scheduled:manage")
+        if page_aud.locator('form[aria-label="Recurring journal"]').count() != 0:
+            raise AssertionError("auditor unexpectedly sees recurring journal composer")
+        if page_aud.locator('form[aria-label="Journal lines"]').count() != 0:
+            raise AssertionError("auditor unexpectedly sees scheduled line composer")
+        trigger_fresh = next(account for account in _accounts(page) if account.get("id") == trigger_account["id"])
+        trigger_update2 = _api(
+            page,
+            f"/api/accounts/{trigger_account['id']}",
+            "PATCH",
+            {"description": "Auditor WS RBAC guard trigger 2", "expectedVersion": trigger_fresh.get("version")},
+        )
+        if trigger_update2["status"] != 200:
+            raise AssertionError(f"could not trigger second account WS update: {trigger_update2}")
+        page_aud.wait_for_timeout(600)
+        if page_aud.locator('form[aria-label="Journal lines"]').count() != 0 or page_aud.locator('form[aria-label="Recurring journal"]').count() != 0:
+            raise AssertionError("auditor Scheduled Journals WS callback rendered mutation composer")
         _click_nav(page_aud, "Periods")
         _wait_body(page_aud, "Accounting periods")
         if page_aud.locator('form[aria-label="Open period"]').count() != 0:

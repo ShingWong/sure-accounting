@@ -649,7 +649,7 @@ export function journalsScreen(ctx: ScreenContext): ScreenHandle {
   const unsubscribeAccounts = ctx.stores.accounts.subscribe(() => {
     accounts = ((ctx.stores.accounts.items as Rec[]) ?? []).filter((account) => !account.archived && !account.placeholder && account.accountType !== "ROOT");
     accountSet = makeOptions(accounts, (item) => `${item.code ? `${item.code} ` : ""}${item.name}`, (item) => String(item.id));
-    if (!composerDirty) renderComposerLines();
+    if (!composerDirty && draftAllowed) renderComposerLines();
     renderList();
     renderDetail();
   });

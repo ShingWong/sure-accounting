@@ -1707,7 +1707,27 @@ export async function listPaymentBatches(
       `SELECT * FROM invoice_payments WHERE batch_id = ${ph(driver, 1)} AND company_id = ${ph(driver, 2)} AND book_id = ${ph(driver, 3)} ORDER BY created_at, id`,
       [String(row.id), scope.companyId, scope.bookId],
     );
-    result.push(mapBatch(row, payments.map(mapPayment)));
+    result.push(mapBatch(row, payments.map(mapPayment), null));
+  }
+  const invoiceIds = new Set<string>();
+  for (const batch of result) {
+    const firstInvoiceId = batch.payments[0]?.invoiceId;
+    if (firstInvoiceId) invoiceIds.add(String(firstInvoiceId));
+  }
+  if (invoiceIds.size > 0) {
+    const ids = [...invoiceIds];
+    const marks = ids.map((_, index) => ph(driver, index + 3)).join(", ");
+    const invoiceRows = await driver.query(
+      `SELECT id, currency_id FROM invoices WHERE company_id = ${ph(driver, 1)} AND book_id = ${ph(driver, 2)} AND id IN (${marks})`,
+      [scope.companyId, scope.bookId, ...ids],
+    );
+    const currencyByInvoice = new Map(
+      invoiceRows.map((row) => [String(row.id), row.currency_id == null ? null : String(row.currency_id)]),
+    );
+    for (const batch of result) {
+      const firstInvoiceId = batch.payments[0]?.invoiceId;
+      batch.currencyId = firstInvoiceId ? currencyByInvoice.get(String(firstInvoiceId)) ?? null : null;
+    }
   }
   return result;
 }
@@ -2414,6 +2434,7 @@ export interface PaymentBatchRecord {
   bookId: string;
   batchDate: string;
   status: string;
+  currencyId: string | null;
   total: RationalAmount;
   glTxId: string | null;
   approvedBy: string | null;
@@ -2425,13 +2446,18 @@ export interface PaymentBatchRecord {
   payments: InvoicePaymentRecord[];
 }
 
-function mapBatch(row: Record<string, unknown>, payments: InvoicePaymentRecord[]): PaymentBatchRecord {
+function mapBatch(
+  row: Record<string, unknown>,
+  payments: InvoicePaymentRecord[],
+  currencyId: string | null,
+): PaymentBatchRecord {
   return {
     id: String(row.id),
     companyId: String(row.company_id),
     bookId: String(row.book_id),
     batchDate: String(row.batch_date),
     status: String(row.status),
+    currencyId,
     total: rowRational(row.total_num, row.total_denom, "batch total"),
     glTxId: row.gl_tx_id == null ? null : String(row.gl_tx_id),
     approvedBy: row.approved_by == null ? null : String(row.approved_by),
@@ -2454,7 +2480,17 @@ async function loadBatchWith(executor: Executor, scope: ReportScope, id: string)
     `SELECT * FROM invoice_payments WHERE batch_id = ${ph(executor, 1)} AND company_id = ${ph(executor, 2)} AND book_id = ${ph(executor, 3)} ORDER BY created_at, id`,
     [id, scope.companyId, scope.bookId],
   );
-  return mapBatch(rows[0], payments.map(mapPayment));
+  const mappedPayments = payments.map(mapPayment);
+  let currencyId: string | null = null;
+  const firstInvoiceId = mappedPayments[0]?.invoiceId;
+  if (firstInvoiceId) {
+    const invoiceRows = await executor.query(
+      `SELECT currency_id FROM invoices WHERE id = ${ph(executor, 1)} AND company_id = ${ph(executor, 2)} AND book_id = ${ph(executor, 3)} LIMIT 1`,
+      [firstInvoiceId, scope.companyId, scope.bookId],
+    );
+    if (invoiceRows[0]?.currency_id != null) currencyId = String(invoiceRows[0].currency_id);
+  }
+  return mapBatch(rows[0], mappedPayments, currencyId);
 }
 
 async function loadBatch(driver: StoreDriver, scope: ReportScope, id: string): Promise<PaymentBatchRecord> {
@@ -4491,6 +4527,7 @@ export async function fxConsolidationReport(
 export interface BudgetAmountRecord {
   id: string;
   accountId: string;
+  currencyId: string | null;
   period: string;
   amount: RationalAmount;
   costCenterId: string | null;
@@ -4515,6 +4552,7 @@ function mapBudgetAmount(row: Record<string, unknown>): BudgetAmountRecord {
   return {
     id: String(row.id),
     accountId: String(row.account_id),
+    currencyId: row.currency_id == null ? null : String(row.currency_id),
     period: String(row.period),
     amount: rowRational(row.amount_num, row.amount_denom, "budget amount"),
     costCenterId: row.cost_center_id == null ? null : String(row.cost_center_id),
@@ -4570,7 +4608,7 @@ export async function getBudget(
   );
   if (!rows[0]) throw new AccountingError("E_SUBLEDGER_NOT_FOUND", `budget "${input.id}" not found`);
   const amounts = await driver.query(
-    `SELECT * FROM budget_amounts WHERE budget_id = ${ph(driver, 1)} AND company_id = ${ph(driver, 2)} ORDER BY period, account_id, id`,
+    `SELECT ba.*, a.commodity_id AS currency_id FROM budget_amounts ba LEFT JOIN accounts a ON a.id = ba.account_id AND a.company_id = ba.company_id WHERE ba.budget_id = ${ph(driver, 1)} AND ba.company_id = ${ph(driver, 2)} ORDER BY ba.period, ba.account_id, ba.id`,
     [input.id, scope.companyId],
   );
   const row = rows[0];
@@ -4623,7 +4661,7 @@ export async function setBudgetAmount(
   const budget = await getBudget(driver, { ...scope, id: input.budgetId });
   if (budget.status === "archived") throw new AccountingError("E_SUBLEDGER_IMMUTABLE", "archived budget is immutable");
   const accountRows = await driver.query(
-    `SELECT id FROM accounts WHERE id = ${ph(driver, 1)} AND company_id = ${ph(driver, 2)} AND book_id = ${ph(driver, 3)}`,
+    `SELECT id, commodity_id FROM accounts WHERE id = ${ph(driver, 1)} AND company_id = ${ph(driver, 2)} AND book_id = ${ph(driver, 3)}`,
     [input.accountId, scope.companyId, scope.bookId],
   );
   if (!accountRows[0]) throw new AccountingError("E_ACCOUNT_NOT_FOUND", `budget account "${input.accountId}" not found`);
@@ -4678,7 +4716,15 @@ export async function setBudgetAmount(
       job_id: input.jobId ?? null,
     });
   });
-  return { id, accountId: input.accountId, period, amount, costCenterId: input.costCenterId ?? null, jobId: input.jobId ?? null };
+  return {
+    id,
+    accountId: input.accountId,
+    currencyId: accountRows[0].commodity_id == null ? null : String(accountRows[0].commodity_id),
+    period,
+    amount,
+    costCenterId: input.costCenterId ?? null,
+    jobId: input.jobId ?? null,
+  };
 }
 
 function periodRange(period: string, fiscalStartMonth = 1): { fromDate: string; toDate: string } {

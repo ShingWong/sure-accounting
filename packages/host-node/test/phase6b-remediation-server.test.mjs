@@ -256,6 +256,22 @@ test("REV-ACC-6B-001/007/008/011/015: auth-active HTTP real-MFA AI approval, RBA
   const clerkApproveMissing = await clerk.request("/api/invoices/missing-id/approve", { method: "POST", body: {} });
   assert.equal(clerkApproveMissing.status, 403, clerkApproveMissing.text);
   assert.equal(clerkApproveMissing.body.code, "E_AUTH_DENIED");
+  // Transaction action routes authorize role/company before target lookup (403 not 404).
+  const anonTxApprove = await anon.request("/api/transactions/missing-tx/approve", { method: "POST", body: {} });
+  assert.equal(anonTxApprove.status, 401, anonTxApprove.text);
+  assert.equal(anonTxApprove.body.code, "E_AUTH_UNAUTHENTICATED");
+  for (const action of ["approve", "post", "reverse"]) {
+    const denied = await clerk.request(`/api/transactions/missing-tx/${action}`, { method: "POST", body: {} });
+    assert.equal(denied.status, 403, `${action}: ${denied.text}`);
+    assert.equal(denied.body.code, "E_AUTH_DENIED");
+  }
+  // clerk has journal:draft, so authorized void reaches the missing target as 404.
+  const clerkVoidMissing = await clerk.request("/api/transactions/missing-tx/void", { method: "POST", body: {} });
+  assert.equal(clerkVoidMissing.status, 404, clerkVoidMissing.text);
+  assert.equal(clerkVoidMissing.body.code, "E_TX_NOT_FOUND");
+  const controllerMissingPost = await controller.request("/api/transactions/missing-tx/post", { method: "POST", body: {} });
+  assert.equal(controllerMissingPost.status, 404, controllerMissingPost.text);
+  assert.equal(controllerMissingPost.body.code, "E_TX_NOT_FOUND");
 
   // AI proposal created by clerk; password-only controller (no MFA) cannot approve.
   const customer = await clerk.request("/api/customers", { method: "POST", body: { name: "HTTP Cust", email: "cust@http.test" } });

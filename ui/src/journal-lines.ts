@@ -6,8 +6,8 @@
 import { h, replaceChildren } from "@shing.wong/sure-ui";
 import { accountOptions, type OptionSet, type Rec } from "./workbench.ts";
 import { notify } from "./helpers.ts";
-import { parseDecimal } from "./rational.ts";
-import { splitTotals } from "./generated/split-line-editor.ts";
+import { addRat, formatRatFixed, parseDecimal, rat, RAT_ZERO, subRat, type Rat } from "./rational.ts";
+import { parseDecimalToMinor, resolveDecimals, splitTotals } from "./generated/split-line-editor.ts";
 
 export interface JournalLineDraft {
   accountId: string;
@@ -21,6 +21,85 @@ export interface JournalLinesController {
   getLines: () => JournalLineDraft[];
   setLines: (lines: JournalLineDraft[]) => void;
   setCurrency: (currency: string) => void;
+}
+
+interface JournalTotals {
+  debit: string;
+  credit: string;
+  difference: string;
+  balanced: boolean;
+  valid: boolean;
+  errors: string[];
+}
+
+function journalTotals(lines: readonly JournalLineDraft[], currency: string): JournalTotals {
+  const mapped = lines.map((line) => ({
+    accountCode: line.accountId,
+    memo: line.memo,
+    debit: line.debit,
+    credit: line.credit,
+  }));
+  const hasFraction = mapped.some(
+    (line) => String(line.debit ?? "").trim().includes("/") || String(line.credit ?? "").trim().includes("/"),
+  );
+  if (!hasFraction) {
+    const totals = splitTotals(mapped, { currency });
+    return {
+      debit: totals.debit,
+      credit: totals.credit,
+      difference: totals.difference,
+      balanced: totals.valid && totals.balanced,
+      valid: totals.valid,
+      errors: totals.errors,
+    };
+  }
+  // Generated split-line-editor parses decimal strings only; product wrapper
+  // accepts exact rational fractions (for example non-terminating "1/3"
+  // drafts) while still delegating decimal-only input to the generated parser.
+  const resolved = resolveDecimals({ currency });
+  if (!resolved.ok) {
+    return { debit: "0", credit: "0", difference: "0", balanced: false, valid: false, errors: [resolved.error] };
+  }
+  const decimals = resolved.decimals;
+  let debit: Rat = RAT_ZERO;
+  let credit: Rat = RAT_ZERO;
+  const errors: string[] = [];
+  const parseSide = (raw: unknown, side: string, index: number): Rat => {
+    const text = String(raw ?? "").trim();
+    if (text === "") return RAT_ZERO;
+    if (text.includes("/")) {
+      const value = parseDecimal(text);
+      if (!value) {
+        errors.push(`Line ${index + 1} ${side}: invalid exact rational`);
+        return RAT_ZERO;
+      }
+      if (value.n < 0n) {
+        errors.push(`Line ${index + 1} ${side}: amount must not be negative`);
+        return RAT_ZERO;
+      }
+      return value;
+    }
+    const parsed = parseDecimalToMinor(text, decimals);
+    if (!parsed.ok) {
+      errors.push(`Line ${index + 1} ${side}: ${parsed.error}`);
+      return RAT_ZERO;
+    }
+    return rat(parsed.minor, 10n ** BigInt(decimals));
+  };
+  mapped.forEach((line, index) => {
+    debit = addRat(debit, parseSide(line.debit, "debit", index));
+    credit = addRat(credit, parseSide(line.credit, "credit", index));
+  });
+  const difference = subRat(debit, credit);
+  const valid = errors.length === 0;
+  return {
+    debit: formatRatFixed(debit, decimals),
+    credit: formatRatFixed(credit, decimals),
+    difference: formatRatFixed(difference, decimals),
+    balanced: valid && difference.n === 0n,
+    valid,
+    errors,
+  };
 }
 
 export function renderJournalLines(options: {
@@ -95,16 +174,7 @@ export function renderJournalLines(options: {
   actions.append(addButton, submitButton);
   form.append(wrap, alertHost, actions);
 
-  const totalsNow = () =>
-    splitTotals(
-      lines.map((line) => ({
-        accountCode: line.accountId,
-        memo: line.memo,
-        debit: line.debit,
-        credit: line.credit,
-      })),
-      { currency },
-    );
+  const totalsNow = () => journalTotals(lines, currency);
 
   const validateLines = (): string[] => {
     const errors: string[] = [];

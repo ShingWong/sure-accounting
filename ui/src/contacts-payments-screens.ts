@@ -821,6 +821,13 @@ export function paymentBatchesScreen(ctx: ScreenContext): ScreenHandle {
   const currencyDecimals = (id: unknown): number => decimalsForFraction(currencyById.get(String(id))?.fraction);
   const currencyMnemonic = (id: unknown): string => String(currencyById.get(String(id))?.mnemonic ?? "");
   const contactName = (id: unknown): string => String(contactById.get(String(id))?.name ?? "");
+  const batchCurrencyFor = (batch: Rec): string => {
+    const direct = String(batch.currencyId ?? "").trim();
+    if (direct) return direct;
+    const firstInvoiceId = String(batch.payments?.[0]?.invoiceId ?? "");
+    if (!firstInvoiceId) return "";
+    return String(docById.get(firstInvoiceId)?.currencyId ?? "");
+  };
 
   const eligibleDocs = (): Rec[] => {
     const wantedType = batchSide === "AP" ? "bill" : "invoice";
@@ -1106,7 +1113,7 @@ export function paymentBatchesScreen(ctx: ScreenContext): ScreenHandle {
       id: batch.id,
       batchDate: batch.batchDate,
       status: statusBadge(batch.status),
-      total: formatRational(batch.total, currencyDecimals(batch.currencyId ?? "")),
+      total: formatRational(batch.total, currencyDecimals(batchCurrencyFor(batch))),
       createdBy: batch.createdBy ?? "",
       approvedBy: batch.approvedBy ?? "",
       memo: batch.memo ?? "",
@@ -1205,7 +1212,7 @@ export function paymentBatchesScreen(ctx: ScreenContext): ScreenHandle {
       detailHost,
       renderApprovalBanner({
         title: `Payment batch ${String(batch.id).slice(0, 8)} · ${batch.status}`,
-        message: `${batch.batchDate} · total ${formatRational(batch.total, currencyDecimals(batch.currencyId ?? ""))} · ${batch.memo ?? "(no memo)"} · version ${batch.version}`,
+        message: `${batch.batchDate} · total ${formatRational(batch.total, currencyDecimals(batchCurrencyFor(batch)))} · ${batch.memo ?? "(no memo)"} · version ${batch.version}`,
         status: batch.status === "posted" ? "approved" : batch.status === "voided" ? "rejected" : "pending",
         requester: `Created by ${batch.createdBy ?? "local"}${batch.approvedBy ? ` · approved by ${batch.approvedBy}` : ""}${batch.glTxId ? ` · GL ${batch.glTxId}` : ""}`,
         actions,

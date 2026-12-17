@@ -633,16 +633,31 @@ export function trialBalanceScreen(ctx: ScreenContext): ScreenHandle {
         return formatRational(value, decimals);
       }
     };
-    const fallbackDecimals = decimalsForFraction(currencyById.get(String(ctx.session.baseCurrencyId ?? ""))?.fraction);
+    const queriedCurrencyRef = String(lastParams.get("currency") ?? lastParams.get("commodity") ?? "").trim();
+    const queriedCurrency = queriedCurrencyRef
+      ? [...currencyById.values()].find(
+          (currency) =>
+            String(currency.id) === queriedCurrencyRef ||
+            String(currency.mnemonic).toUpperCase() === queriedCurrencyRef.toUpperCase(),
+        )
+      : undefined;
+    const fallbackCurrencyId = String(
+      queriedCurrency?.id ??
+        (report.accounts ?? []).find((account: any) => account.currencyId)?.currencyId ??
+        ctx.session.baseCurrencyId ??
+        "",
+    );
+    const fallbackDecimals = decimalsForFraction(currencyById.get(fallbackCurrencyId)?.fraction);
+    const displayCurrencyId = String(queriedCurrency?.id ?? fallbackCurrencyId);
     const rows = (report.accounts ?? []).map((account: any) => ({
       id: account.accountId,
       code: account.code ?? "",
       name: account.name,
       type: account.accountType,
       normal: account.normalBalance,
-      debit: fmtFor(account.debit, account.currencyId ?? ctx.session.baseCurrencyId),
-      credit: fmtFor(account.credit, account.currencyId ?? ctx.session.baseCurrencyId),
-      balance: fmtFor(account.balance, account.currencyId ?? ctx.session.baseCurrencyId),
+      debit: fmtFor(account.debit, displayCurrencyId),
+      credit: fmtFor(account.credit, displayCurrencyId),
+      balance: fmtFor(account.balance, displayCurrencyId),
     }));
     const table = renderTable({
       columns: [

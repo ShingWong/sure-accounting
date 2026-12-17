@@ -569,6 +569,14 @@ export function budgetsScreen(ctx: ScreenContext): ScreenHandle {
     }
   };
 
+  const budgetAmountDecimals = (amount: Rec, budget: Rec): number => {
+    const account = accounts.find((entry) => String(entry.id) === String(amount.accountId));
+    const currencyId = String(
+      amount.currencyId ?? budget.currencyId ?? account?.commodityId ?? ctx.session.baseCurrencyId ?? "",
+    );
+    return decimalsForFraction(currencyById.get(currencyId)?.fraction);
+  };
+
   const renderBudgets = (): void => {
     replaceChildren(
       budgetsHost,
@@ -589,7 +597,7 @@ export function budgetsScreen(ctx: ScreenContext): ScreenHandle {
           memo: Array.isArray(budget.amounts) && budget.amounts.length > 0
             ? budget.amounts
                 .slice(0, 4)
-                .map((amount: Rec) => `${String(amount.period)} ${formatRational(amount.amount, decimalsForFraction(currencyById.get(String(amount.currencyId ?? budget.currencyId ?? ""))?.fraction))}`)
+                .map((amount: Rec) => `${String(amount.period)} ${formatRational(amount.amount, budgetAmountDecimals(amount, budget))}`)
                 .join(", ") + (budget.amounts.length > 4 ? "…" : "")
             : "No amounts yet",
         })),
@@ -1157,7 +1165,7 @@ export function scheduledScreen(ctx: ScreenContext): ScreenHandle {
   });
   const unsubscribeAccounts = ctx.stores.accounts.subscribe(() => {
     accounts = activeAccounts(ctx);
-    if (!selectedId) renderLines();
+    if (manage && !selectedId) renderLines();
   });
   ctx.onCleanup(unsubscribeAccounts);
 

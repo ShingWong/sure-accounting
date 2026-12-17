@@ -2055,6 +2055,9 @@ async function handleRequest(state: ServerState, req: IncomingMessage, res: Serv
         return true;
       }
       if (method === "POST" && action) {
+        const actionPermission =
+          action === "approve" ? "journal:approve" : action === "void" ? "journal:draft" : "journal:post";
+        await requireAuthorized(state, ctx, actionPermission, scope.companyId, { creatorId: "__pending_creator__" });
         const body = await readJsonBody(req);
         const existing = await state.store.getTransaction(txId, { companyId: scope.companyId, bookId: scope.bookId });
         if (!existing) throw new AccountingError("E_TX_NOT_FOUND", `transaction "${txId}" does not exist`);

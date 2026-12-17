@@ -33,6 +33,7 @@
 | **Release Candidate 2 Work Order C (`0.1.0-rc.2` release)** | Version bump root + six scoped packages/lock/CLI/server, CHANGELOG/README/docs/package READMEs, pre-release CI/live S3/Playwright/stack/tarball-install smoke, commit/push, publish six packages, tag `v0.1.0-rc.2` + GitHub pre-release, post-publish state | **COMPLETE (2026-12-16)** — release commit/tag `c1cad55`; all six packages published at `0.1.0-rc.2` (`latest`, public); tag/GitHub pre-release live; main + tag CI/Security gates green; see §19 |
 | **Release Candidate 2 Review Remediation (`REV-ACC-RC2-001`..`022`)** | Close all 22 RC2 review findings (4 P0, 12 P1, 6 P2) on `main` with regression tests; no version bump/tag/publish/release | **COMPLETE (2026-12-17 on main)** — all 22 fixed; 228/228 tests (3 engines), 37/37 Playwright flows zero console/page errors, live LAN S3 1/1, CI/Security/stack gates, benches/SEA; see §20 |
 | **Release Candidate 3 (`0.1.0-rc.3` release)** | Version bump root + six scoped packages/lock/CLI/server, CHANGELOG/README/docs/package READMEs RC3 remediation notes, pre-release CI/live S3/Playwright/stack/tarball-install smoke, commit/push, publish six packages, tag `v0.1.0-rc.3` + GitHub pre-release, post-publish state | **COMPLETE (2026-12-17)** — release/tag commit `c5bf416`; all six packages published at `0.1.0-rc.3` (`latest`, public); tag/GitHub pre-release live; main + tag CI/Security gates green; tarball + registry install smokes green; see §21 |
+| **RC3 Verification Addendum Remediation (`REV-ACC-RC2-015/020/021` residuals + minor notes)** | Fix 3 minor UI residuals (KWD decimals in payment batches/budgets/trial balance; WS callback RBAC guards; non-terminating rational drafts submittable + paid aging exclusion) plus tx-action auth order, branding clear expectedVersion and demo copy on `main` with regression tests; no version bump/tag/publish | **COMPLETE (2026-12-17 on `main`)** — 231/231 tests (3 engines), 39/39 Playwright zero console/page errors, live LAN S3 1/1, CI/Security/stack gates, benches/SEA; see §22 |
 
 ---
 
@@ -2416,3 +2417,90 @@ artifacts. The next version/release decision remains with the owner.
   the tag without moving `v0.1.0-rc.3` (like RC1/RC2); the tag remains at
   `c5bf416`. Final release/tag HEAD is `c5bf416`; the post-publish docs/state
   evidence commit is the then-current `main` HEAD on origin.
+
+---
+
+## 22. RC3 Verification Addendum Remediation (`REV-ACC-RC2-015/020/021` residuals + minor notes) — 2026-12-17
+
+**Status:** COMPLETE on `main` (unreleased; version remains `0.1.0-rc.3`; no bump,
+commit tag, npm publish or GitHub release created). Closes the 3 minor UI
+residuals and folds in the 3 minor non-blocking notes from the RC3 verification
+addendum in `sure-master/spec/reviews/sure-accounting-rc2.md`.
+
+### 22.1 Fixes & Regression Coverage
+
+- **`REV-ACC-RC2-015` residual (UI currency decimals):**
+  - `subledgers.ts` adds `currencyId` to `PaymentBatchRecord` (list/get derive
+    it from the batch's first payment invoice) and `BudgetAmountRecord`
+    (joined from the account commodity plus returned by `setBudgetAmount`).
+  - `ui/src/contacts-payments-screens.ts` resolves batch decimals from
+    `batch.currencyId` with fallback to the first payment's invoice currency
+    (`batchCurrencyFor`) for list and detail totals.
+  - `ui/src/treasury-screens.ts` resolves budget preview decimals from
+    `amount.currencyId ?? budget.currencyId ?? account.commodityId`.
+  - `ui/src/screens.ts` trial-balance summary totals and rows now use the
+    queried currency (`lastParams.currency` -> `report.accounts[0].currencyId`
+    fallback) instead of `ctx.session.baseCurrencyId`.
+  - Unit regression (`rc3-addendum.test.mjs`, 3 engines) asserts KWD batch
+    `currencyId`/`201/200` and budget amount `currencyId`/`201/200`; Playwright
+    asserts 3-decimal KWD totals in batch list/detail, budget preview and
+    queried-currency trial balance summary (`2.010`/`0.000`).
+- **`REV-ACC-RC2-020` residual (WS callback RBAC guards):**
+  - `journals-screen.ts` accounts subscription now calls
+    `renderComposerLines()` only when `!composerDirty && draftAllowed`;
+    `treasury-screens.ts` `scheduledScreen` subscription calls `renderLines()`
+    only when `manage && !selectedId`.
+  - Source-guard test plus Playwright auditor flow triggers live account WS
+    updates on Journals and Scheduled Journals and asserts zero mutation/line
+    composer forms; initial auditor assertions extended.
+- **`REV-ACC-RC2-021` residual (UI edge cases):**
+  - `ui/src/journal-lines.ts` wraps generated `splitTotals` in `journalTotals`:
+    decimal-only input still delegates to generated `splitTotals` (preserving
+    precision checks, e.g. USD `1.005` rejected), while exact rational fraction
+    input (e.g. non-terminating `1/3`) is parsed with product `parseDecimal`
+    and balanced with exact BigInt rationals; generated files untouched.
+  - `document-workbench.ts` aging filter now requires `status === "posted"`,
+    excluding fully paid documents from overdue aging buckets.
+  - Playwright regressions cover loading/submitting/updating an existing `1/3`
+    draft with submit enabled and no invalid-character error, preserving exact
+    `1/3` values, and excluding paid invoices from `90_plus` aging filter.
+- **Minor non-blocking notes:**
+  - `server.ts` transaction `approve|post|reverse|void` routes now authorize
+    the action/company (sentinel creator for SoD shape) before fetching the
+    target, preserving 401/403-before-404; `phase6b-remediation-server.test.mjs`
+    covers anon 401, clerk 403 for approve/post/reverse, authorized 404 for
+    clerk void and controller post.
+  - `branding.ts` `clearBrandingLogo` checks `expectedVersion` against current
+    version (`0` when no row) before the missing-row return; regression covers
+    `E_CONFLICT` for `expectedVersion: 1`, `E_BRANDING_INVALID` for `-1`, and
+    `expectedVersion: 0` idempotent clear.
+  - `ui/src/demo-panel.ts` copy now states demo create/reset/remove require
+    `system_admin` (not `company_owner`).
+
+### 22.2 Verification Evidence (2026-12-17)
+
+- **Full CI (all engines):** `SURE_ACCOUNTING_REQUIRE_ALL_ENGINES=1 npm run ci`
+  **PASS** — build clean (`core.wasm` 3,956 B / 0 imports; 12 document parts;
+  UI 6 components / 7 themes / `app.js` 331,779 B); **231/231 tests PASS**
+  across SQLite/Turso/PostgreSQL including new `rc3-addendum.test.mjs` and
+  extended HTTP-auth-order regressions; `verify:docs` OK (270 files);
+  `verify:skill` OK (116 commands); `security:check` OK (243 tracked files);
+  `bench:cold` 5-run median **107.2 ms** (<150 ms); `bench:reports` 100-row
+  Trial Balance **3.892 ms** / GL Detail **2.580 ms** (<10 ms); packaged SEA
+  **121.4 MB** (`ui-569fc09bcf47e9a9`); `bench:sea` 5-run median **235.4 ms**
+  (<300 ms); `smoke:sea` PASS.
+- **Live LAN S3 WORM:** included in full CI via gitignored `.env.local` —
+  **PASS (1/1)** (no endpoint/credentials printed or committed); clean-env CI
+  skips it.
+- **Playwright E2E:** `python3 e2e/run_tests.py` **39/39 PASS**, zero
+  console/page errors (adds non-terminating rational draft, KWD batch/budget/
+  trial-balance decimals and paid-doc aging exclusion; extends auditor WS RBAC
+  guards).
+- **Stack reuse:** `sure-master/scripts/check-stack-reuse.mjs` reports
+  `sure-accounting` conformant with **0 findings** (pre-existing sure-mail /
+  positronic-management exceptions only).
+- **Caveats:** no version bump/tag/publish/release; existing upstream notes
+  remain (`sure-factor` generated `split-line-editor.ts` still only parses
+  decimal strings — product wrapper handles exact rationals and upstream
+  rational support is recommended; upstream `menu.ts` regex typo noted in
+  §20/§21).

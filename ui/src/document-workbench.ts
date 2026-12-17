@@ -312,7 +312,7 @@ export function documentWorkbenchScreen(ctx: ScreenContext, side: "ar" | "ap"): 
     if (aging === "Any aging") return docs;
     const asOf = todayIso();
     return docs.filter((doc) => {
-      if (!["posted", "paid"].includes(String(doc.status))) return false;
+      if (String(doc.status) !== "posted") return false;
       return agingBucket(String(doc.dueDate ?? doc.issueDate ?? asOf), asOf) === aging;
     });
   };

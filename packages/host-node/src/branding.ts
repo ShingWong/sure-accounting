@@ -454,11 +454,14 @@ export async function clearBrandingLogo(
     }
   }
   const existing = await readBrandingRow(driver, companyId);
-  if (!existing) return getBranding(driver, { companyId });
   const current = mapBranding(existing, companyId, companyLegalName);
   if (input.expectedVersion !== undefined && input.expectedVersion !== current.version) {
-    throw new AccountingError("E_CONFLICT", "branding version mismatch; re-fetch and retry");
+    throw new AccountingError("E_CONFLICT", "branding version mismatch; re-fetch and retry", {
+      expectedVersion: input.expectedVersion,
+      currentVersion: current.version,
+    });
   }
+  if (!existing) return getBranding(driver, { companyId });
   const p = (index: number) => placeholderFor(driver, index);
   const now = new Date().toISOString();
   const result = await driver.execute(
