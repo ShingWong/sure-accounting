@@ -3079,3 +3079,25 @@ unit/contract, host HTTP, isolated SEA smoke, and Playwright E2E regressions.
 - Verified against local tarballs and then live registry packages; final
   full CI/E2E/security/live audit results tracked on the pushed commit.
   Version remains 0.1.0-rc.3; no bump/tag/npm publish.
+
+## Post-clearance live regression fix — desktop header control overlap (2026-12-18)
+
+- User screenshot showed top-right header controls overlapping in macOS dark
+  desktop: company chip, Live status/email, and toolbar icons rendered on top of
+  each other. Root causes: `.sa-header__center { margin-left: auto }` pushed
+  centered meta to the right edge in sidebar grid modes where meta and toolbar
+  shared the same grid cell; classic/Linux dropdown center meta overflowed its
+  `minmax(0, 1fr)` cell at 1024px.
+- Fix in `ui/src/app.css` + macos/windows/linux skin overlays: sidebar shell top
+  row is three columns (`brand top actions`, banner spans all three, `nav main
+  main`), centered meta resets `margin-left: 0`, toolbar gets its own action
+  cell, header background spans columns `2 / -1`; meta flex children can shrink
+  with ellipsis (`max-width: 100%`, min-width 0, non-shrinking connection
+  status), fixing dropdown skins too.
+- Tests: new CSS contract in `ui/test/skins.test.mjs`; E2E
+  `_header_control_overlaps` audit in the Skin × Layout × Theme step across all
+  four skins at 1024px and 1280px desktop widths.
+- Verification: full CI with live LAN S3/all engines PASS (**276/276 tests**,
+  docs 288, skill 116, security 263, SEA smoke PASS); **49/49** Playwright zero
+  console/CSP errors; live audit and header overlap check clean. Version stays
+  0.1.0-rc.3; review ALL CLEAR 17/17 at bb5921f remains; no bump/tag/publish.

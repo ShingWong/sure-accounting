@@ -237,3 +237,38 @@ test("sidebar and drawer nav chrome stays scoped to .sa-nav so the toolbar Quick
   }
   assert.ok(checked > 0, "expected sidebar/drawer .sa-menu selectors to be checked");
 });
+
+test("desktop header reserves separate grid cells for centered meta and right toolbar", () => {
+  const appCss = stripComments(readFileSync(resolve(HERE, "..", "src", "app.css"), "utf8"));
+  assert.match(
+    appCss,
+    /\.sa-header__center \{[^}]*min-width:\s*0;\s*max-width:\s*100%;/,
+    "header meta must be shrinkable inside its grid cell",
+  );
+  for (const skin of SKIN_MODULES.filter((entry) => entry.id !== "classic")) {
+    const css = stripComments(skinOverlay(skin));
+    const shell = css.match(/html\[data-nav-mode="sidebar"\] \.sa-shell \{[\s\S]*?\}/);
+    assert.ok(shell, `${skin.id}: missing sidebar shell grid`);
+    assert.match(
+      shell[0],
+      /grid-template-columns:\s*var\(--sa-sidebar-w, 220px\) minmax\(0, 1fr\) auto;/,
+      `${skin.id}: top row needs a separate action column`,
+    );
+    assert.match(
+      shell[0],
+      /grid-template-areas:\s*"brand top actions" "banner banner banner" "nav main main";/,
+      `${skin.id}: centered meta and actions must not share a grid cell`,
+    );
+    const center = css.match(/html\[data-nav-mode="sidebar"\] \.sa-header__center \{[^}]*\}/);
+    assert.ok(center, `${skin.id}: missing sidebar center meta rule`);
+    assert.match(center[0], /grid-area:\s*top;/);
+    assert.match(center[0], /margin-left:\s*0;/);
+    assert.match(center[0], /max-width:\s*100%;/);
+    const end = css.match(/html\[data-nav-mode="sidebar"\] \.sa-header__end \{[^}]*\}/);
+    assert.ok(end, `${skin.id}: missing sidebar toolbar rule`);
+    assert.match(end[0], /grid-area:\s*actions;/);
+    const after = css.match(/html\[data-nav-mode="sidebar"\] \.sa-header::after \{[^}]*\}/);
+    assert.ok(after, `${skin.id}: missing sidebar header background rule`);
+    assert.match(after[0], /grid-column:\s*2 \/ -1;/);
+  }
+});

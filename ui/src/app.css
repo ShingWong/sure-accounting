@@ -24,9 +24,9 @@ html { font-family: var(--font-body, system-ui, -apple-system, "Segoe UI", sans-
 .sa-header__brand { display: flex; align-items: center; gap: 0.45rem; min-width: 0; }
 .sa-brand { margin: 0; font-size: 0.95rem; font-weight: 700; white-space: nowrap; }
 .sa-current-title { display: none; }
-.sa-header__center { display: flex; align-items: center; justify-content: center; gap: 0.55rem; margin-left: auto; min-width: 0; }
+.sa-header__center { display: flex; align-items: center; justify-content: center; gap: 0.55rem; margin-left: auto; min-width: 0; max-width: 100%; }
 .sa-header__end { display: flex; align-items: center; gap: 0.15rem; flex: 0 0 auto; }
-.sa-user-email { font-size: 0.72rem; color: var(--muted); white-space: nowrap; max-width: 14rem; overflow: hidden; text-overflow: ellipsis; }
+.sa-user-email { flex: 0 1 auto; min-width: 0; font-size: 0.72rem; color: var(--muted); white-space: nowrap; max-width: 14rem; overflow: hidden; text-overflow: ellipsis; }
 .sa-icon-btn, .sa-nav-toggle, .sa-sidebar-toggle {
   width: 2rem; height: 2rem; align-items: center; justify-content: center;
   border: 0; border-radius: 6px; background: transparent; color: var(--text); cursor: pointer;
@@ -80,14 +80,14 @@ html[data-nav-mode="sidebar"] .sa-shell { background: var(--bg); }
 .sure-menu__divider { height: 1px; margin: 0.3rem 0.25rem; background: var(--border); border: 0; }
 
 /* Company switcher + connection dot (all modes). */
-.sa-company-switcher { position: relative; min-width: 0; }
+.sa-company-switcher { position: relative; flex: 0 1 auto; min-width: 0; }
 .sa-company-chip {
-  display: inline-flex; align-items: center; gap: 0.35rem; max-width: 100%;
+  display: inline-flex; align-items: center; gap: 0.35rem; min-width: 0; max-width: 100%;
   padding: 0.25rem 0.55rem; border: 1px solid var(--border); border-radius: 999px;
   background: var(--surface); color: var(--text); font: inherit; font-size: 0.8rem; cursor: pointer;
 }
 .sa-company-chip:hover { border-color: var(--accent); }
-.sa-company-chip__name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 16rem; }
+.sa-company-chip__name { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 16rem; }
 .sa-company-chip__caret { font-size: 0.62rem; color: var(--muted); }
 .sa-company-menu {
   position: absolute; top: calc(100% + 0.35rem); left: 50%; transform: translateX(-50%);
@@ -96,7 +96,7 @@ html[data-nav-mode="sidebar"] .sa-shell { background: var(--bg); }
   background: var(--surface); border: 1px solid var(--border); border-radius: var(--sa-radius, 8px);
   box-shadow: 0 10px 28px color-mix(in srgb, var(--sa-scrim) 16%, transparent); z-index: 170;
 }
-.sa-connection-status { display: inline-flex; align-items: center; gap: 0.3rem; font-size: 0.72rem; color: var(--muted); white-space: nowrap; }
+.sa-connection-status { flex: 0 0 auto; display: inline-flex; align-items: center; gap: 0.3rem; font-size: 0.72rem; color: var(--muted); white-space: nowrap; }
 .sa-connection-status::before { content: ""; width: 0.45rem; height: 0.45rem; border-radius: 50%; background: var(--muted); }
 .sa-connection-status[data-status="connected"]::before { background: var(--success, var(--accent)); }
 .sa-connection-status[data-status="connecting"]::before { background: var(--warning, var(--accent)); }

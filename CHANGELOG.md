@@ -4,6 +4,27 @@
 All notable changes to `sure-accounting` are documented here. This project
 follows semantic versioning for its scoped packages.
 
+## [Unreleased] — 2026-12-18 (Desktop header controls no longer overlap)
+
+No version bump, tag, npm publication or GitHub release is part of this change.
+
+- **Header layout:** in macOS/Windows/Linux sidebar modes the shell top row now
+  uses three columns (`brand`, centered `top` meta, right `actions` toolbar) so
+  the company switcher / Live status / user email no longer share a grid cell
+  with the toolbar; the base `margin-left: auto` override on the centered meta
+  is reset in sidebar mode and the header background spans both top columns.
+  The centered meta is shrinkable (`max-width: 100%`, ellipsis on company name
+  and email, non-shrinking connection status), which also fixes classic/Linux
+  dropdown collisions at 1024px desktop widths.
+- **Tests:** added a CSS contract unit test for the three-column sidebar grid
+  and an E2E header overlap audit across all four skins at 1024px and 1280px
+  desktop widths (leaf and block bounding-box overlap checks against the
+  toolbar and nav).
+- **Verification:** full CI with live LAN S3/all engines PASS (**276/276
+  tests**, docs 288, skill 116, security 263, SEA smoke PASS); **49/49**
+  Playwright zero console/CSP errors including the new header overlap audit
+  and 49-doc layout contract.
+
 ## [Unreleased] — 2026-12-18 (Upstream document furniture/print contract consumed)
 
 No version bump, tag, npm publication or GitHub release is part of this change.

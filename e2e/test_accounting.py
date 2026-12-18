@@ -301,6 +301,47 @@ def _no_horizontal_overflow(page) -> bool:
     )
 
 
+def _header_control_overlaps(page) -> list[str]:
+    return page.evaluate(
+        """() => {
+          const visible = (el) => {
+            if (!el) return false;
+            const rect = el.getBoundingClientRect();
+            const style = getComputedStyle(el);
+            return rect.width > 0 && rect.height > 0 && style.display !== "none" && style.visibility !== "hidden";
+          };
+          const overlaps = (a, b) =>
+            !(a.right <= b.left + 0.5 || b.right <= a.left + 0.5 || a.bottom <= b.top + 0.5 || b.bottom <= a.top + 0.5);
+          const label = (el) => el.id || (typeof el.className === "string" && el.className.trim()) || el.tagName.toLowerCase();
+          const violations = [];
+          const parts = [];
+          for (const sel of [".sa-header__brand", ".sa-header__center", ".sa-header__end", ".sa-nav"]) {
+            const el = document.querySelector(sel);
+            if (visible(el)) parts.push([sel, el.getBoundingClientRect()]);
+          }
+          for (let i = 0; i < parts.length; i += 1) {
+            for (let j = i + 1; j < parts.length; j += 1) {
+              if (overlaps(parts[i][1], parts[j][1])) violations.push(`${parts[i][0]} overlaps ${parts[j][0]}`);
+            }
+          }
+          const center = document.querySelector(".sa-header__center");
+          const end = document.querySelector(".sa-header__end");
+          if (center && end) {
+            const centerLeaves = [...center.querySelectorAll("*")].filter(visible);
+            const endLeaves = [...end.querySelectorAll("*")].filter(visible);
+            for (const a of centerLeaves) {
+              for (const b of endLeaves) {
+                if (overlaps(a.getBoundingClientRect(), b.getBoundingClientRect())) {
+                  violations.push(`${label(a)} overlaps ${label(b)}`);
+                }
+              }
+            }
+          }
+          return [...new Set(violations)].slice(0, 8);
+        }"""
+    )
+
+
 def _assert_unique_ids(page, label: str) -> None:
     duplicate_ids = page.evaluate(
         "() => { const ids = [...document.querySelectorAll('[id]')].map((el) => el.id); "
@@ -3681,6 +3722,31 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
         _poll(lambda: quick_panel.is_visible(), bool, timeout=4, message="Quick New menu did not reopen in macos sidebar mode")
         page.locator(".sa-main").first.click(position={"x": 8, "y": 8})
         _poll(lambda: quick_panel.is_visible(), lambda value: value is False, timeout=4, message="Quick New menu remained open in macos sidebar after outside click")
+        # Header top-right controls must never collide: the centered
+        # company/live/email meta and the right toolbar need separate cells
+        # in every skin at desktop widths (1024 and 1280).
+        for width in (1024, 1280):
+            page.set_viewport_size({"width": width, "height": 800})
+            for skin in skins:
+                page.goto(UI_URL + f"?skin={skin}&layout=desktop&theme=dark", wait_until="load")
+                _poll(
+                    lambda skin=skin: page.evaluate(
+                        "() => [document.documentElement.dataset.skin, document.documentElement.dataset.layout, document.documentElement.dataset.device].join('/')"
+                    ),
+                    lambda value, skin=skin: value == f"{skin}/desktop/desktop",
+                    timeout=10,
+                    message=f"{skin} desktop did not load for header overlap audit",
+                )
+                _poll(
+                    lambda: page.locator(".sa-header__end .sa-tool-btn").count(),
+                    lambda count: count >= 3,
+                    timeout=10,
+                    message=f"{skin}: toolbar controls missing for header overlap audit",
+                )
+                overlaps = _header_control_overlaps(page)
+                if overlaps:
+                    raise AssertionError(f"{skin} desktop {width}px header controls overlap: {overlaps}")
+        page.set_viewport_size({"width": 1280, "height": 900})
         # Reset to classic/auto/nord for the remaining steps.
         page.goto(UI_URL + "?skin=classic&layout=auto&theme=nord", wait_until="load")
         _poll(

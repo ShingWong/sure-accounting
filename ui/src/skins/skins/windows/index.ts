@@ -21,9 +21,9 @@ const componentOverrides = `
 /* Windows Fluent header and NavigationView rail. */
 html[data-nav-mode="sidebar"] .sa-shell {
   display: grid;
-  grid-template-columns: var(--sa-sidebar-w, 220px) minmax(0, 1fr);
+  grid-template-columns: var(--sa-sidebar-w, 220px) minmax(0, 1fr) auto;
   grid-template-rows: var(--sa-header-h, 48px) auto minmax(0, 1fr);
-  grid-template-areas: "brand top" "banner banner" "nav main";
+  grid-template-areas: "brand top actions" "banner banner banner" "nav main main";
   min-height: 100vh;
 }
 html[data-nav-mode="sidebar"] .sa-header { display: contents; }
@@ -34,13 +34,13 @@ html[data-nav-mode="sidebar"] .sa-header__brand {
 }
 html[data-nav-mode="sidebar"] .sa-brand { font-size: 0.86rem; font-weight: 600; }
 html[data-nav-mode="sidebar"] .sa-header__center {
-  grid-column: 2; grid-row: 1; justify-self: center; align-self: center; display: flex; align-items: center; gap: 0.55rem;
+  grid-area: top; justify-self: center; align-self: center; margin-left: 0; min-width: 0; max-width: 100%; display: flex; align-items: center; gap: 0.55rem;
 }
 html[data-nav-mode="sidebar"] .sa-header__end {
-  grid-column: 2; grid-row: 1; justify-self: end; align-self: center; display: flex; align-items: center; gap: 0.15rem; padding-right: 0.75rem;
+  grid-area: actions; justify-self: end; align-self: center; display: flex; align-items: center; gap: 0.15rem; padding-right: 0.75rem;
 }
 html[data-nav-mode="sidebar"] .sa-header::after {
-  content: ""; grid-column: 2; grid-row: 1; pointer-events: none; align-self: stretch; z-index: -1;
+  content: ""; grid-column: 2 / -1; grid-row: 1; pointer-events: none; align-self: stretch; z-index: -1;
   background: var(--surface); border-bottom: 1px solid var(--border);
 }
 html[data-nav-mode="sidebar"] .sa-banner-stack { grid-area: banner; }
