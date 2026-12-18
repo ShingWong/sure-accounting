@@ -4,15 +4,40 @@
 All notable changes to `sure-accounting` are documented here. This project
 follows semantic versioning for its scoped packages.
 
+## [Unreleased] — 2026-12-18 (Upstream document furniture/print contract consumed)
+
+No version bump, tag, npm publication or GitHub release is part of this change.
+
+- **Upstream releases:** consumed `@shing.wong/sure-ui@^0.5.1` and
+  `@shing.wong/sure-document@^0.3.2` (root, reports and UI workspace manifests
+  plus lockfile). `sure-ui` now owns the sheet flex column/footer anchoring,
+  reserved 36pt/34pt furniture height clipping, zone ellipsis, per-side margin
+  variables, printable sheet geometry and `data-sure-positioned` body translation
+  in print. `sure-document` now emits per-side margin vars, reserved
+  header/footer height vars and `data-sure-positioned` markers on positioned
+  body boxes and flow-table slices.
+- **Debt removal:** `packages/reports/src/format.ts` no longer carries the
+  product-local `.sure-document__sheet` / footer / header / `@media print`
+  overrides; only the deterministic HTML/body reset and compact report-table
+  cell CSS remain. Report and invoice goldens refreshed from the live upstream
+  packages, and the report contract test asserts the upstream rules are present
+  without local sheet/print overrides.
+- **Verification:** upstream CI/Security gates green on `sure-ui@0aefd2a` and
+  `sure-document@06076bc`; both npm releases approved with 2FA and live as
+  `latest`. Product-local tarball verification passed full CI with live LAN S3
+  and all engines (**275/275 tests**, **49/49 Playwright**, 48/48 layout audit,
+  SEA/smoke PASS); final live-registry CI/Security results recorded after push.
+
 ## [Unreleased] — 2026-12-17 (Standalone invoice/bill and report document layout fixes)
 
 No version bump, tag, npm publication or GitHub release is part of this change.
 
-- **Reports:** `REPORT_PRINT_CSS` in `packages/reports/src/format.ts` pins the
-  sure-document footer with a column-flex sheet and `margin-top: auto`, keeps
-  header/footer furniture single-line inside the 36pt/34pt reserved bands, and
-  preserves declared sheet geometry in print media while shifting absolute body
-  boxes to the printable origin. Footer/header furniture no longer overlaps
+- **Reports:** initial product-side `REPORT_PRINT_CSS` fix (later moved to
+  upstream `sure-ui@0.5.1` / `sure-document@0.3.2`; see newer entry) pinned
+  the sure-document footer with a column-flex sheet and `margin-top: auto`,
+  kept header/footer furniture single-line inside the 36pt/34pt reserved bands,
+  and preserved declared sheet geometry in print media while shifting absolute
+  body boxes to the printable origin. Footer/header furniture no longer overlaps
   report titles, subtitles, tables, or subsequent sheets.
 - **Invoices/bills/credit notes/voided documents:** `invoice.ts` now keeps the
   running header on every page, starts the page-1 brand block at the 72pt body

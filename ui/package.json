@@ -37,7 +37,7 @@
     "@shing.wong/sure-factor": "^0.8.3",
     "@shing.wong/sure-state": "^0.2.0",
     "@shing.wong/sure-store": "^0.6.1",
-    "@shing.wong/sure-ui": "^0.5.0"
+    "@shing.wong/sure-ui": "^0.5.1"
   },
   "devDependencies": {
     "esbuild": "^0.28.2"

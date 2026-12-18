@@ -134,9 +134,9 @@ async function seedSimple(t, options = {}) {
   return { driver, dir, init, store, usd, cash, revenue, expense, equity, mk, post };
 }
 
-test("REV-ACC-6A-001: report CSS anchors footer to sheet bottom in screen and print media", () => {
-  // Screen: flex column sheet + auto footer margin pins the footer to the
-  // bottom padding edge instead of letting it sit directly under the header.
+test("REV-ACC-6A-001: report CSS uses the sure-ui document sheet/furniture/print contract without local overrides", () => {
+  // The composed sure-ui document block owns footer anchoring, reserved
+  // furniture heights, per-side margins and print geometry.
   assert.match(
     REPORT_CSS,
     /\.sure-document__sheet\s*\{[^}]*display:\s*flex;[^}]*flex-direction:\s*column;/s,
@@ -145,46 +145,42 @@ test("REV-ACC-6A-001: report CSS anchors footer to sheet bottom in screen and pr
     REPORT_CSS,
     /\.sure-document__sheet\s*>\s*\.sure-document__footer\s*\{[^}]*margin-top:\s*auto;/s,
   );
-  // One-line furniture stays inside its reserved 36pt/34pt bands.
   assert.match(
     REPORT_CSS,
-    /\.sure-document__sheet\s*>\s*\.sure-document__header,\s*\.sure-document__sheet\s*>\s*\.sure-document__footer\s*\{[^}]*white-space:\s*nowrap;[^}]*overflow:\s*hidden;/s,
+    /max-height:\s*var\(--sure-sheet-header-height,\s*none\)/,
   );
   assert.match(
     REPORT_CSS,
-    /\.sure-document__sheet\s*>\s*\.sure-document__header\s*\{[^}]*max-height:\s*36pt;/s,
+    /max-height:\s*var\(--sure-sheet-footer-height,\s*none\)/,
   );
   assert.match(
     REPORT_CSS,
-    /\.sure-document__sheet\s*>\s*\.sure-document__footer\s*\{[^}]*max-height:\s*34pt;/s,
+    /\.sure-document__zone\s*\{[^}]*overflow:\s*hidden;[^}]*text-overflow:\s*ellipsis;[^}]*white-space:\s*nowrap;/s,
   );
-  assert.match(
-    REPORT_CSS,
-    /\.sure-document__sheet\s*>\s*\.sure-document__header\s*>\s*\.sure-document__zone,\s*\.sure-document__sheet\s*>\s*\.sure-document__footer\s*>\s*\.sure-document__zone\s*\{[^}]*overflow:\s*hidden;[^}]*text-overflow:\s*ellipsis;[^}]*white-space:\s*nowrap;/s,
-  );
-  // Print: @page still owns paper size/margins; the printed sheet keeps the
-  // declared page geometry (so footer still anchors at the page bottom) and
-  // shifts absolute body boxes from the paper frame into the printable origin.
   const printIndex = REPORT_CSS.indexOf("@media print");
   assert.ok(printIndex >= 0, "report CSS must include a print media block");
   const printCss = REPORT_CSS.slice(printIndex);
   assert.match(
     printCss,
-    /\.sure-document__sheet\s*\{[^}]*width:\s*calc\(var\(--sure-sheet-w\)\s*-\s*2\s*\*\s*var\(--sure-sheet-margin\)\);[^}]*height:\s*calc\(var\(--sure-sheet-h\)\s*-\s*2\s*\*\s*var\(--sure-sheet-margin\)\);[^}]*min-height:\s*0;[^}]*padding:\s*0;/s,
+    /\.sure-document__sheet\s*\{[^}]*width:\s*calc\(var\(--sure-sheet-w\)\s*-\s*var\(--sure-sheet-margin-left\)\s*-\s*var\(--sure-sheet-margin-right\)\);[^}]*height:\s*calc\(var\(--sure-sheet-h\)\s*-\s*var\(--sure-sheet-margin-top\)\s*-\s*var\(--sure-sheet-margin-bottom\)\);[^}]*min-height:\s*0;[^}]*padding:\s*0;/s,
   );
   assert.match(
     printCss,
-    /\.sure-document__sheet\s*>\s*\[style\*="position:absolute"\]\s*\{[^}]*translate:\s*calc\(-1\s*\*\s*var\(--sure-sheet-margin\)\)\s+calc\(-1\s*\*\s*var\(--sure-sheet-margin\)\);/s,
+    /\.sure-document__sheet\s*>\s*\[data-sure-positioned\]\s*\{[^}]*translate:\s*calc\(-1\s*\*\s*var\(--sure-sheet-margin-left\)\)\s+calc\(-1\s*\*\s*var\(--sure-sheet-margin-top\)\);/s,
   );
-  // Standalone report HTML ships the same unlayered print CSS after the
-  // sure-ui document block and before sure-document's @page projection.
+  // The product CSS must not re-add the old local override selectors.
+  const productCss = REPORT_CSS.slice(REPORT_CSS.lastIndexOf("html, body { margin: 0; padding: 0; }"));
+  assert.ok(productCss.length > 0);
+  assert.ok(!productCss.includes(".sure-document__sheet"));
+  assert.ok(!productCss.includes("data-sure-positioned"));
+  assert.ok(!productCss.includes("@media print"));
+  // Standalone report HTML ships the upstream sure-ui rules inside <head><style>.
   const style = renderReportPayload(fixture("trial-balance"), { format: "html" }).html;
   const head = style.slice(0, style.indexOf("</head>"));
   const headEnd = head.indexOf("@page { size:");
-  assert.ok(head.indexOf(".sure-document__sheet > .sure-document__footer") > 0);
+  assert.ok(head.indexOf("data-sure-positioned") > 0 && head.indexOf("data-sure-positioned") < headEnd);
   assert.ok(head.indexOf("margin-top: auto") > 0 && head.indexOf("margin-top: auto") < headEnd);
-  assert.ok(head.indexOf("@media print") >= 0 && head.indexOf("@media print") < headEnd);
-  assert.ok(head.indexOf("translate: calc(-1 * var(--sure-sheet-margin))") < headEnd);
+  assert.ok(head.indexOf("translate: calc(-1 * var(--sure-sheet-margin-left))") < headEnd);
 });
 
 test("REV-ACC-6A-001: standalone HTML shell preserves style/@page, charset/title and has no raw CSS body text", () => {

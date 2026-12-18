@@ -3060,3 +3060,22 @@ unit/contract, host HTTP, isolated SEA smoke, and Playwright E2E regressions.
   check-stack-reuse 0 findings for sure-accounting. Live test server restarted
   on 8790 with new SEA (pid 3658918); live layout audit 48/48 PASS.
   Version remains 0.1.0-rc.3; no bump/tag/npm publish.
+
+## Upstream document contract consumed (2026-12-18)
+
+- Upstream released `@shing.wong/sure-ui@0.5.1` (`sure-ui@0aefd2a`, PR #39)
+  and `@shing.wong/sure-document@0.3.2` (`sure-document@06076bc`, PR #6), both
+  gone through CI + Security gates and npm staged approval (2FA) to `latest`.
+  `sure-ui` owns sheet flex column/footer anchoring, reserved header/footer
+  height clipping, zone ellipsis, per-side margin vars, print sheet geometry
+  and `data-sure-positioned` body translation; `sure-document` emits per-side
+  margins, reserved furniture height vars and `data-sure-positioned` markers.
+- Bumped `sure-accounting` root/reports/ui manifests and lock to `sure-ui
+  ^0.5.1` + `sure-document ^0.3.2`; removed the product-local document
+  sheet/header/footer/print override from `packages/reports/src/format.ts`
+  (compact report table cell CSS remains); refreshed report and invoice
+  goldens; updated the report CSS contract test to assert the upstream rules
+  and no local sheet/print overrides.
+- Verified against local tarballs and then live registry packages; final
+  full CI/E2E/security/live audit results tracked on the pushed commit.
+  Version remains 0.1.0-rc.3; no bump/tag/npm publish.

@@ -20,38 +20,12 @@ const BASE_REPORT_CSS = compose({
 // sure-ui's default table cells use 0.75rem/1rem padding (~37pt rows) while
 // sure-document flow sheets use compact rowHeight metrics (11-12pt). Keep a
 // compact, single-line print/metric cell so rows never clip inside the
-// fixed-height flowing sheet (both screen preview and print).
+// fixed-height flowing sheet (both screen preview and print). Sheet furniture
+// anchoring, reserved header/footer heights and print geometry come from
+// sure-ui's document block.
 const REPORT_PRINT_CSS = `
 html, body { margin: 0; padding: 0; }
 body { background: var(--bg); color: var(--text); font-family: var(--font-body); }
-/* Report body elements are absolutely positioned in the paper frame while
-   sure-ui renders header/footer as normal flow. Make each sheet a column
-   flex container so the footer pins to the bottom margin instead of sitting
-   directly under the header, and keep the one-line furniture inside its
-   reserved band (36pt header / 34pt footer) so it can never overlap body
-   content or grow past the fixed body box. */
-.sure-document__sheet {
-  display: flex;
-  flex-direction: column;
-}
-.sure-document__sheet > .sure-document__header,
-.sure-document__sheet > .sure-document__footer {
-  flex: 0 0 auto;
-  box-sizing: border-box;
-  white-space: nowrap;
-  overflow: hidden;
-}
-.sure-document__sheet > .sure-document__header { max-height: 36pt; }
-.sure-document__sheet > .sure-document__footer {
-  max-height: 34pt;
-  margin-top: auto;
-}
-.sure-document__sheet > .sure-document__header > .sure-document__zone,
-.sure-document__sheet > .sure-document__footer > .sure-document__zone {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
 .sure-document .sure-table { width: 100%; table-layout: fixed; border-collapse: collapse; }
 .sure-document .sure-table__cell,
 .sure-document .sure-table__header {
@@ -71,27 +45,6 @@ body { background: var(--bg); color: var(--text); font-family: var(--font-body);
 }
 .sure-document .sure-table__cell {
   border-bottom: 0.5pt solid var(--highlight);
-}
-@media print {
-  /* @page owns paper size and margins, so the printed sheet box is the
-     printable body area (paper minus margins). Preserve the declared sheet
-     height instead of letting flex collapse to flow height, keeping the
-     footer anchored at the bottom of every printed page. Absolutely
-     positioned body boxes are declared in the full paper frame, so shift them
-     to the printable origin; the footer/header remain normal flow. */
-  .sure-document__sheet {
-    width: calc(var(--sure-sheet-w) - 2 * var(--sure-sheet-margin));
-    height: calc(var(--sure-sheet-h) - 2 * var(--sure-sheet-margin));
-    min-height: 0;
-    margin: 0;
-    padding: 0;
-    border: 0;
-    box-shadow: none;
-    overflow: hidden;
-  }
-  .sure-document__sheet > [style*="position:absolute"] {
-    translate: calc(-1 * var(--sure-sheet-margin)) calc(-1 * var(--sure-sheet-margin));
-  }
 }
 `;
 
