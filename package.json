@@ -29,7 +29,7 @@
     "package:sea:win": "node scripts/package-sea.mjs --target win32-x64"
   },
   "dependencies": {
-    "@shing.wong/sure-document": "^0.3.2",
+    "@shing.wong/sure-document": "^0.4.0",
     "@shing.wong/sure-factor": "^0.8.3",
     "@shing.wong/sure-gentic": "^0.1.2",
     "@shing.wong/sure-mail-model": "^0.2.1",

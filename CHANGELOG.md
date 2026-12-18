@@ -4,6 +4,24 @@
 All notable changes to `sure-accounting` are documented here. This project
 follows semantic versioning for its scoped packages.
 
+## [Unreleased] — 2026-12-18 (Upstream sure-document 0.4.0 body-box validation consumed)
+
+No version bump, tag, npm publication or GitHub release is part of this change.
+
+- **Upstream consumption:** bumped `@shing.wong/sure-document` to `^0.4.0` in
+  the root, `packages/host-node` and `packages/reports` manifests plus the
+  lockfile (`0.4.0` live on npm `latest`). `sure-document` 0.4.0 validates every
+  positioned box against the printable body box (sheet margins, binding gutter
+  and reserved header/footer bands), failing closed with `E_PAGE` when a box
+  would be clipped by sure-ui's print-origin translation.
+- **Product impact:** none of the existing report, invoice, credit-note, bill
+  or void document layouts require geometry changes; all document and layout
+  contracts pass unchanged.
+- **Verification:** full CI with live LAN S3/all engines PASS (**276/276
+  tests**, docs 288, skill 116, security 263, CLI cold 83.2 ms, reports
+  4.231/3.649 ms, SEA destructive smoke PASS); **49/49** Playwright zero
+  console/CSP errors including the 49-document standalone layout contract.
+
 ## [Unreleased] — 2026-12-18 (Desktop header controls no longer overlap)
 
 No version bump, tag, npm publication or GitHub release is part of this change.

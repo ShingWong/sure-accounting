@@ -3101,3 +3101,16 @@ unit/contract, host HTTP, isolated SEA smoke, and Playwright E2E regressions.
   docs 288, skill 116, security 263, SEA smoke PASS); **49/49** Playwright zero
   console/CSP errors; live audit and header overlap check clean. Version stays
   0.1.0-rc.3; review ALL CLEAR 17/17 at bb5921f remains; no bump/tag/publish.
+
+## Upstream sure-document 0.4.0 consumed (2026-12-18)
+
+- Bumped `@shing.wong/sure-document` to `^0.4.0` in root,
+  `packages/host-node` and `packages/reports` manifests + lockfile; installed
+  live 0.4.0 (latest, breaking body-box validation from upstream PR #7/#8).
+- Verification passed unchanged: full CI with live LAN S3/all engines **276/276
+  tests**, docs 288, skill 116, security 263, CLI cold 83.2 ms, reports
+  4.231/3.649 ms, SEA smoke PASS; **49/49** Playwright zero console/CSP errors
+  including 49-doc standalone layout contract. No report/invoice/bill geometry
+  changes required.
+- Version remains 0.1.0-rc.3; no bump/tag/publish. Review ALL CLEAR 17/17 at
+  bb5921f remains.
