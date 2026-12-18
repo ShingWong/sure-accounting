@@ -3015,3 +3015,21 @@ unit/contract, host HTTP, isolated SEA smoke, and Playwright E2E regressions.
   console/page/CSP errors; `check-stack-reuse` 0 findings.
 - Version remains `0.1.0-rc.3`; no bump/tag/publish/`v1.0.0`; after push,
   rebuild/restart the local test server and confirm GitHub CI + Security gate.
+
+
+## Sidebar/drawer Quick New menu stuck-open fix (2026-12-17)
+
+- Manual testing in `macos` desktop skin (`?skin=macos&layout=auto&theme=dark`)
+  found the toolbar Quick New dropdown stuck open over the Overview screen:
+  sidebar/drawer CSS in macos/windows/linux skins and `app.css` styled every
+  `.sa-menu`/`.sa-menu__panel`, including the toolbar `.sa-menu.sa-tool-menu`,
+  forcing its panel visible even when `data-open="false"`.
+- Fix: scope sidebar/drawer nav `.sa-menu*` rules to `.sa-nav` in
+  `ui/src/skins/skins/{macos,windows,linux}/index.ts` and `ui/src/app.css`;
+  base `.sa-tool-menu` open/closed logic now controls the toolbar panel across
+  all skins/layouts.
+- Regressions: `ui/test/skins.test.mjs` sidebar/drawer scoping contract;
+  Playwright skin flow checks Quick New hidden initially, opens, and closes via
+  Escape + outside click in macos desktop sidebar mode. Gates: 271 unit +
+  36 UI tests; 48/48 Playwright zero console/CSP errors; full CI/SEA/benches
+  and GitHub CI + Security gate after commit. No version bump/tag/publish.

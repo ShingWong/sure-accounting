@@ -67,45 +67,45 @@ html[data-nav-mode="sidebar"] .sa-main { grid-area: main; }
 html[data-nav-mode="sidebar"] .sa-sidebar-toggle { display: inline-flex; }
 html[data-nav-mode="sidebar"] .sa-brand { display: none; }
 html[data-sidebar="expanded"][data-nav-mode="sidebar"] .sa-brand { display: block; }
-html[data-nav-mode="sidebar"] .sa-menu { display: flex; flex-direction: column; }
-html[data-nav-mode="sidebar"] .sa-menu__trigger {
+html[data-nav-mode="sidebar"] .sa-nav .sa-menu { display: flex; flex-direction: column; }
+html[data-nav-mode="sidebar"] .sa-nav .sa-menu__trigger {
   display: flex; align-items: center; gap: 0.5rem;
   width: 100%; padding: 0.4rem 0.5rem;
   border: 0; border-radius: 8px; background: transparent;
   color: var(--muted); font: inherit; font-size: 0.72rem; font-weight: 600; letter-spacing: 0.02em;
   text-transform: uppercase; cursor: pointer; text-align: left;
 }
-html[data-nav-mode="sidebar"] .sa-menu__trigger:hover { background: color-mix(in srgb, var(--text) 7%, transparent); }
-html[data-nav-mode="sidebar"] .sa-menu__caret { display: none; }
-html[data-nav-mode="sidebar"] .sa-menu__panel {
+html[data-nav-mode="sidebar"] .sa-nav .sa-menu__trigger:hover { background: color-mix(in srgb, var(--text) 7%, transparent); }
+html[data-nav-mode="sidebar"] .sa-nav .sa-menu__caret { display: none; }
+html[data-nav-mode="sidebar"] .sa-nav .sa-menu__panel {
   display: flex; flex-direction: column; gap: 0.05rem; padding: 0.05rem 0 0.35rem;
 }
-html[data-nav-mode="sidebar"] .sa-menu[data-collapsed="true"] > .sa-menu__panel { display: none; }
-html[data-nav-mode="sidebar"] .sa-menu__item,
+html[data-nav-mode="sidebar"] .sa-nav .sa-menu[data-collapsed="true"] > .sa-menu__panel { display: none; }
+html[data-nav-mode="sidebar"] .sa-nav .sa-menu__item,
 html[data-nav-mode="sidebar"] .sa-nav__direct {
   display: flex; align-items: center; gap: 0.5rem;
   width: 100%; padding: 0.38rem 0.55rem;
   border: 0; border-radius: 7px; background: transparent;
   color: var(--text); font: inherit; font-size: 0.82rem; cursor: pointer; text-align: left;
 }
-html[data-nav-mode="sidebar"] .sa-menu__item:hover,
+html[data-nav-mode="sidebar"] .sa-nav .sa-menu__item:hover,
 html[data-nav-mode="sidebar"] .sa-nav__direct:hover { background: color-mix(in srgb, var(--text) 8%, transparent); }
-html[data-nav-mode="sidebar"] .sa-menu__item[aria-current="page"],
+html[data-nav-mode="sidebar"] .sa-nav .sa-menu__item[aria-current="page"],
 html[data-nav-mode="sidebar"] .sa-nav__direct[aria-current="page"] {
   background: color-mix(in srgb, var(--accent) 16%, transparent); font-weight: 600;
 }
 html[data-nav-mode="sidebar"] .sa-nav__direct { font-weight: 600; }
-html[data-nav-mode="sidebar"] .sa-menu__icon { display: none; }
-html[data-sidebar="collapsed"][data-nav-mode="sidebar"] .sa-menu__trigger,
-html[data-sidebar="collapsed"][data-nav-mode="sidebar"] .sa-menu__item,
+html[data-nav-mode="sidebar"] .sa-nav .sa-menu__icon { display: none; }
+html[data-sidebar="collapsed"][data-nav-mode="sidebar"] .sa-nav .sa-menu__trigger,
+html[data-sidebar="collapsed"][data-nav-mode="sidebar"] .sa-nav .sa-menu__item,
 html[data-sidebar="collapsed"][data-nav-mode="sidebar"] .sa-nav__direct {
   justify-content: center;
 }
-html[data-sidebar="collapsed"][data-nav-mode="sidebar"] .sa-menu__label,
+html[data-sidebar="collapsed"][data-nav-mode="sidebar"] .sa-nav .sa-menu__label,
 html[data-sidebar="collapsed"][data-nav-mode="sidebar"] .sa-nav__direct .sa-nav-label,
-html[data-sidebar="collapsed"][data-nav-mode="sidebar"] .sa-menu__item .sa-nav-label { display: none; }
-html[data-sidebar="collapsed"][data-nav-mode="sidebar"] .sa-menu__icon { display: inline-flex; }
-html[data-sidebar="collapsed"][data-nav-mode="sidebar"] .sa-menu[data-collapsed="true"] > .sa-menu__panel { display: none; }
+html[data-sidebar="collapsed"][data-nav-mode="sidebar"] .sa-nav .sa-menu__item .sa-nav-label { display: none; }
+html[data-sidebar="collapsed"][data-nav-mode="sidebar"] .sa-nav .sa-menu__icon { display: inline-flex; }
+html[data-sidebar="collapsed"][data-nav-mode="sidebar"] .sa-nav .sa-menu[data-collapsed="true"] > .sa-menu__panel { display: none; }
 html[data-sidebar="collapsed"][data-nav-mode="sidebar"] .sa-nav { padding-inline: 0.35rem; }
 html[data-nav-mode="sidebar"] .sa-company-chip {
   display: inline-flex; align-items: center; gap: 0.35rem;

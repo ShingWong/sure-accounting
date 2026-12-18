@@ -4,6 +4,23 @@
 All notable changes to `sure-accounting` are documented here. This project
 follows semantic versioning for its scoped packages.
 
+## [Unreleased] — 2026-12-17 (Sidebar/drawer Quick New menu CSS scoping fix)
+
+No version bump, tag, npm publication or GitHub release is part of this change.
+
+- **Bug fix:** sidebar/drawer navigation-only `.sa-menu` / `.sa-menu__panel` /
+  `.sa-menu__item` CSS in `macos`/`windows`/`linux` skins and `app.css` is now
+  scoped under `.sa-nav`. Previously these unlayered rules also matched the
+  toolbar Quick New menu in `macos`/`windows`/`linux` sidebar and tablet/phone
+  drawer modes, forcing its panel `display: flex` permanently so it stayed on
+  screen and could not be dismissed by Escape or outside click. Toolbar Quick
+  New now opens/closes as a dropdown in every Skin × Layout mode while nav
+  groups keep their sidebar/drawer styling.
+- **Regressions:** `ui/test/skins.test.mjs` asserts every sidebar/drawer
+  `.sa-menu` selector is scoped under `.sa-nav`; Playwright skin flow asserts
+  Quick New starts hidden, opens, and closes via Escape and outside click in
+  `macos` desktop sidebar mode.
+
 ## [Unreleased] — 2026-12-17 (UI-overhaul review verification residual)
 
 No version bump, tag, npm publication or GitHub release is part of this change.

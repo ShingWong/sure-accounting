@@ -3461,6 +3461,28 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
             raise AssertionError("tablet layout missing drawer toggle")
         if not _no_horizontal_overflow(page):
             raise AssertionError("tablet overview overflowed horizontally")
+        # macOS sidebar chrome must not force the toolbar Quick New dropdown open:
+        # it opens/closes like a dropdown and the sidebar nav still renders.
+        page.goto(UI_URL + "?skin=macos&layout=desktop&theme=dark", wait_until="load")
+        _poll(
+            lambda: page.evaluate("() => document.documentElement.dataset.navMode"),
+            lambda value: value == "sidebar",
+            timeout=10,
+            message="macos desktop did not activate sidebar nav mode",
+        )
+        if not page.locator("#sa-nav .sa-menu").first.is_visible():
+            raise AssertionError("macos sidebar navigation menu is not visible")
+        quick_panel = page.locator(".sa-tool-menu__panel").first
+        if quick_panel.is_visible():
+            raise AssertionError("macos sidebar rendered the toolbar Quick New panel before it was opened")
+        page.locator("#sa-toolbar-new").click()
+        _poll(lambda: quick_panel.is_visible(), bool, timeout=4, message="Quick New menu did not open in macos sidebar mode")
+        page.keyboard.press("Escape")
+        _poll(lambda: quick_panel.is_visible(), lambda value: value is False, timeout=4, message="Quick New menu remained open in macos sidebar after Escape")
+        page.locator("#sa-toolbar-new").click()
+        _poll(lambda: quick_panel.is_visible(), bool, timeout=4, message="Quick New menu did not reopen in macos sidebar mode")
+        page.locator(".sa-main").first.click(position={"x": 8, "y": 8})
+        _poll(lambda: quick_panel.is_visible(), lambda value: value is False, timeout=4, message="Quick New menu remained open in macos sidebar after outside click")
         # Reset to classic/auto/nord for the remaining steps.
         page.goto(UI_URL + "?skin=classic&layout=auto&theme=nord", wait_until="load")
         _poll(

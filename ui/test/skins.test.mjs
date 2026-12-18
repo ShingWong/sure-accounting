@@ -212,3 +212,28 @@ test("skins: accessible font overrides, dracula dark parity and dark scrim/phone
   assert.match(appCss, /html\[data-layout="auto"\]:not\(\[data-device="phone"\]\) dialog\.sure-dialog\.sure-settings/);
   assert.match(appCss, /html\[data-device="phone"\] dialog\.sure-dialog\.sure-settings\s*\{[^}]*width:\s*100vw/);
 });
+
+
+test("sidebar and drawer nav chrome stays scoped to .sa-nav so the toolbar Quick New menu is not forced open", () => {
+  const appCss = readFileSync(resolve(HERE, "..", "src", "app.css"), "utf8");
+  const sources = [
+    ["app.css", appCss],
+    ...SKIN_MODULES.map((skin) => [skin.id, skinOverlay(skin)]),
+  ];
+  let checked = 0;
+  for (const [label, css] of sources) {
+    const clean = stripComments(css);
+    for (const match of clean.matchAll(/([^{}]+)\{/g)) {
+      const selector = match[1].trim();
+      if (!(selector.includes('data-nav-mode="sidebar"') || selector.includes('data-nav-mode="drawer"'))) continue;
+      if (!/\.sa-menu(?![a-z-])/.test(selector)) continue;
+      checked += 1;
+      assert.match(
+        selector,
+        /\.sa-nav\s+\.sa-menu/,
+        `${label}: sidebar/drawer nav selector must scope .sa-menu under .sa-nav: ${selector}`,
+      );
+    }
+  }
+  assert.ok(checked > 0, "expected sidebar/drawer .sa-menu selectors to be checked");
+});
