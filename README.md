@@ -7,10 +7,12 @@ An agentic-friendly, multi-platform double-entry accounting system built on the
 `sure-gentic`, and optional Positronic memory; future Android packaging targets
 `sure-android-helper`).
 
-> **Status: Release Candidate 3 (`0.1.0-rc.3`, 2026-12-17) — public MIT repository.**
-> RC3 packages the completed RC2 review remediation (all 22
-> `REV-ACC-RC2-001`..`022` security, tenant/SoD, invoice/report, CLI, UI and
-> Playwright fixes) on top of the RC2 feature set.
+> **Status: Release Candidate 4 (`0.1.0-rc.4`, 2026-12-18) — public MIT repository.**
+> RC4 packages the QuickBooks-grade UX Stages 3 & 4 (query bars, money bars,
+> full-canvas `.sure-sheet` composers, slide-over `.sure-drawer` details), the
+> Stage 3/4 review P0/P1/P2 fixes, and post-review UI polish (phone banner
+> visibility, drawer shortcut isolation, empty query-bar hiding and menu divider
+> alignment) on top of RC3.
 
 ## Capabilities
 
@@ -87,8 +89,8 @@ An agentic-friendly, multi-platform double-entry accounting system built on the
   hardening, and 37-flow Playwright coverage. See
   [`CHANGELOG.md`](CHANGELOG.md) and the
   [`docs/`](docs/index.md) index for details.
-- **Release Candidate 3 packages:** all six scoped packages are published on
-  npm at `0.1.0-rc.3`:
+- **Release Candidate 4 packages:** all six scoped packages are versioned at
+  `0.1.0-rc.4` (publication follows verification):
   `@shing.wong/sure-accounting-model`,
   `@shing.wong/sure-accounting-core`,
   `@shing.wong/sure-accounting-reports`,
@@ -104,13 +106,13 @@ An agentic-friendly, multi-platform double-entry accounting system built on the
 
 ## Install and Quick Start
 
-### From npm (Release Candidate 3)
+### From npm (Release Candidate 4)
 
-The CLI package depends on the matching `0.1.0-rc.3` workspace packages and
+The CLI package depends on the matching `0.1.0-rc.4` workspace packages and
 resolves the UI and bundled COA catalog from them.
 
 ```sh
-npm install -g @shing.wong/sure-accounting-cli@0.1.0-rc.3
+npm install -g @shing.wong/sure-accounting-cli@0.1.0-rc.4
 sure-accounting --version
 sure-accounting --agent '{"command":"doctor"}'
 ```
@@ -118,8 +120,8 @@ sure-accounting --agent '{"command":"doctor"}'
 Or run without a global install:
 
 ```sh
-npx -p @shing.wong/sure-accounting-cli@0.1.0-rc.3 sure-accounting --version
-npx -p @shing.wong/sure-accounting-cli@0.1.0-rc.3 sure-accounting --agent '{"command":"doctor"}'
+npx -p @shing.wong/sure-accounting-cli@0.1.0-rc.4 sure-accounting --version
+npx -p @shing.wong/sure-accounting-cli@0.1.0-rc.4 sure-accounting --agent '{"command":"doctor"}'
 ```
 
 ### Run locally
@@ -184,7 +186,7 @@ npm run package:sea:win
 
 The root `package.json` is a private workspace aggregator; the six scoped
 packages below are public (`publishConfig.access=public`) and depend on matching
-`0.1.0-rc.3` internal versions.
+`0.1.0-rc.4` internal versions.
 
 | npm package | Path | Purpose |
 | --- | --- | --- |
@@ -241,7 +243,7 @@ packages below are public (`publishConfig.access=public`) and depend on matching
 
 See [`docs/index.md`](docs/index.md) for the complete documentation index:
 
-- [`CHANGELOG.md`](CHANGELOG.md) — Release Candidate 3 (`0.1.0-rc.3`) RC2 review remediation, upstream versions and deferred items (plus historical RC2/RC1 notes)
+- [`CHANGELOG.md`](CHANGELOG.md) — Release Candidate 4 (`0.1.0-rc.4`) QuickBooks-grade UX Stages 3/4 and UI polish, upstream versions and deferred items (plus historical RC3/RC2/RC1 notes)
 - [`docs/STACK-STRENGTHS.md`](docs/STACK-STRENGTHS.md) — Stack package strengths, Positronic episodic memory and strategic positioning
 - [`docs/PLAN.md`](docs/PLAN.md) — Multi-phase roadmap (Phase 1 through Phase 6B+)
 - [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — System architecture and ports
@@ -257,6 +259,6 @@ See [`docs/index.md`](docs/index.md) for the complete documentation index:
 ## License
 
 MIT — Copyright (c) 2026 Shing Wong / Project Sure. First released publicly
-under MIT as Release Candidate 1 (`0.1.0-rc.1`) and now at Release Candidate 3
-(`0.1.0-rc.3`); the first stable release (`v1.0.0`) and independent security
+under MIT as Release Candidate 1 (`0.1.0-rc.1`) and now at Release Candidate 4
+(`0.1.0-rc.4`); the first stable release (`v1.0.0`) and independent security
 audit are still ahead.

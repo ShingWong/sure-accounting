@@ -698,3 +698,28 @@ spec-driven UI/documents** pattern established by `sure-mail`,
   ID-stripped allowlisted SVG previews, RBAC/picker/logout cleanup and mobile
   polish; HTTP branding/demo validation hardening and a 37-flow Playwright
   E2E matrix cover the updated behavior. See `session-state.md` §20–§21.
+
+## 11. Release Candidate 4 Implementation Notes (2026-12-18)
+
+- RC4 packages the QuickBooks-grade UX Stages 3 & 4: slim demo strip, 32×32
+  toolbar + live theme/skin popover, multi-column Quick New with all 13 kinds,
+  scrollable masked sidebar rails, hidden-title inline `.sure-query-bar`
+  filters, Account Register auto-load + `.sure-money-bar`, clickable Invoice/
+  Bill money-bar buckets, Journal status pills, AI Assistant live pills with
+  inline Approve/Reject confirmations and ingestion/Q&A modals, full-canvas
+  `.sure-sheet` composers with live totals/spreadsheet grids, 2-column
+  annotated form dialogs and slide-over `.sure-drawer` details across
+  workbenches while Aging exports stay on the page.
+- Stage 3/4 review fixes cover sheet-dialog CSS isolation, Quick New grid
+  specificity/tablet bounds, payment-batch RBAC, register guards/currency,
+  AI busy/disposed locks, money-bar foreign-currency fallback/filter reset, AR
+  Payments layout, theme synchronization, FX query bar, drawer overflow/clear
+  and table/number alignment polish.
+- Post-review UI polish restores phone conflict banner visibility (P1),
+  hides empty `.sure-query-bar` hosts, adds the phone drawer top border,
+  restricts drawer-exempt shortcuts to Alt+P, clears `themeMenuSync` on shell
+  disposal, covers AI Reject flow, and spans dropdown menu dividers across
+  menu panels with regression tests.
+- Upstream consumption: `@shing.wong/sure-ui@^0.6.0`,
+  `@shing.wong/sure-factor@^0.8.4`, `@shing.wong/sure-document@^0.4.0`.
+  Version is `0.1.0-rc.4`; `v1.0.0` stable and independent audit remain ahead.

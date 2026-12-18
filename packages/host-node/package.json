@@ -1,7 +1,7 @@
 {
   "$comment": "SPDX-License-Identifier: MIT",
   "name": "@shing.wong/sure-accounting-host-node",
-  "version": "0.1.0-rc.3",
+  "version": "0.1.0-rc.4",
   "description": "Node host for sure-accounting: sure-store multi-DB, RBAC/MFA, lease locks, WORM/mail/AI ports",
   "type": "module",
   "license": "MIT",
@@ -83,10 +83,10 @@
     "test": "node --test test/*.test.mjs"
   },
   "dependencies": {
-    "@shing.wong/sure-accounting-model": "0.1.0-rc.3",
-    "@shing.wong/sure-accounting-core": "0.1.0-rc.3",
-    "@shing.wong/sure-accounting-reports": "0.1.0-rc.3",
-    "@shing.wong/sure-accounting-ui": "0.1.0-rc.3",
+    "@shing.wong/sure-accounting-model": "0.1.0-rc.4",
+    "@shing.wong/sure-accounting-core": "0.1.0-rc.4",
+    "@shing.wong/sure-accounting-reports": "0.1.0-rc.4",
+    "@shing.wong/sure-accounting-ui": "0.1.0-rc.4",
     "@shing.wong/sure-state": "^0.2.0",
     "@shing.wong/sure-store": "^0.6.1",
     "@shing.wong/sure-wasm-helper": "^0.2.1",

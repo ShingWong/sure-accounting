@@ -9,6 +9,12 @@ before `sure-accounting` builds product code on top of them.
 This table captures the exact measured baseline as of 2026-12-15 and the
 targeted Phase 2 enhancements required.
 
+> **Release Candidate 4 consumption note (2026-12-18):** root and all six
+> `@shing.wong/sure-accounting-*` packages are versioned at `0.1.0-rc.4`,
+> packaging QuickBooks-grade UX Stages 3 & 4, review fixes and UI polish on
+> unchanged upstream ranges (`sure-ui@^0.6.0`, `sure-factor@^0.8.4`,
+> `sure-document@^0.4.0`, `sure-worm@^0.1.3`). npm publication/tag pending.
+>
 > **Release Candidate 3 consumption note (2026-12-17):** all six
 > `@shing.wong/sure-accounting-*` packages are published at `0.1.0-rc.3`,
 > packaging the completed RC2 review remediation (all 22 `REV-ACC-RC2-001`..`022`

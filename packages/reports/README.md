@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: MIT -->
 # @shing.wong/sure-accounting-reports
 
-**Status:** Release Candidate 3 (`0.1.0-rc.3`, 2026-12-17) — Phase 6B reports implemented plus branded invoice/credit-note/bill document (`invoice.yaml`, 9 exact `E_GUARD` identities including `taxGuard`, HTML/JSON) with RC2 review remediation (exact BigInt assertions, wrapped guard errors, dynamic multi-page final-sheet layout, corrected credit-note/bill-credit/voided presentation, regenerated goldens); 11 report types + invoice document; published on npm.
+**Status:** Release Candidate 4 (`0.1.0-rc.4`, 2026-12-18) — Phase 6B reports implemented plus branded invoice/credit-note/bill document (`invoice.yaml`, 9 exact `E_GUARD` identities including `taxGuard`, HTML/JSON) with RC2 review remediation (exact BigInt assertions, wrapped guard errors, dynamic multi-page final-sheet layout, corrected credit-note/bill-credit/voided presentation, regenerated goldens); 11 report types + invoice document; published on npm.
 
 Deterministic, print-ready financial reports and branded legal-document
 projections built on `@shing.wong/sure-document@^0.3.1` and `sure-factor`

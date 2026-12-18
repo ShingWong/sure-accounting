@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: MIT -->
 # @shing.wong/sure-accounting-cli
 
-**Status:** Release Candidate 3 (`0.1.0-rc.3`, 2026-12-17) — Phase 6B offline flagship implemented plus company/demo/branding/draft-update/filter support and RC2 review remediation (auth-active GL/subledger/branding session/MFA/RBAC authorization before book/target lookup, `system_admin` global operations, centralized token/MFA/`batch-id` flags and schema-flag coverage, demo status scoping) (GL + COA + GnuCash + WORM + 11 reports + branded invoice document + AR/AP/bank/FX/budgets/schedules/AI/company/demo/branding CLI + `serve` Web UI host; **116 documented commands**). Published on npm with default UI and COA assets resolved from the installed workspace packages.
+**Status:** Release Candidate 4 (`0.1.0-rc.4`, 2026-12-18) — Phase 6B offline flagship implemented plus company/demo/branding/draft-update/filter support and RC2 review remediation (auth-active GL/subledger/branding session/MFA/RBAC authorization before book/target lookup, `system_admin` global operations, centralized token/MFA/`batch-id` flags and schema-flag coverage, demo status scoping) (GL + COA + GnuCash + WORM + 11 reports + branded invoice document + AR/AP/bank/FX/budgets/schedules/AI/company/demo/branding CLI + `serve` Web UI host; **116 documented commands**). Published on npm with default UI and COA assets resolved from the installed workspace packages.
 
 Dual-mode command-line interface matching the Sure stack `--agent` contract
 (identical envelope semantics to `sure-agent-term`):

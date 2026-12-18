@@ -4,10 +4,13 @@
 All notable changes to `sure-accounting` are documented here. This project
 follows semantic versioning for its scoped packages.
 
-## [Unreleased] — 2026-12-18 (QuickBooks-grade UX Stages 3 & 4 + review P0/P1/P2 fixes)
+## [0.1.0-rc.4] — 2026-12-18 (QuickBooks-grade UX Stages 3 & 4, review fixes and UI polish)
 
-No version bump, tag, npm publication or GitHub release is part of this change
-(version remains `0.1.0-rc.3`).
+Release Candidate 4 (`0.1.0-rc.4`) packages every change collected under the
+RC3 post-release `[Unreleased]` entries below on the RC3 base, including the
+QuickBooks-grade UX Stages 3 & 4 and the follow-up UI polish fixes. Version is
+bumped across root and all six scoped packages with aligned lockfile/internal
+dependencies; npm publication/tagging follows verification.
 
 - **Upstream consumption:** bumped to live `@shing.wong/sure-ui@^0.6.0` and
   `@shing.wong/sure-factor@^0.8.4` across root, UI and reports manifests +
@@ -38,13 +41,21 @@ No version bump, tag, npm publication or GitHub release is part of this change
   locks; money-bar foreign-currency BigInt fallback and filter reset;
   2-column and query-bar forms on FX; collapsed sidebar rail gutter; dead
   demo-banner CSS pruned; static Register KPI cursor; drawer overflow fixed.
-- **Verification:** full CI with live LAN S3/all engines PASS (**277/277
-  tests** incl. live WORM and 3-engine parity, docs 288, skill 116, security
-  263, CLI cold 110.6 ms, reports 3.017/2.973 ms, SEA median 220.4 ms +
-  isolated `smoke:sea` PASS); **50/50** Playwright flows PASS with zero
-  console/CSP errors including 49-document standalone layout audit and new
-  QBO geometry/query-bar/money-bar/sheet/drawer desktop-tablet-phone checks;
-  `check-stack-reuse` 0 findings for `sure-accounting`.
+- **Post-review UI polish:** restored phone `.sa-banner-stack .sa-banner`
+  spacing so 409/error banners are visible (P1); hid empty `.sure-query-bar`
+  hosts; added the phone `.sure-drawer` top border; restricted drawer-exempt
+  shortcuts to `Alt+P` and cleared `themeMenuSync` on shell disposal; added an
+  inline AI Reject + Rejected-pill E2E assertion and a phone-banner CSS guard;
+  made dropdown menu dividers span the column menu instead of inheriting
+  sure-ui's 1px vertical width.
+- **Verification:** full CI with live LAN S3/all engines PASS (**279/279
+  tests** after UI polish, docs 288, skill 116, security 263, CLI cold
+  110.6 ms, reports 3.017/2.973 ms, SEA median 220.4 ms + isolated
+  `smoke:sea` PASS); **50/50** Playwright flows PASS with zero console/CSP
+  errors including 49-document standalone layout audit and QBO
+  geometry/query-bar/money-bar/sheet/drawer desktop-tablet-phone checks plus
+  AI Reject coverage; `check-stack-reuse` 0 findings for `sure-accounting`.
+  GitHub CI/security gates green on the post-review UI commits.
 
 ## [Unreleased] — 2026-12-18 (Upstream sure-document 0.4.0 body-box validation consumed)
 

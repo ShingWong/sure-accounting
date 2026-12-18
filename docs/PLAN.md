@@ -433,6 +433,13 @@ certificates using `@shing.wong/sure-document` (zero headless browser).
 > `sure-factor@0.8.3` (consumed in Part B, see `session-state.md` §23); see
 > `session-state.md` §21.
 >
+> **Release Candidate 4 (`0.1.0-rc.4`, 2026-12-18):** packages QuickBooks-grade
+> UX Stages 3 & 4 (query bars, money bars, full-canvas `.sure-sheet`
+> composers, slide-over `.sure-drawer` details), Stage 3/4 review P0/P1/P2
+> fixes and post-review UI polish on top of RC3. Root and all six scoped
+> packages are versioned at `0.1.0-rc.4`; npm publication/tag verification is
+> pending. See `session-state.md`.
+>
 > **Still deferred / gated:** live Qwen-VL/Positronic/`sure-gentic` provider
 > backends remain env-gated optional adapters (offline deterministic fakes are
 > the tested path); Windows SEA binary is scaffolded through the same
