@@ -184,7 +184,7 @@ html[data-device="phone"] .sa-connection-status { font-size: 0.62rem; gap: 0.2re
 html[data-device="phone"] .sa-nav-toggle { width: 2.5rem; height: 2.5rem; }
 html[data-device="phone"] .sa-main { padding: 0.75rem 0.75rem 5.75rem; gap: 0.85rem; }
 html[data-device="tablet"] .sa-main { padding: 0.95rem 1rem 1.75rem; gap: 1rem; }
-html[data-device="phone"] .sa-banner-stack .sa-banner,
+html[data-device="phone"] .sa-banner-stack .sa-banner { margin: 0.5rem 0.75rem 0; }
 
 /* Phone sticky bottom monochrome action bar. */
 .sa-bottom-bar { display: none; }
@@ -461,6 +461,7 @@ html[data-device="phone"] .sa-demo-strip__link {
 
 /* Compact inline query bars so every inline filter form stays <=120px tall. */
 .sure-query-bar { gap: 0.4rem 0.55rem; padding: 0.45rem 0.65rem; }
+.sure-query-bar:empty { display: none; }
 .sure-query-bar .sure-form.sure-form--inline { gap: 0.4rem 0.5rem; }
 .sure-query-bar .sure-form.sure-form--inline .sure-form__field {
   flex: 1 1 7.5rem;
@@ -537,6 +538,10 @@ dialog.sure-dialog.sure-drawer .sure-form__actions,
 dialog.sure-dialog.sure-drawer .sure-row-actions { flex-wrap: wrap; }
 dialog.sure-dialog.sure-drawer .sure-panel { min-width: 0; max-width: 100%; }
 dialog.sure-dialog.sure-drawer .sa-table-wrap { width: 100%; max-width: 100%; }
+html[data-device="phone"] dialog.sure-dialog.sure-drawer {
+  border-left: 0;
+  border-top: 1px solid var(--border);
+}
 .sure-drawer__subtitle { margin: 0; padding: 0.55rem 1rem 0; }
 .sure-drawer__footer { margin-top: 0; }
 dialog.sure-dialog.sa-composer-dialog {

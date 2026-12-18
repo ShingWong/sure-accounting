@@ -955,6 +955,7 @@ function disposeShellListeners(): void {
   docClickHandler = null;
   docKeyHandler = null;
   presentationHandler = null;
+  themeMenuSync = null;
   while (shellSubscriptions.length > 0) {
     const unsub = shellSubscriptions.pop();
     try {
@@ -992,15 +993,21 @@ function installShellListeners(): void {
       return;
     }
     // Modal <dialog>s own all keys (shortcuts/menu nav must not close dirty
-    // forms or stack sheets while a modal is open). Slide-over detail drawers
-    // are read-only panels, so print/shortcuts still work from a selected row.
-    const blockingModal = Array.from(document.querySelectorAll("dialog[open]")).some(
-      (dialog) => !dialog.classList.contains("sure-drawer"),
-    );
+    // forms or stack sheets while a modal is open). A slide-over detail drawer
+    // is read-only, so Alt+P (print) remains available from a selected row;
+    // every other shortcut/menu key is ignored while the drawer is open.
+    const openDialogs = Array.from(document.querySelectorAll("dialog[open]"));
+    const blockingModal = openDialogs.some((dialog) => !dialog.classList.contains("sure-drawer"));
     if (blockingModal) return;
     if (isEditableTarget(event.target)) return;
     if (event.altKey && !event.ctrlKey && !event.metaKey) {
       const key = event.key.toLowerCase();
+      if (key === "p") {
+        event.preventDefault();
+        goPrintOrReports();
+        return;
+      }
+      if (openDialogs.length > 0) return;
       if (key === "n") {
         event.preventDefault();
         if (document.documentElement.dataset.device === "phone") openQuickNewSheet();
@@ -1011,11 +1018,6 @@ function installShellListeners(): void {
           quickNewMenuEl.dataset.open = wasOpen ? "false" : "true";
           trigger?.setAttribute("aria-expanded", wasOpen ? "false" : "true");
         }
-        return;
-      }
-      if (key === "p") {
-        event.preventDefault();
-        goPrintOrReports();
         return;
       }
       if (key === "a") {
@@ -1034,6 +1036,7 @@ function installShellListeners(): void {
         return;
       }
     }
+    if (openDialogs.length > 0) return;
     // Arrow/Home/End keyboard navigation inside a dropdown menu.
     const target = event.target instanceof HTMLElement ? event.target : null;
     if (!target) return;

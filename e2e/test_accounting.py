@@ -2968,6 +2968,41 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
         ai_bills = _api(page, f"/api/bills?docType=bill&q={ai_bill_number}")["body"]["data"]["invoices"]
         if not any(row.get("number") == ai_bill_number for row in ai_bills):
             raise AssertionError(f"AI approved/posted bill {ai_bill_number} missing")
+        reject_ingest = _api(page, "/api/ai/ingest", "POST", {
+            "filename": "ui-reject.txt",
+            "mimeType": "text/plain",
+            "content": "Vendor: E2E Reject Vendor\nDate: 2026-03-21\nTotal: 19.00\nAccount: 5100\n",
+        })
+        if reject_ingest["status"] != 200:
+            raise AssertionError(f"AI reject proposal ingest failed: {reject_ingest}")
+        rejected = _poll(
+            lambda: [
+                item for item in _api(page, "/api/ai/proposals")["body"]["data"]["proposals"]
+                if item.get("id") != proposal["id"] and item.get("status") == "pending"
+            ],
+            bool,
+            timeout=10,
+            message="rejectable AI proposal not queued",
+        )[0]
+        ctrl.locator('.sure-pill[data-ai-pill="pending"]').click()
+        reject_button = ctrl.locator(f'button[id="sa-ai-reject-{rejected["id"]}"]')
+        reject_button.wait_for(state="visible", timeout=8000)
+        reject_button.click()
+        ctrl.locator("#sa-confirm-dialog").wait_for(state="visible", timeout=8000)
+        ctrl.locator("#sa-confirm-confirm").first.click()
+        _poll(
+            lambda: _api(page, "/api/ai/proposals")["body"]["data"]["proposals"],
+            lambda rows: any(item.get("id") == rejected["id"] and item.get("status") == "rejected" for item in rows),
+            timeout=10,
+            message="AI proposal not rejected",
+        )
+        ctrl.locator('.sure-pill[data-ai-pill="rejected"]').click()
+        _poll(
+            lambda: ctrl.locator(".sure-table__row", has_text="document-ingestion").count(),
+            bool,
+            timeout=8,
+            message="AI rejected filter did not show rejected proposal",
+        )
         page.locator("#sa-ai-qa-open").click()
         _form_dialog(page)
         page.locator('form[aria-label="Financial Q&A / month-end checklist"]').wait_for(state="visible", timeout=8000)

@@ -238,6 +238,33 @@ test("sidebar and drawer nav chrome stays scoped to .sa-nav so the toolbar Quick
   assert.ok(checked > 0, "expected sidebar/drawer .sa-menu selectors to be checked");
 });
 
+test("phone banner stacking never shares display:none with the sticky bottom bar", () => {
+  const appCss = stripComments(readFileSync(resolve(HERE, "..", "src", "app.css"), "utf8"));
+  assert.match(
+    appCss,
+    /html\[data-device="phone"\] \.sa-banner-stack \.sa-banner\s*\{\s*margin:\s*0\.5rem 0\.75rem 0;\s*\}/,
+    "phone banner rule must keep its own positive spacing rule",
+  );
+  let checked = 0;
+  for (const match of appCss.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+    const selector = match[1].trim();
+    const body = match[2];
+    if (!selector.includes(".sa-banner-stack .sa-banner")) continue;
+    checked += 1;
+    assert.ok(
+      !selector.includes(".sa-bottom-bar"),
+      `banner selector must not share a rule with .sa-bottom-bar: ${selector}`,
+    );
+    assert.ok(
+      !/display\s*:\s*none/.test(body),
+      `banner rule must never set display:none: ${selector} { ${body.trim()} }`,
+    );
+  }
+  assert.ok(checked > 0, "expected at least one .sa-banner-stack .sa-banner rule");
+  assert.match(appCss, /\.sure-query-bar:empty\s*\{\s*display:\s*none;\s*\}/);
+  assert.match(appCss, /html\[data-device="phone"\] dialog\.sure-dialog\.sure-drawer\s*\{[^}]*border-left:\s*0;[^}]*border-top:\s*1px solid var\(--border\);/);
+});
+
 test("desktop header reserves separate grid cells for centered meta and right toolbar", () => {
   const appCss = stripComments(readFileSync(resolve(HERE, "..", "src", "app.css"), "utf8"));
   assert.match(
