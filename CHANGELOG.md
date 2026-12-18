@@ -4,6 +4,33 @@
 All notable changes to `sure-accounting` are documented here. This project
 follows semantic versioning for its scoped packages.
 
+## [Unreleased] — 2026-12-17 (Standalone invoice/bill and report document layout fixes)
+
+No version bump, tag, npm publication or GitHub release is part of this change.
+
+- **Reports:** `REPORT_PRINT_CSS` in `packages/reports/src/format.ts` pins the
+  sure-document footer with a column-flex sheet and `margin-top: auto`, keeps
+  header/footer furniture single-line inside the 36pt/34pt reserved bands, and
+  preserves declared sheet geometry in print media while shifting absolute body
+  boxes to the printable origin. Footer/header furniture no longer overlaps
+  report titles, subtitles, tables, or subsequent sheets.
+- **Invoices/bills/credit notes/voided documents:** `invoice.ts` now keeps the
+  running header on every page, starts the page-1 brand block at the 72pt body
+  origin below the header band, renders footer furniture as the one-line
+  `Page N of M` only (payment instructions/terms/footer notes render once in
+  last-page note blocks), and estimates wrapped text heights deterministically
+  for branding, bill-to, memo, and notes so all boxes stay inside the printable
+  frame above the footer. Credit/void labels, signs, exact rational guards, and
+  multi-page pagination are preserved.
+- **Tests:** new unit geometry/CSS contract tests (`phase6a-remediation.test.mjs`,
+  `invoice-document.test.mjs`), updated invoice/report goldens, and a new
+  systematic E2E browser layout-contract audit (`e2e/layout_audit.py` plus
+  `standalone document layout contract` step) covering every Example Company
+  report type/variant, all 33 seeded invoices/bills, credit documents, and a
+  deterministic voided fixture in both screen and print media.
+- **Hardening:** `packages/reports/scripts/update-goldens.mjs` now regenerates
+  the invoice-document golden alongside report goldens.
+
 ## [Unreleased] — 2026-12-17 (Sidebar/drawer Quick New menu CSS scoping fix)
 
 No version bump, tag, npm publication or GitHub release is part of this change.

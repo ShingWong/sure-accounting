@@ -23,7 +23,7 @@ import {
   buildWormCertificatePayload,
   renderReportPayload,
 } from "../dist/index.js";
-import { createGuardScaler, csvCell, toCsv } from "../dist/format.js";
+import { REPORT_CSS, createGuardScaler, csvCell, toCsv } from "../dist/format.js";
 import {
   AccountingStore,
   applyCoaTemplate,
@@ -133,6 +133,59 @@ async function seedSimple(t, options = {}) {
     });
   return { driver, dir, init, store, usd, cash, revenue, expense, equity, mk, post };
 }
+
+test("REV-ACC-6A-001: report CSS anchors footer to sheet bottom in screen and print media", () => {
+  // Screen: flex column sheet + auto footer margin pins the footer to the
+  // bottom padding edge instead of letting it sit directly under the header.
+  assert.match(
+    REPORT_CSS,
+    /\.sure-document__sheet\s*\{[^}]*display:\s*flex;[^}]*flex-direction:\s*column;/s,
+  );
+  assert.match(
+    REPORT_CSS,
+    /\.sure-document__sheet\s*>\s*\.sure-document__footer\s*\{[^}]*margin-top:\s*auto;/s,
+  );
+  // One-line furniture stays inside its reserved 36pt/34pt bands.
+  assert.match(
+    REPORT_CSS,
+    /\.sure-document__sheet\s*>\s*\.sure-document__header,\s*\.sure-document__sheet\s*>\s*\.sure-document__footer\s*\{[^}]*white-space:\s*nowrap;[^}]*overflow:\s*hidden;/s,
+  );
+  assert.match(
+    REPORT_CSS,
+    /\.sure-document__sheet\s*>\s*\.sure-document__header\s*\{[^}]*max-height:\s*36pt;/s,
+  );
+  assert.match(
+    REPORT_CSS,
+    /\.sure-document__sheet\s*>\s*\.sure-document__footer\s*\{[^}]*max-height:\s*34pt;/s,
+  );
+  assert.match(
+    REPORT_CSS,
+    /\.sure-document__sheet\s*>\s*\.sure-document__header\s*>\s*\.sure-document__zone,\s*\.sure-document__sheet\s*>\s*\.sure-document__footer\s*>\s*\.sure-document__zone\s*\{[^}]*overflow:\s*hidden;[^}]*text-overflow:\s*ellipsis;[^}]*white-space:\s*nowrap;/s,
+  );
+  // Print: @page still owns paper size/margins; the printed sheet keeps the
+  // declared page geometry (so footer still anchors at the page bottom) and
+  // shifts absolute body boxes from the paper frame into the printable origin.
+  const printIndex = REPORT_CSS.indexOf("@media print");
+  assert.ok(printIndex >= 0, "report CSS must include a print media block");
+  const printCss = REPORT_CSS.slice(printIndex);
+  assert.match(
+    printCss,
+    /\.sure-document__sheet\s*\{[^}]*width:\s*calc\(var\(--sure-sheet-w\)\s*-\s*2\s*\*\s*var\(--sure-sheet-margin\)\);[^}]*height:\s*calc\(var\(--sure-sheet-h\)\s*-\s*2\s*\*\s*var\(--sure-sheet-margin\)\);[^}]*min-height:\s*0;[^}]*padding:\s*0;/s,
+  );
+  assert.match(
+    printCss,
+    /\.sure-document__sheet\s*>\s*\[style\*="position:absolute"\]\s*\{[^}]*translate:\s*calc\(-1\s*\*\s*var\(--sure-sheet-margin\)\)\s+calc\(-1\s*\*\s*var\(--sure-sheet-margin\)\);/s,
+  );
+  // Standalone report HTML ships the same unlayered print CSS after the
+  // sure-ui document block and before sure-document's @page projection.
+  const style = renderReportPayload(fixture("trial-balance"), { format: "html" }).html;
+  const head = style.slice(0, style.indexOf("</head>"));
+  const headEnd = head.indexOf("@page { size:");
+  assert.ok(head.indexOf(".sure-document__sheet > .sure-document__footer") > 0);
+  assert.ok(head.indexOf("margin-top: auto") > 0 && head.indexOf("margin-top: auto") < headEnd);
+  assert.ok(head.indexOf("@media print") >= 0 && head.indexOf("@media print") < headEnd);
+  assert.ok(head.indexOf("translate: calc(-1 * var(--sure-sheet-margin))") < headEnd);
+});
 
 test("REV-ACC-6A-001: standalone HTML shell preserves style/@page, charset/title and has no raw CSS body text", () => {
   for (const type of ["trial-balance", "gl-detail", "income-statement", "balance-sheet", "cash-flow", "journal-register", "worm-certificate"]) {

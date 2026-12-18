@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: MIT
-// Regenerate the committed report golden snapshots from test/fixtures/*.json
-// using the built package. Run after an intentional layout/format change:
+// Regenerate the committed report and invoice-document golden snapshots from
+// test/fixtures/*.json using the built package. Run after an intentional
+// layout/format change:
 //   npm run build -w @shing.wong/sure-accounting-reports && node packages/reports/scripts/update-goldens.mjs
-// The golden tests compare exact HTML, JSON and CSV bytes for every report.
+// The golden tests compare exact HTML, JSON and (for reports) CSV bytes.
 
 import { createHash } from "node:crypto";
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -15,15 +16,23 @@ const FIXTURES = join(ROOT, "test", "fixtures");
 const GOLDENS = join(ROOT, "test", "goldens");
 const SPDX = "SPDX-License-Identifier: MIT";
 
-const { renderReportPayload } = await import(pathToFileURL(join(ROOT, "dist", "index.js")).href);
+const {
+  renderInvoiceDocumentPayload,
+  renderReportPayload,
+} = await import(pathToFileURL(join(ROOT, "dist", "index.js")).href);
 mkdirSync(GOLDENS, { recursive: true });
 
 for (const file of readdirSync(FIXTURES).filter((name) => name.endsWith(".json")).sort()) {
   const fixture = JSON.parse(readFileSync(join(FIXTURES, file), "utf8"));
   const payload = fixture.payload;
-  const htmlArtifact = renderReportPayload(payload, { format: "html" });
-  const jsonArtifact = renderReportPayload(payload, { format: "json" });
-  const csvArtifact = renderReportPayload(payload, { format: "csv" });
+  const isInvoice = payload.reportType === "invoice";
+  const htmlArtifact = isInvoice
+    ? renderInvoiceDocumentPayload(payload, { format: "html" })
+    : renderReportPayload(payload, { format: "html" });
+  const jsonArtifact = isInvoice
+    ? renderInvoiceDocumentPayload(payload, { format: "json" })
+    : renderReportPayload(payload, { format: "json" });
+  const csvArtifact = isInvoice ? null : renderReportPayload(payload, { format: "csv" });
   const sha = (value) => createHash("sha256").update(value, "utf8").digest("hex");
   const golden = {
     $comment: SPDX,
@@ -32,11 +41,13 @@ for (const file of readdirSync(FIXTURES).filter((name) => name.endsWith(".json")
     guards: htmlArtifact.guards,
     htmlSha256: sha(htmlArtifact.html),
     jsonSha256: sha(jsonArtifact.json),
-    csvSha256: sha(csvArtifact.csv),
+    ...(csvArtifact ? { csvSha256: sha(csvArtifact.csv), csv: csvArtifact.csv } : {}),
     html: htmlArtifact.html,
     json: jsonArtifact.json,
-    csv: csvArtifact.csv,
   };
-  writeFileSync(join(GOLDENS, `${htmlArtifact.reportType}.golden.json`), `${JSON.stringify(golden, null, 2)}\n`, "utf8");
-  console.log(`golden ${htmlArtifact.reportType}: sheets=${htmlArtifact.sheetCount} html=${htmlArtifact.html.length}B json=${jsonArtifact.json.length}B csv=${csvArtifact.csv.length}B`);
+  const fileName = isInvoice ? "invoice-document.golden.json" : `${htmlArtifact.reportType}.golden.json`;
+  writeFileSync(join(GOLDENS, fileName), `${JSON.stringify(golden, null, 2)}\n`, "utf8");
+  console.log(
+    `golden ${htmlArtifact.reportType}: sheets=${htmlArtifact.sheetCount} html=${htmlArtifact.html.length}B json=${jsonArtifact.json.length}B${csvArtifact ? ` csv=${csvArtifact.csv.length}B` : ""}`,
+  );
 }

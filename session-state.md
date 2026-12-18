@@ -3033,3 +3033,30 @@ unit/contract, host HTTP, isolated SEA smoke, and Playwright E2E regressions.
   Escape + outside click in macos desktop sidebar mode. Gates: 271 unit +
   36 UI tests; 48/48 Playwright zero console/CSP errors; full CI/SEA/benches
   and GitHub CI + Security gate after commit. No version bump/tag/publish.
+
+## Standalone invoice/bill and report document layout fix (2026-12-17)
+
+- Manual testing with Example Company found overlapping standalone document
+  layout: sure-document header/footer furniture in normal flow made the footer
+  sit directly below the header over every report title/body; invoices also
+  overlapped the page-1 brand block with the running header and duplicated
+  terms/footer notes in footer furniture.
+- Report fix (`packages/reports/src/format.ts`): column-flex sheet pins footer
+  to bottom padding edge; header/footer single-line zones capped to 36pt/34pt;
+  print media preserves sheet geometry and translates absolute body boxes to
+  the printable origin so footer anchors at each printed page bottom.
+- Invoice fix (`packages/reports/src/invoice.ts`): running header repeats on
+  every page, page-1 brand block starts at 72pt body origin below header,
+  footer furniture carries only `Page N of M`, last-page notes carry terms/
+  payment/footer once, deterministic text-height estimates keep long branding/
+  bill-to/memo/notes within frame; exact guards/credit/void labels preserved.
+- Tests: new unit layout/CSS contract assertions + refreshed report/invoice
+  goldens; new `e2e/layout_audit.py` browser contract and E2E step audits 49
+  Example Company documents (13 report variants including 5-sheet/12-sheet
+  reports, 20 invoices/credits/void, 16 bills) across screen + print media.
+- Gates: full CI PASS with live LAN S3 & all engines — 275/275 tests, 49/49
+  Playwright zero console/page/CSP errors, docs 288, skill 116, security 263,
+  CLI cold 115.3 ms, reports 4.074/3.153 ms, SEA 236.1 ms + isolated smoke PASS;
+  check-stack-reuse 0 findings for sure-accounting. Live test server restarted
+  on 8790 with new SEA (pid 3658918); live layout audit 48/48 PASS.
+  Version remains 0.1.0-rc.3; no bump/tag/npm publish.

@@ -22,6 +22,8 @@ import subprocess
 import time
 from pathlib import Path
 
+from layout_audit import aggregate_summary, audit_url, report_specs
+
 UI_URL = os.environ["SURE_ACCOUNTING_E2E_UI_URL"]
 OWNER_EMAIL = os.environ["SURE_ACCOUNTING_E2E_OWNER_EMAIL"]
 OWNER_PASSWORD = os.environ["SURE_ACCOUNTING_E2E_OWNER_PASSWORD"]
@@ -3136,6 +3138,202 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
         return "branding text edit, 409 resync, logo replace/validation E_SVG, light/monochrome previews, clear wordmark fallback, paste upload, branded invoice preview/HTML/JSON with scope and no cross-company leak"
 
     step("branding panel and branded invoice documents", demo_branding_invoice)
+
+    def example_company_document_layout_contract() -> str:
+        # Systematic standalone sure-document contract on the real Example
+        # Company seed: all accessible reports (multi-page/landscape + quick
+        # comparative variants), all existing invoices/bills (33), seeded
+        # credit notes/bill credit, plus one isolated deterministic voided
+        # draft (cleared later by demo reset/remove).
+        if _api(page, "/api/session")["body"]["data"].get("activeCompanyId") != "example-company":
+            _click_nav(page, "Settings")
+            _settings_section(page, "Example Company")
+            page.locator("#sa-demo-open").first.click()
+            _poll(
+                lambda: _api(page, "/api/session")["body"]["data"]["activeCompanyId"],
+                lambda value: value == "example-company",
+                timeout=15,
+                message="document layout audit could not open Example Company",
+            )
+            _wait_body(page, "Example Company — synthetic training data")
+        demo_status = _api(page, "/api/demo/status")["body"]["data"]["status"]
+        if demo_status.get("companyStatus") != "demo":
+            raise AssertionError(f"Example Company demo status invalid: {demo_status}")
+        company_id = "example-company"
+        book_id = demo_status.get("bookId") or "demo-book-example-company"
+        scope = f"companyId={company_id}&bookId={book_id}"
+        headers = {"x-company-id": company_id, "x-book-id": book_id}
+        generated_at = "2026-12-17"
+        audit_page = page.context.new_page()
+        track(audit_page, "document-layout-audit")
+        results: list[dict] = []
+        try:
+            available_reports = {
+                row.get("type")
+                for row in _api(page, f"/api/reports?{scope}")["body"]["data"]["reports"]
+                if not row.get("requiresWorm")
+            }
+            budgets = _api(page, f"/api/budgets?{scope}")["body"]["data"].get("budgets", [])
+            budget_id = budgets[0]["id"] if budgets else None
+            for label, report_type, extra in report_specs(budget_id):
+                if report_type not in available_reports:
+                    continue
+                url = (
+                    f"{UI_URL}/api/reports/{report_type}?{scope}&format=html"
+                    f"&generatedAt={generated_at}&{extra}"
+                )
+                results.append(
+                    audit_url(
+                        audit_page,
+                        url,
+                        f"report:{label}",
+                        kind="report",
+                        headers=headers,
+                        expected_report_type=report_type,
+                        expected_texts=["Example Company"],
+                        expected_scope=(company_id, book_id),
+                    )
+                )
+            invoice_rows = _api(page, f"/api/invoices?docType=invoice&{scope}")["body"]["data"]["invoices"]
+            credit_rows = _api(page, f"/api/invoices?docType=credit_note&{scope}")["body"]["data"]["invoices"]
+            bill_rows = _api(page, f"/api/bills?docType=bill&{scope}")["body"]["data"]["invoices"]
+            bill_credit_rows = _api(page, f"/api/bills?docType=bill_credit&{scope}")["body"]["data"]["invoices"]
+            if len(invoice_rows) + len(bill_rows) < 33:
+                raise AssertionError(
+                    f"Example Company seed missing invoices/bills: {len(invoice_rows)} invoices + {len(bill_rows)} bills"
+                )
+            if not (credit_rows or bill_credit_rows):
+                raise AssertionError("Example Company seed has no deterministic credit note / bill credit document")
+            invoice_statuses = {row.get("status") for row in invoice_rows}
+            if not {"draft", "approved", "posted", "paid"} <= invoice_statuses:
+                raise AssertionError(f"Example Company invoice statuses incomplete: {sorted(invoice_statuses)}")
+            bill_statuses = {row.get("status") for row in bill_rows}
+            if not {"draft", "posted", "paid"} <= bill_statuses:
+                raise AssertionError(f"Example Company bill statuses incomplete: {sorted(bill_statuses)}")
+            currency_blob = " ".join(
+                str(row.get(key) or "")
+                for row in invoice_rows + bill_rows
+                for key in ("currencyId", "currency", "currencyMnemonic")
+            )
+            if "USD" not in currency_blob or "EUR" not in currency_blob:
+                raise AssertionError("Example Company invoice/bill coverage must include USD and EUR documents")
+
+            # Deterministic voided draft in the demo company; demo reset later
+            # restores the canonical seed, and this step runs before reset.
+            void_number = "E2E-LAYOUT-VOID"
+            existing_void = next((row for row in invoice_rows if row.get("number") == void_number), None)
+            if existing_void is None:
+                customers = _api(page, f"/api/customers?{scope}")["body"]["data"]["customers"]
+                accounts = _api(page, f"/api/accounts?includeArchived=true&{scope}")["body"]["data"]["accounts"]
+                if not customers:
+                    raise AssertionError("Example Company has no customers for void layout fixture")
+                account_id = next(
+                    (row["id"] for row in accounts if str(row.get("code")) == "4020"),
+                    accounts[0]["id"] if accounts else None,
+                )
+                if not account_id:
+                    raise AssertionError("Example Company has no accounts for void layout fixture")
+                currency_id = next(
+                    (
+                        row.get("currencyId")
+                        for row in invoice_rows
+                        if row.get("currencyId") and "USD" in str(row.get("currencyId"))
+                    ),
+                    invoice_rows[0].get("currencyId") if invoice_rows else "demo-commodity-USD",
+                )
+                created = _api(
+                    page,
+                    f"/api/invoices?{scope}",
+                    "POST",
+                    {
+                        "docType": "invoice",
+                        "number": void_number,
+                        "contactId": customers[0]["id"],
+                        "issueDate": "2026-03-01",
+                        "dueDate": "2026-04-01",
+                        "currencyId": currency_id,
+                        "memo": "Layout contract void fixture",
+                        "lines": [
+                            {
+                                "accountId": account_id,
+                                "description": "Layout audit void line",
+                                "quantity": "1",
+                                "unitPrice": "12.34",
+                                "taxAmount": "0.00",
+                            }
+                        ],
+                    },
+                )
+                if created["status"] != 200:
+                    raise AssertionError(f"void layout fixture creation failed: {created}")
+                void_row = created["body"]["data"]["invoice"]
+                voided = _api(
+                    page,
+                    f"/api/invoices/{void_row['id']}/void?{scope}",
+                    "POST",
+                    {"expectedVersion": void_row.get("version", 1)},
+                )
+                if voided["status"] != 200:
+                    raise AssertionError(f"void layout fixture void failed: {voided}")
+                invoice_rows = invoice_rows + [voided["body"]["data"]["invoice"]]
+
+            doc_targets: list[tuple[str, str, dict, list[str]]] = []
+            for row in invoice_rows + credit_rows:
+                expected = [str(row.get("number") or ""), "Example Company"]
+                if row.get("number") == void_number or row.get("status") == "voided":
+                    expected.append("VOIDED")
+                doc_targets.append(("invoice", "/api/invoices", row, expected))
+            for row in bill_rows + bill_credit_rows:
+                doc_targets.append(("bill", "/api/bills", row, [str(row.get("number") or ""), "Example Company"]))
+            if len({row.get("id") for _, _, row, _ in doc_targets}) < 36:
+                raise AssertionError(
+                    f"expected 33 invoices/bills + credit docs + voided doc, got {len(doc_targets)} targets"
+                )
+            for kind, endpoint, row, expected in doc_targets:
+                url = (
+                    f"{UI_URL}{endpoint}/{row['id']}/document"
+                    f"?format=html&{scope}&generatedAt={generated_at}"
+                )
+                results.append(
+                    audit_url(
+                        audit_page,
+                        url,
+                        f"{kind}:{row.get('number') or row.get('id')}",
+                        kind=kind,
+                        headers=headers,
+                        expected_report_type="invoice",
+                        expected_texts=expected,
+                        expected_scope=(company_id, book_id),
+                    )
+                )
+        finally:
+            audit_page.close()
+
+        summary = aggregate_summary(results)
+        artifact_path = (Path(WORK) / "document-layout-audit.json") if WORK else None
+        if artifact_path is not None:
+            artifact_path.write_text(
+                json.dumps({"summary": summary, "results": results}, indent=2),
+                encoding="utf-8",
+            )
+        failed = [row for row in results if row.get("status") != "PASS"]
+        if failed:
+            examples = []
+            for row in failed[:4]:
+                counts = ", ".join(f"{key}={value}" for key, value in sorted(row["counts"].items()))
+                examples.append(f"{row['name']} [{counts}]")
+            raise AssertionError(
+                f"{len(failed)}/{len(results)} standalone documents failed layout contract; "
+                f"totals={summary['totals']}; examples={examples}; artifact={artifact_path}"
+            )
+        return (
+            f"audited {len(results)} standalone documents ({len({r['name'] for r in results if r['kind'] == 'report'})} reports, "
+            f"{len({r['name'] for r in results if r['kind'] == 'invoice'})} invoices/credits/void, "
+            f"{len({r['name'] for r in results if r['kind'] == 'bill'})} bills): zero furniture-overlap, footer-anchor, "
+            f"content-overlap, bounds, clipped-row, header or scope failures; artifact={artifact_path}"
+        )
+
+    step("standalone document layout contract", example_company_document_layout_contract)
 
     def mobile_demo_banner_and_forms() -> str:
         context_m = new_context(viewport={"width": 390, "height": 844})

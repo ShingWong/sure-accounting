@@ -441,6 +441,24 @@ function formatQuantityExact(value: Rat): string {
   return formatAmount(normalized, decimals, { grouping: false });
 }
 
+function estimateTextHeight(text: string, width: number, fontSize: number, minHeight: number): number {
+  const maxChars = Math.max(1, Math.floor(width / (fontSize * 0.6)));
+  let lines = 0;
+  for (const paragraph of String(text ?? "").split(/\r?\n/)) {
+    lines += Math.max(1, Math.ceil(paragraph.length / maxChars));
+  }
+  return Math.max(minHeight, Math.ceil(lines * fontSize * 1.1 + 1));
+}
+
+function fitWordmarkSize(text: string, width: number, maxHeight: number): number {
+  const maxCharsFor = (size: number): number => Math.max(1, Math.floor(width / (size * 0.6)));
+  const heightFor = (size: number): number =>
+    Math.max(1, Math.ceil(String(text ?? "").length / maxCharsFor(size))) * size * 1.6;
+  let size = 14;
+  while (size > 6 && heightFor(size) > maxHeight) size -= 0.5;
+  return size;
+}
+
 function buildInvoiceLayoutAndData(payload: InvoiceDocumentPayload): {
   layout: Record<string, unknown>;
   data: { params: Record<string, unknown>; rows: Array<Record<string, unknown>> };
@@ -488,14 +506,20 @@ function buildInvoiceLayoutAndData(payload: InvoiceDocumentPayload): {
   };
   const x = 36;
   const sheetWidth = 612;
+  const sheetHeight = 792;
+  const margin = 36;
+  const headerHeight = 36;
+  const footerHeight = 34;
   const width = sheetWidth - x * 2;
-  const bodyTop = 72;
-  const bodyBottom = 792 - 36 - 34;
+  const bodyTop = margin + headerHeight;
+  const bodyBottom = sheetHeight - margin - footerHeight;
 
   const furnitureElements: Array<Record<string, unknown>> = [
     {
       kind: "header",
       id: "invoice-header",
+      // Every sheet carries the compact running header in the reserved top
+      // band; page-1 brand content starts at the body origin below it.
       repeat: "all",
       zones: { left: payload.documentTitle, center: payload.branding.displayName, right: payload.number },
     },
@@ -503,11 +527,10 @@ function buildInvoiceLayoutAndData(payload: InvoiceDocumentPayload): {
       kind: "footer",
       id: "invoice-footer",
       repeat: "all",
-      zones: {
-        left: payload.branding.invoiceFooter ?? "",
-        center: payload.branding.invoiceTerms ?? "",
-        right: "",
-      },
+      // Notes (payment instructions, terms, footer) live once in the
+      // last-page note blocks; the footer carries only the page number so it
+      // stays a single line inside the 34pt reserved band.
+      zones: { left: "", center: "", right: "" },
     },
     {
       kind: "pageNumber",
@@ -518,12 +541,20 @@ function buildInvoiceLayoutAndData(payload: InvoiceDocumentPayload): {
     },
   ];
 
+  const companyLineWidth = width - 204;
+  const wordmarkSize = fitWordmarkSize(
+    payload.branding.displayName,
+    190,
+    Math.min(payload.branding.logoMaxHeightPt, 44),
+  );
+  const companyNameHeight = estimateTextHeight(payload.branding.legalName, companyLineWidth, 11, 16);
+  const brandTop = bodyTop;
   const firstElements: Array<Record<string, unknown>> = [
     {
       kind: "image",
       id: "invoice-logo",
       x,
-      y: 36,
+      y: brandTop,
       w: 190,
       h: 48,
       ...(payload.branding.logoSvg ? { svg: payload.branding.logoSvg } : {}),
@@ -531,22 +562,22 @@ function buildInvoiceLayoutAndData(payload: InvoiceDocumentPayload): {
       maxHeight: payload.branding.logoMaxHeightPt,
       monochrome: payload.branding.logoMonochrome,
       fallback: "wordmark",
-      wordmark: { text: payload.branding.displayName, size: 14, bold: true },
+      wordmark: { text: payload.branding.displayName, size: wordmarkSize, bold: true },
     },
     {
       kind: "text",
       id: "invoice-company-name",
       x: 240,
-      y: 36,
-      w: width - 204,
-      h: 16,
+      y: brandTop,
+      w: companyLineWidth,
+      h: companyNameHeight,
       text: payload.branding.legalName,
       bold: true,
       size: 11,
       align: "right",
     },
   ];
-  let rightY = 52;
+  let rightY = brandTop + companyNameHeight;
   const rightLines = [
     ...payload.branding.addressLines,
     ...(payload.branding.email ? [payload.branding.email] : []),
@@ -554,25 +585,38 @@ function buildInvoiceLayoutAndData(payload: InvoiceDocumentPayload): {
     ...(payload.branding.website ? [payload.branding.website] : []),
     ...(payload.branding.taxId ? [`Tax ID: ${payload.branding.taxId}`] : []),
   ];
-  for (let index = 0; index < Math.min(rightLines.length, 8); index += 1) {
+  for (let index = 0; index < Math.min(rightLines.length, 12); index += 1) {
+    const line = rightLines[index]!;
+    const lineHeight = estimateTextHeight(line, companyLineWidth, 7.5, 10);
     firstElements.push({
       kind: "text",
       id: `invoice-company-line-${index + 1}`,
       x: 240,
       y: rightY,
-      w: width - 204,
-      h: 10,
-      text: rightLines[index]!,
+      w: companyLineWidth,
+      h: lineHeight,
+      text: line,
       size: 7.5,
       align: "right",
     });
-    rightY += 10;
+    rightY += lineHeight;
   }
-  const headerBottom = Math.max(88, rightY + 6);
+  const headerBottom = Math.max(brandTop + 52, rightY + 6);
   const titleY = headerBottom;
-  const metaY = titleY + 22;
-  const billtoLabelY = metaY + 14;
-  const billtoNameY = billtoLabelY + 10;
+  const numberText = `${payload.documentTitle} ${payload.number}`;
+  const numberHeight = estimateTextHeight(numberText, width - 294, 10, 12);
+  const metaText = `Issued ${payload.issueDate} · Due ${payload.dueDate} · ${payload.currency.mnemonic} · ${payload.status}`;
+  const metaHeight = estimateTextHeight(metaText, width - 294, 8, 10);
+  const metaY = titleY + Math.max(22, numberHeight + 4);
+  const titleHeight = estimateTextHeight(payload.documentTitle, 280, 18, 22);
+  const billtoLabelText = payload.billTo.kind === "vendor" ? "Bill From" : "Bill To";
+  const billtoLabelHeight = estimateTextHeight(billtoLabelText, 260, 8, 10);
+  const billtoLabelY = Math.max(
+    metaY + metaHeight + 4,
+    titleY + titleHeight + 4,
+    titleY + numberHeight + 4,
+  );
+  const billtoNameY = billtoLabelY + billtoLabelHeight;
   firstElements.push(
     {
       kind: "text",
@@ -580,7 +624,7 @@ function buildInvoiceLayoutAndData(payload: InvoiceDocumentPayload): {
       x,
       y: titleY,
       w: 280,
-      h: 22,
+      h: titleHeight,
       text: payload.documentTitle,
       bold: true,
       size: 18,
@@ -591,8 +635,8 @@ function buildInvoiceLayoutAndData(payload: InvoiceDocumentPayload): {
       x: 330,
       y: titleY,
       w: width - 294,
-      h: 12,
-      text: `${payload.documentTitle} ${payload.number}`,
+      h: numberHeight,
+      text: numberText,
       bold: true,
       size: 10,
       align: "right",
@@ -603,8 +647,8 @@ function buildInvoiceLayoutAndData(payload: InvoiceDocumentPayload): {
       x: 330,
       y: metaY,
       w: width - 294,
-      h: 10,
-      text: `Issued ${payload.issueDate} · Due ${payload.dueDate} · ${payload.currency.mnemonic} · ${payload.status}`,
+      h: metaHeight,
+      text: metaText,
       size: 8,
       align: "right",
     },
@@ -614,62 +658,70 @@ function buildInvoiceLayoutAndData(payload: InvoiceDocumentPayload): {
       x,
       y: billtoLabelY,
       w: 260,
-      h: 10,
-      text: payload.billTo.kind === "vendor" ? "Bill From" : "Bill To",
+      h: billtoLabelHeight,
+      text: billtoLabelText,
       bold: true,
       size: 8,
     },
-    {
-      kind: "text",
-      id: "invoice-billto-name",
-      x,
-      y: billtoNameY,
-      w: 260,
-      h: 11,
-      text: payload.billTo.name,
-      size: 9,
-    },
   );
-  let billY = billtoNameY + 11;
+  const billtoNameHeight = estimateTextHeight(payload.billTo.name, 260, 9, 11);
+  firstElements.push({
+    kind: "text",
+    id: "invoice-billto-name",
+    x,
+    y: billtoNameY,
+    w: 260,
+    h: billtoNameHeight,
+    text: payload.billTo.name,
+    size: 9,
+  });
+  let billY = billtoNameY + billtoNameHeight;
   if (payload.billTo.address) {
+    const addressText = payload.billTo.address.replace(/\s+/g, " ").slice(0, 160);
+    const addressHeight = estimateTextHeight(addressText, 260, 7.5, 10);
     firstElements.push({
       kind: "text",
       id: "invoice-billto-address",
       x,
       y: billY,
       w: 260,
-      h: 10,
-      text: payload.billTo.address.replace(/\s+/g, " ").slice(0, 160),
+      h: addressHeight,
+      text: addressText,
       size: 7.5,
     });
-    billY += 10;
+    billY += addressHeight;
   }
   if (payload.billTo.email) {
+    const emailHeight = estimateTextHeight(payload.billTo.email, 260, 7.5, 10);
     firstElements.push({
       kind: "text",
       id: "invoice-billto-email",
       x,
       y: billY,
       w: 260,
-      h: 10,
+      h: emailHeight,
       text: payload.billTo.email,
       size: 7.5,
     });
-    billY += 10;
+    billY += emailHeight;
   }
+  let memoBottom = 0;
   if (payload.memo) {
+    const memoText = `Memo: ${payload.memo}`;
+    const memoHeight = estimateTextHeight(memoText, width - 284, 7.5, 20);
     firstElements.push({
       kind: "text",
       id: "invoice-memo",
       x: 320,
       y: billtoNameY,
       w: width - 284,
-      h: 20,
-      text: `Memo: ${payload.memo}`,
+      h: memoHeight,
+      text: memoText,
       size: 7.5,
     });
+    memoBottom = billtoNameY + memoHeight;
   }
-  const tableY = Math.max(billY + 8, billtoNameY + 22);
+  const tableY = Math.max(billY + 8, billtoNameY + 22, memoBottom > 0 ? memoBottom + 4 : 0);
 
   const totalLines: Array<[string, string]> = [
     ["Subtotal", displayMoney(subtotal)],
@@ -681,15 +733,20 @@ function buildInvoiceLayoutAndData(payload: InvoiceDocumentPayload): {
       displayMoney(isVoided ? ZERO : balanceDue),
     ],
   ];
-  const noteBlocks: Array<[string, string]> = (
+  const rawNoteBlocks: Array<[string, string]> = (
     [
       ["invoice-payment-instructions", payload.branding.paymentInstructions],
       ["invoice-terms", payload.branding.invoiceTerms],
       ["invoice-footer-note", payload.branding.invoiceFooter],
     ] as Array<[string, string | null]>
   ).filter((entry): entry is [string, string] => Boolean(entry[1]));
-  if (isVoided) noteBlocks.unshift(["invoice-void-notice", "VOIDED — this document is void and no amount is due."]);
-  const summaryBlockHeight = totalLines.length * 12 + 8 + noteBlocks.length * 22;
+  if (isVoided) rawNoteBlocks.unshift(["invoice-void-notice", "VOIDED — this document is void and no amount is due."]);
+  const noteBlocks = rawNoteBlocks.map(([id, text]) => {
+    const normalized = text.replace(/\s+/g, " ").slice(0, 300);
+    return { id, text: normalized, height: estimateTextHeight(normalized, width, 7.5, 22) };
+  });
+  const notesHeight = noteBlocks.reduce((sum, note) => sum + note.height, 0);
+  const summaryBlockHeight = totalLines.length * 12 + 8 + notesHeight;
   const summaryReserve = 10 + summaryBlockHeight;
   const tableHeaderHeight = 12;
   const tableRowHeight = 12;
@@ -769,18 +826,18 @@ function buildInvoiceLayoutAndData(payload: InvoiceDocumentPayload): {
         });
       }
       let notesY = totalsY + totalLines.length * 12 + 8;
-      for (const [id, text] of noteBlocks) {
+      for (const note of noteBlocks) {
         elements.push({
           kind: "text",
-          id,
+          id: note.id,
           x,
           y: notesY,
           w: width,
-          h: 22,
-          text: text.replace(/\s+/g, " ").slice(0, 300),
+          h: note.height,
+          text: note.text,
           size: 7.5,
         });
-        notesY += 22;
+        notesY += note.height;
       }
     }
     return [{ id: `invoice-sheet-${pageIndex + 1}`, elements }];

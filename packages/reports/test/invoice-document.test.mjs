@@ -219,3 +219,197 @@ test("invoice document: credit notes and voided documents use correct labels/sig
   }
   assert.match(last, /Synthetic demo data — no real transactions or PII\./);
 });
+
+function countOccurrences(haystack, needle) {
+  return haystack.split(needle).length - 1;
+}
+
+function parseSheetBoxes(html) {
+  return html.split('<section class="sure-document__sheet"').slice(1).map((sheet) => {
+    const boxes = [];
+    const re = /style="position:absolute;left:([0-9.]+)pt;top:([0-9.]+)pt;width:([0-9.]+)pt;height:([0-9.]+)pt;/g;
+    let match;
+    while ((match = re.exec(sheet)) !== null) {
+      boxes.push({
+        left: Number(match[1]),
+        top: Number(match[2]),
+        width: Number(match[3]),
+        height: Number(match[4]),
+      });
+    }
+    return { sheet, boxes };
+  });
+}
+
+function assertBoxesWithinPrintableFrame(parsed) {
+  for (const [sheetIndex, { boxes }] of parsed.entries()) {
+    assert.ok(boxes.length > 0, `sheet ${sheetIndex + 1} has no absolute body boxes`);
+    for (const box of boxes) {
+      assert.ok(box.left >= 36 - 1e-6, `sheet ${sheetIndex + 1} box left ${box.left} outside left margin`);
+      assert.ok(box.left + box.width <= 576 + 1e-6, `sheet ${sheetIndex + 1} box right ${box.left + box.width} outside body width`);
+      assert.ok(box.top >= 72 - 1e-6, `sheet ${sheetIndex + 1} box top ${box.top} intrudes into running header band`);
+      assert.ok(box.top <= 700 + 1e-6, `sheet ${sheetIndex + 1} box top ${box.top} reaches footer band`);
+      assert.ok(box.top + box.height <= 722 + 1e-6, `sheet ${sheetIndex + 1} box bottom ${box.top + box.height} overlaps footer band`);
+    }
+    for (let i = 0; i < boxes.length; i += 1) {
+      for (let j = i + 1; j < boxes.length; j += 1) {
+        const a = boxes[i];
+        const b = boxes[j];
+        const overlapX = Math.min(a.left + a.width, b.left + b.width) - Math.max(a.left, b.left);
+        const overlapY = Math.min(a.top + a.height, b.top + b.height) - Math.max(a.top, b.top);
+        assert.ok(
+          overlapX <= 0.01 || overlapY <= 0.01,
+          `sheet ${sheetIndex + 1} boxes overlap by ${overlapX.toFixed(1)}x${overlapY.toFixed(1)}pt: ${JSON.stringify(a)} vs ${JSON.stringify(b)}`,
+        );
+      }
+    }
+  }
+}
+
+function multipagePayload(lineCount = 40) {
+  const payload = clone();
+  payload.lines = Array.from({ length: lineCount }, (_, index) => ({
+    lineNo: index,
+    description: `Line ${index + 1}`,
+    quantity: { num: "3", denom: "2" },
+    unitPrice: { num: "25", denom: "1" },
+    amount: { num: "75", denom: "2" },
+    taxCode: null,
+    taxAmount: { num: "0", denom: "1" },
+  }));
+  payload.totals = {
+    subtotal: { num: String(lineCount * 75 / 2), denom: "1" },
+    tax: { num: "0", denom: "1" },
+    total: { num: String(lineCount * 75 / 2), denom: "1" },
+    paid: { num: "0", denom: "1" },
+    balanceDue: { num: String(lineCount * 75 / 2), denom: "1" },
+  };
+  return payload;
+}
+
+test("invoice document: running header renders on every page, page-1 brand block starts at body origin, and notes are not duplicated", () => {
+  const single = renderInvoiceDocumentPayload(clone(), { format: "html" });
+  assert.equal(single.sheetCount, 1);
+  const singleSheets = single.html.split('<section class="sure-document__sheet"').slice(1);
+  assert.equal(singleSheets.length, 1);
+  const firstSheet = singleSheets[0];
+  assert.match(firstSheet, /sure-document__header/, "page 1 must render the running header");
+  assert.match(firstSheet, /<div class="sure-document__zone">Invoice<\/div>/);
+  assert.match(firstSheet, /sure-document__zone--center">Example Company<\/div>/);
+  assert.match(firstSheet, /sure-document__zone--right">INV-1001<\/div>/);
+  assert.match(firstSheet, /sure-document__footer/);
+  assert.match(firstSheet, /<span class="sure-document__page">Page 1 of 1<\/span>/);
+  const footerMarkup = firstSheet.slice(firstSheet.indexOf('<div class="sure-document__footer">'));
+  assert.doesNotMatch(footerMarkup, /Synthetic demo data|Net 30|Demo only/, "footer furniture must not duplicate the last-page notes");
+  for (const note of [
+    fixture.payload.branding.paymentInstructions,
+    fixture.payload.branding.invoiceTerms,
+    fixture.payload.branding.invoiceFooter,
+  ]) {
+    assert.equal(countOccurrences(single.html, note), 1, `note should render exactly once: ${note}`);
+  }
+  const singleParsed = parseSheetBoxes(single.html);
+  assertBoxesWithinPrintableFrame(singleParsed);
+  assert.equal(singleParsed[0].boxes[0].top, 72, "page-1 brand block must start at the body origin below the running header");
+
+  const multi = renderInvoiceDocumentPayload(multipagePayload(40), { format: "html" });
+  assert.equal(multi.sheetCount, 2, "40 compact line items should still fit in two pages");
+  const sheets = multi.html.split('<section class="sure-document__sheet"').slice(1);
+  assert.equal(sheets.length, 2);
+  for (const [index, sheet] of sheets.entries()) {
+    assert.match(sheet, /sure-document__header/, `page ${index + 1} must render the running header`);
+    assert.match(sheet, /<div class="sure-document__zone">Invoice<\/div>/);
+    assert.match(sheet, /sure-document__zone--center">Example Company<\/div>/);
+    assert.match(sheet, /sure-document__zone--right">INV-1001<\/div>/);
+  }
+  assert.match(sheets[0], /Page 1 of 2/);
+  assert.match(sheets[1], /Page 2 of 2/);
+  for (const note of [
+    fixture.payload.branding.paymentInstructions,
+    fixture.payload.branding.invoiceTerms,
+    fixture.payload.branding.invoiceFooter,
+  ]) {
+    assert.equal(countOccurrences(multi.html, note), 1, `multi-page note should render exactly once: ${note}`);
+  }
+  const multiParsed = parseSheetBoxes(multi.html);
+  assertBoxesWithinPrintableFrame(multiParsed);
+  assert.equal(multiParsed[0].boxes[0].top, 72, "multi-page page 1 brand block must start below the header");
+  assert.equal(multiParsed[1].boxes[0].top, 72, "continuation table must start below the header");
+
+  const creditPayload = clone();
+  creditPayload.documentType = "credit_note";
+  creditPayload.documentTitle = "Credit Note";
+  const credit = renderInvoiceDocumentPayload(creditPayload, { format: "html" });
+  assertBoxesWithinPrintableFrame(parseSheetBoxes(credit.html));
+  assert.match(credit.html, /Credit Total/);
+  assert.match(credit.html, /Credit Remaining/);
+  assert.match(credit.html, /-1,737\.00/);
+
+  const voidedPayload = clone();
+  voidedPayload.status = "voided";
+  const voided = renderInvoiceDocumentPayload(voidedPayload, { format: "html" });
+  assertBoxesWithinPrintableFrame(parseSheetBoxes(voided.html));
+  assert.match(voided.html, /VOIDED/);
+  assert.equal(countOccurrences(voided.html, "VOIDED — this document is void and no amount is due."), 1);
+  const voidedFooter = voided.html.slice(voided.html.indexOf('<div class="sure-document__footer">'));
+  assert.doesNotMatch(voidedFooter, /VOIDED/);
+});
+
+test("invoice document: long branding, notes, bill-to fields and wordmark fallback stay legible inside bounds without overlaps", () => {
+  const payload = clone();
+  payload.branding.displayName =
+    "The Extremely Long Example Company Name for International Consulting, Training and Advisory Services";
+  payload.branding.legalName =
+    "The Extremely Long Example Company Name for International Consulting, Training and Advisory Services Limited Liability Company";
+  payload.branding.addressLines = [
+    "12345 Very Long Synthetic Boulevard Avenue Suite 9876, Building C, Floor 12",
+    "Demo City With A Long Name, ST 00000",
+    "Additional Registered Office Line One",
+    "Additional Registered Office Line Two",
+    "Additional Registered Office Line Three",
+    "Additional Registered Office Line Four",
+  ];
+  const at = String.fromCharCode(64);
+  payload.branding.email = ["very.long.billing.department.address", "example.invalid"].join(at);
+  payload.branding.phone = "+1-555-0100 extension 12345";
+  payload.branding.website = "https://a-long-subdomain-for-demonstration.example.invalid/billing/documents";
+  payload.branding.taxId = "00-0000000-EXTENDED-TAX-IDENTIFIER";
+  const noteText = (prefix) => `${prefix} ${"detail ".repeat(44)}`.trim().slice(0, 280);
+  const paymentNote = noteText("PAYMENT-INSTRUCTIONS:");
+  const termsNote = noteText("TERMS-AND-CONDITIONS:");
+  const footerNote = noteText("DOCUMENT-FOOTER:");
+  payload.branding.paymentInstructions = paymentNote;
+  payload.branding.invoiceTerms = termsNote;
+  payload.branding.invoiceFooter = footerNote;
+  payload.memo =
+    "A deliberately long memo line that should wrap across multiple lines without colliding with the table, the bill-to block, or the totals section on the invoice document.";
+  payload.billTo.name = "Acme Example LLC With A Very Long Customer Name For Layout Verification";
+  payload.billTo.address = "100 Synthetic Way, Building 8, Suite 400, Demo City, ST 00000, United States of America";
+  payload.billTo.email = ["very.long.billing.contact.address", "example.invalid"].join(at);
+
+  const withLogo = renderInvoiceDocumentPayload(payload, { format: "html" });
+  assert.equal(withLogo.guardStatus, "passed");
+  assert.match(withLogo.html, /<svg xmlns="http:\/\/www\.w3\.org\/2000\/svg"/);
+  assert.match(withLogo.html, /sure-document__zone--center">The Extremely Long Example Company Name/);
+  const parsedLogo = parseSheetBoxes(withLogo.html);
+  assertBoxesWithinPrintableFrame(parsedLogo);
+  for (const note of [paymentNote, termsNote, footerNote]) {
+    assert.equal(countOccurrences(withLogo.html, note), 1, "long note should render once and not be duplicated in the footer");
+  }
+  const logoFooter = withLogo.html.slice(withLogo.html.indexOf('<div class="sure-document__footer">'));
+  assert.doesNotMatch(logoFooter, /DOCUMENT-FOOTER|TERMS-AND-CONDITIONS|PAYMENT-INSTRUCTIONS/);
+
+  const noLogoPayload = clone();
+  Object.assign(noLogoPayload.branding, payload.branding, { logoSvg: null, logoSha256: null, logoAlt: null });
+  noLogoPayload.memo = payload.memo;
+  noLogoPayload.billTo = payload.billTo;
+  const wordmark = renderInvoiceDocumentPayload(noLogoPayload, { format: "html" });
+  assert.equal(wordmark.guardStatus, "passed");
+  assert.doesNotMatch(wordmark.html, /<svg\b/i);
+  assert.doesNotMatch(wordmark.html, /<img\b/i);
+  assert.match(wordmark.html, /The Extremely Long Example Company Name/);
+  assertBoxesWithinPrintableFrame(parseSheetBoxes(wordmark.html));
+  for (const note of [paymentNote, termsNote, footerNote]) {
+    assert.equal(countOccurrences(wordmark.html, note), 1, "long wordmark note should render exactly once");
+  }
+});
