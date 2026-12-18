@@ -43,10 +43,10 @@ import {
   todayIso,
   type Rec,
 } from "./workbench.ts";
-import { renderJournalLines, type JournalLineDraft, type JournalLinesController } from "./journal-lines.ts";
+import { journalTotals, renderJournalLines, type JournalLineDraft, type JournalLinesController } from "./journal-lines.ts";
 import { decimalsForFraction, formatRatFixed } from "./rational.ts";
 import type { ScreenContext, ScreenHandle } from "./screens.ts";
-import { openConfirmDialog, openModalDialog, type ModalDialogControls } from "./dialogs.ts";
+import { closeActiveDetailDrawer, openConfirmDialog, openDetailDrawer, openModalDialog, updateDetailDrawer, type ModalDialogControls } from "./dialogs.ts";
 
 type FormCtrl = ReturnType<typeof mountForm>;
 
@@ -121,6 +121,8 @@ export function journalsScreen(ctx: ScreenContext): ScreenHandle {
   const authActive = Boolean(ctx.session.authActive);
 
   const filterHost = h("div");
+  const pillsHost = h("div", { class: "sure-pills", role: "group", "aria-label": "Journal status filter" });
+  const queryBarHost = h("div", { class: "sure-query-bar" }, filterHost, pillsHost);
   const summaryHost = h("h3");
   const listHost = h("div", { class: "sa-table-wrap" });
   const pagerHost = h("div");
@@ -141,6 +143,7 @@ export function journalsScreen(ctx: ScreenContext): ScreenHandle {
     toDate: "",
     q: "",
   };
+  let filterCtrl: FormCtrl | null = null;
   let loadSeq = 0;
   let disposed = false;
 
@@ -202,7 +205,41 @@ export function journalsScreen(ctx: ScreenContext): ScreenHandle {
     }
   };
 
+  const JOURNAL_PILLS: Array<[string, string]> = [
+    ["All", "All statuses"],
+    ["Draft", "draft"],
+    ["Pending", "pending_approval"],
+    ["Posted", "posted"],
+    ["Voided", "voided"],
+  ];
+  const renderPills = (): void => {
+    replaceChildren(
+      pillsHost,
+      ...JOURNAL_PILLS.map(([label, value]) =>
+        h(
+          "button",
+          {
+            type: "button",
+            class: "sure-pill",
+            "data-journal-pill": value,
+            "aria-pressed": (filterValues.status ?? "All statuses") === value ? "true" : "false",
+            onclick: () => {
+              filterValues.status = value;
+              const current = filterCtrl?.getValues() ?? {};
+              filterCtrl?.setValues({ ...current, status: value });
+              cursorHistory.length = 0;
+              renderPills();
+              void loadList();
+            },
+          },
+          label,
+        ),
+      ),
+    );
+  };
+
   const renderList = (): void => {
+    renderPills();
     const rows = transactions.map((tx) => ({
       id: tx.id,
       postDate: tx.postDate,
@@ -227,7 +264,7 @@ export function journalsScreen(ctx: ScreenContext): ScreenHandle {
           { name: "num", label: "Ref" },
           { name: "description", label: "Description" },
           { name: "status", label: "Status" },
-          { name: "amount", label: "Amount" },
+          { name: "amount", label: "Amount", numeric: true },
           { name: "currency", label: "Currency" },
           { name: "version", label: "Version" },
         ],
@@ -270,6 +307,12 @@ export function journalsScreen(ctx: ScreenContext): ScreenHandle {
     );
     const actions: Array<Rec> = [];
     if (tx.status === "draft") {
+      actions.push({
+        id: "edit",
+        label: draftAllowed ? "Edit draft" : "Edit draft — requires journal draft permission",
+        kind: "neutral",
+        disabled: !draftAllowed,
+      });
       const enabled = approver && !sameCreator;
       actions.push({
         id: "approve",
@@ -335,9 +378,14 @@ export function journalsScreen(ctx: ScreenContext): ScreenHandle {
         actions,
         onAction: async (actionId: string) => {
           if (actionId === "clear") {
+            closeActiveDetailDrawer();
             selectedId = null;
             renderList();
             renderDetail();
+            return;
+          }
+          if (actionId === "edit") {
+            openEditDraft(tx);
             return;
           }
           if (actionId === "copy") {
@@ -440,6 +488,11 @@ export function journalsScreen(ctx: ScreenContext): ScreenHandle {
           `Closed-period policy: drafts allowed; posting blocked in hard-closed periods and by role in soft-closed periods.`,
       ),
     );
+    updateDetailDrawer({
+      title: `Journal ${String(tx.id).slice(0, 8)} · ${String(tx.status)}`,
+      subtitle: "Journal details, split lines and lifecycle actions",
+      status: String(tx.status),
+    });
   };
 
   const validateLinesAndPayload = (headerValues: Record<string, string>, lineValues: JournalLineDraft[]): {
@@ -475,12 +528,19 @@ export function journalsScreen(ctx: ScreenContext): ScreenHandle {
     headerCtrl: FormCtrl | null;
     controls: ModalDialogControls;
     submitting: boolean;
+    refreshSave?: () => void;
   }
   let activeState: ComposerState | null = null;
 
   async function saveDraft(state: ComposerState, headerValues: Record<string, string>): Promise<void> {
     if (state.submitting) return;
+    if (state.linesCtrl && !state.linesCtrl.isValid()) {
+      const message = "Journal lines must be balanced before saving.";
+      state.controls.setError(message);
+      throw new Error(message);
+    }
     state.submitting = true;
+    state.refreshSave?.();
     state.controls.setBusy(true);
     state.controls.setError("");
     try {
@@ -531,6 +591,7 @@ export function journalsScreen(ctx: ScreenContext): ScreenHandle {
     } finally {
       state.submitting = false;
       state.controls.setBusy(false);
+      state.refreshSave?.();
     }
   }
 
@@ -549,16 +610,79 @@ export function journalsScreen(ctx: ScreenContext): ScreenHandle {
     }
     let state: ComposerState | null = null;
     const promise = openModalDialog({
-      title: init.editingId ? "Edit journal draft" : "New journal",
-      subtitle: "Journal entry metadata + balanced split lines with exact rational account pickers.",
-      className: "sa-composer-dialog sa-dialog--wide",
+      title: init.editingId ? "Edit journal draft" : "New Journal Entry",
+      hideHeader: true,
+      wide: true,
+      sheet: true,
       onBuild: (controls) => {
         const headerHost = h("div");
         const linesHost = h("div", { class: "sa-table-wrap" });
         const hint = h("p", { class: "sa-muted", role: "status" });
         const hintText = periodWarning(init.initialHeader.postDate || todayIso());
         hint.textContent = hintText;
-        replaceChildren(controls.body, headerHost, linesHost, hint);
+        const totalValue = h("span", { class: "sure-sheet__total-value", id: "sa-sheet-total" }, "0.00");
+        const closeSheetButton = h(
+          "button",
+          {
+            id: "sa-form-dialog-close",
+            type: "button",
+            class: "sure-dialog__close",
+            "aria-label": "Close dialog",
+            onclick: () => controls.requestClose(),
+          },
+          "×",
+        );
+        const sheetHeader = h(
+          "div",
+          { class: "sure-sheet__header" },
+          h(
+            "div",
+            { class: "sure-sheet__heading" },
+            h("h2", { id: "sa-form-dialog-title", class: "sure-sheet__title" }, init.editingId ? "Edit journal draft" : "New Journal Entry"),
+            statusBadge(init.editingId ? "draft" : "new"),
+          ),
+          h(
+            "div",
+            { class: "sure-sheet__total" },
+            h("span", { class: "sure-sheet__total-label" }, "TOTAL DEBITS"),
+            totalValue,
+          ),
+          closeSheetButton,
+        );
+        const sheet = h("div", { class: "sure-sheet" });
+        const meta = h("div", { class: "sure-sheet__meta" }, headerHost);
+        const bodyHost = h("div", { class: "sure-sheet__body" }, meta, linesHost, hint);
+        const cancelButton = h(
+          "button",
+          { id: "sa-journal-cancel", type: "button", class: "btn-secondary", onclick: () => controls.requestClose() },
+          "Cancel",
+        );
+        const saveButton = h(
+          "button",
+          {
+            id: "sa-journal-save",
+            type: "button",
+            class: "btn-primary",
+            disabled: true,
+            onclick: () => {
+              const lineCtrl = local.linesCtrl;
+              if (!lineCtrl || !lineCtrl.isValid()) {
+                lineCtrl?.submit();
+                return;
+              }
+              headerHost.querySelector<HTMLFormElement>("form")?.requestSubmit();
+            },
+          },
+          init.submitLabel,
+        ) as HTMLButtonElement;
+        const footer = h(
+          "div",
+          { class: "sure-sheet__footer" },
+          cancelButton,
+          h("div", { class: "sure-sheet__footer-end" }, saveButton),
+        );
+        replaceChildren(sheet, sheetHeader, bodyHost, footer);
+        replaceChildren(controls.body, sheet);
         const local: ComposerState = {
           editingId: init.editingId,
           editingVersion: init.editingVersion,
@@ -579,6 +703,8 @@ export function journalsScreen(ctx: ScreenContext): ScreenHandle {
           field("currency", "Currency", { required: true, control: "select", options: currencySet.options.length > 0 ? currencySet.options : [ctx.session.baseCurrency ?? "USD"] }),
         ]), {
           initial: headerInitial,
+          layout: "grid",
+          hideTitle: true,
           submitLabel: init.submitLabel,
           onChange: (name, value) => {
             controls.setDirty(true);
@@ -596,14 +722,23 @@ export function journalsScreen(ctx: ScreenContext): ScreenHandle {
             }
           },
         });
+        const updateSaveButton = (): void => {
+          saveButton.disabled = local.submitting || !local.linesCtrl?.isValid();
+        };
+        local.refreshSave = updateSaveButton;
         local.linesCtrl = renderJournalLines({
           lines: local.lines,
           accounts,
           currency: headerInitial.currency || ctx.session.baseCurrency || "USD",
           submitLabel: init.submitLabel,
+          hideSubmit: true,
           onChange: (next) => {
             local.lines = next;
             if (lineEditorReady) controls.setDirty(true);
+            const header = local.headerCtrl?.getValues() ?? headerInitial;
+            const totals = journalTotals(next, header.currency || ctx.session.baseCurrency || "USD");
+            totalValue.textContent = totals.valid ? totals.debit : "—";
+            updateSaveButton();
           },
           onSubmit: async (next) => {
             local.lines = next;
@@ -611,6 +746,9 @@ export function journalsScreen(ctx: ScreenContext): ScreenHandle {
           },
         });
         replaceChildren(linesHost, local.linesCtrl.element);
+        const initialTotals = journalTotals(local.lines, headerInitial.currency || ctx.session.baseCurrency || "USD");
+        totalValue.textContent = initialTotals.valid ? initialTotals.debit : "—";
+        updateSaveButton();
         lineEditorReady = true;
       },
     });
@@ -679,9 +817,14 @@ export function journalsScreen(ctx: ScreenContext): ScreenHandle {
     renderList();
     renderDetail();
     const tx = selectedTx();
-    if (tx && draftAllowed && String(tx.status) === "draft") {
-      openEditDraft(tx);
-    }
+    if (!tx) return;
+    void openDetailDrawer({
+      id: "sa-journal-drawer",
+      title: `Journal ${String(tx.id).slice(0, 8)} · ${String(tx.status)}`,
+      subtitle: "Journal details, split lines and lifecycle actions",
+      status: String(tx.status),
+      content: detailHost,
+    });
   }
 
   const subscribe = ctx.subscribePush
@@ -715,14 +858,13 @@ export function journalsScreen(ctx: ScreenContext): ScreenHandle {
       newJournalButton,
     ),
     section(
-      "Journals",
+      null,
       muted("Journal composer opens on demand via + New journal or by selecting a draft row; posted/voided entries stay inspectable with lifecycle actions."),
       summaryHost,
-      filterHost,
+      queryBarHost,
       listHost,
       pagerHost,
     ),
-    section("Selected journal", detailHost),
   );
 
   void (async () => {
@@ -734,7 +876,7 @@ export function journalsScreen(ctx: ScreenContext): ScreenHandle {
       currencies = currencyData.currencies;
       currencySet = currencyOptions(currencies);
       const filterAccount = makeOptions(accounts, (item) => `${item.code ? `${item.code} ` : ""}${item.name}`, (item) => String(item.id));
-      mountForm(filterHost, renderForm, formSpec("journal-filters", "Journal filters", [
+      filterCtrl = mountForm(filterHost, renderForm, formSpec("journal-filters", "Journal filters", [
         field("status", "Status", { control: "select", options: ["All statuses", "draft", "pending_approval", "posting_pending_worm", "posted", "reversed", "voided"] }),
         field("account", "Account", { control: "select", options: ["All accounts", ...filterAccount.options] }),
         field("fromDate", "From date", { inputType: "date", type: "date-iso" }),
@@ -742,6 +884,8 @@ export function journalsScreen(ctx: ScreenContext): ScreenHandle {
         field("q", "Search description or reference", { type: "text" }),
       ]), {
         initial: filterValues,
+        layout: "inline",
+        hideTitle: true,
         submitLabel: "Filter journals",
         onChange: (name, value) => {
           filterValues[name] = value;
@@ -752,6 +896,7 @@ export function journalsScreen(ctx: ScreenContext): ScreenHandle {
           await loadList();
         },
       });
+      renderPills();
       await loadList();
       if (disposed) return;
       newJournalButton.disabled = !draftAllowed;

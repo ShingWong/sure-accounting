@@ -172,8 +172,8 @@ export function statusBadge(status: string | null | undefined): HTMLElement {
   return h("span", { class: `sa-badge sa-badge--${slug}`, "data-status": value }, value);
 }
 
-export function section(title: string, ...children: Array<Node | string | null | undefined>): HTMLElement {
-  return h("section", { class: "sa-section" }, h("h2", null, title), ...children);
+export function section(title: string | null, ...children: Array<Node | string | null | undefined>): HTMLElement {
+  return h("section", { class: "sa-section" }, ...(title === null ? [] : [h("h2", null, title)]), ...children);
 }
 
 /** Clean one-line workbench header: `Section / Screen Title` left, actions right. */
@@ -265,6 +265,8 @@ export function mountForm(
   options: {
     initial?: Record<string, string>;
     submitLabel?: string;
+    layout?: "stack" | "grid" | "inline";
+    hideTitle?: boolean;
     onSubmit: (values: Record<string, string>) => Promise<void> | void;
     onCancel?: () => void;
     onChange?: (name: string, value: string) => void;
@@ -284,6 +286,8 @@ export function mountForm(
       errors,
       busy,
       ...(options.submitLabel ? { submitLabel: options.submitLabel } : {}),
+      ...(options.layout ? { layout: options.layout } : {}),
+      ...(options.hideTitle !== undefined ? { hideTitle: options.hideTitle } : {}),
       validate: true,
       onChange: (name: string, value: string) => {
         values[name] = value;
@@ -356,14 +360,69 @@ export function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+const LONG_TEXT_FIELD_NAMES = new Set([
+  "memo",
+  "description",
+  "notes",
+  "address",
+  "billingAddress",
+  "shippingAddress",
+  "svg",
+  "content",
+  "csvText",
+  "raw",
+  "bankContent",
+  "scheduleDescription",
+  "brandingAddressLines",
+  "brandingInvoiceTerms",
+  "brandingPaymentInstructions",
+  "brandingInvoiceFooter",
+  "aiContent",
+  "aiQuestion",
+]);
+
+const DECIMAL_FIELD_NAMES = new Set([
+  "amount",
+  "rate",
+  "fxRate",
+  "budgetAmount",
+  "unitPrice",
+  "quantity",
+  "taxAmount",
+  "debit",
+  "credit",
+  "price",
+  "balance",
+  "openingBalance",
+  "closingBalance",
+]);
+
 export function field(name: string, label: string, extra: Record<string, unknown> = {}): Record<string, unknown> {
+  const control = extra.control ?? "text";
+  const explicitInputMode = extra.inputMode ?? extra.inputmode;
+  const span =
+    extra.span !== undefined
+      ? extra.span
+      : control === "textarea" || LONG_TEXT_FIELD_NAMES.has(name)
+        ? "full"
+        : undefined;
+  const inputMode =
+    explicitInputMode !== undefined
+      ? explicitInputMode
+      : control === "select" || control === "password"
+        ? undefined
+        : DECIMAL_FIELD_NAMES.has(name)
+          ? "decimal"
+          : extra.inputType === "number" || extra.type === "integer"
+            ? "numeric"
+            : undefined;
   return {
     name,
     label,
     help: typeof extra.help === "string" ? extra.help : "",
     group: null,
     required: Boolean(extra.required),
-    control: extra.control ?? "text",
+    control,
     inputType: extra.inputType ?? "text",
     type: extra.type ?? "text",
     ...(extra.options ? { options: extra.options } : {}),
@@ -382,6 +441,8 @@ export function field(name: string, label: string, extra: Record<string, unknown
     },
     sanitize: extra.sanitize ?? ["trim"],
     source: null,
+    ...(span !== undefined ? { span } : {}),
+    ...(inputMode !== undefined ? { inputMode } : {}),
   };
 }
 

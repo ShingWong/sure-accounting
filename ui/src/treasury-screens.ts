@@ -39,6 +39,7 @@ import {
 import {
   accountOptions,
   contactOptions,
+  consumeFormOpen,
   currencyOptions,
   formSpec,
   handleActionError,
@@ -50,7 +51,7 @@ import {
 } from "./workbench.ts";
 import { subRat, wireOf, parseDecimal, RAT_ZERO, decimalsForFraction, formatRatFixed } from "./rational.ts";
 import { renderJournalLines, type JournalLineDraft, type JournalLinesController } from "./journal-lines.ts";
-import { openFormDialog, openModalDialog, type ModalDialogControls } from "./dialogs.ts";
+import { openConfirmDialog, openFormDialog, openModalDialog, type ModalDialogControls } from "./dialogs.ts";
 import type { ScreenContext, ScreenHandle } from "./screens.ts";
 
 type FormCtrl = ReturnType<typeof mountForm>;
@@ -76,7 +77,7 @@ export function bankScreen(ctx: ScreenContext): ScreenHandle {
     return { element: root };
   }
   const manage = canBankManage(ctx.session);
-  const filterHost = h("div");
+  const filterHost = h("div", { class: "sure-query-bar" });
   const summaryHost = h("h3");
   const statementsHost = h("div", { class: "sa-table-wrap" });
   const detailHost = h("div");
@@ -306,8 +307,8 @@ export function bankScreen(ctx: ScreenContext): ScreenHandle {
           { name: "format", label: "Format" },
           { name: "status", label: "Status" },
           { name: "period", label: "Statement period" },
-          { name: "lines", label: "Lines" },
-          { name: "ending", label: "Ending balance" },
+          { name: "lines", label: "Lines", numeric: true },
+          { name: "ending", label: "Ending balance", numeric: true },
         ],
         rows,
         idKey: "id",
@@ -393,7 +394,7 @@ export function bankScreen(ctx: ScreenContext): ScreenHandle {
             { name: "description", label: "Description" },
             { name: "reference", label: "Reference" },
             { name: "fitid", label: "FITID" },
-            { name: "amount", label: "Amount" },
+            { name: "amount", label: "Amount", numeric: true },
             { name: "state", label: "State" },
           ],
           rows,
@@ -413,7 +414,7 @@ export function bankScreen(ctx: ScreenContext): ScreenHandle {
           { name: "status", label: "Status" },
           { name: "startedBy", label: "Started by" },
           { name: "startedAt", label: "Started" },
-          { name: "difference", label: "Difference" },
+          { name: "difference", label: "Difference", numeric: true },
         ],
         rows: sessions.map((session) => ({
           id: session.id,
@@ -435,7 +436,7 @@ export function bankScreen(ctx: ScreenContext): ScreenHandle {
           { name: "matchField", label: "Match field" },
           { name: "pattern", label: "Pattern" },
           { name: "account", label: "Account" },
-          { name: "priority", label: "Priority" },
+          { name: "priority", label: "Priority", numeric: true },
         ],
         rows: rules.map((rule) => ({
           id: rule.id,
@@ -481,7 +482,7 @@ export function bankScreen(ctx: ScreenContext): ScreenHandle {
     root,
     screenHeader("Treasury", "Bank Reconciliation", ...headerActions),
     section(
-      "Bank reconciliation",
+      null,
       manage
         ? muted("Import CSV/OFX/QFX/QIF/MT940 statements, match candidates and manage reconciliation sessions from on-demand dialogs; statement/session/rule tables stay list-first.")
         : muted("Bank import and reconciliation require bookkeeper, controller or company_owner."),
@@ -511,6 +512,8 @@ export function bankScreen(ctx: ScreenContext): ScreenHandle {
       field("q", "Search filename", { type: "text" }),
     ]), {
       initial: filterValues,
+      layout: "inline",
+      hideTitle: true,
       submitLabel: "Filter statements",
       onChange: (name, value) => {
         filterValues[name] = value;
@@ -523,6 +526,7 @@ export function bankScreen(ctx: ScreenContext): ScreenHandle {
     await loadAll();
     if (disposed) return;
     bankReconcileButton.disabled = !manage;
+    if (consumeFormOpen("bank-import") && manage) openImportDialog();
   })();
   return { element: root };
 }
@@ -597,7 +601,7 @@ export function budgetsScreen(ctx: ScreenContext): ScreenHandle {
           { name: "name", label: "Budget" },
           { name: "fiscalYear", label: "Fiscal year" },
           { name: "status", label: "Status" },
-          { name: "amountCount", label: "Amounts" },
+          { name: "amountCount", label: "Amounts", numeric: true },
           { name: "memo", label: "Accounts" },
         ],
         rows: budgets.map((budget) => {
@@ -678,9 +682,9 @@ export function budgetsScreen(ctx: ScreenContext): ScreenHandle {
         columns: [
           { name: "account", label: "Account" },
           { name: "period", label: "Period" },
-          { name: "budget", label: "Budget" },
-          { name: "actual", label: "Actual" },
-          { name: "variance", label: "Variance" },
+          { name: "budget", label: "Budget", numeric: true },
+          { name: "actual", label: "Actual", numeric: true },
+          { name: "variance", label: "Variance", numeric: true },
         ],
         rows,
         idKey: "id",
@@ -696,7 +700,7 @@ export function budgetsScreen(ctx: ScreenContext): ScreenHandle {
     field("budgetId", "Existing budget", { control: "select", options: ["Select budget", ...budgetSet.options] }),
     field("budgetAccount", "Account", { control: "select", options: accountSet.options }),
     field("budgetPeriod", "Period", { type: "fiscal-period", placeholder: "2026-01" }),
-    field("budgetAmount", "Amount", { type: "text", inputmode: "decimal" }),
+    field("budgetAmount", "Amount", { type: "text", inputMode: "decimal" }),
   ];
 
   const openBudgetSetupDialog = (prefill: { action?: string; budgetId?: string } = {}): void => {
@@ -895,7 +899,7 @@ export function budgetsScreen(ctx: ScreenContext): ScreenHandle {
     root,
     screenHeader("Treasury", "Budgets & Dimensions", ...headerActions),
     section(
-      "Budgets & Dimensions",
+      null,
       budgetManage
         ? muted("List-first budgets, exact variance projections and dimensions; Budget setup and dimension forms open in dialogs via the header actions.")
         : muted("Budget setup requires bookkeeper, controller or company_owner; read-only variance remains available below."),
@@ -910,9 +914,11 @@ export function budgetsScreen(ctx: ScreenContext): ScreenHandle {
     accountSet = accountOptions(accounts);
     if (!budgetManage) renderReadOnlyVariance();
     await loadAll();
+    if (disposed) return;
     budgetButton.disabled = !budgetManage;
     costCenterButton.disabled = !dimensionManage;
     jobButton.disabled = !dimensionManage;
+    if (consumeFormOpen("budget") && budgetManage) openBudgetSetupDialog();
   })();
   return { element: root };
 }
@@ -1244,7 +1250,7 @@ export function scheduledScreen(ctx: ScreenContext): ScreenHandle {
     root,
     screenHeader("Treasury", "Scheduled Journals", newButton),
     section(
-      "Scheduled journals",
+      null,
       manage
         ? muted("List-first recurring journal templates with real account pickers and balanced exact split lines; the composer opens on demand via + New.")
         : muted("Recurring journal composer requires scheduled:manage. Read-only role: schedule list and runs remain visible."),
@@ -1271,7 +1277,7 @@ export function fxScreen(ctx: ScreenContext): ScreenHandle {
     return { element: root };
   }
   const manage = canFxManage(ctx.session);
-  const readonlyHost = h("div");
+  const readonlyHost = h("div", { class: "sure-query-bar" });
   const statusHost = h("p", { class: "sa-muted", role: "status" });
   const resultHost = h("div", { class: "sa-table-wrap" });
   let currencies: Rec[] = [];
@@ -1300,7 +1306,7 @@ export function fxScreen(ctx: ScreenContext): ScreenHandle {
           columns: [
             { name: "account", label: "Account" },
             { name: "currency", label: "Currency" },
-            { name: "amount", label: "Amount" },
+            { name: "amount", label: "Amount", numeric: true },
           ],
           rows: rows.slice(0, 50).map((row: Rec, index: number) => ({
             id: `${String(row.accountId ?? index)}-${index}`,
@@ -1335,6 +1341,8 @@ export function fxScreen(ctx: ScreenContext): ScreenHandle {
         fxDate: todayIso(),
         fxAction: "consolidate",
       },
+      layout: "inline",
+      hideTitle: true,
       submitLabel: "Run consolidation",
       onSubmit: async (values) => {
         const toMnemonic = currencies.find((currency) => String(currency.id) === currencySet.resolve(val(values, "fxTo")))?.mnemonic;
@@ -1375,7 +1383,7 @@ export function fxScreen(ctx: ScreenContext): ScreenHandle {
       spec: formSpec("fx-actions", "Exchange rate / FX actions", [
         field("fxFrom", "From currency", { required: true, control: "select", options }),
         field("fxTo", "To currency", { required: true, control: "select", options }),
-        field("fxRate", "Rate (exact decimal or rational)", { required: true, type: "text", inputmode: "decimal" }),
+        field("fxRate", "Rate (exact decimal or rational)", { required: true, type: "text", inputMode: "decimal" }),
         field("fxDate", "Date", { required: true, inputType: "date", type: "date-iso" }),
         field("fxAction", "Action", { required: true, control: "select", options: ["set-rate", "revalue", "consolidate"] }),
       ]),
@@ -1458,7 +1466,7 @@ export function fxScreen(ctx: ScreenContext): ScreenHandle {
       fxButton,
     ),
     section(
-      "Multi-Currency FX",
+      null,
       muted("Exchange rate / FX actions open on demand via + Set FX Rate; unrealized/realized FX postings and exact consolidation use currency pickers."),
       readonlyHost,
       statusHost,
@@ -1467,7 +1475,9 @@ export function fxScreen(ctx: ScreenContext): ScreenHandle {
   );
   if (!manage) renderReadOnlyForm();
   void loadCurrenciesForFx().then(() => {
+    if (disposed) return;
     if (fxButton) fxButton.disabled = !manage;
+    if (consumeFormOpen("fx") && manage) openFxDialog();
   });
   return { element: root };
 }
@@ -1481,19 +1491,22 @@ export function aiScreen(ctx: ScreenContext): ScreenHandle {
   }
   const canManage = canAiManage(ctx.session);
   const canApprove = canAiApprove(ctx.session);
-  const ingestHost = h("div");
-  const reviewHost = h("div");
-  const qaHost = h("div");
   const summaryHost = h("h3");
+  const pillsHost = h("div", { class: "sure-pills", role: "group", "aria-label": "AI proposal status filter" });
   const proposalsHost = h("div", { class: "sa-table-wrap" });
-  const checklistHost = h("div", { class: "sa-table-wrap" });
-  const qaAnswer = h("p", { class: "sa-muted", role: "status" });
   let proposals: Rec[] = [];
-  let proposalSet = makeOptions([], (item) => `${item.skillName} — ${item.status} — ${item.proposedPayload?.contactName ?? item.proposedPayload?.description ?? item.proposedPayload?.kind ?? "proposal"}`, (item) => String(item.id));
-  let reviewCtrl: FormCtrl | null = null;
-  let reviewDirty = false;
+  let activeFilter: "all" | "pending" | "approved" | "rejected" = "all";
+  const busyIds = new Set<string>();
   let loadSeq = 0;
   let disposed = false;
+
+  const proposalStatusGroup = (status: unknown): "pending" | "approved" | "rejected" | "other" => {
+    const value = String(status ?? "");
+    if (value === "pending") return "pending";
+    if (value === "approved" || value === "applied") return "approved";
+    if (value === "rejected") return "rejected";
+    return "other";
+  };
 
   const loadAll = async (): Promise<void> => {
     const seq = ++loadSeq;
@@ -1501,20 +1514,130 @@ export function aiScreen(ctx: ScreenContext): ScreenHandle {
       const data = await api<{ proposals: Rec[] }>("/api/ai/proposals");
       if (disposed || seq !== loadSeq) return;
       proposals = data.proposals ?? [];
-      proposalSet = makeOptions(
-        proposals,
-        (item) => `${item.skillName} — ${item.status} — ${item.proposedPayload?.contactName ?? item.proposedPayload?.description ?? item.proposedPayload?.kind ?? "proposal"}`,
-        (item) => String(item.id),
-      );
       renderProposals();
-      renderReview();
     } catch (error) {
       if (disposed || seq !== loadSeq) return;
       notify("error", errorWithCode(error));
     }
   };
 
+  const approveProposal = async (proposal: Rec): Promise<void> => {
+    const id = String(proposal.id);
+    if (busyIds.has(id)) return;
+    busyIds.add(id);
+    renderProposals();
+    let post = false;
+    try {
+      const payload = proposal.proposedPayload ?? {};
+      const summary = payload.contactName ?? payload.description ?? payload.kind ?? "proposal";
+      const confirmed = await openConfirmDialog({
+        title: "Approve AI proposal?",
+        detail: `Approve ${String(proposal.skillName ?? "AI proposal")} — ${String(summary)}? Human approval is recorded with MFA/RBAC checks.`,
+        confirmLabel: "Approve proposal",
+        checkbox: {
+          id: "sa-ai-approve-post",
+          label: "Post approved proposal to GL",
+          checked: false,
+          onValue: (checked) => {
+            post = checked;
+          },
+        },
+      });
+      if (!confirmed || disposed) return;
+      await api(`/api/ai/proposals/${encodeURIComponent(id)}/approve`, {
+        method: "POST",
+        body: { post },
+      });
+      if (disposed) return;
+      clearConflictBanner();
+      notify("success", post ? "AI proposal approved and posted to GL." : "AI proposal approved.");
+      await loadAll();
+      void ctx.stores.accounts.fetch().catch(() => undefined);
+      void ctx.stores.transactions.fetch().catch(() => undefined);
+    } catch (error) {
+      if (disposed) return;
+      if (isConflictError(error)) {
+        await ctx.resync(error, async () => {
+          await loadAll();
+        });
+        return;
+      }
+      notify("error", errorWithCode(error));
+    } finally {
+      busyIds.delete(id);
+      if (!disposed) renderProposals();
+    }
+  };
+
+  const rejectProposal = async (proposal: Rec): Promise<void> => {
+    const id = String(proposal.id);
+    if (busyIds.has(id)) return;
+    busyIds.add(id);
+    renderProposals();
+    try {
+      const confirmed = await openConfirmDialog({
+        title: "Reject AI proposal?",
+        detail: `Reject ${String(proposal.skillName ?? "AI proposal")}? No accounting records will be created.`,
+        confirmLabel: "Reject proposal",
+        danger: true,
+      });
+      if (!confirmed || disposed) return;
+      await api(`/api/ai/proposals/${encodeURIComponent(id)}/reject`, {
+        method: "POST",
+        body: {},
+      });
+      if (disposed) return;
+      clearConflictBanner();
+      notify("success", "AI proposal rejected.");
+      await loadAll();
+    } catch (error) {
+      if (disposed) return;
+      if (isConflictError(error)) {
+        await ctx.resync(error, async () => {
+          await loadAll();
+        });
+        return;
+      }
+      notify("error", errorWithCode(error));
+    } finally {
+      busyIds.delete(id);
+      if (!disposed) renderProposals();
+    }
+  };
+
+  const renderPills = (): void => {
+    const defs: Array<[string, "all" | "pending" | "approved" | "rejected"]> = [
+      ["All", "all"],
+      ["Pending", "pending"],
+      ["Approved", "approved"],
+      ["Rejected", "rejected"],
+    ];
+    replaceChildren(
+      pillsHost,
+      ...defs.map(([label, key]) => {
+        const count = proposals.filter((item) => key === "all" || proposalStatusGroup(item.status) === key).length;
+        return h(
+          "button",
+          {
+            type: "button",
+            class: "sure-pill",
+            "data-ai-pill": key,
+            "aria-pressed": activeFilter === key ? "true" : "false",
+            onclick: () => {
+              activeFilter = key;
+              renderProposals();
+            },
+          },
+          label,
+          h("span", { class: "sure-pill__count" }, String(count)),
+        );
+      }),
+    );
+  };
+
   const renderProposals = (): void => {
+    renderPills();
+    const visible = proposals.filter((item) => activeFilter === "all" || proposalStatusGroup(item.status) === activeFilter);
     replaceChildren(
       proposalsHost,
       renderTable({
@@ -1522,165 +1645,189 @@ export function aiScreen(ctx: ScreenContext): ScreenHandle {
           { name: "skillName", label: "Skill" },
           { name: "status", label: "Status" },
           { name: "summary", label: "Summary" },
-          { name: "confidence", label: "Confidence" },
+          { name: "confidence", label: "Confidence", numeric: true },
           { name: "createdAt", label: "Created" },
+          { name: "actions", label: "Actions" },
         ],
-        rows: proposals.map((item) => ({
-          id: item.id,
-          skillName: item.skillName,
-          status: statusBadge(item.status),
-          summary: item.proposedPayload?.contactName ?? item.proposedPayload?.description ?? item.proposedPayload?.kind ?? "",
-          confidence: item.confidence ? numCell(formatRational(item.confidence, 2)) : "",
-          createdAt: item.createdAt ?? "",
-        })),
+        rows: visible.map((item) => {
+          const payload = item.proposedPayload ?? {};
+          const canAct = canApprove && String(item.status) === "pending";
+          const actions = canAct
+            ? h(
+                "div",
+                { class: "sa-form__actions" },
+                h(
+                  "button",
+                  {
+                    id: `sa-ai-approve-${String(item.id)}`,
+                    type: "button",
+                    class: "btn-primary",
+                    disabled: busyIds.has(String(item.id)),
+                    onclick: () => void approveProposal(item),
+                  },
+                  "Approve",
+                ),
+                h(
+                  "button",
+                  {
+                    id: `sa-ai-reject-${String(item.id)}`,
+                    type: "button",
+                    class: "btn-secondary",
+                    disabled: busyIds.has(String(item.id)),
+                    onclick: () => void rejectProposal(item),
+                  },
+                  "Reject",
+                ),
+              )
+            : "";
+          return {
+            id: item.id,
+            skillName: item.skillName,
+            status: statusBadge(item.status),
+            summary: payload.contactName ?? payload.description ?? payload.kind ?? "",
+            confidence: item.confidence ? numCell(formatRational(item.confidence, 2)) : "",
+            createdAt: item.createdAt ?? "",
+            actions,
+          };
+        }),
         idKey: "id",
-        emptyText: "No AI proposals yet.",
+        emptyText: "No AI proposals match this filter.",
       }) as HTMLElement,
     );
-    summaryHost.textContent = `${proposals.length} AI proposal(s) · ${proposals.filter((item) => item.status === "pending").length} pending human review.`;
+    const pendingCount = proposals.filter((item) => proposalStatusGroup(item.status) === "pending").length;
+    summaryHost.textContent = `${proposals.length} AI proposal(s) · ${pendingCount} pending human review.${canApprove ? "" : " Approval/rejection requires ai:approve (controller or company_owner) and verified MFA."}`;
   };
 
-  const renderIngest = (): void => {
+  const openIngestModal = (): void => {
     if (!canManage) {
-      replaceChildren(ingestHost, muted("AI ingestion/categorization requires ai:manage."));
+      notify("error", "AI ingestion/categorization requires ai:manage.");
       return;
     }
-    const ingestForm = h("div");
-    mountForm(ingestForm, renderForm, formSpec("ai-ingest", "AI document ingestion", [
-      field("aiFilename", "Filename", { required: true, type: "text" }),
-      field("aiMimeType", "MIME type", { type: "text" }),
-      field("aiContent", "Document text", { required: true, control: "textarea", type: "text" }),
-    ]), {
-      initial: {
-        aiFilename: "receipt.txt",
-        aiMimeType: "text/plain",
-        aiContent: "Vendor: Acme Supplies\nDate: 2026-03-05\nTotal: 25.00\nAccount: 5100",
-      },
-      submitLabel: "Create AI proposal",
-      onSubmit: async (values) => {
-        try {
-          await api("/api/ai/ingest", {
-            method: "POST",
-            body: {
-              filename: val(values, "aiFilename"),
-              mimeType: val(values, "aiMimeType") || "text/plain",
-              content: val(values, "aiContent"),
-            },
-          });
-          clearConflictBanner();
-          notify("success", "AI proposal queued for human review.");
-          await loadAll();
-        } catch (error) {
-          if (isConflictError(error)) {
-            await ctx.resync(error, async () => {
+    void openModalDialog({
+      title: "Ingest document",
+      subtitle: "Queue a document for AI proposal generation and human review.",
+      className: "sa-composer-dialog",
+      onBuild: (controls) => {
+        const host = h("div");
+        replaceChildren(controls.body, host);
+        mountForm(host, renderForm, formSpec("ai-ingest", "AI document ingestion", [
+          field("aiFilename", "Filename", { required: true, type: "text" }),
+          field("aiMimeType", "MIME type", { type: "text" }),
+          field("aiContent", "Document text", { required: true, control: "textarea", type: "text", span: "full" }),
+        ]), {
+          initial: {
+            aiFilename: "receipt.txt",
+            aiMimeType: "text/plain",
+            aiContent: "Vendor: Acme Supplies\nDate: 2026-03-05\nTotal: 25.00\nAccount: 5100",
+          },
+          layout: "grid",
+          hideTitle: true,
+          submitLabel: "Create AI proposal",
+          onChange: () => controls.setDirty(true),
+          onSubmit: async (values) => {
+            controls.setBusy(true);
+            controls.setError("");
+            try {
+              await api("/api/ai/ingest", {
+                method: "POST",
+                body: {
+                  filename: val(values, "aiFilename"),
+                  mimeType: val(values, "aiMimeType") || "text/plain",
+                  content: val(values, "aiContent"),
+                },
+              });
+              if (disposed) return;
+              clearConflictBanner();
+              notify("success", "AI proposal queued for human review.");
+              controls.setDirty(false);
               await loadAll();
-            });
-            return;
-          }
-          throw new Error(errorWithCode(error));
-        }
-      },
-    });
-    replaceChildren(ingestHost, ingestForm);
-  };
-
-  const renderReview = (): void => {
-    if (!canApprove) {
-      replaceChildren(reviewHost, muted("Approving/rejecting AI proposals requires ai:approve (controller or company_owner) and verified MFA."));
-      reviewCtrl = null;
-      return;
-    }
-    if (reviewCtrl && reviewDirty) return;
-    const current = reviewCtrl?.getValues();
-    const previous = current?.aiProposal ?? "Select proposal";
-    reviewCtrl = mountForm(reviewHost, renderForm, formSpec("ai-review", "Review AI proposal", [
-      field("aiProposal", "Proposal", { required: true, control: "select", options: ["Select proposal", ...proposalSet.options] }),
-      field("aiDecision", "Decision", { required: true, control: "select", options: ["approve", "reject"] }),
-      field("aiPost", "Post approved proposal to GL", { control: "select", options: ["false", "true"] }),
-    ]), {
-      initial: {
-        aiProposal: proposalSet.options.includes(previous) ? previous : "Select proposal",
-        aiDecision: current?.aiDecision || "approve",
-        aiPost: current?.aiPost || "false",
-      },
-      submitLabel: "Submit review",
-      onChange: () => {
-        reviewDirty = true;
-      },
-      onSubmit: async (values) => {
-        reviewDirty = false;
-        const id = proposalSet.resolve(val(values, "aiProposal"));
-        if (!id) throw new Error("Choose a proposal to review.");
-        const decision = val(values, "aiDecision");
-        try {
-          if (decision === "approve") {
-            await api(`/api/ai/proposals/${encodeURIComponent(id)}/approve`, {
-              method: "POST",
-              body: { post: toBool(val(values, "aiPost")) },
-            });
-          } else {
-            await api(`/api/ai/proposals/${encodeURIComponent(id)}/reject`, { method: "POST", body: {} });
-          }
-          clearConflictBanner();
-          notify("success", `AI proposal ${decision === "approve" ? "approved" : "rejected"}.`);
-          await loadAll();
-          void ctx.stores.accounts.fetch().catch(() => undefined);
-          void ctx.stores.transactions.fetch().catch(() => undefined);
-        } catch (error) {
-          if (isConflictError(error)) {
-            await ctx.resync(error, async () => {
-              await loadAll();
-            });
-            return;
-          }
-          throw new Error(errorWithCode(error));
-        }
+              if (disposed) return;
+              controls.close();
+            } catch (error) {
+              if (disposed) return;
+              if (isConflictError(error)) {
+                controls.setDirty(false);
+                controls.close();
+                await ctx.resync(error, async () => {
+                  await loadAll();
+                });
+                return;
+              }
+              controls.setError(errorWithCode(error));
+            } finally {
+              if (!disposed) controls.setBusy(false);
+            }
+          },
+        });
       },
     });
   };
 
-  const renderQa = (): void => {
-    mountForm(qaHost, renderForm, formSpec("ai-qa", "Financial Q&A / month-end checklist", [
-      field("aiQuestion", "Question", { required: true, control: "textarea", type: "text" }),
-      field("aiAsOf", "Checklist as of", { inputType: "date", type: "date-iso" }),
-      field("aiQaAction", "Action", { required: true, control: "select", options: ["ask", "checklist"] }),
-    ]), {
-      initial: { aiQuestion: "What is the cash balance?", aiAsOf: todayIso(), aiQaAction: "ask" },
-      submitLabel: "Ask / run checklist",
-      onSubmit: async (values) => {
-        try {
-          if (val(values, "aiQaAction") === "ask") {
-            const result = await api<Rec>("/api/ai/qa", { method: "POST", body: { question: val(values, "aiQuestion") } });
-            qaAnswer.textContent = String(result.answer ?? "");
-            replaceChildren(checklistHost);
-          } else {
-            const result = await api<Rec>(`/api/ai/checklist?asOf=${encodeURIComponent(val(values, "aiAsOf"))}`);
-            replaceChildren(
-              checklistHost,
-              renderTable({
-                columns: [
-                  { name: "label", label: "Check" },
-                  { name: "status", label: "Status" },
-                  { name: "count", label: "Count" },
-                  { name: "detail", label: "Detail" },
-                ],
-                rows: (result.items ?? []).map((item: Rec, index: number) => ({
-                  ...item,
-                  id: item.id ?? `item-${index}`,
-                  status: statusBadge(item.status),
-                })),
-                idKey: "id",
-                emptyText: "Checklist empty.",
-              }) as HTMLElement,
-            );
-          }
-        } catch (error) {
-          if (isConflictError(error)) {
-            await ctx.resync(error, async () => {});
-            return;
-          }
-          notify("error", errorWithCode(error));
-        }
+  const openQaModal = (): void => {
+    void openModalDialog({
+      title: "Financial Q&A / month-end checklist",
+      subtitle: "Ask read-only questions or run the month-end checklist against the active scope.",
+      className: "sa-composer-dialog",
+      onBuild: (controls) => {
+        const formHost = h("div");
+        const answerHost = h("p", { class: "sa-muted", role: "status" });
+        const checklistHost = h("div", { class: "sa-table-wrap" });
+        replaceChildren(controls.body, formHost, answerHost, checklistHost);
+        mountForm(formHost, renderForm, formSpec("ai-qa", "Financial Q&A / month-end checklist", [
+          field("aiQuestion", "Question", { required: true, control: "textarea", type: "text", span: "full" }),
+          field("aiAsOf", "Checklist as of", { inputType: "date", type: "date-iso" }),
+          field("aiQaAction", "Action", { required: true, control: "select", options: ["ask", "checklist"] }),
+        ]), {
+          initial: { aiQuestion: "What is the cash balance?", aiAsOf: todayIso(), aiQaAction: "ask" },
+          layout: "grid",
+          hideTitle: true,
+          submitLabel: "Ask / run checklist",
+          onChange: () => controls.setDirty(true),
+          onSubmit: async (values) => {
+            controls.setBusy(true);
+            controls.setError("");
+            try {
+              if (val(values, "aiQaAction") === "ask") {
+                const result = await api<Rec>("/api/ai/qa", { method: "POST", body: { question: val(values, "aiQuestion") } });
+                if (disposed) return;
+                answerHost.textContent = String(result.answer ?? "");
+                replaceChildren(checklistHost);
+              } else {
+                const result = await api<Rec>(`/api/ai/checklist?asOf=${encodeURIComponent(val(values, "aiAsOf"))}`);
+                if (disposed) return;
+                answerHost.textContent = "";
+                replaceChildren(
+                  checklistHost,
+                  renderTable({
+                    columns: [
+                      { name: "label", label: "Check" },
+                      { name: "status", label: "Status" },
+                      { name: "count", label: "Count", numeric: true },
+                      { name: "detail", label: "Detail" },
+                    ],
+                    rows: (result.items ?? []).map((item: Rec, index: number) => ({
+                      ...item,
+                      id: item.id ?? `item-${index}`,
+                      status: statusBadge(item.status),
+                    })),
+                    idKey: "id",
+                    emptyText: "Checklist empty.",
+                  }) as HTMLElement,
+                );
+              }
+              controls.setDirty(false);
+            } catch (error) {
+              if (disposed) return;
+              if (isConflictError(error)) {
+                await ctx.resync(error, async () => {});
+                return;
+              }
+              controls.setError(errorWithCode(error));
+            } finally {
+              if (!disposed) controls.setBusy(false);
+            }
+          },
+        });
       },
     });
   };
@@ -1695,17 +1842,24 @@ export function aiScreen(ctx: ScreenContext): ScreenHandle {
     disposed = true;
   });
 
+  const ingestButton = canManage
+    ? actionButton("sa-ai-ingest-open", "Ingest document", openIngestModal, { primary: true })
+    : null;
+  const qaButton = actionButton("sa-ai-qa-open", "Q&A / Checklist", openQaModal);
   replaceChildren(
     root,
-    screenHeader("Reports", "AI Assistant"),
-    section("AI proposals", muted("Optional lazy AI workflows with human review, MFA/RBAC approval, policy-gated GL posting and read-only Q&A."), summaryHost, proposalsHost),
-    section("AI document ingestion", ingestHost),
-    section("Review AI proposal", reviewHost),
-    section("Financial Q&A / month-end checklist", qaHost, qaAnswer, checklistHost),
+    screenHeader("Reports", "AI Assistant", ingestButton, qaButton),
+    section(
+      "AI proposals",
+      muted("Optional lazy AI workflows with human review, MFA/RBAC approval, policy-gated GL posting and read-only Q&A."),
+      summaryHost,
+      pillsHost,
+      proposalsHost,
+    ),
   );
-  renderIngest();
-  renderReview();
-  renderQa();
-  void loadAll();
+  void loadAll().finally(() => {
+    if (disposed) return;
+    if (consumeFormOpen("ai-ingest") && canManage) openIngestModal();
+  });
   return { element: root };
 }

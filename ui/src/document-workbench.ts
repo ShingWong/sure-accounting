@@ -64,10 +64,11 @@ import {
   linePayload,
   parseDocumentLines,
   renderDocumentLines,
+  type DocumentLineTotals,
   type DocumentLinesController,
 } from "./document-lines.ts";
 import type { ScreenContext, ScreenHandle } from "./screens.ts";
-import { openConfirmDialog, openModalDialog, type ModalDialogControls } from "./dialogs.ts";
+import { closeActiveDetailDrawer, openConfirmDialog, openDetailDrawer, openModalDialog, updateDetailDrawer, type ModalDialogControls } from "./dialogs.ts";
 
 type FormCtrl = ReturnType<typeof mountForm>;
 
@@ -121,8 +122,9 @@ export function documentWorkbenchScreen(ctx: ScreenContext, side: "ar" | "ap"): 
   const mailEnabled = Boolean(ctx.session.modules.mail);
   const authActive = Boolean(ctx.session.authActive);
 
-  const filterHost = h("div");
+  const filterHost = h("div", { class: "sure-query-bar" });
   const summaryHost = h("h3");
+  const moneyBarHost = h("div", { class: "sure-money-bar", "aria-label": "Document status summary" });
   const listHost = h("div", { class: "sa-table-wrap" });
   const pagerHost = h("div");
   const detailHost = h("div");
@@ -152,6 +154,7 @@ export function documentWorkbenchScreen(ctx: ScreenContext, side: "ar" | "ap"): 
   };
   let loadSeq = 0;
   let disposed = false;
+  let activeMoneyBucket: "draft" | "open" | "overdue" | "paid" | null = null;
 
   const docTypeLabel = (docType: string): string => (docType === creditDocType ? (isAr ? "Credit notes" : "Bill credits") : (isAr ? "Invoices" : "Bills"));
   const allowedDocTypeLabel = (docType: string): string => (docType === creditDocType ? (isAr ? "Credit note" : "Bill credit") : (isAr ? "Invoice" : "Bill"));
@@ -278,17 +281,80 @@ export function documentWorkbenchScreen(ctx: ScreenContext, side: "ar" | "ap"): 
     }
   };
 
-  const visibleDocs = (): Rec[] => {
-    const aging = filterValues.filterAging ?? "Any aging";
-    if (aging === "Any aging") return docs;
+  const docBucket = (doc: Rec, asOf = todayIso()): "draft" | "open" | "overdue" | "paid" | null => {
+    const status = String(doc.status ?? "");
+    if (status === "draft") return "draft";
+    if (status === "paid") return "paid";
+    if (status === "voided") return null;
+    if (status === "posted" || status === "approved") {
+      const due = String(doc.dueDate ?? doc.issueDate ?? "");
+      if (due && due < asOf) return "overdue";
+      return "open";
+    }
+    return null;
+  };
+
+  const renderMoneyBar = (): void => {
     const asOf = todayIso();
-    return docs.filter((doc) => {
+    const primaryCurrencyId = String(ctx.session.baseCurrencyId ?? currencies[0]?.id ?? "");
+    const defs: Array<{ id: "draft" | "open" | "overdue" | "paid"; label: string; tone: string }> = [
+      { id: "draft", label: "Draft", tone: "draft" },
+      { id: "open", label: "Open", tone: "open" },
+      { id: "overdue", label: "Overdue", tone: "overdue" },
+      { id: "paid", label: "Paid", tone: "paid" },
+    ];
+    const tiles = defs.map((def) => {
+      const matches = docs.filter((doc) => docBucket(doc, asOf) === def.id);
+      const primaryMatches = matches.filter((doc) => !primaryCurrencyId || String(doc.currencyId) === primaryCurrencyId);
+      const total = primaryMatches.reduce((sum, doc) => addRat(sum, ratFromWire(doc.total)), RAT_ZERO);
+      const hasForeign = primaryMatches.length !== matches.length;
+      const decimals = currencyDecimals(primaryCurrencyId);
+      let totalText = formatRatFixed(total, decimals);
+      if (primaryMatches.length === 0 && matches.length > 0) {
+        const byCurrency = new Map<string, Rat>();
+        for (const doc of matches) {
+          const key = String(doc.currencyId ?? "");
+          byCurrency.set(key, addRat(byCurrency.get(key) ?? RAT_ZERO, ratFromWire(doc.total)));
+        }
+        totalText = [...byCurrency.entries()]
+          .map(([currencyId, bucketTotal]) => `${formatRatFixed(bucketTotal, currencyDecimals(currencyId))} ${currencyMnemonic(currencyId)}`.trim())
+          .join(" + ");
+      }
+      const totalLabel = primaryMatches.length === 0 && matches.length > 0 ? totalText : `${totalText} ${currencyMnemonic(primaryCurrencyId)}`.trim();
+      return h(
+        "button",
+        {
+          type: "button",
+          class: `sure-money-bar__tile sure-money-bar__tile--${def.tone}`,
+          "data-money-bucket": def.id,
+          "aria-pressed": activeMoneyBucket === def.id ? "true" : "false",
+          onclick: () => {
+            activeMoneyBucket = activeMoneyBucket === def.id ? null : def.id;
+            renderList();
+          },
+        },
+        h("span", { class: "sure-money-bar__label" }, def.label),
+        h("span", { class: "sure-money-bar__value" }, totalLabel),
+        h("span", { class: "sure-money-bar__meta" }, `${matches.length} document${matches.length === 1 ? "" : "s"}${hasForeign ? " · includes other currencies" : ""}`),
+      );
+    });
+    replaceChildren(moneyBarHost, ...tiles);
+  };
+
+  const visibleDocs = (): Rec[] => {
+    let visible = docs;
+    if (activeMoneyBucket) visible = visible.filter((doc) => docBucket(doc) === activeMoneyBucket);
+    const aging = filterValues.filterAging ?? "Any aging";
+    if (aging === "Any aging") return visible;
+    const asOf = todayIso();
+    return visible.filter((doc) => {
       if (String(doc.status) !== "posted") return false;
       return agingBucket(String(doc.dueDate ?? doc.issueDate ?? asOf), asOf) === aging;
     });
   };
 
   const renderList = (): void => {
+    renderMoneyBar();
     const visible = visibleDocs();
     const rows = visible.map((doc) => ({
       id: doc.id,
@@ -312,7 +378,7 @@ export function documentWorkbenchScreen(ctx: ScreenContext, side: "ar" | "ap"): 
           { name: "issueDate", label: "Issue date" },
           { name: "dueDate", label: "Due date" },
           { name: "currency", label: "Currency" },
-          { name: "total", label: "Total" },
+          { name: "total", label: "Total", numeric: true },
           { name: "status", label: "Status" },
           { name: "version", label: "Version" },
         ],
@@ -337,7 +403,8 @@ export function documentWorkbenchScreen(ctx: ScreenContext, side: "ar" | "ap"): 
     summaryHost.textContent =
       `${visible.length} ${title.toLowerCase()} loaded${totalText ? ` · total ${totalText}` : ""}` +
       `${nextCursor ? " · more pages available" : ""}` +
-      `${filterValues.filterAging && filterValues.filterAging !== "Any aging" ? ` · aging filter ${filterValues.filterAging}` : ""}`;
+      `${filterValues.filterAging && filterValues.filterAging !== "Any aging" ? ` · aging filter ${filterValues.filterAging}` : ""}` +
+      `${activeMoneyBucket ? ` · status bucket ${activeMoneyBucket}` : ""}`;
     replaceChildren(pagerHost);
     if (nextCursor || cursorHistory.length > 0) {
       appendPager(pagerHost, {
@@ -380,14 +447,14 @@ export function documentWorkbenchScreen(ctx: ScreenContext, side: "ar" | "ap"): 
     }));
     return renderTable({
       columns: [
-        { name: "lineNo", label: "#" },
+        { name: "lineNo", label: "#", numeric: true },
         { name: "description", label: "Description" },
         { name: "account", label: "Account" },
-        { name: "quantity", label: "Qty" },
-        { name: "unitPrice", label: "Unit price" },
+        { name: "quantity", label: "Qty", numeric: true },
+        { name: "unitPrice", label: "Unit price", numeric: true },
         { name: "taxCode", label: "Tax code" },
-        { name: "taxAmount", label: "Tax" },
-        { name: "amount", label: "Amount" },
+        { name: "taxAmount", label: "Tax", numeric: true },
+        { name: "amount", label: "Amount", numeric: true },
       ],
       rows,
       idKey: "id",
@@ -466,6 +533,12 @@ export function documentWorkbenchScreen(ctx: ScreenContext, side: "ar" | "ap"): 
     const isBase = doc.docType === baseDocType;
     const actions: Array<Rec> = [];
     if (doc.status === "draft") {
+      actions.push({
+        id: "edit",
+        label: manage ? "Edit draft" : "Edit draft — requires document manage permission",
+        kind: "neutral",
+        disabled: !manage,
+      });
       const enabled = approver && !sameCreator;
       actions.push({
         id: "approve",
@@ -578,9 +651,14 @@ export function documentWorkbenchScreen(ctx: ScreenContext, side: "ar" | "ap"): 
         actions,
         onAction: async (actionId: string) => {
           if (actionId === "clear") {
+            closeActiveDetailDrawer();
             selectedId = null;
             renderList();
             renderDetail();
+            return;
+          }
+          if (actionId === "edit") {
+            openEdit(doc);
             return;
           }
           if (actionId === "print") {
@@ -657,6 +735,11 @@ export function documentWorkbenchScreen(ctx: ScreenContext, side: "ar" | "ap"): 
       hintHost,
       immutableNote,
     );
+    updateDetailDrawer({
+      title: `${singular} ${String(doc.number)} · ${String(doc.status)}`,
+      subtitle: "Document details, line items and lifecycle actions",
+      status: String(doc.status),
+    });
   };
 
   interface DocDialogState {
@@ -675,11 +758,13 @@ export function documentWorkbenchScreen(ctx: ScreenContext, side: "ar" | "ap"): 
     lineCtrl: DocumentLinesController | null;
     controls: ModalDialogControls;
     submitting: boolean;
+    refreshSave?: () => void;
   }
 
   const saveDoc = async (local: DocDialogState, values: Record<string, string>): Promise<void> => {
     if (local.submitting) return;
     local.submitting = true;
+    local.refreshSave?.();
     local.controls.setBusy(true);
     local.controls.setError("");
     try {
@@ -758,6 +843,7 @@ export function documentWorkbenchScreen(ctx: ScreenContext, side: "ar" | "ap"): 
     } finally {
       local.submitting = false;
       local.controls.setBusy(false);
+      local.refreshSave?.();
     }
   };
 
@@ -780,13 +866,69 @@ export function documentWorkbenchScreen(ctx: ScreenContext, side: "ar" | "ap"): 
     }
     void openModalDialog({
       title: init.mode === "edit" ? `Edit ${singular.toLowerCase()} draft` : `New ${singular.toLowerCase()}`,
-      subtitle: `${headerTitle} + ${linesTitle} composer with real contact/currency/account pickers and exact line totals.`,
-      className: "sa-composer-dialog sa-dialog--wide",
+      hideHeader: true,
+      wide: true,
+      sheet: true,
       onBuild: (controls) => {
         const headerHost = h("div");
         const linesHost = h("div", { class: "sa-table-wrap" });
         const statusHost = h("p", { class: "sa-muted", role: "status" });
-        replaceChildren(controls.body, headerHost, linesHost, statusHost);
+        const totalValue = h("span", { class: "sure-sheet__total-value", id: "sa-doc-total" }, "0.00");
+        const closeSheetButton = h(
+          "button",
+          {
+            id: "sa-form-dialog-close",
+            type: "button",
+            class: "sure-dialog__close",
+            "aria-label": "Close dialog",
+            onclick: () => controls.requestClose(),
+          },
+          "×",
+        );
+        const sheetHeader = h(
+          "div",
+          { class: "sure-sheet__header" },
+          h(
+            "div",
+            { class: "sure-sheet__heading" },
+            h("h2", { id: "sa-form-dialog-title", class: "sure-sheet__title" }, init.mode === "new" ? `New ${singular}` : `${singular} #${init.number}`),
+            statusBadge("draft"),
+          ),
+          h(
+            "div",
+            { class: "sure-sheet__total" },
+            h("span", { class: "sure-sheet__total-label" }, "BALANCE DUE"),
+            totalValue,
+          ),
+          closeSheetButton,
+        );
+        const sheet = h("div", { class: "sure-sheet" });
+        const meta = h("div", { class: "sure-sheet__meta" }, headerHost);
+        const bodyHost = h("div", { class: "sure-sheet__body" }, meta, linesHost, statusHost);
+        const cancelButton = h(
+          "button",
+          { id: "sa-doc-cancel", type: "button", class: "btn-secondary", onclick: () => controls.requestClose() },
+          "Cancel",
+        );
+        const saveButton = h(
+          "button",
+          {
+            id: "sa-doc-save",
+            type: "button",
+            class: "btn-primary",
+            disabled: true,
+            onclick: () => headerHost.querySelector<HTMLButtonElement>('button[type="submit"]')?.click(),
+          },
+          init.mode === "edit" ? "Update draft" : "Create draft",
+        ) as HTMLButtonElement;
+        const footer = h(
+          "div",
+          { class: "sure-sheet__footer" },
+          cancelButton,
+          h("div", { class: "sure-sheet__footer-end" }, saveButton),
+        );
+        replaceChildren(sheet, sheetHeader, bodyHost, footer);
+        replaceChildren(controls.body, sheet);
         const local: DocDialogState = {
           mode: init.mode,
           docId: init.docId,
@@ -839,6 +981,8 @@ export function documentWorkbenchScreen(ctx: ScreenContext, side: "ar" | "ap"): 
         initial.terms = `Net ${contactTerms(init.contactId)} days`;
         local.headerCtrl = mountForm(headerHost, renderForm, formSpec(`${side}-document`, headerTitle, fields), {
           initial,
+          layout: "grid",
+          hideTitle: true,
           submitLabel: init.mode === "edit" ? "Update draft" : "Create draft",
           onChange: (name, value) => {
             controls.setDirty(true);
@@ -873,6 +1017,10 @@ export function documentWorkbenchScreen(ctx: ScreenContext, side: "ar" | "ap"): 
           },
         });
         let linesReady = false;
+        const updateSaveButton = (): void => {
+          saveButton.disabled = local.submitting || !local.lineCtrl?.getTotals().valid;
+        };
+        local.refreshSave = updateSaveButton;
         local.lineCtrl = renderDocumentLines({
           title: linesTitle,
           lines: local.lines,
@@ -883,12 +1031,16 @@ export function documentWorkbenchScreen(ctx: ScreenContext, side: "ar" | "ap"): 
           costCenters,
           jobs,
           readOnly: false,
-          onChange: (next) => {
+          onChange: (next, totals: DocumentLineTotals) => {
             local.lines = next;
             if (linesReady) controls.setDirty(true);
+            totalValue.textContent = `${formatRatFixed(totals.total, currencyDecimals(local.currencyId))} ${currencyMnemonic(local.currencyId)}`.trim();
+            updateSaveButton();
           },
         });
         replaceChildren(linesHost, local.lineCtrl.element);
+        totalValue.textContent = `${formatRatFixed(local.lineCtrl.getTotals().total, currencyDecimals(local.currencyId))} ${currencyMnemonic(local.currencyId)}`.trim();
+        updateSaveButton();
         linesReady = true;
       },
     });
@@ -967,8 +1119,13 @@ export function documentWorkbenchScreen(ctx: ScreenContext, side: "ar" | "ap"): 
     renderDetail();
     const doc = selectedDoc();
     if (!doc) return;
-    if (!manage) return;
-    if (String(doc.status) === "draft") openEdit(doc);
+    void openDetailDrawer({
+      id: "sa-doc-drawer",
+      title: `${singular} ${String(doc.number)} · ${String(doc.status)}`,
+      subtitle: "Document details, line items and lifecycle actions",
+      status: String(doc.status),
+      content: detailHost,
+    });
   }
 
   const subscribe = ctx.subscribePush
@@ -1003,12 +1160,15 @@ export function documentWorkbenchScreen(ctx: ScreenContext, side: "ar" | "ap"): 
     );
     mountForm(filterHost, renderForm, formSpec(`${side}-document-filters`, `${singular} filters`, fields), {
       initial: filterValues,
+      layout: "inline",
+      hideTitle: true,
       submitLabel: `Load ${title.toLowerCase()}`,
       onChange: (name, value) => {
         filterValues[name] = value;
       },
       onSubmit: async (values) => {
         filterValues = { ...filterValues, ...values };
+        activeMoneyBucket = null;
         cursorHistory.length = 0;
         await loadList();
       },
@@ -1026,18 +1186,18 @@ export function documentWorkbenchScreen(ctx: ScreenContext, side: "ar" | "ap"): 
       newDocButton,
     ),
     section(
-      title,
+      null,
       muted(
         isAr
           ? "Accounts receivable invoices and credit notes with draft edit/post workflows, on-demand line-item composer, payments and branded invoice documents."
           : "Accounts payable bills and bill credits with draft edit/post workflows, on-demand line-item composer and branded bill documents.",
       ),
       filterHost,
+      moneyBarHost,
       summaryHost,
       listHost,
       pagerHost,
     ),
-    section(`Selected ${singular.toLowerCase()}`, detailHost),
   );
 
   void (async () => {

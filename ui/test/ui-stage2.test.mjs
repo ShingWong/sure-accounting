@@ -129,13 +129,29 @@ test("no permanent stacked account/contact/journal/invoice/bill create forms rem
 test("requestFormOpen Quick New kinds are consumed by destination screens", () => {
   const checks = [
     ["screens.ts", 'consumeFormOpen("account")'],
+    ["screens.ts", 'consumeFormOpen("period")'],
     ["journals-screen.ts", 'consumeFormOpen("journal")'],
     ["document-workbench.ts", 'consumeFormOpen(isAr ? "invoice" : "bill")'],
     ["contacts-payments-screens.ts", 'consumeFormOpen(kind)'],
+    ["contacts-payments-screens.ts", 'consumeFormOpen("ar-payment")'],
+    ["contacts-payments-screens.ts", 'consumeFormOpen("payment-batch")'],
+    ["treasury-screens.ts", 'consumeFormOpen("bank-import")'],
+    ["treasury-screens.ts", 'consumeFormOpen("budget")'],
+    ["treasury-screens.ts", 'consumeFormOpen("fx")'],
+    ["treasury-screens.ts", 'consumeFormOpen("ai-ingest")'],
   ];
   for (const [file, needle] of checks) {
     assert.ok(read(file).includes(needle), `${file} missing ${needle}`);
   }
+  const main = read("main.ts");
+  for (const kind of [
+    "invoice", "ar-payment", "customer", "bill", "payment-batch", "vendor",
+    "journal", "account", "period", "budget", "fx", "bank-import", "ai-ingest",
+  ]) {
+    assert.ok(main.includes(`kind: "${kind}"`), `main.ts quick-new missing kind ${kind}`);
+  }
+  // Payment batch creation in paymentBatchesScreen only requires payment:manage.
+  assert.ok(!/kind: "payment-batch"[^\n]*canJournalPost|canPaymentManage\(data\) && canJournalPost\(data\)\) \{\s*items\.push\(\{ kind: "payment-batch"/.test(main));
 });
 
 test("zero HTML sinks, zero window.confirm and no local DOM factories", () => {

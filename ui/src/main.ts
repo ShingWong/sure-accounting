@@ -13,11 +13,18 @@ import { mfaSpec, registerSpec, loginSpec } from "./forms.ts";
 import {
   activeCompany,
   canAccountManage,
+  canAiManage,
   canAiRead,
+  canBankManage,
   canBillManage,
+  canBudgetManage,
   canCustomerManage,
+  canFxManage,
   canInvoiceManage,
   canJournalDraft,
+  canJournalPost,
+  canPaymentManage,
+  canPeriodManage,
   canReportRead,
   canSubledgers,
   canVendorManage,
@@ -55,7 +62,7 @@ import { invoicesScreen, billsScreen } from "./document-workbench.ts";
 import { bankScreen, budgetsScreen, scheduledScreen, fxScreen, aiScreen } from "./treasury-screens.ts";
 import renderForm from "./generated/form.ts";
 import { icon } from "./icons.ts";
-import { initPresentation, toggleSidebar } from "./skins/presentation.ts";
+import { getPresentation, initPresentation, setPreference, SKIN_OPTIONS, THEMES, toggleSidebar } from "./skins/presentation.ts";
 
 const renderLoginForm = renderForm;
 const renderRegisterForm = renderForm;
@@ -88,6 +95,7 @@ let bottomAiBadgeEl: HTMLElement | null = null;
 let docClickHandler: ((event: MouseEvent) => void) | null = null;
 let docKeyHandler: ((event: KeyboardEvent) => void) | null = null;
 let presentationHandler: (() => void) | null = null;
+let themeMenuSync: (() => void) | null = null;
 let sessionSeq = 0;
 let currentPrintHandler: (() => boolean) | null = null;
 const shellSubscriptions: Array<() => void> = [];
@@ -452,24 +460,61 @@ function renderNav(): void {
 }
 
 // ─────────────────────────────────────────────────────── Toolbar / menus
+const QUICK_NEW_GROUPS = ["Sales / AR", "Purchases / AP", "Accounting", "Banking & AI"] as const;
+
 interface QuickNewItem {
   kind: string;
   screen: string;
   label: string;
+  group: (typeof QUICK_NEW_GROUPS)[number];
 }
 
 function quickNewItems(data: SessionData): QuickNewItem[] {
   const items: QuickNewItem[] = [];
-  if (canJournalDraft(data)) items.push({ kind: "journal", screen: "journals", label: "New Journal Draft" });
-  if (canSubledgers(data) && canReportRead(data) && canInvoiceManage(data)) {
-    items.push({ kind: "invoice", screen: "invoices", label: "New Invoice" });
+  const subledgers = canSubledgers(data) && canReportRead(data);
+  // Sales / AR
+  if (subledgers && canInvoiceManage(data)) {
+    items.push({ kind: "invoice", screen: "invoices", label: "New Invoice", group: "Sales / AR" });
   }
-  if (canSubledgers(data) && canReportRead(data) && canBillManage(data)) {
-    items.push({ kind: "bill", screen: "bills", label: "New Bill" });
+  if (subledgers && canPaymentManage(data) && canJournalPost(data)) {
+    items.push({ kind: "ar-payment", screen: "ar-payments", label: "Record Customer Payment", group: "Sales / AR" });
   }
-  if (canAccountManage(data)) items.push({ kind: "account", screen: "accounts", label: "New Account" });
-  if (canCustomerManage(data) && canReportRead(data)) items.push({ kind: "customer", screen: "customers", label: "New Customer" });
-  if (canVendorManage(data) && canReportRead(data)) items.push({ kind: "vendor", screen: "vendors", label: "New Vendor" });
+  if (canCustomerManage(data) && canReportRead(data)) {
+    items.push({ kind: "customer", screen: "customers", label: "New Customer", group: "Sales / AR" });
+  }
+  // Purchases / AP
+  if (subledgers && canBillManage(data)) {
+    items.push({ kind: "bill", screen: "bills", label: "New Bill", group: "Purchases / AP" });
+  }
+  if (subledgers && canPaymentManage(data)) {
+    items.push({ kind: "payment-batch", screen: "payment-batches", label: "New Payment Batch", group: "Purchases / AP" });
+  }
+  if (canVendorManage(data) && canReportRead(data)) {
+    items.push({ kind: "vendor", screen: "vendors", label: "New Vendor", group: "Purchases / AP" });
+  }
+  // Accounting
+  if (canJournalDraft(data)) {
+    items.push({ kind: "journal", screen: "journals", label: "New Journal Entry", group: "Accounting" });
+  }
+  if (canAccountManage(data)) {
+    items.push({ kind: "account", screen: "accounts", label: "New Account", group: "Accounting" });
+  }
+  if (canPeriodManage(data)) {
+    items.push({ kind: "period", screen: "periods", label: "Open Period", group: "Accounting" });
+  }
+  if (subledgers && canBudgetManage(data)) {
+    items.push({ kind: "budget", screen: "budgets", label: "New Budget", group: "Accounting" });
+  }
+  if (subledgers && isAdvancedGlEnabled(data) && canFxManage(data)) {
+    items.push({ kind: "fx", screen: "fx", label: "Set FX Rate", group: "Accounting" });
+  }
+  // Banking & AI
+  if (subledgers && canBankManage(data)) {
+    items.push({ kind: "bank-import", screen: "bank", label: "Import Bank Statement", group: "Banking & AI" });
+  }
+  if (canSubledgers(data) && canAiRead(data) && canAiManage(data)) {
+    items.push({ kind: "ai-ingest", screen: "ai", label: "Ingest Document (AI)", group: "Banking & AI" });
+  }
   return items;
 }
 
@@ -619,26 +664,120 @@ async function refreshBadges(): Promise<void> {
 }
 
 function toolbarPanel(items: QuickNewItem[]): HTMLElement {
-  const panel = h("div", { class: "sa-menu__panel sa-menu__panel--toolbar sa-tool-menu__panel", role: "menu" });
+  const panel = h("div", {
+    class: "sa-menu__panel sa-menu__panel--toolbar sa-tool-menu__panel sa-quick-new-panel",
+    role: "menu",
+  });
   if (items.length === 0) {
     panel.appendChild(h("p", { class: "sa-muted sa-tool-menu__empty" }, "No quick actions are available for this role."));
   }
-  for (const item of items) {
-    panel.appendChild(
-      h(
-        "button",
-        {
-          type: "button",
-          role: "menuitem",
-          class: "sa-menu__item",
-          "data-quick-new": item.kind,
-          onclick: () => runQuickNew(item),
-        },
-        item.label,
+  for (const group of QUICK_NEW_GROUPS) {
+    const groupItems = items.filter((item) => item.group === group);
+    if (groupItems.length === 0) continue;
+    const column = h(
+      "div",
+      { class: "sa-quick-new__column", role: "group", "aria-label": group, "data-quick-group": group },
+      h("h3", { class: "sa-quick-new__heading" }, group),
+      ...groupItems.map((item) =>
+        h(
+          "button",
+          {
+            type: "button",
+            role: "menuitem",
+            class: "sa-menu__item",
+            "data-quick-new": item.kind,
+            onclick: () => runQuickNew(item),
+          },
+          item.label,
+        ),
       ),
     );
+    panel.appendChild(column);
   }
   return panel;
+}
+
+function themeToolbarMenu(): { menu: HTMLElement; sync: () => void } {
+  const trigger = h(
+    "button",
+    {
+      id: "sa-toolbar-theme",
+      type: "button",
+      class: "sa-tool-btn sa-tool-menu__trigger",
+      "aria-haspopup": "menu",
+      "aria-expanded": "false",
+      "aria-label": "Theme & skin",
+      title: "Theme & skin",
+    },
+    icon("theme"),
+  ) as HTMLButtonElement;
+  const panel = h("div", {
+    class: "sa-menu__panel sa-menu__panel--toolbar sa-tool-menu__panel sa-theme-menu__panel",
+    role: "menu",
+  });
+  const themeButtons = new Map<string, HTMLButtonElement>();
+  const skinButtons = new Map<string, HTMLButtonElement>();
+  for (const theme of THEMES) {
+    const button = h(
+      "button",
+      {
+        type: "button",
+        role: "menuitem",
+        class: "sa-menu__item",
+        "data-theme-choice": theme,
+        onclick: (event: MouseEvent) => {
+          event.stopPropagation();
+          setPreference("theme", theme);
+          sync();
+        },
+      },
+      theme,
+    ) as HTMLButtonElement;
+    themeButtons.set(theme, button);
+    panel.appendChild(button);
+  }
+  panel.appendChild(h("div", { class: "sure-menu__divider", role: "separator" }));
+  for (const skin of SKIN_OPTIONS) {
+    const button = h(
+      "button",
+      {
+        type: "button",
+        role: "menuitem",
+        class: "sa-menu__item",
+        "data-skin-choice": skin.id,
+        onclick: (event: MouseEvent) => {
+          event.stopPropagation();
+          setPreference("skin", skin.id);
+          sync();
+        },
+      },
+      skin.name,
+    ) as HTMLButtonElement;
+    skinButtons.set(skin.id, button);
+    panel.appendChild(button);
+  }
+  const sync = (): void => {
+    const prefs = getPresentation();
+    for (const [theme, button] of themeButtons) {
+      if (theme === prefs.theme) button.setAttribute("aria-current", "true");
+      else button.removeAttribute("aria-current");
+    }
+    for (const [skin, button] of skinButtons) {
+      if (skin === prefs.skin) button.setAttribute("aria-current", "true");
+      else button.removeAttribute("aria-current");
+    }
+  };
+  sync();
+  const menu = h("div", { class: "sa-menu sa-tool-menu", "data-menu": "theme" }, trigger, panel) as HTMLElement;
+  trigger.addEventListener("click", (event) => {
+    event.stopPropagation();
+    const wasOpen = menu.dataset.open === "true";
+    closeAllMenus();
+    sync();
+    menu.dataset.open = wasOpen ? "false" : "true";
+    trigger.setAttribute("aria-expanded", wasOpen ? "false" : "true");
+  });
+  return { menu, sync };
 }
 
 function renderToolbar(): void {
@@ -729,8 +868,11 @@ function renderToolbar(): void {
     wormBadgeEl = null;
   }
 
+  const themeMenu = themeToolbarMenu();
+  themeMenuSync = themeMenu.sync;
   children.push(
     h("span", { class: "sure-menu__divider sa-toolbar__divider", role: "separator" }),
+    themeMenu.menu,
     h(
       "button",
       {
@@ -850,8 +992,12 @@ function installShellListeners(): void {
       return;
     }
     // Modal <dialog>s own all keys (shortcuts/menu nav must not close dirty
-    // forms or stack sheets while a modal is open).
-    if (document.querySelector("dialog[open]")) return;
+    // forms or stack sheets while a modal is open). Slide-over detail drawers
+    // are read-only panels, so print/shortcuts still work from a selected row.
+    const blockingModal = Array.from(document.querySelectorAll("dialog[open]")).some(
+      (dialog) => !dialog.classList.contains("sure-drawer"),
+    );
+    if (blockingModal) return;
     if (isEditableTarget(event.target)) return;
     if (event.altKey && !event.ctrlKey && !event.metaKey) {
       const key = event.key.toLowerCase();
@@ -921,6 +1067,7 @@ function installShellListeners(): void {
 
   presentationHandler = () => {
     closeAllMenus();
+    themeMenuSync?.();
   };
   window.addEventListener("sa:presentation", presentationHandler);
   shellSubscriptions.push(pushBus.subscribe("ai", () => void refreshBadges()));
@@ -1212,33 +1359,45 @@ function renderDemoBanner(): void {
     {
       id: "sa-demo-return",
       type: "button",
-      class: "btn-primary",
+      class: "sa-demo-strip__link",
       disabled: !productionId,
       onclick: async () => {
         if (!productionId) return;
         await setActiveCompany(productionId);
       },
     },
-    productionId ? `Return to production company${production ? `: ${production.name}` : ""}` : "No production company yet",
+    productionId ? `Switch to ${production?.name ?? "production"}` : "No production company",
   );
   const settingsButton = h(
     "button",
     {
       id: "sa-demo-settings",
       type: "button",
-      class: "btn-secondary",
+      class: "sa-demo-strip__link",
       onclick: () => openSettingsModal("example-company"),
     },
-    "Demo & training settings",
+    "Demo settings",
   );
   replaceChildren(
     demoBannerHost,
     h(
       "div",
-      { id: "sa-demo-banner", class: "sa-banner sa-banner--warning sa-demo-banner", role: "status" },
-      h("strong", null, "Example Company — synthetic training data"),
-      h("span", null, "All customers, vendors, tax IDs and transactions are fictional. Demo has no WORM actions."),
-      h("span", { class: "sa-demo-banner__actions" }, returnButton, settingsButton),
+      { id: "sa-demo-banner", class: "sa-demo-strip", role: "status" },
+      h("span", { class: "sa-badge sa-badge--demo" }, "DEMO"),
+      h(
+        "span",
+        {
+          class: "sa-demo-strip__text",
+          title: "All customers, vendors, tax IDs and transactions are fictional. Demo has no WORM actions.",
+        },
+        "Example Company · Synthetic training data (no WORM)",
+      ),
+      h(
+        "span",
+        { class: "sa-demo-strip__actions" },
+        returnButton,
+        settingsButton,
+      ),
     ),
   );
 }

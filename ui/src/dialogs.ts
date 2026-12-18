@@ -15,6 +15,12 @@ export interface ConfirmDialogOptions {
   cancelLabel?: string;
   danger?: boolean;
   requirePhrase?: string;
+  checkbox?: {
+    id: string;
+    label: string;
+    checked?: boolean;
+    onValue?: (checked: boolean) => void;
+  };
 }
 
 function restoreFocus(previous: HTMLElement | null): void {
@@ -60,6 +66,7 @@ export interface ModalDialogControls {
   setBusy: (busy: boolean) => void;
   setError: (message: string) => void;
   close: () => void;
+  requestClose: () => void;
 }
 
 export interface ModalDialogOptions {
@@ -67,6 +74,11 @@ export interface ModalDialogOptions {
   subtitle?: string;
   className?: string;
   id?: string;
+  wide?: boolean;
+  /** Full-canvas .sure-sheet composer: fixed height, flex body and hidden footer clipping. */
+  sheet?: boolean;
+  /** Sheet composers render their own .sure-sheet__header with title + close. */
+  hideHeader?: boolean;
   onBuild: (controls: ModalDialogControls) => void;
 }
 
@@ -80,9 +92,16 @@ export function openModalDialog(options: ModalDialogOptions): Promise<void> {
   return new Promise((resolve) => {
     closeOpenFormDialogs();
     const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const dialogClass = [
+      "sure-dialog",
+      "sa-form-dialog",
+      options.className ?? "sa-composer-dialog",
+      options.wide ? "sa-dialog--wide" : "",
+      options.sheet ? "sa-sheet-dialog" : "",
+    ].filter(Boolean).join(" ");
     const dialog = h("dialog", {
       id: options.id ?? "sa-form-dialog",
-      class: `sure-dialog sa-form-dialog ${options.className ?? "sa-composer-dialog"}`,
+      class: dialogClass,
       "aria-labelledby": "sa-form-dialog-title",
     }) as HTMLDialogElement;
     let closed = false;
@@ -142,16 +161,20 @@ export function openModalDialog(options: ModalDialogOptions): Promise<void> {
     if (options.subtitle) {
       bodyChildren.unshift(h("p", { class: "sa-muted sa-dialog__subtitle" }, options.subtitle));
     }
-    replaceChildren(
-      dialog,
-      h(
-        "div",
-        { class: "sure-dialog__header" },
-        h("span", { id: "sa-form-dialog-title", class: "sure-dialog__title" }, options.title),
-        closeButton,
-      ),
+    const dialogChildren: Array<HTMLElement> = [
       h("div", { class: "sure-dialog__body" }, ...bodyChildren),
-    );
+    ];
+    if (!options.hideHeader) {
+      dialogChildren.unshift(
+        h(
+          "div",
+          { class: "sure-dialog__header" },
+          h("span", { id: "sa-form-dialog-title", class: "sure-dialog__title" }, options.title),
+          closeButton,
+        ),
+      );
+    }
+    replaceChildren(dialog, ...dialogChildren);
 
     const controls: ModalDialogControls = {
       dialog,
@@ -170,6 +193,7 @@ export function openModalDialog(options: ModalDialogOptions): Promise<void> {
         errorBox.hidden = message.length === 0;
       },
       close: () => finish(),
+      requestClose: () => void requestClose(),
     };
 
     options.onBuild(controls);
@@ -253,6 +277,24 @@ export function openConfirmDialog(options: ConfirmDialogOptions): Promise<boolea
     const bodyChildren: Array<Node | string | null> = [
       h("p", { id: "sa-confirm-dialog-detail", class: "sa-dialog__detail" }, options.detail),
     ];
+    if (options.checkbox) {
+      const checkboxInput = h("input", {
+        id: options.checkbox.id,
+        type: "checkbox",
+        checked: options.checkbox.checked === true,
+        onchange: (event: Event) => {
+          options.checkbox?.onValue?.((event.target as HTMLInputElement).checked);
+        },
+      }) as HTMLInputElement;
+      bodyChildren.push(
+        h(
+          "label",
+          { class: "sa-check sa-dialog__checkbox", for: options.checkbox.id },
+          checkboxInput,
+          h("span", null, options.checkbox.label),
+        ),
+      );
+    }
     if (options.requirePhrase) {
       const phrase = options.requirePhrase;
       phraseInput = h("input", {
@@ -318,6 +360,7 @@ export interface FormDialogOptions {
   spec: Record<string, unknown>;
   initial?: Record<string, string>;
   submitLabel?: string;
+  layout?: "stack" | "grid" | "inline";
   onSubmit: (values: Record<string, string>) => Promise<void> | void;
 }
 
@@ -409,6 +452,8 @@ export function openFormDialog(options: FormDialogOptions): Promise<void> {
     mountForm(formHost, renderForm, options.spec, {
       initial: options.initial ?? {},
       ...(options.submitLabel ? { submitLabel: options.submitLabel } : {}),
+      layout: options.layout ?? "grid",
+      hideTitle: true,
       onChange: () => {
         dirty = true;
       },
@@ -461,6 +506,134 @@ export function openFormDialog(options: FormDialogOptions): Promise<void> {
     const first =
       dialog.querySelector<HTMLElement>(".sure-dialog__body input, .sure-dialog__body select, .sure-dialog__body textarea, .sure-dialog__body button") ??
       dialog.querySelector<HTMLElement>("input, select, textarea, button");
+    first?.focus();
+  });
+}
+
+
+export interface DetailDrawerOptions {
+  id?: string;
+  title: string;
+  subtitle?: string;
+  status?: string;
+  content: Node | Node[];
+  actions?: Node[];
+}
+
+interface ActiveDrawer {
+  close: () => void;
+  titleEl: HTMLElement;
+  subtitleEl: HTMLParagraphElement | null;
+  badgeEl: HTMLElement | null;
+}
+
+let activeDrawer: ActiveDrawer | null = null;
+
+function drawerStatusBadge(status: string): HTMLElement {
+  const value = String(status ?? "").trim() || "unknown";
+  const slug = value.toLowerCase().replace(/[^a-z0-9]+/g, "-");
+  return h("span", { class: `sa-badge sa-badge--${slug}`, "data-status": value }, value);
+}
+
+function applyDrawerBadge(element: HTMLElement, status: string): void {
+  const value = String(status ?? "").trim() || "unknown";
+  const slug = value.toLowerCase().replace(/[^a-z0-9]+/g, "-");
+  element.className = `sa-badge sa-badge--${slug}`;
+  element.setAttribute("data-status", value);
+  element.textContent = value;
+}
+
+/** Close the active slide-over detail panel (e.g. on Clear selection). */
+export function closeActiveDetailDrawer(): void {
+  const current = activeDrawer;
+  activeDrawer = null;
+  current?.close();
+}
+
+/** Keep an open detail drawer header in sync after approve/post/void transitions. */
+export function updateDetailDrawer(options: { title?: string; subtitle?: string; status?: string }): void {
+  if (!activeDrawer) return;
+  if (options.title !== undefined) activeDrawer.titleEl.textContent = options.title;
+  if (options.subtitle !== undefined && activeDrawer.subtitleEl) activeDrawer.subtitleEl.textContent = options.subtitle;
+  if (options.status !== undefined && activeDrawer.badgeEl) applyDrawerBadge(activeDrawer.badgeEl, options.status);
+}
+
+/**
+ * Right-side slide-over detail panel backed by native <dialog
+ * class="sure-dialog sure-drawer">. Reuses the single-active-modal guard,
+ * Escape/backdrop close and focus restoration; actions live in the footer.
+ */
+export function openDetailDrawer(options: DetailDrawerOptions): Promise<void> {
+  return new Promise((resolve) => {
+    closeOpenFormDialogs();
+    const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const dialog = h("dialog", {
+      id: options.id ?? "sa-detail-drawer",
+      class: "sure-dialog sure-drawer",
+      "aria-labelledby": "sa-detail-drawer-title",
+    }) as HTMLDialogElement;
+    let closed = false;
+    const finish = (): void => {
+      if (closed) return;
+      closed = true;
+      if (activeModal?.forceClose === force) activeModal = null;
+      if (activeDrawer?.close === finish) activeDrawer = null;
+      closeAndRemove(dialog);
+      restoreFocus(previous);
+      resolve();
+    };
+    const force = (): void => finish();
+    activeModal = { forceClose: force };
+
+    const closeButton = h(
+      "button",
+      {
+        id: "sa-detail-drawer-close",
+        type: "button",
+        class: "sure-dialog__close",
+        "aria-label": "Close detail panel",
+        onclick: () => finish(),
+      },
+      "×",
+    );
+    const body = h("div", { class: "sure-dialog__body sure-drawer__body" });
+    const contentNodes = Array.isArray(options.content) ? options.content : [options.content];
+    body.append(...contentNodes);
+    const titleEl = h("span", { id: "sa-detail-drawer-title", class: "sure-dialog__title" }, options.title) as HTMLElement;
+    const badgeEl = options.status ? drawerStatusBadge(options.status) : null;
+    const headerChildren: Array<Node | string> = [titleEl];
+    if (badgeEl) headerChildren.push(badgeEl);
+    headerChildren.push(closeButton);
+    const header = h("div", { class: "sure-dialog__header" }, ...headerChildren);
+    const children: Array<Node | string> = [header];
+    let subtitleEl: HTMLParagraphElement | null = null;
+    if (options.subtitle) {
+      subtitleEl = h("p", { class: "sa-muted sure-drawer__subtitle" }, options.subtitle) as HTMLParagraphElement;
+      children.push(subtitleEl);
+    }
+    children.push(body);
+    if (options.actions && options.actions.length > 0) {
+      children.push(h("div", { class: "sure-sheet__footer sure-drawer__footer" }, h("div", { class: "sure-sheet__footer-end" }, ...options.actions)));
+    }
+    replaceChildren(dialog, ...children);
+    activeDrawer = { close: finish, titleEl, subtitleEl, badgeEl };
+    dialog.addEventListener("cancel", (event) => {
+      event.preventDefault();
+      finish();
+    });
+    dialog.addEventListener("click", (event) => {
+      if (event.target === dialog) finish();
+    });
+    dialog.addEventListener("close", () => {
+      if (!closed) finish();
+    });
+    document.body.appendChild(dialog);
+    try {
+      dialog.showModal();
+    } catch {
+      dialog.setAttribute("open", "");
+    }
+    const first = dialog.querySelector<HTMLElement>("button, input, select, textarea");
     first?.focus();
   });
 }

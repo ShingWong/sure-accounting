@@ -6,7 +6,7 @@ the Sure stack:
 
 - `@shing.wong/sure-wasm-helper@0.2.1` (`createLoopbackHost`) serves the static
   UI, the single-port same-origin WebSocket channel and the HTTP API;
-- `@shing.wong/sure-factor@0.8.3` generates every generic control module at
+- `@shing.wong/sure-factor@0.8.4` generates every generic control module at
   build time (`form`, `data-table`, `menu`, `tree-table`, `split-line-editor`,
   `approval-banner`) into `ui/src/generated/` (gitignored, never hand-edited);
   its `split-line-editor` uses exact BigInt decimal string parsing (no float
@@ -15,8 +15,10 @@ the Sure stack:
   opts in to exact BigInt rational fractions with `allowRationals: true`; its
   `menu` parser hardens caller SVG icons with an explicit SVG namespace/tag/
   attribute allowlist and control-character-stripped scheme checks;
-- `@shing.wong/sure-ui@0.5.0` supplies the shared safe DOM factory
-  (`h()`/`el()`), seven themes and notifications;
+- `@shing.wong/sure-ui@0.6.0` supplies the shared safe DOM factory
+  (`h()`/`el()`), seven themes, notifications and opt-in `query-bar`/`sheet`
+  component families (pills, money bar, inline/grid forms, `.sure-sheet`,
+  `.sure-drawer`) while keeping the frozen 0.1.9 composition byte-identical;
 - `@shing.wong/sure-state@0.2.0/core` supplies `createEntityStore` with
   `server-first` sync and version fencing; WebSocket push events feed each
   store's `applyPushEvent`;
@@ -28,6 +30,27 @@ There is no React/Vue/Svelte runtime, no hydration bundle, and no hand-rolled
 HTML markup strings. Every product source file imports `h` from
 `@shing.wong/sure-ui`; the only committed HTML is the minimal document shell
 (`ui/index.html`) that loads the theme/app/skin stylesheets and bundle.
+
+## QuickBooks-grade UX (Stages 3 & 4)
+
+- **Shell chrome:** slim 32px `.sa-demo-strip` (not a primary button), uniform
+  32×32 toolbar hit targets with a live `#sa-toolbar-theme` theme/skin popover,
+  structured multi-column `+ New` quick-create popover (all 13 kinds wired to
+  destination dialogs), sticky scrollable sidebar rails with gradient mask and
+  zero bottom glyph clipping across macOS/Windows/Linux skins.
+- **Workspace triage:** one-line `Section / Title` headers, hidden-title
+  horizontal `.sure-query-bar` forms, Account Register auto-load with 3-tile
+  balance `.sure-money-bar`, clickable Invoice/Bill money-bar status filters,
+  Journal status `.sure-pills`, and AI Assistant pills + inline
+  Approve/Reject confirmations with MFA/RBAC/module gating.
+- **Data entry & details:** full-canvas `.sure-sheet` composers for Journal
+  Entry, Invoice/Credit Memo, Bill/Bill Credit and Payment Batch (3-column
+  metadata band, spreadsheet `.sure-sheet__grid` with Enter-to-add-row, live
+  totals, sticky footer with validity-synced save buttons), two-column
+  `openFormDialog` defaults with annotated long/decimal fields, and native
+  `.sure-drawer` row-click detail panels for Journals, Invoices, Bills,
+  Accounts, AR Payments, Payment Batches and Aging while report-level aging
+  exports stay on the page.
 
 ## Shell, Skins × Layouts × Themes, Dialogs & Settings (Stage 1)
 
@@ -219,7 +242,7 @@ errors, accessible labels and `.sa-table-wrap` responsive tables/forms.
 | Budgets & Dimensions | generated `form`, `data-table`, `approval-banner` | budget list/details, create budget, amount entry and variance table with budget/account pickers, cost center and job creation with customer picker |
 | Scheduled Journals | generated `form`, `data-table`, `approval-banner`, product-domain `ui/src/journal-lines.ts` | recurring journal composer with real account pickers and balanced split template lines (no raw JSON textarea), currency/date pickers, create/run due occurrences, schedule detail pause/resume, runs table |
 | Multi-Currency FX | generated `form`, `data-table` | currency pickers for FX rate set, revaluation and consolidation date/base currency, status summary and result table |
-| AI (optional) | generated `form`, `data-table`, `approval-banner` | proposal list, ingestion/categorization form, proposal picker approve/reject with post flag (MFA/RBAC/SoD server-enforced), read-only Q&A and month-end checklist; visible only with `modules.ai` + `ai:read` |
+| AI (optional) | generated `form`, `data-table`, `approval-banner` | proposal list with live All/Pending/Approved/Rejected `.sure-pills` filters and inline Approve/Reject buttons (confirm dialog with optional post-to-GL checkbox; MFA/RBAC/SoD server-enforced), header-modal Ingestion and Q&A/checklist dialogs, visible only with `modules.ai` + `ai:read` |
 | GnuCash | generated `form` + product-domain `ui/src/gnucash-panel.ts` | lazy clean-room XML/SQLite export download and import file upload (dry-run supported) |
 | Overview | sure-ui `h()` + generated `data-table`, product-domain `ui/src/overview-screen.ts` | default landing; 4 live exact-rational KPI cards (Cash, Open AR, Open AP, Net Income YTD); Pending Actions (drafts/pending approval, unmatched bank lines, pending AI proposals) and Quick Actions; RBAC/module-guarded; empty-book onboarding with COA setup and Example Company prompt (`#sa-try-demo-create`/`#sa-try-demo-open`) |
 | Settings modal | sure-ui `h()` + generated `form`/`data-table`/`approval-banner`, product-domain `ui/src/settings-screen.ts`, `ui/src/demo-panel.ts`, `ui/src/branding-panel.ts` | two-pane `.sure-dialog.sure-settings` (13rem desktop left list, top tabs tablet/phone, Esc/Close); Appearance (Skin/Layout/Theme live selectors persisted with zero reload); Companies (table + switch + Create company); Example Company (Demo & Training status, counts, NO WORM, Create/Open/confirmed Reset/Remove); Invoice Branding preview/edit/logo; Security & MFA (TOTP); Users & Roles; Modules & integrations |
@@ -350,7 +373,9 @@ and the `SURE_STORE_CONTRACTS` override for packaged hosts (upstream commits
 `6018415`, `bdfd3dd`, `01e8a2d`). `sure-accounting` consumes it directly from
 npm; the temporary `vendor/` tarball was removed (`HUB-VER-002`).
 
-The published `@shing.wong/sure-factor@^0.8.3` generator fixes the
+The published `@shing.wong/sure-factor@^0.8.4` generator adds the Stage 2
+`layout`/`hideTitle`/`span`/`inputMode`/`numeric` APIs and retains the earlier
+0.8.3 fixes:
 `auth-login`/`auth-register` classification heuristic, emits an exact
 string→BigInt decimal `split-line-editor` (no IEEE-754 `Number` math), adds
 opt-in exact reduced BigInt rational totals via `allowRationals: true`, and

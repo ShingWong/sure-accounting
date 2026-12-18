@@ -22,6 +22,8 @@ export interface JournalLinesController {
   getLines: () => JournalLineDraft[];
   setLines: (lines: JournalLineDraft[]) => void;
   setCurrency: (currency: string) => void;
+  isValid: () => boolean;
+  submit: () => void;
 }
 
 export interface JournalTotals {
@@ -96,6 +98,7 @@ export function renderJournalLines(options: {
   currency: string;
   submitLabel?: string;
   readOnly?: boolean;
+  hideSubmit?: boolean;
   onChange?: (lines: JournalLineDraft[]) => void;
   onSubmit?: (lines: JournalLineDraft[]) => void | Promise<void>;
 }): JournalLinesController {
@@ -107,7 +110,7 @@ export function renderJournalLines(options: {
 
   const form = h("form", { class: "sure-form", "aria-label": "Journal lines", novalidate: true });
   const wrap = h("div", { class: "sa-table-wrap" });
-  const table = h("table", { class: "sure-table" });
+  const table = h("table", { class: "sure-table sure-sheet__grid" });
   const thead = h(
     "thead",
     null,
@@ -116,27 +119,25 @@ export function renderJournalLines(options: {
       null,
       h("th", { class: "sure-table__header", scope: "col" }, "Account"),
       h("th", { class: "sure-table__header", scope: "col" }, "Memo"),
-      h("th", { class: "sure-table__header", scope: "col" }, "Debit"),
-      h("th", { class: "sure-table__header", scope: "col" }, "Credit"),
+      h("th", { class: "sure-table__header sure-num", scope: "col" }, "Debit"),
+      h("th", { class: "sure-table__header sure-num", scope: "col" }, "Credit"),
       h("th", { class: "sure-table__header", scope: "col" }, ""),
     ),
   );
   const tbody = h("tbody");
   const alertHost = h("p", { class: "sure-form__error", role: "alert" });
   alertHost.hidden = true;
-  const totalsFoot = h("tfoot");
-  const totalRow = h("tr", { class: "sure-table__row" });
-  const debitTotal = h("td", { class: "sure-table__cell sure-table--total sure-num" }, "0");
-  const creditTotal = h("td", { class: "sure-table__cell sure-table--total sure-num" }, "0");
-  const statusCell = h("td", { class: "sure-table__cell sure-table--total sure-num" }, "");
-  totalRow.append(
-    h("td", { class: "sure-table__cell sure-table--total", colspan: 2 }, "Total"),
-    debitTotal,
-    creditTotal,
-    statusCell,
+  const debitTotal = h("span", { class: "sure-num" }, "0");
+  const creditTotal = h("span", { class: "sure-num" }, "0");
+  const statusCell = h("span", { class: "sure-num" }, "");
+  const totalsBox = h(
+    "div",
+    { class: "sure-sheet__totals", "aria-label": "Journal totals" },
+    h("div", { class: "sure-sheet__totals-row" }, h("span", null, "Total Debits"), " ", debitTotal),
+    h("div", { class: "sure-sheet__totals-row" }, h("span", null, "Total Credits"), " ", creditTotal),
+    h("div", { class: "sure-sheet__totals-row sure-sheet__totals-row--grand" }, h("span", null, "Status"), " ", statusCell),
   );
-  totalsFoot.append(totalRow);
-  table.append(thead, tbody, totalsFoot);
+  table.append(thead, tbody);
   wrap.append(table);
 
   const actions = h("div", { class: "sure-form__actions" });
@@ -154,17 +155,20 @@ export function renderJournalLines(options: {
     },
     "Add line",
   );
-  const submitButton = h(
-    "button",
-    { type: "submit", class: "btn-primary", disabled: true },
-    options.submitLabel ?? "Save draft",
-  );
-  actions.append(addButton, submitButton);
-  form.append(wrap, alertHost, actions);
+  const submitButton = options.hideSubmit
+    ? null
+    : h(
+        "button",
+        { type: "submit", class: "btn-primary", disabled: true },
+        options.submitLabel ?? "Save draft",
+      );
+  actions.append(addButton, ...(submitButton ? [submitButton] : []));
+  form.append(wrap, totalsBox, alertHost, actions);
 
   const totalsNow = () => journalTotals(lines, currency);
 
   const validateLines = (): string[] => validateJournalLines(lines, accountSet.values);
+  let currentValid = false;
 
   const refreshTotals = (): void => {
     const lineErrors = validateLines();
@@ -180,9 +184,10 @@ export function renderJournalLines(options: {
     debitTotal.textContent = valid && totals ? totals.debit : "—";
     creditTotal.textContent = valid && totals ? totals.credit : "—";
     statusCell.textContent = valid && totals ? (totals.balanced ? "Balanced" : totals.difference) : "Invalid amount";
-    statusCell.className = `sure-table__cell sure-table--total sure-num ${balanced ? "" : "sure-table__error"}`.trim();
+    statusCell.className = `sure-num ${balanced ? "" : "sure-table__error"}`.trim();
     statusCell.title = allErrors.join("; ");
-    submitButton.disabled = busy || readOnly || !valid || !balanced;
+    currentValid = valid && balanced;
+    if (submitButton) submitButton.disabled = busy || readOnly || !currentValid;
     options.onChange?.(lines.map((line) => ({ ...line })));
   };
 
@@ -237,6 +242,21 @@ export function renderJournalLines(options: {
           refreshTotals();
         },
       }) as HTMLInputElement;
+      const onAmountKeydown = (event: KeyboardEvent): void => {
+        if (event.key !== "Enter") return;
+        if (readOnly || index !== lines.length - 1) return;
+        const lineErrors = validateJournalLines([line], accountSet.values);
+        const amount = journalTotals([line], currency);
+        if (lineErrors.length > 0 || !amount.valid) return;
+        event.preventDefault();
+        lines.push({ accountId: "", memo: "", debit: "", credit: "" });
+        renderRows();
+        refreshTotals();
+        const nextSelect = tbody.querySelector<HTMLSelectElement>("tr:last-child select");
+        nextSelect?.focus();
+      };
+      debitInput.addEventListener("keydown", onAmountKeydown);
+      creditInput.addEventListener("keydown", onAmountKeydown);
       const removeButton = h(
         "button",
         {
@@ -280,7 +300,7 @@ export function renderJournalLines(options: {
     busy = true;
     alertHost.hidden = true;
     alertHost.textContent = "";
-    submitButton.disabled = true;
+    if (submitButton) submitButton.disabled = true;
     Promise.resolve()
       .then(() => options.onSubmit?.(lines.map((line) => ({ ...line }))))
       .then(() => {
@@ -314,5 +334,7 @@ export function renderJournalLines(options: {
       currency = next || "USD";
       refreshTotals();
     },
+    isValid: () => currentValid,
+    submit: () => form.requestSubmit(),
   };
 }

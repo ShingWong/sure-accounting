@@ -72,21 +72,19 @@ html[data-nav-mode="dropdown"] .sa-menu__panel--toolbar { left: auto; right: 0; 
 .sure-menu__divider {
   height: 1px; margin: 0.3rem 0.25rem; background: var(--border); border: 0;
 }
-.sa-toolbar__divider { width: 1px; height: 1.4rem; margin: 0 0.15rem; background: var(--border); }
+.sa-toolbar__divider { width: 1px; height: 16px; margin: 0 0.3rem; background: var(--border); opacity: 0.75; }
 .sa-tool-btn {
-  width: 2rem; height: 2rem; display: inline-flex; align-items: center; justify-content: center;
+  width: 32px; height: 32px; display: inline-flex; align-items: center; justify-content: center;
   border: 0; border-radius: 6px; background: transparent; color: var(--text); cursor: pointer; position: relative;
 }
 .sa-tool-btn:hover, .sa-tool-btn:focus-visible, .sa-tool-btn[aria-expanded="true"] {
   background: color-mix(in srgb, var(--text) 8%, transparent);
 }
-.sa-tool-btn svg { width: 18px; height: 18px; display: block; }
+.sa-tool-btn svg { width: 17px; height: 17px; display: block; }
 .sa-tool-btn .sure-menu__badge {
-  position: absolute; top: -0.15rem; right: -0.15rem;
-  min-width: 1rem; height: 1rem; padding: 0 0.22rem;
-  display: inline-flex; align-items: center; justify-content: center;
-  border-radius: 999px; background: var(--accent); color: var(--on-accent);
-  font-size: 0.62rem; font-weight: 700; line-height: 1;
+  position: absolute; top: 1px; right: 1px; min-width: 0.9rem; height: 0.9rem; padding: 0 0.2rem;
+  display: inline-flex; align-items: center; justify-content: center; border-radius: 999px;
+  background: var(--accent); color: var(--on-accent); font-size: 0.58rem; font-weight: 700; line-height: 1;
 }
 .sa-company-chip {
   display: inline-flex; align-items: center; gap: 0.35rem;

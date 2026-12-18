@@ -17,25 +17,29 @@ const SHAPES: Record<string, Shape> = {
     { tag: "path", attrs: { d: "M12 5v14M5 12h14" } },
   ],
   printer: [
-    { tag: "path", attrs: { d: "M7 9V4h10v5M7 17H5a2 2 0 0 1-2-2v-4a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v4a2 2 0 0 1-2 2h-2" } },
-    { tag: "rect", attrs: { x: "7", y: "14", width: "10", height: "7", rx: "1" } },
-    { tag: "circle", attrs: { cx: "17.5", cy: "11.5", r: "0.8", fill: "currentColor", stroke: "none" } },
+    { tag: "path", attrs: { d: "M7 9V5h10v4" } },
+    { tag: "path", attrs: { d: "M6 15H5a1 1 0 0 1-1-1v-4a1 1 0 0 1 1-1h14a1 1 0 0 1 1 1v4a1 1 0 0 1-1 1h-1" } },
+    { tag: "rect", attrs: { x: "7", y: "13", width: "10", height: "6", rx: "1" } },
   ],
   sparkle: [
-    { tag: "path", attrs: { d: "M12 3l1.7 5.3L19 10l-5.3 1.7L12 17l-1.7-5.3L5 10l5.3-1.7L12 3z" } },
-    { tag: "path", attrs: { d: "M18.5 15.5l.7 2.3 2.3.7-2.3.7-.7 2.3-.7-2.3-2.3-.7 2.3-.7.7-2.3z" } },
+    { tag: "path", attrs: { d: "M12 4l1.5 4.8L18 10.3l-4.5 1.5L12 16.5l-1.5-4.7L6 10.3l4.5-1.5L12 4z" } },
+    { tag: "path", attrs: { d: "M18 15l.6 1.9 1.9.6-1.9.6-.6 1.9-.6-1.9-1.9-.6 1.9-.6.6-1.9z" } },
   ],
   shield: [
-    { tag: "path", attrs: { d: "M12 3l7 3v5c0 4.6-2.9 8.3-7 10-4.1-1.7-7-5.4-7-10V6l7-3z" } },
-    { tag: "path", attrs: { d: "M9.5 12l1.8 1.8 3.4-3.6" } },
+    { tag: "path", attrs: { d: "M12 4l6 2.5v4.5c0 4-2.5 7.2-6 8.8-3.5-1.6-6-4.8-6-8.8V6.5L12 4z" } },
+    { tag: "path", attrs: { d: "M9.5 11.8l1.7 1.7 3.3-3.5" } },
+  ],
+  theme: [
+    { tag: "circle", attrs: { cx: "12", cy: "12", r: "4" } },
+    { tag: "path", attrs: { d: "M12 4v2M12 18v2M4 12h2M18 12h2M6.3 6.3l1.4 1.4M16.3 16.3l1.4 1.4M17.7 6.3l-1.4 1.4M7.7 16.3l-1.4 1.4" } },
   ],
   gear: [
-    { tag: "circle", attrs: { cx: "12", cy: "12", r: "3.2" } },
-    { tag: "path", attrs: { d: "M12 3v2.2M12 18.8V21M3 12h2.2M18.8 12H21M5.6 5.6l1.6 1.6M16.8 16.8l1.6 1.6M18.4 5.6l-1.6 1.6M7.2 16.8l-1.6 1.6" } },
+    { tag: "circle", attrs: { cx: "12", cy: "12", r: "2.8" } },
+    { tag: "path", attrs: { d: "M12 4.5v2M12 17.5v2M4.5 12h2M17.5 12h2M6.7 6.7l1.4 1.4M15.9 15.9l1.4 1.4M17.3 6.7l-1.4 1.4M8.1 15.9l-1.4 1.4" } },
   ],
   logout: [
-    { tag: "path", attrs: { d: "M10 4H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h4" } },
-    { tag: "path", attrs: { d: "M14 8l4 4-4 4M18 12H9" } },
+    { tag: "path", attrs: { d: "M10 5H6.5A1.5 1.5 0 0 0 5 6.5v11A1.5 1.5 0 0 0 6.5 19H10" } },
+    { tag: "path", attrs: { d: "M14.5 8.5L18.5 12l-4 3.5M18 12H9.5" } },
   ],
   overview: [
     { tag: "rect", attrs: { x: "4", y: "4", width: "6.5", height: "6.5", rx: "1" } },
@@ -84,7 +88,7 @@ export function icon(name: string, size = 18): SVGSVGElement {
   svg.setAttribute("height", String(size));
   svg.setAttribute("fill", "none");
   svg.setAttribute("stroke", "currentColor");
-  svg.setAttribute("stroke-width", "1.75");
+  svg.setAttribute("stroke-width", "1.65");
   svg.setAttribute("stroke-linecap", "round");
   svg.setAttribute("stroke-linejoin", "round");
   svg.setAttribute("aria-hidden", "true");

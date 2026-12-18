@@ -30,7 +30,7 @@ import {
 } from "./forms.ts";
 import { renderGnucashPanel } from "./gnucash-panel.ts";
 import { renderTryDemoCard } from "./demo-panel.ts";
-import { openConfirmDialog, openFormDialog } from "./dialogs.ts";
+import { closeActiveDetailDrawer, openConfirmDialog, openDetailDrawer, openFormDialog, updateDetailDrawer } from "./dialogs.ts";
 import {
   actionButton,
   clearConflictBanner,
@@ -55,7 +55,7 @@ import {
   type RationalWire,
 } from "./helpers.ts";
 import type { AppStores, AccountItem, TransactionItem, PeriodItem } from "./stores.ts";
-import { decimalsForFraction, formatRatFixed } from "./rational.ts";
+import { decimalsForFraction, formatRatFixed, RAT_ZERO } from "./rational.ts";
 import { consumeFormOpen, consumeReportPreset, loadCurrencies } from "./workbench.ts";
 
 export interface SessionData {
@@ -148,7 +148,7 @@ function handleActionError(ctx: ScreenContext, error: unknown, refresh: () => Pr
 export function accountsScreen(ctx: ScreenContext): ScreenHandle {
   const root = h("div", { class: "sa-screen" });
   const demoHost = h("div");
-  const filterHost = h("div");
+  const filterHost = h("div", { class: "sure-query-bar" });
   const treeHost = h("div", { class: "sa-table-wrap" });
   const detailHost = h("div");
   const statusHost = h("p", { class: "sa-muted", role: "status" });
@@ -334,7 +334,14 @@ export function accountsScreen(ctx: ScreenContext): ScreenHandle {
           renderTree();
           renderDetail();
           const selected = accounts().find((entry) => entry.id === selectedId) ?? null;
-          if (selected && accountManage && !selected.archived) openAccountDialog(selected);
+          if (!selected) return;
+          void openDetailDrawer({
+            id: "sa-account-drawer",
+            title: `Account ${selected.code ? `${selected.code} ` : ""}${selected.name}`,
+            subtitle: `${selected.accountType} · normal ${selected.normalBalance} · version ${selected.version}`,
+            status: selected.archived ? "archived" : "active",
+            content: detailHost,
+          });
         },
       }),
     );
@@ -365,15 +372,21 @@ export function accountsScreen(ctx: ScreenContext): ScreenHandle {
             { id: "clear", label: "Clear selection", kind: "neutral" },
           ]
         : [
+            { id: "edit", label: "Edit account", kind: "approve" },
             { id: "register", label: "Open register", kind: "neutral" },
             { id: "archive", label: "Archive account", kind: "reject" },
             { id: "clear", label: "Clear selection", kind: "neutral" },
           ],
       onAction: async (id: string) => {
         if (id === "clear") {
+          closeActiveDetailDrawer();
           selectedId = null;
           renderTree();
           renderDetail();
+          return;
+        }
+        if (id === "edit") {
+          openAccountDialog(selected);
           return;
         }
         if (id === "register") {
@@ -408,6 +421,11 @@ export function accountsScreen(ctx: ScreenContext): ScreenHandle {
       },
     });
     replaceChildren(detailHost, banner);
+    updateDetailDrawer({
+      title: `Account ${selected.code ? `${selected.code} ` : ""}${selected.name}`,
+      subtitle: `${selected.accountType} · normal ${selected.normalBalance} · version ${selected.version}`,
+      status: selected.archived ? "archived" : "active",
+    });
   };
 
   const renderAll = (): void => {
@@ -429,6 +447,8 @@ export function accountsScreen(ctx: ScreenContext): ScreenHandle {
       ],
     }, {
       initial: filterValues,
+      layout: "inline",
+      hideTitle: true,
       submitLabel: "Filter accounts",
       onChange: (name, value) => {
         filterValues[name] = value;
@@ -473,14 +493,13 @@ export function accountsScreen(ctx: ScreenContext): ScreenHandle {
     demoHost,
     screenHeader("Ledger", "Chart of Accounts", ...headerActions),
     section(
-      "Chart of accounts",
+      null,
       muted("List-first chart of accounts with filters, row selection and on-demand create/edit dialogs."),
       h("div", { class: "sa-form__actions" }, registerButton),
       filterHost,
       treeHost,
       statusHost,
     ),
-    section("Selected account", detailHost),
   );
   void load();
   return { element: root };
@@ -488,7 +507,8 @@ export function accountsScreen(ctx: ScreenContext): ScreenHandle {
 
 export function registerScreen(ctx: ScreenContext): ScreenHandle {
   const root = h("div", { class: "sa-screen" });
-  const formHost = h("div");
+  const formHost = h("div", { class: "sure-query-bar" });
+  const tilesHost = h("div", { class: "sure-money-bar", "aria-label": "Register balances" });
   const resultHost = h("div");
   const summaryHost = h("p", { class: "sa-muted", role: "status" });
   const accounts = () => ctx.stores.accounts.items as AccountItem[];
@@ -496,14 +516,25 @@ export function registerScreen(ctx: ScreenContext): ScreenHandle {
   let queryForm: ReturnType<typeof mountForm> | null = null;
   let currencyById = new Map<string, Record<string, any>>();
   let lastRegisterReport: Record<string, any> | null = null;
+  let autoLoaded = false;
+  let loadSeq = 0;
+  let disposed = false;
+  ctx.onCleanup(() => {
+    disposed = true;
+  });
 
   const renderResult = (report: Record<string, any> | null): void => {
+    if (disposed) return;
     lastRegisterReport = report;
     if (!report) {
       replaceChildren(resultHost);
+      replaceChildren(tilesHost);
       return;
     }
-    const decimals = decimalsForFraction(currencyById.get(String(report.account?.commodityId ?? ""))?.fraction);
+    const accountCurrency = currencyById.get(String(report.account?.commodityId ?? ""));
+    const decimals = decimalsForFraction(accountCurrency?.fraction);
+    const zeroText = formatRatFixed(RAT_ZERO, decimals);
+    const currencyLabel = String(accountCurrency?.mnemonic ?? ctx.session.baseCurrency ?? ctx.session.baseCurrencyId ?? "").trim();
     const fmt = (value: any): string => {
       if (!value) return "";
       try {
@@ -529,8 +560,8 @@ export function registerScreen(ctx: ScreenContext): ScreenHandle {
         { name: "description", label: "Description" },
         { name: "memo", label: "Memo" },
         { name: "reconcile", label: "Rec" },
-        { name: "amount", label: "Amount" },
-        { name: "running", label: "Running" },
+        { name: "amount", label: "Amount", numeric: true },
+        { name: "running", label: "Running", numeric: true },
       ],
       rows,
       idKey: "id",
@@ -539,53 +570,112 @@ export function registerScreen(ctx: ScreenContext): ScreenHandle {
     summaryHost.textContent =
       `${report.account?.code ?? ""} ${report.account?.name ?? ""} · opening ${fmt(report.openingBalance)} · ` +
       `closing ${fmt(report.closingBalance)} · ${report.count} entries`;
+    replaceChildren(
+      tilesHost,
+      h(
+        "div",
+        { class: "sure-money-bar__tile sure-money-bar__tile--open sure-money-bar__tile--static" },
+        h("span", { class: "sure-money-bar__label" }, "Opening Balance"),
+        h("span", { class: "sure-money-bar__value" }, fmt(report.openingBalance) || zeroText),
+        h("span", { class: "sure-money-bar__meta" }, String(report.account?.name ?? "")),
+      ),
+      h(
+        "div",
+        { class: "sure-money-bar__tile sure-money-bar__tile--paid sure-money-bar__tile--static" },
+        h("span", { class: "sure-money-bar__label" }, "Closing Balance"),
+        h("span", { class: "sure-money-bar__value" }, fmt(report.closingBalance) || zeroText),
+        h("span", { class: "sure-money-bar__meta" }, currencyLabel ? `Currency ${currencyLabel}` : "Functional currency"),
+      ),
+      h(
+        "div",
+        { class: "sure-money-bar__tile sure-money-bar__tile--draft sure-money-bar__tile--static" },
+        h("span", { class: "sure-money-bar__label" }, "Entry Count"),
+        h("span", { class: "sure-money-bar__value" }, String(report.count ?? 0)),
+        h("span", { class: "sure-money-bar__meta" }, "Register entries loaded"),
+      ),
+    );
     replaceChildren(resultHost, h("div", { class: "sa-table-wrap" }, table));
   };
 
   const labelOf = (account: AccountItem): string => `${account.code ? `${account.code} ` : ""}${account.name ?? ""}`.trim() || account.id;
+  const preferredAccount = (ready: AccountItem[]): AccountItem | undefined =>
+    ready.find((account) => ["ASSET", "BANK", "CASH"].includes(String(account.accountType))) ?? ready[0];
+
+  const loadRegister = async (values: Record<string, string>): Promise<void> => {
+    if (disposed) return;
+    const seq = ++loadSeq;
+    const ready = accountsReady();
+    const accountLabel = val(values, "account");
+    const matched = ready.find((account) => labelOf(account) === accountLabel);
+    const params = new URLSearchParams();
+    params.set("account", matched ? matched.code || matched.id : accountLabel);
+    if (val(values, "from")) params.set("from", val(values, "from"));
+    if (val(values, "to")) params.set("to", val(values, "to"));
+    const statusChoice = val(values, "statuses");
+    if (statusChoice === "Including pending") params.set("statuses", "posted,posting_pending_worm");
+    else if (statusChoice === "Drafts and posted") params.set("statuses", "draft,posted");
+    let report: Record<string, any>;
+    try {
+      report = await api<Record<string, any>>(`/api/register?${params.toString()}`);
+    } catch (error) {
+      if (disposed || seq !== loadSeq) return;
+      throw error;
+    }
+    if (disposed || seq !== loadSeq) return;
+    renderResult(report);
+  };
+
   const renderQueryForm = (): void => {
     const ready = accountsReady();
     const current = queryForm?.getValues();
+    const preferred = preferredAccount(ready);
     queryForm = mountForm(formHost, renderForm, registerQuerySpec(ready), {
       initial: {
-        account: current?.account || labelOf(ready[0] ?? { code: null, id: "", name: "" }),
+        account: current?.account || (preferred ? labelOf(preferred) : ""),
         from: current?.from ?? "",
         to: current?.to ?? "",
         statuses: current?.statuses || "All posted",
       },
+      layout: "inline",
+      hideTitle: true,
       submitLabel: "Load register",
       onSubmit: async (values) => {
-        const accountLabel = val(values, "account");
-        const matched = ready.find((account) => labelOf(account) === accountLabel);
-        const params = new URLSearchParams();
-        params.set("account", matched ? matched.code || matched.id : accountLabel);
-        if (val(values, "from")) params.set("from", val(values, "from"));
-        if (val(values, "to")) params.set("to", val(values, "to"));
-        const statusChoice = val(values, "statuses");
-        if (statusChoice === "Including pending") params.set("statuses", "posted,posting_pending_worm");
-        else if (statusChoice === "Drafts and posted") params.set("statuses", "draft,posted");
-        const report = await api<Record<string, any>>(`/api/register?${params.toString()}`);
-        renderResult(report);
+        autoLoaded = true;
+        await loadRegister(values);
       },
     });
+    if (!autoLoaded && !lastRegisterReport && ready.length > 0 && preferred) {
+      autoLoaded = true;
+      void loadRegister({
+        account: labelOf(preferred),
+        from: "",
+        to: "",
+        statuses: "All posted",
+      }).catch((error) => notify("error", errorMessage(error)));
+    }
   };
   renderQueryForm();
   const unsubscribeAccounts = ctx.stores.accounts.subscribe(renderQueryForm);
   ctx.onCleanup(unsubscribeAccounts);
   void loadCurrencies(ctx)
     .then((loaded) => {
+      if (disposed) return;
       currencyById = new Map(loaded.currencies.map((currency) => [String(currency.id), currency]));
       if (lastRegisterReport) renderResult(lastRegisterReport);
     })
     .catch(() => undefined);
 
-  replaceChildren(root, screenHeader("Ledger", "Account Register"), section("Account register", formHost, summaryHost, resultHost));
+  replaceChildren(
+    root,
+    screenHeader("Ledger", "Account Register"),
+    section(null, formHost, tilesHost, summaryHost, resultHost),
+  );
   return { element: root };
 }
 
 export function trialBalanceScreen(ctx: ScreenContext): ScreenHandle {
   const root = h("div", { class: "sa-screen" });
-  const formHost = h("div");
+  const formHost = h("div", { class: "sure-query-bar" });
   const resultHost = h("div");
   const exportHost = h("div");
   const summaryHost = h("p", { class: "sa-muted", role: "status" });
@@ -694,9 +784,9 @@ export function trialBalanceScreen(ctx: ScreenContext): ScreenHandle {
         { name: "name", label: "Account" },
         { name: "type", label: "Type" },
         { name: "normal", label: "Normal" },
-        { name: "debit", label: "Debit" },
-        { name: "credit", label: "Credit" },
-        { name: "balance", label: "Balance" },
+        { name: "debit", label: "Debit", numeric: true },
+        { name: "credit", label: "Credit", numeric: true },
+        { name: "balance", label: "Balance", numeric: true },
       ],
       rows,
       idKey: "id",
@@ -722,6 +812,8 @@ export function trialBalanceScreen(ctx: ScreenContext): ScreenHandle {
 
   mountForm(formHost, renderForm, trialBalanceSpec(), {
     initial: { asOf: "", currency: ctx.session.baseCurrency ?? "USD", includeZero: "false", includePending: "false" },
+    layout: "inline",
+    hideTitle: true,
     submitLabel: "Run trial balance",
     onSubmit: async (values) => {
       const params = new URLSearchParams();
@@ -738,7 +830,7 @@ export function trialBalanceScreen(ctx: ScreenContext): ScreenHandle {
     },
   });
 
-  replaceChildren(root, screenHeader("Ledger", "Trial Balance"), section("Trial balance", formHost, summaryHost, resultHost, exportHost));
+  replaceChildren(root, screenHeader("Ledger", "Trial Balance"), section(null, formHost, summaryHost, resultHost, exportHost));
   void loadCurrencies(ctx)
     .then((loaded) => {
       currencyById = new Map(loaded.currencies.map((currency) => [String(currency.id), currency]));
@@ -750,7 +842,7 @@ export function trialBalanceScreen(ctx: ScreenContext): ScreenHandle {
 
 export function reportsScreen(ctx: ScreenContext): ScreenHandle {
   const root = h("div", { class: "sa-screen" });
-  const formHost = h("div");
+  const formHost = h("div", { class: "sure-query-bar" });
   const summaryHost = h("p", { class: "sa-muted", role: "status" });
   const resultHost = h("div", { class: "sa-table-wrap" });
   const exportHost = h("div");
@@ -844,7 +936,7 @@ export function reportsScreen(ctx: ScreenContext): ScreenHandle {
         .map(([key, value]) => `${key} ${String(value)}`)
         .join(" · ");
     const table = renderTable({
-      columns: columns.map((column: any) => ({ name: String(column.key), label: String(column.label) })),
+      columns: columns.map((column: any) => ({ name: String(column.key), label: String(column.label), numeric: moneyColumn(column) })),
       rows,
       idKey: "__id",
       emptyText: "No report rows for the selected scope.",
@@ -880,6 +972,8 @@ export function reportsScreen(ctx: ScreenContext): ScreenHandle {
   const renderReportForm = (): void => {
     mountForm(formHost, renderForm, reportSpec(types, currencies, defaultCurrency), {
       initial: currentValues,
+      layout: "inline",
+      hideTitle: true,
       submitLabel: "Run report",
       onChange: (name, value) => {
         currentValues[name] = value;
@@ -930,7 +1024,7 @@ export function reportsScreen(ctx: ScreenContext): ScreenHandle {
     root,
     screenHeader("Reports", "Reports & exports"),
     section(
-      "Reports & exports",
+      null,
       muted("Deterministic sure-document reports with closed-grammar E_GUARD checks, server-scoped to the active company and book."),
       formHost,
       summaryHost,
@@ -1156,6 +1250,7 @@ export function periodsScreen(ctx: ScreenContext): ScreenHandle {
   );
   renderListAndDetail();
   void refreshLocks();
+  if (consumeFormOpen("period") && managePeriods) openPeriodDialog();
   return { element: root };
 }
 

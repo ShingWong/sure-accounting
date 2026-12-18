@@ -272,3 +272,23 @@ test("desktop header reserves separate grid cells for centered meta and right to
     assert.match(after[0], /grid-column:\s*2 \/ -1;/);
   }
 });
+
+test("compiled themes include sure-ui 0.6.0 query-bar/sheet opt-in families", () => {
+  assert.ok(UI_COMPONENTS.includes("query-bar"));
+  assert.ok(UI_COMPONENTS.includes("sheet"));
+  const expected = [
+    ".sure-query-bar",
+    ".sure-form--inline",
+    ".sure-pills",
+    ".sure-money-bar",
+    ".sure-form--grid",
+    ".sure-sheet",
+    ".sure-drawer",
+  ];
+  for (const theme of THEMES) {
+    const css = readFileSync(join(DIST, "themes", `${theme}.css`), "utf8");
+    for (const selector of expected) {
+      assert.ok(css.includes(selector), `${theme}: compiled theme missing ${selector}`);
+    }
+  }
+});

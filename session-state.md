@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: MIT -->
 # `sure-accounting` — Session State
 
-**Updated:** 2026-12-17
+**Updated:** 2026-12-18
 **Current Phase:** **Release Candidate 3 (`0.1.0-rc.3`) — PUBLISHED (2026-12-17).** All six scoped MIT workspace packages (`@shing.wong/sure-accounting-{model,core,reports,host-node,cli,ui}`) are published on npm at `0.1.0-rc.3` (`latest`, public), annotated tag `v0.1.0-rc.3` (release/tag commit `c5bf416`) and GitHub pre-release are created, `ShingWong/sure-accounting` remains public under MIT, and CI + pinned Security gate are green on main and tag pushes (see §21). Root and all six scoped MIT packages are bumped to `0.1.0-rc.3` with aligned lockfile/internal deps, packaging the completed RC2 review remediation (`REV-ACC-RC2-001`..`022`, see §20) on top of the RC2 feature set; local full CI (SQLite/Turso/PostgreSQL, 228/228 tests), live LAN S3 WORM (1/1), Playwright 37/37, benches, SEA smoke, tarball-install smoke and fresh public-registry install smoke are green (see §21). Release Candidate 2 (`0.1.0-rc.2`) was published on npm (`latest`), annotated tag `v0.1.0-rc.2` (release/tag commit `c1cad55`) and GitHub pre-release created, with CI + pinned Security gate green on main and tag pushes (see §19). Work Orders A/B/C deliver the optional synthetic Example Company (Demo & Training), custom invoice branding and branded invoice/credit-note/bill documents, and dedicated GL/AR/AP/Planning data-entry workbenches (see §17–§18). Release Candidate 1 (`0.1.0-rc.1`) was the first public MIT publication (see §16). Phase 6B offline flagship is COMPLETE; all 26 Phase 6B review findings `REV-ACC-6B-001`..`026` plus verification-addendum residual P1s/P2 cleanups (see §15); upstream `sure-worm` is consumed at `^0.1.3`. Live AI/mail provider backends remain env-gated, Windows SEA must run on a Windows host, Android APK remains blocked upstream, and the `v1.0.0` stable release + independent security audit remain ahead (not claimed). All 16 Phase 6A review findings `REV-ACC-6A-001..016` are closed with regression coverage: standalone HTML doctype/utf-8/title/style/@page shell + compact print cell padding and regenerated goldens, fail-closed WORM certificate verification/receipts/sanitization, multi-year trial-balance close preservation and current-period adjustment scope, strict archived `tx.posted` status, multi-currency year-end-close closing-ID union, GAAP cash-flow classification with metadata overrides and prior-currency detection, exact BigInt identity assertions + bounded guard scaling + tightened empty-row YAML guards, CSV formula neutralization + plain-decimal `moneyCsv`, Company B print-view query scope, CSP/framing headers, CLI `--out` symlink/sidecar/atomic safety, strict `generatedAt`/title/accounts/row+transaction ceilings and single-format materialization, residual Phase 5 edge cases, report query/view/rational edges, CLI/HTTP/UI scoping/RBAC/hygiene polish, and auth-active CLI/E2E/SEA regression coverage. Phase 4A/4B/5 invariants, live LAN S3 WORM suite, cold/SEA performance gates and all prior gates remain green (see §12.4 and §14).
 **License:** MIT (public GitHub repository `ShingWong/sure-accounting` since Release Candidate 1 `0.1.0-rc.1`; currently Release Candidate 3 `0.1.0-rc.3`; `v1.0.0` stable and independent security audit still ahead)
 **Project Brain:** `sure-accounting` (`profile: long_term`, `embed: local`, `uuid: 36cb171f-a59d-43a6-b17d-61a72d987fa4`, BGE & Qwen verified `ok`)
@@ -3114,3 +3114,51 @@ unit/contract, host HTTP, isolated SEA smoke, and Playwright E2E regressions.
   changes required.
 - Version remains 0.1.0-rc.3; no bump/tag/publish. Review ALL CLEAR 17/17 at
   bb5921f remains.
+
+
+## Stage 3 & 4 — QuickBooks-grade UX (query bars, triage, sheets, drawers) + review fixes (2026-12-18)
+
+- **Status:** complete on `main` pending final commit/push; version remains
+  `0.1.0-rc.3` (no bump/tag/npm publish/`v1.0.0`). Consumed live
+  `@shing.wong/sure-ui@^0.6.0` and `@shing.wong/sure-factor@^0.8.4` in root/UI/
+  reports manifests + lockfile; `ui/test/skins.test.mjs` asserts the new
+  opt-in component families in all 7 compiled themes.
+- **Stage 3:** slim 32px demo strip with non-primary return/settings links;
+  normalized 32×32 toolbar targets + live `#sa-toolbar-theme` 7-theme/4-skin
+  popover; multi-column `+ New` Quick Create with all 13 kinds consumed
+  (including Open Period); sticky scrollable sidebar rails with gradient mask
+  and zero bottom clipping; horizontal hidden-title `.sure-query-bar` filters;
+  Account Register auto-load with 3-tile balance money bar; clickable Invoice/
+  Bill money-bar buckets; Journal status pills; AI Assistant live pills +
+  inline Approve/Reject confirmations (MFA/RBAC/confirm checkbox) with modal
+  ingestion and Q&A/checklist; numeric `sure-num` columns across workbenches.
+- **Stage 4:** `.sure-sheet` composers for Journal Entry, Invoice/Credit Memo,
+  Bill/Bill Credit and Payment Batch (3-column metadata band, `.sure-sheet__grid`
+  with Enter-to-add-row, live totals, validity-synced save buttons, hidden
+  header form actions); `openFormDialog` defaults to 2-column grid/hideTitle
+  with annotated long/decimal fields; reusable native `<dialog>` `.sure-drawer`
+  row-click details for Journals, Invoices, Bills, Accounts, AR Payments,
+  Payment Batches and Aging with live title/status badge refresh and
+  Clear-selection close; Aging report exports stay mounted on page.
+- **Stage 3/4 review P0/P1/P2 fixes:** `.sa-sheet-dialog` class isolates sheet
+  height/flex rules from non-sheet modals; quick-create grid specificity +
+  tablet bounds; payment-batch creation gated by `payment:manage` only;
+  register currency mnemonic/disposed+sequence guards/exact zero fallback;
+  AI modal busy/disposed/double-error and per-row busy locks; disposed guards
+  before budget/fx Quick New consumption; stale batch `selectBatch` drawer
+  race fixed; document money-bar per-currency BigInt fallback + filter reset;
+  AR Payments duplicate header removed with query bar above list; theme popover
+  `aria-current` sync; FX read-only query bar; `sure-drawer__subtitle` /
+  `sure-num` CSS class fixes; collapsed sidebar gutter; dead demo banner CSS
+  pruned; static Register KPI cursor; Payment Batch Outstanding `sure-num`.
+- **Verification:** `SURE_ACCOUNTING_WORM_LIVE=1
+  SURE_ACCOUNTING_REQUIRE_ALL_ENGINES=1 npm run ci` PASS — 277/277 tests
+  (SQLite/Turso/PostgreSQL + live LAN S3 WORM), docs 288, skill 116, security
+  263, CLI cold 110.6 ms (<150), reports 3.017/2.973 ms (<10), SEA median
+  220.4 ms (<300) + isolated `smoke:sea` PASS. Playwright E2E **50/50 PASS**
+  with zero console/CSP errors including 49-document layout audit and new
+  geometry assertions (demo strip <=44px/mobile <=56px, 32×32 toolbar + live
+  theme/skin popover, sidebar scroll/mask, query bars <=120px + register
+  auto-load, money-bar filters, live sheet totals, zero overflow desktop/
+  tablet/phone with open sheets + drawers). `check-stack-reuse` 0 findings for
+  `sure-accounting`.

@@ -19,13 +19,16 @@ An agentic-friendly, multi-platform double-entry accounting system built on the
   `sure-store`, GL/COA/journal/period/register/trial-balance workflows, 7 MIT
   COA templates, clean-room GnuCash XML/SQLite interchange, and lazy opt-in
   auth/MFA/RBAC/SoD/lease locks via `sure-state`.
-- **Web UI and packaging (Phase 4B + RC2 workbenches + Stage 1/2 shell):** server-hosted
-  zero-hydration UI built from `sure-factor` generated components and
-  `sure-ui` (strict `style-src 'self'` shell, 4 platform skins ×
+- **Web UI and packaging (Phase 4B + RC2 workbenches + Stage 1–4 QBO UX):**
+  server-hosted zero-hydration UI built from `sure-factor` generated components
+  and `sure-ui` (strict `style-src 'self'` shell, 4 platform skins ×
   auto/desktop/tablet/phone layouts × 7 themes with zero-reload switching,
   Overview landing KPIs, native `<dialog>` confirmations and two-pane Settings
-  modal, list-first Section / Title headers with `.sure-num` monetary cells and
-  on-demand create/composer dialogs across every workbench), and
+  modal, list-first Section / Title headers with `.sure-num` monetary cells,
+  compact inline `.sure-query-bar` filters, clickable `.sure-money-bar`/pills
+  triage, full-canvas `.sure-sheet` document composers and slide-over
+  `.sure-drawer` details with on-demand create/edit dialogs across every
+  workbench), and
   `sure-ui` `h()`, CSRF/origin checks, durable SQL users/MFA/RBAC, server-first
   `sure-state` sync with WS push and 409 conflict resync, grouped GL / AR / AP
   / Planning & Treasury workbenches with pickers and reusable exact line-item
@@ -190,7 +193,7 @@ packages below are public (`publishConfig.access=public`) and depend on matching
 | `@shing.wong/sure-accounting-reports` | `packages/reports` | 11 deterministic `sure-document` reports plus branded invoice/credit-note/bill documents with closed-grammar `E_GUARD` checks, exact-rational HTML/JSON/CSV output and a `< 10 ms` 100-row projection gate. |
 | `@shing.wong/sure-accounting-host-node` | `packages/host-node` | SQLite/Turso/PostgreSQL `StoreDriver` adapters, `AccountingStore`, lazy auth/MFA/RBAC/locks, WORM/backup engine, REST/WS server and lazy `./subledgers`, `./bank-import`, `./ai-workflows`, `./branding`, `./demo` modules. |
 | `@shing.wong/sure-accounting-cli` | `packages/cli` | Dual human + `--agent` CLI (116 documented commands), bundled `SKILL.md`, `doctor`, `init`, `db`, GL/COA/GnuCash/report/WORM/subledger/AI/company/demo/branding verbs and `serve`. |
-| `@shing.wong/sure-accounting-ui` | `ui` | Zero-hydration server-hosted UI generated from `sure-factor@0.8.3` and styled by `sure-ui@0.5.0` across 7 themes, with server-first stores/WS sync, grouped GL/AR/AP/treasury data-entry workbenches, Demo & Training/banner, Invoice branding and Reports screens. |
+| `@shing.wong/sure-accounting-ui` | `ui` | Zero-hydration server-hosted UI generated from `sure-factor@0.8.4` and styled by `sure-ui@0.6.0` across 7 themes, with server-first stores/WS sync, grouped GL/AR/AP/treasury data-entry workbenches, Demo & Training/banner, Invoice branding and Reports screens. |
 
 ## Key Design Goals
 

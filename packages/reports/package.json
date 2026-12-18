@@ -42,9 +42,9 @@
   },
   "dependencies": {
     "@shing.wong/sure-document": "^0.4.0",
-    "@shing.wong/sure-ui": "^0.5.1"
+    "@shing.wong/sure-ui": "^0.6.0"
   },
   "devDependencies": {
-    "@shing.wong/sure-factor": "^0.8.3"
+    "@shing.wong/sure-factor": "^0.8.4"
   }
 }

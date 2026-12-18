@@ -63,7 +63,7 @@ import {
   wireOf,
 } from "./rational.ts";
 import type { ScreenContext, ScreenHandle } from "./screens.ts";
-import { openConfirmDialog, openFormDialog, openModalDialog, type ModalDialogControls } from "./dialogs.ts";
+import { closeActiveDetailDrawer, openConfirmDialog, openDetailDrawer, openFormDialog, openModalDialog, updateDetailDrawer, type ModalDialogControls } from "./dialogs.ts";
 
 
 function errorWithCode(error: unknown): string {
@@ -86,7 +86,7 @@ export function contactsScreen(ctx: ScreenContext, kind: "customer" | "vendor"):
   const title = kind === "customer" ? "Customers" : "Vendors";
   const singular = kind === "customer" ? "Customer" : "Vendor";
   const endpoint = kind === "customer" ? "/api/customers" : "/api/vendors";
-  const filterHost = h("div");
+  const filterHost = h("div", { class: "sure-query-bar" });
   const summaryHost = h("h3");
   const listHost = h("div", { class: "sa-table-wrap" });
   const pagerHost = h("div");
@@ -392,6 +392,8 @@ export function contactsScreen(ctx: ScreenContext, kind: "customer" | "vendor"):
     if (kind === "vendor") fields.push(field("only1099", "1099 filter", { control: "select", options: ["All vendors", "1099 only", "Non-1099"] }));
     mountForm(filterHost, renderForm, formSpec(`${kind}-filters`, `${singular} filters`, fields), {
       initial: filterValues,
+      layout: "inline",
+      hideTitle: true,
       submitLabel: `Load ${title.toLowerCase()}`,
       onChange: (name, value) => {
         filterValues[name] = value;
@@ -434,7 +436,7 @@ export function contactsScreen(ctx: ScreenContext, kind: "customer" | "vendor"):
     root,
     screenHeader(kind === "customer" ? "Receivables" : "Payables", title, manage ? newButton : null),
     section(
-      title,
+      null,
       muted(`List-first ${title.toLowerCase()} workbench with search, status filters, selection detail and on-demand create/edit dialogs.`),
       filterHost,
       summaryHost,
@@ -474,7 +476,7 @@ export function arPaymentsScreen(ctx: ScreenContext): ScreenHandle {
     replaceChildren(root, muted("This role or module cannot read AR payments."));
     return { element: root };
   }
-  const filterHost = h("div");
+  const filterHost = h("div", { class: "sure-query-bar" });
   const listHost = h("div", { class: "sa-table-wrap" });
   const detailHost = h("div");
   const summaryHost = h("h3");
@@ -553,7 +555,7 @@ export function arPaymentsScreen(ctx: ScreenContext): ScreenHandle {
       spec: formSpec("payment-apply", "Apply payment", [
         field("invoice", "Open invoice", { required: true, control: "select", options: options.options }),
         field("paymentDate", "Payment date", { required: true, inputType: "date", type: "date-iso" }),
-        field("amount", "Amount (blank applies full outstanding)", { type: "text", inputmode: "decimal", placeholder: "Leave blank for full outstanding" }),
+        field("amount", "Amount (blank applies full outstanding)", { type: "text", inputMode: "decimal", placeholder: "Leave blank for full outstanding" }),
         field("method", "Method", { control: "select", options: ["bank", "cash", "check", "card", "other"] }),
         field("reference", "Reference", { type: "text", maxLength: 200 }),
         field("idempotencyKey", "Idempotency key (optional)", { type: "text", maxLength: 200 }),
@@ -635,7 +637,7 @@ export function arPaymentsScreen(ctx: ScreenContext): ScreenHandle {
           { name: "paymentDate", label: "Date" },
           { name: "invoice", label: "Invoice" },
           { name: "contact", label: "Customer" },
-          { name: "amount", label: "Amount" },
+          { name: "amount", label: "Amount", numeric: true },
           { name: "method", label: "Method" },
           { name: "reference", label: "Reference" },
           { name: "batch", label: "Batch" },
@@ -648,6 +650,16 @@ export function arPaymentsScreen(ctx: ScreenContext): ScreenHandle {
         onRowClick: (row: Rec) => {
           selectedPaymentId = String(row.id);
           renderListAndDetail();
+          const payment = visiblePayments.find((entry) => String(entry.id) === selectedPaymentId);
+          if (payment) {
+            void openDetailDrawer({
+              id: "sa-payment-drawer",
+              title: `Payment ${String(payment.paymentDate)}`,
+              subtitle: "Payment application details",
+              status: payment.glTxId ? "approved" : "pending",
+              content: detailHost,
+            });
+          }
         },
       }) as HTMLElement,
     );
@@ -670,12 +682,18 @@ export function arPaymentsScreen(ctx: ScreenContext): ScreenHandle {
         actions: [{ id: "clear", label: "Clear selection", kind: "neutral" }],
         onAction: (actionId: string) => {
           if (actionId === "clear") {
+            closeActiveDetailDrawer();
             selectedPaymentId = null;
             renderListAndDetail();
           }
         },
       }),
     );
+    updateDetailDrawer({
+      title: `Payment ${String(selectedPayment.paymentDate)}`,
+      subtitle: "Payment application details",
+      status: selectedPayment.glTxId ? "approved" : "pending",
+    });
   };
 
   const loadAll = async (): Promise<void> => {
@@ -745,13 +763,12 @@ export function arPaymentsScreen(ctx: ScreenContext): ScreenHandle {
     root,
     screenHeader("Receivables", "Customer Payments", recordButton),
     section(
-      "AR payments",
-      muted("Apply customer invoice payments with open-invoice outstanding pickers, exact amounts and optional idempotency keys. Record Payment opens in a dialog on demand."),
+      null,
+      muted("AR payments apply customer invoice payments with open-invoice outstanding pickers, exact amounts and optional idempotency keys. Record Payment opens in a dialog on demand."),
+      filterHost,
       summaryHost,
       listHost,
-      detailHost,
     ),
-    section("Payment filters", filterHost),
   );
   mountForm(filterHost, renderForm, formSpec("payment-filters", "Payment filters", [
     field("q", "Search reference or method", { type: "text" }),
@@ -759,6 +776,8 @@ export function arPaymentsScreen(ctx: ScreenContext): ScreenHandle {
     field("toDate", "To date", { inputType: "date", type: "date-iso" }),
   ]), {
     initial: filterValues,
+    layout: "inline",
+    hideTitle: true,
     submitLabel: "Filter payments",
     onChange: (name, value) => {
       filterValues[name] = value;
@@ -773,6 +792,7 @@ export function arPaymentsScreen(ctx: ScreenContext): ScreenHandle {
     await loadAll();
     if (disposed) return;
     if (pendingInvoice && canApply) openRecordPayment(pendingInvoice);
+    if (!pendingInvoice && consumeFormOpen("ar-payment") && canApply) openRecordPayment();
   })();
   return { element: root };
 }
@@ -788,7 +808,7 @@ export function paymentBatchesScreen(ctx: ScreenContext): ScreenHandle {
   const listHost = h("div", { class: "sa-table-wrap" });
   const pagerHost = h("div");
   const detailHost = h("div");
-  const filterHost = h("div");
+  const filterHost = h("div", { class: "sure-query-bar" });
   const manager = canPaymentManage(ctx.session);
   const approver = canJournalApprove(ctx.session);
   const poster = canJournalPost(ctx.session);
@@ -879,12 +899,11 @@ export function paymentBatchesScreen(ctx: ScreenContext): ScreenHandle {
       return { valid: errors.length === 0, errors, totalByCurrency };
     };
     void openModalDialog({
-      title: "Create payment batch",
-      subtitle: "Create AP bill or AR invoice payment batches with duplicate/overpayment guards and exact currency totals.",
-      className: "sa-composer-dialog sa-dialog--wide",
+      title: "New Payment Batch",
+      hideHeader: true,
+      wide: true,
+      sheet: true,
       onBuild: (controls) => {
-        const host = h("div");
-        replaceChildren(controls.body, host);
         const renderBuilder = (): void => {
           const docRows = eligibleDocs();
           if (!batchCurrencyId) {
@@ -953,7 +972,7 @@ export function paymentBatchesScreen(ctx: ScreenContext): ScreenHandle {
             },
           }) as HTMLInputElement;
 
-          const table = h("table", { class: "sure-table" });
+          const table = h("table", { class: "sure-table sure-sheet__grid" });
           table.append(
             h(
               "thead",
@@ -965,14 +984,15 @@ export function paymentBatchesScreen(ctx: ScreenContext): ScreenHandle {
                 h("th", { class: "sure-table__header", scope: "col" }, "Document"),
                 h("th", { class: "sure-table__header", scope: "col" }, batchSide === "AP" ? "Vendor" : "Customer"),
                 h("th", { class: "sure-table__header", scope: "col" }, "Issue date"),
-                h("th", { class: "sure-table__header", scope: "col" }, "Outstanding"),
-                h("th", { class: "sure-table__header", scope: "col" }, "Amount (blank = full)"),
+                h("th", { class: "sure-table__header sure-num", scope: "col" }, "Outstanding"),
+                h("th", { class: "sure-table__header sure-num", scope: "col" }, "Amount (blank = full)"),
               ),
             ),
           );
           const tbody = h("tbody");
           const summaryLine = h("p", { id: "sa-batch-summary", class: "sa-muted", role: "status" });
           const errorLine = h("p", { class: "sure-form__error", role: "alert" });
+          const batchTotalValue = h("span", { class: "sure-sheet__total-value", id: "sa-batch-total" }, "0.00");
           errorLine.hidden = true;
           const refreshSummary = (): void => {
             const totals = builderTotals();
@@ -981,6 +1001,7 @@ export function paymentBatchesScreen(ctx: ScreenContext): ScreenHandle {
               parts.push(`${formatRatFixed(entry.total as never, entry.decimals)} ${currencyMnemonic(currencyId)}`);
             }
             summaryLine.textContent = `${included.size} document(s) selected · total ${parts.join(" + ") || "0.00"}`;
+            batchTotalValue.textContent = parts.join(" + ") || "0.00";
             errorLine.textContent = totals.valid ? "" : totals.errors.slice(0, 4).join("; ");
             errorLine.hidden = totals.valid;
             createButton.disabled = submitting || !totals.valid || !batchDate;
@@ -1006,7 +1027,7 @@ export function paymentBatchesScreen(ctx: ScreenContext): ScreenHandle {
             const amountInput = h("input", {
               class: "sure-form__input sure-num",
               type: "text",
-              inputmode: "decimal",
+              inputMode: "decimal",
               "aria-label": `Amount ${String(doc.number)}`,
               placeholder: formatRatFixed(outstanding, decimals),
               value: amountDrafts.get(String(doc.id)) ?? "",
@@ -1024,7 +1045,7 @@ export function paymentBatchesScreen(ctx: ScreenContext): ScreenHandle {
                 h("td", { class: "sure-table__cell" }, `${String(doc.number)} `, statusBadge(doc.status)),
                 h("td", { class: "sure-table__cell" }, contactName(doc.contactId)),
                 h("td", { class: "sure-table__cell" }, String(doc.issueDate ?? "")),
-                h("td", { class: "sure-table__cell" }, numCell(formatRatFixed(outstanding, decimals))),
+                h("td", { class: "sure-table__cell sure-num" }, numCell(formatRatFixed(outstanding, decimals))),
                 h("td", { class: "sure-table__cell" }, amountInput),
               ),
             );
@@ -1092,10 +1113,21 @@ export function paymentBatchesScreen(ctx: ScreenContext): ScreenHandle {
             "Create payment batch",
           );
 
+          const closeSheetButton = h(
+            "button",
+            {
+              id: "sa-form-dialog-close",
+              type: "button",
+              class: "sure-dialog__close",
+              "aria-label": "Close dialog",
+              onclick: () => controls.requestClose(),
+            },
+            "×",
+          );
           const form = h(
             "form",
             {
-              class: "sure-form",
+              class: "sure-sheet",
               "aria-label": "Create payment batch",
               onsubmit: (event: Event) => {
                 event.preventDefault();
@@ -1104,18 +1136,48 @@ export function paymentBatchesScreen(ctx: ScreenContext): ScreenHandle {
             },
             h(
               "div",
-              { class: "sa-row" },
-              h("label", { class: "sa-field", for: "sa-batch-side" }, h("span", null, "Document set"), sideSelect),
-              h("label", { class: "sa-field", for: "sa-batch-currency" }, h("span", null, "Currency"), currencySelect),
-              h("label", { class: "sa-field", for: "sa-batch-date" }, h("span", null, "Batch date"), dateInput),
-              h("label", { class: "sa-field", for: "sa-batch-memo" }, h("span", null, "Memo"), memoInput),
+              { class: "sure-sheet__header" },
+              h(
+                "div",
+                { class: "sure-sheet__heading" },
+                h("h2", { id: "sa-form-dialog-title", class: "sure-sheet__title" }, "New Payment Batch"),
+                statusBadge("draft"),
+              ),
+              h(
+                "div",
+                { class: "sure-sheet__total" },
+                h("span", { class: "sure-sheet__total-label" }, "BATCH TOTAL"),
+                batchTotalValue,
+              ),
+              closeSheetButton,
             ),
-            h("div", { class: "sa-table-wrap" }, table),
-            summaryLine,
-            errorLine,
-            h("div", { class: "sa-form__actions" }, createButton),
+            h(
+              "div",
+              { class: "sure-sheet__body" },
+              h(
+                "div",
+                { class: "sure-sheet__meta" },
+                h(
+                  "div",
+                  { class: "sure-form sure-form--grid" },
+                  h("div", { class: "sure-form__field" }, h("label", { class: "sure-form__label", for: "sa-batch-side" }, "Document set"), sideSelect),
+                  h("div", { class: "sure-form__field" }, h("label", { class: "sure-form__label", for: "sa-batch-currency" }, "Currency"), currencySelect),
+                  h("div", { class: "sure-form__field" }, h("label", { class: "sure-form__label", for: "sa-batch-date" }, "Batch date"), dateInput),
+                  h("div", { class: "sure-form__field sure-form__field--wide" }, h("label", { class: "sure-form__label", for: "sa-batch-memo" }, "Memo"), memoInput),
+                ),
+              ),
+              h("div", { class: "sa-table-wrap" }, table),
+              h("div", { class: "sure-sheet__totals" }, summaryLine),
+              errorLine,
+            ),
+            h(
+              "div",
+              { class: "sure-sheet__footer" },
+              h("button", { id: "sa-batch-cancel", type: "button", class: "btn-secondary", onclick: () => controls.requestClose() }, "Cancel"),
+              h("div", { class: "sure-sheet__footer-end" }, createButton),
+            ),
           );
-          replaceChildren(host, form);
+          replaceChildren(controls.body, form);
           refreshSummary();
         };
         renderBuilder();
@@ -1124,7 +1186,7 @@ export function paymentBatchesScreen(ctx: ScreenContext): ScreenHandle {
   };
 
   let selectBatchSeq = 0;
-  const selectBatch = async (id: string): Promise<void> => {
+  const selectBatch = async (id: string): Promise<Rec | null> => {
     selectedBatchId = id;
     const seq = ++selectBatchSeq;
     let next: Rec | null = null;
@@ -1134,9 +1196,10 @@ export function paymentBatchesScreen(ctx: ScreenContext): ScreenHandle {
     } catch {
       next = batches.find((batch) => String(batch.id) === id) ?? null;
     }
-    if (disposed || seq !== selectBatchSeq || selectedBatchId !== id) return;
+    if (disposed || seq !== selectBatchSeq || selectedBatchId !== id) return null;
     selectedBatch = next;
     renderDetail();
+    return next;
   };
 
   const renderList = (): void => {
@@ -1156,7 +1219,7 @@ export function paymentBatchesScreen(ctx: ScreenContext): ScreenHandle {
         columns: [
           { name: "batchDate", label: "Batch date" },
           { name: "status", label: "Status" },
-          { name: "total", label: "Total" },
+          { name: "total", label: "Total", numeric: true },
           { name: "createdBy", label: "Created by" },
           { name: "approvedBy", label: "Approved by" },
           { name: "memo", label: "Memo" },
@@ -1167,8 +1230,18 @@ export function paymentBatchesScreen(ctx: ScreenContext): ScreenHandle {
         selectedId: selectedBatchId,
         emptyText: "No payment batches yet.",
         onRowClick: (row: Rec) => {
-          void selectBatch(String(row.id));
+          const id = String(row.id);
           renderList();
+          void selectBatch(id).then((batch) => {
+            if (!batch || disposed || String(batch.id) !== id) return;
+            void openDetailDrawer({
+              id: "sa-batch-drawer",
+              title: `Payment batch ${String(batch.id).slice(0, 8)} · ${String(batch.status)}`,
+              subtitle: "Batch items and approval/post actions",
+              status: String(batch.status),
+              content: detailHost,
+            });
+          });
         },
       }) as HTMLElement,
     );
@@ -1253,6 +1326,7 @@ export function paymentBatchesScreen(ctx: ScreenContext): ScreenHandle {
         actions,
         onAction: async (actionId: string) => {
           if (actionId === "clear") {
+            closeActiveDetailDrawer();
             selectedBatchId = null;
             selectedBatch = null;
             renderList();
@@ -1290,7 +1364,7 @@ export function paymentBatchesScreen(ctx: ScreenContext): ScreenHandle {
             { name: "invoice", label: "Document" },
             { name: "contact", label: batchContactLabel },
             { name: "date", label: "Payment date" },
-            { name: "amount", label: "Amount" },
+            { name: "amount", label: "Amount", numeric: true },
             { name: "method", label: "Method" },
             { name: "glTx", label: "GL" },
           ],
@@ -1300,6 +1374,11 @@ export function paymentBatchesScreen(ctx: ScreenContext): ScreenHandle {
         }) as HTMLElement,
       ),
     );
+    updateDetailDrawer({
+      title: `Payment batch ${String(batch.id).slice(0, 8)} · ${String(batch.status)}`,
+      subtitle: "Batch items and approval/post actions",
+      status: String(batch.status),
+    });
   };
 
   const loadBatches = async (cursor?: string): Promise<void> => {
@@ -1383,13 +1462,12 @@ export function paymentBatchesScreen(ctx: ScreenContext): ScreenHandle {
     root,
     screenHeader("Payables", "Payment Batches", newButton),
     section(
-      "Payment batches",
+      null,
       muted("List-first payment batches with duplicate/overpayment guards, separation-of-duties approval and GL posting; creation opens in a dialog on demand."),
       filterHost,
       summaryHost,
       listHost,
       pagerHost,
-      detailHost,
     ),
   );
   mountForm(filterHost, renderForm, formSpec("batch-filters", "Payment batch filters", [
@@ -1399,6 +1477,8 @@ export function paymentBatchesScreen(ctx: ScreenContext): ScreenHandle {
     field("toDate", "To date", { inputType: "date", type: "date-iso" }),
   ]), {
     initial: filterValues,
+    layout: "inline",
+    hideTitle: true,
     submitLabel: "Filter batches",
     onChange: (name, value) => {
       filterValues[name] = value;
@@ -1411,6 +1491,7 @@ export function paymentBatchesScreen(ctx: ScreenContext): ScreenHandle {
   });
   void loadAll().finally(() => {
     if (!disposed) newButton.disabled = !manager;
+    if (!disposed && consumeFormOpen("payment-batch") && manager) openBatchDialog();
   });
   return { element: root };
 }
@@ -1424,11 +1505,12 @@ export function agingScreen(ctx: ScreenContext, side: "ar" | "ap"): ScreenHandle
     replaceChildren(root, muted("This role or module cannot read aging reports."));
     return { element: root };
   }
-  const formHost = h("div");
+  const formHost = h("div", { class: "sure-query-bar" });
   const summaryHost = h("h3");
   const bucketHost = h("div", { class: "sa-table-wrap" });
   const rowsHost = h("div", { class: "sa-table-wrap" });
   const actionsHost = h("div");
+  const rowDetailHost = h("div");
   let currencies: Rec[] = [];
   let currencySet = makeOptions([], (item) => String(item.mnemonic), (item) => String(item.id));
   let defaultCurrency = ctx.session.baseCurrency ?? "USD";
@@ -1458,6 +1540,7 @@ export function agingScreen(ctx: ScreenContext, side: "ar" | "ap"): ScreenHandle
       replaceChildren(bucketHost);
       replaceChildren(rowsHost);
       replaceChildren(actionsHost);
+      replaceChildren(rowDetailHost);
       return;
     }
     const report = currentReport;
@@ -1490,7 +1573,7 @@ export function agingScreen(ctx: ScreenContext, side: "ar" | "ap"): ScreenHandle
       renderTable({
         columns: [
           { name: "bucket", label: "Aging bucket" },
-          { name: "outstanding", label: "Outstanding" },
+          { name: "outstanding", label: "Outstanding", numeric: true },
         ],
         rows: bucketRows(report),
         idKey: "id",
@@ -1505,8 +1588,8 @@ export function agingScreen(ctx: ScreenContext, side: "ar" | "ap"): ScreenHandle
           { name: "issueDate", label: "Issue date" },
           { name: "dueDate", label: "Due date" },
           { name: "bucket", label: "Bucket" },
-          { name: "ageDays", label: "Days past due" },
-          { name: "outstanding", label: "Outstanding" },
+          { name: "ageDays", label: "Days past due", numeric: true },
+          { name: "outstanding", label: "Outstanding", numeric: true },
         ],
         rows: rows.map((row) => ({ ...row, outstanding: numCell(row.outstandingText) })),
         idKey: "id",
@@ -1514,21 +1597,47 @@ export function agingScreen(ctx: ScreenContext, side: "ar" | "ap"): ScreenHandle
         onRowClick: (row: Rec) => {
           selectedRow = row;
           renderReport();
+          void openDetailDrawer({
+            id: "sa-aging-drawer",
+            title: `${title} — ${String(row.number)}`,
+            subtitle: `${String(row.contactName)} · ${String(row.bucket)} · ${String(row.issueDate)} → ${String(row.dueDate)}`,
+            content: rowDetailHost,
+          });
         },
       }) as HTMLElement,
     );
-    const selectedNote = selectedRow
-      ? `Selected ${String(selectedRow.number)} — ${String(selectedRow.contactName)} · ${String(selectedRow.bucket)} · outstanding ${String(selectedRow.outstandingText ?? "")}. Click an action to drill down.`
-      : "Rows drill down to the invoice/bill workbench; use export or open the full report for print-ready sure-document output.";
+    replaceChildren(
+      rowDetailHost,
+      muted(
+        selectedRow
+          ? `Selected ${String(selectedRow.number)} — ${String(selectedRow.contactName)} · ${String(selectedRow.bucket)} · outstanding ${String(selectedRow.outstandingText ?? "")}. Click the action to drill down.`
+          : "Select an open item row to drill down to the invoice/bill workbench.",
+      ),
+      renderApprovalBanner({
+        title: `${title} selected item`,
+        message: `As of ${String(report.asOf ?? "")} · currency ${String(report.currency?.mnemonic ?? "")}`,
+        status: "approved",
+        actions: [{ id: "drill", label: side === "ar" ? "Open selected invoice" : "Open selected bill", kind: "neutral", disabled: !selectedRow }],
+        onAction: async (actionId: string) => {
+          try {
+            if (actionId === "drill" && selectedRow) {
+              const { requestInvoiceOpen } = await import("./workbench.ts");
+              requestInvoiceOpen(String(selectedRow.invoiceId), side);
+              ctx.navigate(side === "ar" ? "invoices" : "bills");
+            }
+          } catch (error) {
+            notify("error", errorWithCode(error));
+          }
+        },
+      }),
+    );
     replaceChildren(
       actionsHost,
-      muted(selectedNote),
       renderApprovalBanner({
         title: `${title} actions`,
         message: `As of ${String(report.asOf ?? "")} · currency ${String(report.currency?.mnemonic ?? "")} · guards ${Array.isArray(report.guards) ? report.guards.length : 0} passed`,
         status: "approved",
         actions: [
-          { id: "drill", label: side === "ar" ? "Open selected invoice" : "Open selected bill", kind: "neutral", disabled: !selectedRow },
           { id: "download:html", label: "Download HTML", kind: "neutral" },
           { id: "download:csv", label: "Download CSV", kind: "neutral" },
           { id: "download:json", label: "Download JSON", kind: "neutral" },
@@ -1539,13 +1648,6 @@ export function agingScreen(ctx: ScreenContext, side: "ar" | "ap"): ScreenHandle
           try {
             if (actionId === "reports") {
               ctx.navigate("reports");
-              return;
-            }
-            if (actionId === "drill") {
-              if (!selectedRow) return;
-              const { requestInvoiceOpen } = await import("./workbench.ts");
-              requestInvoiceOpen(String(selectedRow.invoiceId), side);
-              ctx.navigate(side === "ar" ? "invoices" : "bills");
               return;
             }
             if (actionId === "print") {
@@ -1600,7 +1702,7 @@ export function agingScreen(ctx: ScreenContext, side: "ar" | "ap"): ScreenHandle
     root,
     screenHeader(side === "ar" ? "Receivables" : "Payables", title),
     section(
-      title,
+      null,
       muted("Server-scoped aging report with exact rational buckets, customer/vendor drill-down and deterministic sure-document export."),
       formHost,
       summaryHost,
@@ -1623,6 +1725,8 @@ export function agingScreen(ctx: ScreenContext, side: "ar" | "ap"): ScreenHandle
       field("asOf", "As of date", { inputType: "date", type: "date-iso" }),
       field("currency", "Currency", { control: "select", options: ["(all)", ...currencySet.options] }),
     ]), {
+      layout: "inline",
+      hideTitle: true,
       initial: { asOf: todayIso(), currency: currencySet.labelFor(String(currencies.find((currency) => String(currency.mnemonic).toUpperCase() === defaultCurrency.toUpperCase())?.id ?? currencies[0]?.id ?? "")) || "(all)" },
       submitLabel: `Run ${title}`,
       onSubmit: async (values) => {
@@ -1641,7 +1745,7 @@ export function vendorTaxScreen(ctx: ScreenContext): ScreenHandle {
     replaceChildren(root, muted("This role or module cannot read vendor 1099/tax reports."));
     return { element: root };
   }
-  const formHost = h("div");
+  const formHost = h("div", { class: "sure-query-bar" });
   const summaryHost = h("h3");
   const tableHost = h("div", { class: "sa-table-wrap" });
   const detailHost = h("div");
@@ -1688,10 +1792,10 @@ export function vendorTaxScreen(ctx: ScreenContext): ScreenHandle {
         columns: [
           { name: "name", label: "Vendor" },
           { name: "taxIdLast4", label: "Tax ID last 4" },
-          { name: "billCount", label: "Bills" },
-          { name: "paymentCount", label: "Payments" },
-          { name: "totalBilled", label: "Total billed" },
-          { name: "totalPaid", label: "Total paid" },
+          { name: "billCount", label: "Bills", numeric: true },
+          { name: "paymentCount", label: "Payments", numeric: true },
+          { name: "totalBilled", label: "Total billed", numeric: true },
+          { name: "totalPaid", label: "Total paid", numeric: true },
         ],
         rows,
         idKey: "id",
@@ -1783,7 +1887,7 @@ export function vendorTaxScreen(ctx: ScreenContext): ScreenHandle {
     root,
     screenHeader("Payables", "Vendor 1099/Tax"),
     section(
-      "Vendor 1099 / Tax",
+      null,
       muted("Calendar-year 1099 vendor summary of billed and paid amounts with exact rational totals, drill-down and sure-document export."),
       formHost,
       summaryHost,
@@ -1807,6 +1911,8 @@ export function vendorTaxScreen(ctx: ScreenContext): ScreenHandle {
       field("year", "Tax year", { required: true, type: "integer", placeholder: String(new Date().getUTCFullYear()) }),
       field("currency", "Currency", { control: "select", options: ["(all)", ...currencySet.options] }),
     ]), {
+      layout: "inline",
+      hideTitle: true,
       initial: { year: String(new Date().getUTCFullYear()), currency: defaultCurrencyLabel || "(all)" },
       submitLabel: "Run vendor 1099 report",
       onSubmit: async (values) => {

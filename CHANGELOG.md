@@ -4,6 +4,48 @@
 All notable changes to `sure-accounting` are documented here. This project
 follows semantic versioning for its scoped packages.
 
+## [Unreleased] — 2026-12-18 (QuickBooks-grade UX Stages 3 & 4 + review P0/P1/P2 fixes)
+
+No version bump, tag, npm publication or GitHub release is part of this change
+(version remains `0.1.0-rc.3`).
+
+- **Upstream consumption:** bumped to live `@shing.wong/sure-ui@^0.6.0` and
+  `@shing.wong/sure-factor@^0.8.4` across root, UI and reports manifests +
+  lockfile; added skin contract assertions for the new opt-in
+  `.sure-query-bar`, `.sure-pills`, `.sure-money-bar`, `.sure-form--grid`,
+  `.sure-sheet` and `.sure-drawer` families in all 7 themes.
+- **Stage 3 chrome & triage:** slim 32px demo strip (not a primary button),
+  32×32 toolbar hit targets with live `#sa-toolbar-theme` theme/skin popover,
+  multi-column `+ New` quick-create popover (all 13 kinds consumed by their
+  destination dialogs), sticky scrollable sidebar rails with gradient mask and
+  zero bottom clipping, horizontal hidden-title `.sure-query-bar` filters across
+  workbenches, Account Register auto-load + 3-tile balance `.sure-money-bar`,
+  clickable Invoice/Bill money-bar filters, Journal status pills, AI Assistant
+  live pills + inline Approve/Reject confirmations with MFA/RBAC checks, and
+  numeric `sure-num` alignment.
+- **Stage 4 sheets & drawers:** full-canvas `.sure-sheet` composers for Journal
+  Entry, Invoice/Credit Memo, Bill/Bill Credit and Payment Batch (3-column
+  metadata band, `.sure-sheet__grid` with Enter-to-add-row, live totals and
+  validity-synced save buttons); `openFormDialog` 2-column defaults with
+  annotated long/decimal fields; reusable `.sure-drawer` row-click details for
+  Journals, Invoices, Bills, Accounts, AR Payments, Payment Batches and Aging
+  with header status/title refresh and Clear-selection close, while Aging
+  report-level exports remain on the page.
+- **Review fixes:** `.sa-sheet-dialog` isolation prevents non-sheet modals
+  losing padding/scrolling; quick-create panel specificity and tablet bounds;
+  payment-batch creation gated only by `payment:manage`; register guards,
+  currency mnemonic and exact zero formatting; AI modal/row busy/disposed
+  locks; money-bar foreign-currency BigInt fallback and filter reset;
+  2-column and query-bar forms on FX; collapsed sidebar rail gutter; dead
+  demo-banner CSS pruned; static Register KPI cursor; drawer overflow fixed.
+- **Verification:** full CI with live LAN S3/all engines PASS (**277/277
+  tests** incl. live WORM and 3-engine parity, docs 288, skill 116, security
+  263, CLI cold 110.6 ms, reports 3.017/2.973 ms, SEA median 220.4 ms +
+  isolated `smoke:sea` PASS); **50/50** Playwright flows PASS with zero
+  console/CSP errors including 49-document standalone layout audit and new
+  QBO geometry/query-bar/money-bar/sheet/drawer desktop-tablet-phone checks;
+  `check-stack-reuse` 0 findings for `sure-accounting`.
+
 ## [Unreleased] — 2026-12-18 (Upstream sure-document 0.4.0 body-box validation consumed)
 
 No version bump, tag, npm publication or GitHub release is part of this change.

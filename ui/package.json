@@ -34,10 +34,10 @@
   },
   "dependencies": {
     "@shing.wong/sure-accounting-model": "0.1.0-rc.3",
-    "@shing.wong/sure-factor": "^0.8.3",
+    "@shing.wong/sure-factor": "^0.8.4",
     "@shing.wong/sure-state": "^0.2.0",
     "@shing.wong/sure-store": "^0.6.1",
-    "@shing.wong/sure-ui": "^0.5.1"
+    "@shing.wong/sure-ui": "^0.6.0"
   },
   "devDependencies": {
     "esbuild": "^0.28.2"

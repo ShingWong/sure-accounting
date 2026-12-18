@@ -151,7 +151,7 @@ export function renderDocumentLines(options: {
 
   const form = h("form", { class: "sure-form", "aria-label": options.title, novalidate: true });
   const wrap = h("div", { class: "sa-table-wrap" });
-  const table = h("table", { class: "sure-table" });
+  const table = h("table", { class: "sure-table sure-sheet__grid" });
   const thead = h(
     "thead",
     null,
@@ -160,13 +160,13 @@ export function renderDocumentLines(options: {
       null,
       h("th", { class: "sure-table__header", scope: "col" }, "Description"),
       h("th", { class: "sure-table__header", scope: "col" }, "Account"),
-      h("th", { class: "sure-table__header", scope: "col" }, "Qty"),
-      h("th", { class: "sure-table__header", scope: "col" }, "Unit price"),
+      h("th", { class: "sure-table__header sure-num", scope: "col" }, "Qty"),
+      h("th", { class: "sure-table__header sure-num", scope: "col" }, "Unit price"),
       h("th", { class: "sure-table__header", scope: "col" }, "Tax code"),
-      h("th", { class: "sure-table__header", scope: "col" }, "Tax amount"),
+      h("th", { class: "sure-table__header sure-num", scope: "col" }, "Tax amount"),
       h("th", { class: "sure-table__header", scope: "col" }, "Cost center"),
       h("th", { class: "sure-table__header", scope: "col" }, "Job"),
-      h("th", { class: "sure-table__header", scope: "col" }, "Amount"),
+      h("th", { class: "sure-table__header sure-num", scope: "col" }, "Amount"),
       h("th", { class: "sure-table__header", scope: "col" }, ""),
     ),
   );
@@ -175,7 +175,16 @@ export function renderDocumentLines(options: {
   table.append(thead, tbody);
   wrap.append(table);
 
-  const summary = h("p", { class: "sa-muted", role: "status" });
+  const subtotalValue = h("span", { class: "sure-num" }, "0.00");
+  const taxValue = h("span", { class: "sure-num" }, "0.00");
+  const totalValue = h("span", { class: "sure-num" }, "0.00");
+  const summary = h(
+    "div",
+    { class: "sure-sheet__totals", "aria-label": "Document totals" },
+    h("div", { class: "sure-sheet__totals-row" }, h("span", null, "Subtotal"), " ", subtotalValue),
+    h("div", { class: "sure-sheet__totals-row" }, h("span", null, "Tax"), " ", taxValue),
+    h("div", { class: "sure-sheet__totals-row sure-sheet__totals-row--grand" }, h("span", null, "Total"), " ", totalValue),
+  );
   const errorsHost = h("p", { class: "sure-form__error", role: "alert" });
   const actions = h("div", { class: "sure-form__actions" });
   const addButton = h(
@@ -227,9 +236,13 @@ export function renderDocumentLines(options: {
       const unitPrice = parseDecimal(line.unitPrice) ?? RAT_ZERO;
       cell.textContent = formatRatFixed(mulRat(quantity, unitPrice), decimals);
     });
-    summary.textContent =
-      `Subtotal ${formatRatFixed(totals.subtotal, decimals)} · Tax ${formatRatFixed(totals.tax, decimals)} · ` +
-      `Total ${formatRatFixed(totals.total, decimals)} ${currencyMnemonic}`.trim();
+    subtotalValue.textContent = formatRatFixed(totals.subtotal, decimals);
+    taxValue.textContent = formatRatFixed(totals.tax, decimals);
+    totalValue.textContent = `${formatRatFixed(totals.total, decimals)} ${currencyMnemonic}`.trim();
+    summary.setAttribute(
+      "aria-label",
+      `Subtotal ${formatRatFixed(totals.subtotal, decimals)} · Tax ${formatRatFixed(totals.tax, decimals)} · Total ${formatRatFixed(totals.total, decimals)} ${currencyMnemonic}`.trim(),
+    );
     errorsHost.textContent = totals.errors.slice(0, 4).join("; ");
     errorsHost.hidden = totals.errors.length === 0;
     options.onChange?.(lines.map((line) => ({ ...line })), totals);
@@ -306,6 +319,23 @@ export function renderDocumentLines(options: {
       const unitPriceInput = input(`Line ${index + 1} unit price`, "unitPrice", "decimal");
       const taxCodeInput = input(`Line ${index + 1} tax code`, "taxCode");
       const taxAmountInput = input(`Line ${index + 1} tax amount`, "taxAmount", "decimal");
+      const lineAddKeydown = (event: KeyboardEvent): void => {
+        if (event.key !== "Enter" || readOnly || index !== lines.length - 1) return;
+        if (!line.accountId || !accountSet.values.has(line.accountId)) return;
+        const q = parseDecimal(line.quantity);
+        const p = parseDecimal(line.unitPrice);
+        const tx = parseDecimal(line.taxAmount);
+        if (!q || q.n <= 0n || !p || p.n <= 0n || !tx || tx.n < 0n) return;
+        event.preventDefault();
+        lines.push(emptyLine());
+        renderRows();
+        refresh();
+        const nextInput = tbody.querySelector<HTMLInputElement>("tr:last-child input");
+        nextInput?.focus();
+      };
+      quantityInput.addEventListener("keydown", lineAddKeydown);
+      unitPriceInput.addEventListener("keydown", lineAddKeydown);
+      taxAmountInput.addEventListener("keydown", lineAddKeydown);
       const costCenterSelect = makeSelect(
         `Line ${index + 1} cost center`,
         costCenterSet,
