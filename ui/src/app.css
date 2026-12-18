@@ -78,6 +78,18 @@ html[data-nav-mode="sidebar"] .sa-shell { background: var(--bg); }
   background: color-mix(in srgb, var(--accent) 14%, transparent); font-weight: 600;
 }
 .sure-menu__divider { height: 1px; margin: 0.3rem 0.25rem; background: var(--border); border: 0; }
+/* sure-ui's vertical panel divider is width:1px; menu panels are column flex
+   containers, so stretch the divider across the panel instead of leaving a
+   1px dot with a blank band above and below. */
+.sa-menu__panel .sure-menu__divider {
+  width: auto;
+  height: 1px;
+  align-self: stretch;
+  flex: 0 0 auto;
+  margin: 0.22rem 0.25rem;
+  background: var(--border);
+  border: 0;
+}
 
 /* Company switcher + connection dot (all modes). */
 .sa-company-switcher { position: relative; flex: 0 1 auto; min-width: 0; }

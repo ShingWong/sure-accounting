@@ -265,6 +265,16 @@ test("phone banner stacking never shares display:none with the sticky bottom bar
   assert.match(appCss, /html\[data-device="phone"\] dialog\.sure-dialog\.sure-drawer\s*\{[^}]*border-left:\s*0;[^}]*border-top:\s*1px solid var\(--border\);/);
 });
 
+test("dropdown menu dividers span the column menu instead of inheriting the 1px vertical width", () => {
+  const appCss = stripComments(readFileSync(resolve(HERE, "..", "src", "app.css"), "utf8"));
+  const rule = appCss.match(/\.sa-menu__panel \.sure-menu__divider\s*\{([^}]*)\}/);
+  assert.ok(rule, "missing scoped dropdown menu divider rule");
+  assert.match(rule[1], /width:\s*auto;/);
+  assert.match(rule[1], /height:\s*1px;/);
+  assert.match(rule[1], /align-self:\s*stretch;/);
+  assert.match(rule[1], /flex:\s*0 0 auto;/);
+});
+
 test("desktop header reserves separate grid cells for centered meta and right toolbar", () => {
   const appCss = stripComments(readFileSync(resolve(HERE, "..", "src", "app.css"), "utf8"));
   assert.match(
