@@ -85,6 +85,7 @@ let sidebarToggleEl: HTMLButtonElement | null = null;
 let authMode: "login" | "register" | "mfa" = "login";
 let statusUnsubscribe: (() => void) | null = null;
 let lastProductionCompanyId = "";
+let lastActiveCompanyId = "";
 let quickNewMenuEl: HTMLElement | null = null;
 let aiBadgeEl: HTMLElement | null = null;
 let wormBadgeEl: HTMLElement | null = null;
@@ -135,8 +136,10 @@ function isEditableTarget(target: EventTarget | null): boolean {
 
 try {
   lastProductionCompanyId = localStorage.getItem("sure-accounting-production-company") ?? "";
+  lastActiveCompanyId = localStorage.getItem("sure-accounting-active-company") ?? "";
 } catch {
   lastProductionCompanyId = "";
+  lastActiveCompanyId = "";
 }
 
 function rememberProductionCompany(data: SessionData): void {
@@ -149,6 +152,30 @@ function rememberProductionCompany(data: SessionData): void {
   } catch {
     // localStorage unavailable
   }
+}
+
+function rememberActiveCompany(data: SessionData): void {
+  const id = data.activeCompanyId ?? "";
+  if (!id) return;
+  lastActiveCompanyId = id;
+  try {
+    localStorage.setItem("sure-accounting-active-company", id);
+  } catch {
+    // localStorage unavailable
+  }
+}
+
+function forgetActiveCompany(): void {
+  lastActiveCompanyId = "";
+  try {
+    localStorage.removeItem("sure-accounting-active-company");
+  } catch {
+    // localStorage unavailable
+  }
+}
+
+function sessionHeadersForRememberedCompany(): Record<string, string> | undefined {
+  return lastActiveCompanyId ? { "x-company-id": lastActiveCompanyId } : undefined;
 }
 
 function productionCompanyId(data: SessionData): string {
@@ -1188,6 +1215,7 @@ function renderAuth(): void {
         const data = await api<SessionData>("/api/auth/login", {
           method: "POST",
           body: { email: val(values, "email"), password: values.password ?? "" },
+          headers: sessionHeadersForRememberedCompany(),
         });
         if (data.authenticated) {
           await enterApp(data);
@@ -1220,6 +1248,7 @@ async function enterApp(data: SessionData): Promise<void> {
   const seq = ++sessionSeq;
   session = data;
   rememberProductionCompany(data);
+  rememberActiveCompany(data);
   currentScreen = "overview";
   clearWorkbenchCaches();
   setActiveScope(data.activeCompanyId, data.activeBookId);
@@ -1660,6 +1689,7 @@ async function applySession(
     session?.activeCompanyId !== data.activeCompanyId || session?.activeBookId !== data.activeBookId;
   session = data;
   rememberProductionCompany(data);
+  rememberActiveCompany(data);
   if (!canAccessScreen(session, currentScreen)) currentScreen = "overview";
   if (changedCompany) {
     pushBus.clearHandlers();
@@ -1728,6 +1758,7 @@ async function logout(): Promise<void> {
   clearWorkbenchCaches();
   setActiveScope(null, null);
   setCsrfToken(freshCsrf);
+  forgetActiveCompany();
   authMode = "login";
   renderAuth();
 }
@@ -1735,7 +1766,9 @@ async function logout(): Promise<void> {
 async function bootstrap(): Promise<void> {
   initPresentation();
   try {
-    const data = await api<SessionData>("/api/session");
+    const data = await api<SessionData>("/api/session", {
+      headers: sessionHeadersForRememberedCompany(),
+    });
     if (data.authenticated) {
       await enterApp(data);
     } else {

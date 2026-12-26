@@ -95,3 +95,20 @@ test("settings modal exposes appearance controls and two-pane sections", () => {
     assert.ok(forms.includes(needle), `forms.ts missing ${needle}`);
   }
 });
+
+test("active company survives reload through localStorage and x-company-id", () => {
+  const main = readFileSync(join(ROOT, "ui", "src", "main.ts"), "utf8");
+  for (const needle of [
+    "sure-accounting-active-company",
+    "function rememberActiveCompany",
+    "function sessionHeadersForRememberedCompany",
+    'headers: sessionHeadersForRememberedCompany()',
+    'localStorage.removeItem("sure-accounting-active-company")',
+  ]) {
+    assert.ok(main.includes(needle), `main.ts missing ${needle}`);
+  }
+  assert.match(
+    main,
+    /async function bootstrap\(\): Promise<void> \{[\s\S]*?api<SessionData>\("\/api\/session", \{\s*headers: sessionHeadersForRememberedCompany\(\),\s*\}\)/,
+  );
+});

@@ -4,10 +4,16 @@
 All notable changes to `sure-accounting` are documented here. This project
 follows semantic versioning for its scoped packages.
 
-## [Unreleased] — 2026-12-26 (Self-service password change)
+## [Unreleased] — 2026-12-26 (Active company persists across reload; self-service password change)
 
 No version bump, tag, npm publication or GitHub release is part of this change.
 
+- **Active company persistence:** the browser remembers the selected company
+  in `localStorage` and sends it as `x-company-id` when bootstrapping
+  `/api/session` or logging back in, so refreshing while in the Example
+  Company (or any other company) stays on that company; logout clears the
+  remembered active company while preserving the production-company return
+  target.
 - **Password change API:** added `POST /api/auth/password` and
   `auth.changePassword()`: requires an authenticated session, verifies the
   current password, enforces the existing new-password policy, rejects reuse

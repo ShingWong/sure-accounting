@@ -3200,3 +3200,12 @@ unit/contract, host HTTP, isolated SEA smoke, and Playwright E2E regressions.
   the env-gated live LAN S3 WORM fetch failed); docs 289, skill 116, security
   263 PASS; SEA packaged and live service restarted healthy with the new
   build. Seeded the requested second system-admin account in the live store.
+
+## Active company reload persistence (2026-12-26)
+
+- UI now persists the active company id in `localStorage`
+  (`sure-accounting-active-company`) and sends it as `x-company-id` on
+  bootstrap `/api/session` and login, so refreshing while in Example Company
+  no longer falls back to the default company. Server membership validation
+  still applies; logout clears the remembered active company.
+- Added UI contract guard and verified the live headless-browser reload path.
