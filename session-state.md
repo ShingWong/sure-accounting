@@ -3183,3 +3183,20 @@ unit/contract, host HTTP, isolated SEA smoke, and Playwright E2E regressions.
   docs 288, skill 116, security 263 and green CI/security gates on the code
   changes; final RC4 build/test/doc/skill/security gates green after bump
   (279/279 tests, 288 docs, 116 commands, 263 files).
+
+## Self-service password change (2026-12-26)
+
+- Added `AccountingAuth.changePassword(token, currentPassword, newPassword)`
+  with current-password verification, existing password-policy enforcement,
+  same-password rejection, current-session retention, and other-session
+  revocation; wired as `POST /api/auth/password` with CSRF rotation.
+- Added Settings → **Security & MFA** → **Change password** (generated form:
+  current, new, confirm) so users created with temporary credentials can
+  replace their password in-app.
+- Added server regression coverage for wrong current password, policy
+  rejection, same-password rejection, missing CSRF, change success, other
+  session revocation, and old/new login behavior, plus UI contract assertions.
+- Verification: build PASS; focused tests 6/6 PASS; full suite 279/280 (only
+  the env-gated live LAN S3 WORM fetch failed); docs 289, skill 116, security
+  263 PASS; SEA packaged and live service restarted healthy with the new
+  build. Seeded the requested second system-admin account in the live store.

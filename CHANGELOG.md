@@ -4,6 +4,23 @@
 All notable changes to `sure-accounting` are documented here. This project
 follows semantic versioning for its scoped packages.
 
+## [Unreleased] — 2026-12-26 (Self-service password change)
+
+No version bump, tag, npm publication or GitHub release is part of this change.
+
+- **Password change API:** added `POST /api/auth/password` and
+  `auth.changePassword()`: requires an authenticated session, verifies the
+  current password, enforces the existing new-password policy, rejects reuse
+  of the same password, rotates the CSRF token, keeps the current session
+  active, and revokes all other sessions for the account.
+- **UI:** Settings → **Security & MFA** now includes a **Change password**
+  form (current, new, confirm) using the generated form stack and existing
+  zero-HTML-sink UI contracts. This fills the missing self-service password
+  management path for users created with temporary passwords.
+- **Verification:** build, unit/server tests (including new password-change
+  API coverage), docs/skill/security checks, SEA packaging, and live beta
+  service smoke.
+
 ## [0.1.0-rc.4] — 2026-12-18 (QuickBooks-grade UX Stages 3 & 4, review fixes and UI polish)
 
 Release Candidate 4 (`0.1.0-rc.4`) packages every change collected under the

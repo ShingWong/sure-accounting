@@ -84,7 +84,14 @@ test("settings modal exposes appearance controls and two-pane sections", () => {
     "Security & MFA",
     "Users & Roles",
     "Modules & integrations",
+    "passwordChangeSpec",
+    "Change password",
+    "/api/auth/password",
   ]) {
     assert.ok(text.includes(needle), `settings-screen.ts missing ${needle}`);
+  }
+  const forms = readFileSync(join(ROOT, "ui", "src", "forms.ts"), "utf8");
+  for (const needle of ["passwordChangeSpec", "currentPassword", "newPassword", "confirmPassword"]) {
+    assert.ok(forms.includes(needle), `forms.ts missing ${needle}`);
   }
 });

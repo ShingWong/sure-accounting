@@ -32,6 +32,18 @@ export function registerSpec(): Record<string, unknown> {
   };
 }
 
+export function passwordChangeSpec(): Record<string, unknown> {
+  return {
+    id: "change-password",
+    title: "Change password",
+    fields: [
+      field("currentPassword", "Current password", { required: true, control: "password", inputType: "password", type: "password" }),
+      field("newPassword", "New password", { required: true, control: "password", inputType: "password", type: "password", help: "At least 8 characters with an uppercase letter and digit." }),
+      field("confirmPassword", "Confirm new password", { required: true, control: "password", inputType: "password", type: "password" }),
+    ],
+  };
+}
+
 export function mfaSpec(): Record<string, unknown> {
   return {
     id: "mfa",

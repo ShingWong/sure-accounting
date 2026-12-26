@@ -102,6 +102,7 @@ export interface AccountingAuth {
   confirmMfa(token: string, code: string): Promise<void>;
   verifyMfa(token: string, code: string, options?: { method?: "totp" | "recovery"; time?: number }): Promise<{ token: string }>;
   disableMfa(token: string, code: string): Promise<void>;
+  changePassword(token: string, currentPassword: string, newPassword: string): Promise<void>;
   isMfaEnabled(userId: string): boolean;
   listUsers(companyId?: string): Promise<UserSummary[]>;
   createUser(email: string, password: string, displayName?: string): Promise<UserSummary>;
@@ -1200,6 +1201,42 @@ export async function createAccountingAuth(options: AccountingAuthOptions): Prom
           if (!checked.ok) throw new AccountingError("E_MFA_INVALID", "Invalid MFA code");
           await writeMfaWith(exec, user.id, false, {}, [], null, null);
         });
+        await revokeSessions(user.id, token);
+      } catch (error) {
+        throw mapAuthError(error);
+      }
+    },
+    async changePassword(token, currentPassword, newPassword) {
+      try {
+        validatePassword(newPassword);
+        if (typeof currentPassword !== "string" || currentPassword.length === 0) {
+          throw new AccountingError("E_CLI_ARGS", "Current password is required", { field: "currentPassword" });
+        }
+        if (currentPassword === newPassword) {
+          throw new AccountingError(
+            "E_CLI_ARGS",
+            "New password must differ from the current password",
+            { field: "newPassword" },
+          );
+        }
+        const session = await requireSession(token);
+        if (session.mfaVerified === false) {
+          throw new AccountingError("E_MFA_REQUIRED", "MFA verification is required before changing the password");
+        }
+        const user = await findUserById(session.identity.id);
+        if (!user || user.status !== "active") {
+          throw new AccountingError("E_AUTH_UNAUTHENTICATED", "invalid or expired session");
+        }
+        if (!(await verifyPassword(currentPassword, user.password_hash))) {
+          throw new AccountingError("E_AUTH_UNAUTHENTICATED", "Current password is invalid");
+        }
+        const passwordHash = await hashPassword(newPassword);
+        const timestamp = new Date(now()).toISOString();
+        await options.driver.execute(
+          `UPDATE users SET password_hash = ${ph(1)}, version = version + 1, updated_at = ${ph(2)} WHERE id = ${ph(3)}`,
+          [passwordHash, timestamp, user.id] as never[],
+        );
+        // Keep this session active; sign out every other session for the account.
         await revokeSessions(user.id, token);
       } catch (error) {
         throw mapAuthError(error);

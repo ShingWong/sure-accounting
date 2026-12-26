@@ -31,6 +31,7 @@ import {
   companyCreateSpec,
   companySwitchSpec,
   mfaCodeSpec,
+  passwordChangeSpec,
   roleSpec,
   statusSpec,
   userCreateSpec,
@@ -285,6 +286,23 @@ export function settingsScreen(ctx: ScreenContext, options: SettingsOptions = {}
       replaceChildren(mfaHost, muted("MFA is available when the opt-in auth module is enabled."));
       return;
     }
+    const passwordHost = h("div");
+    mountForm(passwordHost, renderForm, passwordChangeSpec(), {
+      initial: { currentPassword: "", newPassword: "", confirmPassword: "" },
+      submitLabel: "Change password",
+      onSubmit: async (values) => {
+        const currentPassword = values.currentPassword ?? "";
+        const newPassword = values.newPassword ?? "";
+        if (newPassword !== (values.confirmPassword ?? "")) {
+          throw new Error("New password and confirmation do not match.");
+        }
+        await api("/api/auth/password", {
+          method: "POST",
+          body: { currentPassword, newPassword },
+        });
+        notify("success", "Password changed. Other sessions have been signed out.");
+      },
+    });
     const enrollBanner = renderApprovalBanner({
       title: "TOTP MFA enrollment",
       message: "Enroll an authenticator app, then confirm with a 6-digit code.",
@@ -328,7 +346,18 @@ export function settingsScreen(ctx: ScreenContext, options: SettingsOptions = {}
         await ctx.refreshSession();
       },
     });
-    replaceChildren(mfaHost, enrollBanner, mfaResult, confirmHost, disableHost);
+    replaceChildren(
+      mfaHost,
+      section(
+        "Change password",
+        passwordHost,
+        muted("Use at least 8 characters with an uppercase letter and a digit. Changing the password signs out other sessions."),
+      ),
+      enrollBanner,
+      mfaResult,
+      confirmHost,
+      disableHost,
+    );
   };
 
   // ── Users & Roles ──

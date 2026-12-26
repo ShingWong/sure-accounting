@@ -1505,6 +1505,18 @@ async function handleRequest(state: ServerState, req: IncomingMessage, res: Serv
       return true;
     }
 
+    if (method === "POST" && path === "/api/auth/password") {
+      if (!state.auth || !state.authActive) throw new AccountingError("E_AUTH_DENIED", "auth is not enabled");
+      if (!ctx.session) throw new AccountingError("E_AUTH_UNAUTHENTICATED", "login is required");
+      const body = await readJsonBody(req);
+      const currentPassword = asString(body.currentPassword, "currentPassword");
+      const newPassword = asString(body.newPassword, "newPassword");
+      await state.auth.changePassword(ctx.session.token, currentPassword!, newPassword!);
+      rotateCsrf();
+      sendJson(res, 200, { ok: true, data: await sessionPayload(state, ctx) });
+      return true;
+    }
+
     if (method === "POST" && path === "/api/auth/mfa/verify") {
       if (!state.auth || !state.authActive) throw new AccountingError("E_AUTH_DENIED", "auth is not enabled");
       if (!ctx.session) throw new AccountingError("E_AUTH_UNAUTHENTICATED", "login is required");

@@ -110,11 +110,12 @@ are composed with the explicit non-mail component list so `settings`, `tabs`,
 - **Settings modal:** two-pane `.sure-dialog.sure-settings` with a 13rem left
   section list on desktop (top tabs on tablet/phone), Esc/Close, and sections
   **Appearance (Skin · Layout · Theme)**, **Companies**, **Invoice Branding**,
-  **Example Company**, **Security & MFA**, **Users & Roles**, and **Modules &
-  integrations**. Appearance selects (`#sa-skin-select`, `#sa-layout-select`,
-  `#sure-theme-switcher`) apply live and persist; `navigate("settings")`
-  renders Overview behind the modal while the toolbar gear opens it over the
-  current screen.
+  **Example Company**, **Security & MFA** (including self-service
+  **Change password** with current/new/confirm fields), **Users & Roles**, and
+  **Modules & integrations**. Appearance selects (`#sa-skin-select`,
+  `#sa-layout-select`, `#sure-theme-switcher`) apply live and persist;
+  `navigate("settings")` renders Overview behind the modal while the toolbar
+  gear opens it over the current screen.
 
 ## List-first workbenches & on-demand dialogs (Stage 2)
 
@@ -286,6 +287,7 @@ The response envelope is `{ ok: true, data }` or
 | `GET /api/session` | session/CSRF bootstrap, active company/book, base currency, module flags |
 | `GET /api/auth/status` | auth mode, first-run registration state, CSRF token |
 | `POST /api/auth/register`, `/api/auth/login`, `/api/auth/logout`, `/api/auth/mfa/verify` | auth lifecycle (first registration is closed after bootstrap) |
+| `POST /api/auth/password` | self-service password change for the signed-in user: verifies `currentPassword`, validates the new password policy, keeps the current session active, and revokes all other sessions/WS clients for the account |
 | `POST /api/mfa/enroll`, `/api/mfa/confirm`, `/api/mfa/disable` | TOTP + recovery-code MFA management (encrypted secrets; policy may block disable) |
 | `GET/POST /api/roster`, `PATCH /api/roster/:id/role`, `PATCH /api/roster/:id/status` | company-scoped user/role administration; global `users` creation requires `system_admin` in auth-active multi-company mode (and never accepts a demo-company scope as authorization); `system_admin` escalation/modification is protected |
 | `GET /api/coa`, `POST /api/coa/apply` | COA catalog + atomic template apply |
