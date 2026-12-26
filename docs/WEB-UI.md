@@ -111,9 +111,11 @@ are composed with the explicit non-mail component list so `settings`, `tabs`,
   section list on desktop (top tabs on tablet/phone), Esc/Close, and sections
   **Appearance (Skin · Layout · Theme)**, **Companies**, **Invoice Branding**,
   **Example Company**, **Security & MFA** (including self-service
-  **Change password** with current/new/confirm fields), **Users & Roles**, and
-  **Modules & integrations**. Appearance selects (`#sa-skin-select`,
-  `#sa-layout-select`, `#sure-theme-switcher`) apply live and persist;
+  **Change password** with current/new/confirm fields), **Users & Roles** (create
+  users with `system_admin` available and assign multiple roles per user via
+  checkboxes), and **Modules & integrations**. Appearance selects
+  (`#sa-skin-select`, `#sa-layout-select`, `#sure-theme-switcher`) apply live
+  and persist;
   `navigate("settings")` renders Overview behind the modal while the toolbar
   gear opens it over the current screen.
 
@@ -289,7 +291,7 @@ The response envelope is `{ ok: true, data }` or
 | `POST /api/auth/register`, `/api/auth/login`, `/api/auth/logout`, `/api/auth/mfa/verify` | auth lifecycle (first registration is closed after bootstrap) |
 | `POST /api/auth/password` | self-service password change for the signed-in user: verifies `currentPassword`, validates the new password policy, keeps the current session active, and revokes all other sessions/WS clients for the account |
 | `POST /api/mfa/enroll`, `/api/mfa/confirm`, `/api/mfa/disable` | TOTP + recovery-code MFA management (encrypted secrets; policy may block disable) |
-| `GET/POST /api/roster`, `PATCH /api/roster/:id/role`, `PATCH /api/roster/:id/status` | company-scoped user/role administration; global `users` creation requires `system_admin` in auth-active multi-company mode (and never accepts a demo-company scope as authorization); `system_admin` escalation/modification is protected |
+| `GET/POST /api/roster`, `PATCH /api/roster/:id/role`, `PATCH /api/roster/:id/status` | company-scoped user/role administration; user creation and `PATCH .../role` accept either legacy `role` or a multi-role `roles[]` array (one membership row per role; `PATCH` replaces the company role set); creating global users requires `system_admin` in auth-active multi-company mode (and never accepts a demo-company scope as authorization); `system_admin` escalation/modification is protected and `users.is_system_admin` is synchronized with the `system_admin` role |
 | `GET /api/coa`, `POST /api/coa/apply` | COA catalog + atomic template apply |
 | `GET/POST /api/accounts`, `GET/PATCH /api/accounts/:id`, `POST /api/accounts/:id/archive` | COA CRUD with `expectedVersion` fencing (409 `E_CONFLICT`) |
 | `GET/POST /api/transactions`, `GET/PATCH /api/transactions/:id`, `POST /api/transactions/:id/{approve,post,reverse,void}` | exact-rational journal lifecycle with RBAC/SoD; draft `PATCH` supports description/num/date/currency/idempotency/attachments/splits with closed-period, immutability and `expectedVersion` guards; list supports status/date/account/currency/`q`/`limit`/`cursor` filters with `nextCursor` |

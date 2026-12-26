@@ -153,6 +153,13 @@ export async function applySchema(driver: StoreDriver, options: SchemaOptions = 
         await tx.execute(`ALTER TABLE "${table}" ADD COLUMN "last_edited_by" TEXT`);
       }
     }
+    // Member multi-role support: older databases had one row per (company,user)
+    // enforced by a unique index; replace it with the per-role uniqueness index
+    // rendered above so one user can hold multiple roles in the same company.
+    const membershipColumns = await columnsOf("company_memberships");
+    if (membershipColumns.length > 0) {
+      await tx.execute(`DROP INDEX IF EXISTS "company_memberships_company_id_user_id_uniq"`);
+    }
     for (const statement of indexStatements) {
       await tx.execute(statement);
     }

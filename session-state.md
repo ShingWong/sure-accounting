@@ -3209,3 +3209,18 @@ unit/contract, host HTTP, isolated SEA smoke, and Playwright E2E regressions.
   no longer falls back to the default company. Server membership validation
   still applies; logout clears the remembered active company.
 - Added UI contract guard and verified the live headless-browser reload path.
+
+## Users & Roles multi-role support (2026-12-26)
+
+- `company_memberships` now uses unique `(company_id, user_id, role)` rows;
+  `applySchema` drops the legacy unique `(company_id, user_id)` index on
+  existing databases. `auth.setRoles` atomically replaces a company role set;
+  `assignRole` remains single-role compatible.
+- Roster API `POST /api/roster` and `PATCH /api/roster/:id/role` accept
+  `roles[]` (legacy `role` still works); `system_admin` assignment synchronizes
+  `users.is_system_admin`, and company-scoped `listUsers` aggregates roles
+  without duplicate rows.
+- Users & Roles UI exposes `system_admin`/`agent_scoped` in the create-user
+  role dropdown and multi-select role checkboxes for the selected user.
+- Added host-node multi-role API + schema-migration tests and UI contract
+  coverage; verified targeted suites and live deployment.

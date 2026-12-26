@@ -369,7 +369,7 @@ export const TABLES: readonly TableSpec[] = [
       versionColumn(),
       T("created_at"),
     ],
-    indexes: [{ columns: ["company_id", "user_id"], unique: true }],
+    indexes: [{ columns: ["company_id", "user_id", "role"], unique: true }],
   },
   {
     name: "sure_state_sessions",

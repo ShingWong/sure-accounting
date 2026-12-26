@@ -28,11 +28,11 @@ import {
   val,
 } from "./helpers.ts";
 import {
+  ACCOUNTING_ROLES,
   companyCreateSpec,
   companySwitchSpec,
   mfaCodeSpec,
   passwordChangeSpec,
-  roleSpec,
   statusSpec,
   userCreateSpec,
 } from "./forms.ts";
@@ -442,19 +442,72 @@ export function settingsScreen(ctx: ScreenContext, options: SettingsOptions = {}
     const roleHost = h("div");
     const statusHost = h("div");
     if (selected) {
-      mountForm(roleHost, renderForm, roleSpec(), {
-        initial: { role: Array.isArray(selected.roles) && selected.roles[0] ? selected.roles[0] : "bookkeeper" },
-        submitLabel: "Update role",
-        onSubmit: async (values) => {
+      const selectedRoles = new Set<string>(
+        Array.isArray(selected.roles) ? selected.roles.map((role: unknown) => String(role)) : [],
+      );
+      const roleError = h("p", { class: "sure-form__error", role: "alert" });
+      roleError.hidden = true;
+      const roleCheckboxes = ACCOUNTING_ROLES.map((role) => {
+        const id = `sa-user-role-${role}`;
+        const input = h("input", {
+          id,
+          type: "checkbox",
+          value: role,
+          checked: selectedRoles.has(role),
+        }) as HTMLInputElement;
+        return { role, input };
+      });
+      const roleOptions = h(
+        "div",
+        { class: "sa-role-options", role: "group", "aria-label": "Company roles" },
+        ...roleCheckboxes.map(({ role, input }) =>
+          h("label", { class: "sa-check", for: input.id }, input, h("span", null, role)),
+        ),
+      );
+      let roleBusy = false;
+      const saveRoles = async (): Promise<void> => {
+        if (roleBusy) return;
+        const roles = roleCheckboxes.filter((entry) => entry.input.checked).map((entry) => entry.role);
+        if (roles.length === 0) {
+          roleError.textContent = "Select at least one role.";
+          roleError.hidden = false;
+          return;
+        }
+        roleBusy = true;
+        roleError.hidden = true;
+        const saveButton = document.getElementById("sa-user-roles-save") as HTMLButtonElement | null;
+        if (saveButton) saveButton.disabled = true;
+        try {
           await api(`/api/roster/${encodeURIComponent(String(selected.id))}/role`, {
             method: "PATCH",
-            body: { role: val(values, "role") },
+            body: { roles },
           });
           clearConflictBanner();
-          notify("success", "Role updated.");
+          notify("success", "Roles updated.");
           await loadUsers();
-        },
-      });
+        } catch (error) {
+          const message = errorWithCode(error);
+          roleError.textContent = message;
+          roleError.hidden = false;
+          notify("error", message);
+        } finally {
+          roleBusy = false;
+          const current = document.getElementById("sa-user-roles-save") as HTMLButtonElement | null;
+          if (current) current.disabled = false;
+        }
+      };
+      replaceChildren(
+        roleHost,
+        h("h3", null, "User roles"),
+        muted("Select one or more roles for this user."),
+        roleOptions,
+        h(
+          "div",
+          { class: "sa-form__actions" },
+          actionButton("sa-user-roles-save", "Update roles", () => void saveRoles(), { primary: true }),
+        ),
+        roleError,
+      );
       mountForm(statusHost, renderForm, statusSpec(), {
         initial: { status: String(selected.status ?? "active") },
         submitLabel: "Update status",
@@ -471,7 +524,7 @@ export function settingsScreen(ctx: ScreenContext, options: SettingsOptions = {}
     replaceChildren(
       usersHost,
       h("div", { class: "sa-table-wrap" }, table),
-      selected ? muted(`Selected user: ${selected.email}`) : muted("Select a user to change role or status."),
+      selected ? muted(`Selected user: ${selected.email}`) : muted("Select a user to update roles or status."),
       createHost,
       selected ? roleHost : null,
       selected ? statusHost : null,

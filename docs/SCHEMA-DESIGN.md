@@ -144,9 +144,12 @@ opt-in feature modules** (applied only when enabled):
 - **`user_mfa`**: `user_id` (PK/FK), `enabled`, `totp_secret_encrypted`,
   `recovery_codes_hash_json`, `enrolled_at`, `last_verified_at`.
 - **`company_memberships`**: `id`, `company_id`, `user_id`, `role`
-  (`company_owner | controller | bookkeeper | ap_ar_clerk | auditor |
-  agent_scoped`), `policy_json` (optional verb allowlist / amount cap for
-  agents), `version`, `created_at`.
+  (`system_admin | company_owner | controller | bookkeeper | ap_ar_clerk |
+  auditor | agent_scoped`), `policy_json` (optional verb allowlist / amount cap
+  for agents), `version`, `created_at`. A user may hold multiple roles in the
+  same company (one row per role; uniqueness is on
+  `(company_id, user_id, role)`); `system_admin` rows keep the global
+  `users.is_system_admin` flag in sync through the roster API.
 - **`sure_state_sessions`** (aligned with `sure-state@0.2.0` SQL session
   store): `token_hash` (PK), `session_json`, `identity_id`, `expires_at`.
 - **`sure_state_leases`** (aligned with `sure-state@0.2.0` SQL lease-lock

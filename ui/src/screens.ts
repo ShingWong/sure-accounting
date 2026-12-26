@@ -19,7 +19,6 @@ import {
   periodOpenSpec,
   registerQuerySpec,
   reportSpec,
-  roleSpec,
   statusSpec,
   trialBalanceSpec,
   userCreateSpec,

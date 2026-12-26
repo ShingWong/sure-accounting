@@ -112,3 +112,19 @@ test("active company survives reload through localStorage and x-company-id", () 
     /async function bootstrap\(\): Promise<void> \{[\s\S]*?api<SessionData>\("\/api\/session", \{\s*headers: sessionHeadersForRememberedCompany\(\),\s*\}\)/,
   );
 });
+
+test("users & roles UI offers system_admin on create and multi-role checkboxes", () => {
+  const forms = readFileSync(join(ROOT, "ui", "src", "forms.ts"), "utf8");
+  assert.match(forms, /export const ACCOUNTING_ROLES = \[[\s\S]*?"system_admin"/);
+  assert.match(forms, /field\("newRole", "Initial role",[\s\S]*?options: \[\.\.\.ACCOUNTING_ROLES\]/);
+  const settings = readFileSync(join(ROOT, "ui", "src", "settings-screen.ts"), "utf8");
+  for (const needle of [
+    "ACCOUNTING_ROLES.map",
+    'type: "checkbox"',
+    'body: { roles }',
+    "sa-user-roles-save",
+    "Select one or more roles for this user.",
+  ]) {
+    assert.ok(settings.includes(needle), `settings-screen.ts missing ${needle}`);
+  }
+});

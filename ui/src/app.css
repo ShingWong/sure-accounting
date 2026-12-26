@@ -250,6 +250,7 @@ html[data-device="phone"] .sa-bottom-bar {
 .sa-form__actions { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; }
 .sa-field, .sa-check { display: flex; flex-direction: column; gap: 0.2rem; font-size: 0.82rem; min-width: 0; max-width: 100%; }
 .sa-check { flex-direction: row; align-items: center; gap: 0.35rem; }
+.sa-role-options { display: flex; flex-wrap: wrap; gap: 0.45rem 1rem; margin: 0.4rem 0 0.75rem; }
 .sa-field input, .sa-field select, .sa-field textarea { max-width: 100%; }
 .sa-logo-preview { min-height: 70px; display: flex; align-items: center; justify-content: center; padding: 0.75rem; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: var(--text); overflow: auto; }
 .sa-logo-preview--mono { background: var(--surface); color: currentColor; }

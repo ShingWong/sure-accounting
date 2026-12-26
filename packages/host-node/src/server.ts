@@ -886,6 +886,45 @@ function isMultiCompanyState(state: ServerState): boolean {
   return Boolean(state.modules["multi-company"]) || state.companies.length > 1;
 }
 
+const ROSTER_ROLE_VALUES = new Set<string>([
+  "system_admin",
+  "company_owner",
+  "controller",
+  "bookkeeper",
+  "ap_ar_clerk",
+  "auditor",
+  "agent_scoped",
+]);
+
+function parseRosterRoles(body: Record<string, unknown>): string[] {
+  let raw: unknown[];
+  if (body.roles !== undefined) {
+    if (!Array.isArray(body.roles)) {
+      throw new AccountingError("E_CLI_ARGS", "roles must be an array of role names", { field: "roles" });
+    }
+    raw = body.roles;
+  } else if (body.role !== undefined) {
+    raw = [asString(body.role, "role")!];
+  } else {
+    throw new AccountingError("E_CLI_ARGS", "role or roles is required");
+  }
+  const roles: string[] = [];
+  for (const item of raw) {
+    if (typeof item !== "string") {
+      throw new AccountingError("E_CLI_ARGS", "each role must be a string", { field: "roles" });
+    }
+    const role = item.trim();
+    if (!ROSTER_ROLE_VALUES.has(role)) {
+      throw new AccountingError("E_CLI_ARGS", `unknown role "${role}"`, { field: "roles" });
+    }
+    if (!roles.includes(role)) roles.push(role);
+  }
+  if (roles.length === 0) {
+    throw new AccountingError("E_CLI_ARGS", "at least one role is required", { field: "roles" });
+  }
+  return roles;
+}
+
 async function isDemoCompanyId(state: ServerState, companyId: string | undefined): Promise<boolean> {
   if (!companyId) return false;
   try {
@@ -2666,19 +2705,17 @@ async function handleRequest(state: ServerState, req: IncomingMessage, res: Serv
         const email = asString(body.email, "email");
         const password = asString(body.password, "password");
         const displayName = asOptionalString(body.displayName);
-        const role = asString(body.role, "role") ?? "bookkeeper";
-        if (!["system_admin", "company_owner", "controller", "bookkeeper", "ap_ar_clerk", "auditor", "agent_scoped"].includes(role)) {
-          throw new AccountingError("E_CLI_ARGS", `unknown role "${role}"`);
-        }
-        if (role === "system_admin" && !isSystemAdmin) {
+        const requestedRoles = parseRosterRoles(body);
+        if (requestedRoles.includes("system_admin") && !isSystemAdmin) {
           throw new AccountingError("E_AUTH_DENIED", "only system_admin can grant system_admin");
         }
         const user = await state.auth.createUser(email!, password!, displayName);
-        await state.auth.assignRole({
+        await state.auth.setRoles({
           companyId: targetCompanyId,
           userId: user.id,
-          role: role as never,
+          roles: requestedRoles as never[],
         });
+        await state.auth.setUserSystemAdmin(user.id, requestedRoles.includes("system_admin"));
         const users = isSystemAdmin
           ? await state.auth.listUsers()
           : await state.auth.listUsers(scope.companyId);
@@ -2737,18 +2774,16 @@ async function handleRequest(state: ServerState, req: IncomingMessage, res: Serv
         if (!isSystemAdminActor && !targetMemberships.some((entry) => entry.companyId === targetCompanyId)) {
           throw new AccountingError("E_AUTH_DENIED", "user is not a member of this company");
         }
-        const role = asString(body.role, "role");
-        if (!role || !["system_admin", "company_owner", "controller", "bookkeeper", "ap_ar_clerk", "auditor", "agent_scoped"].includes(role)) {
-          throw new AccountingError("E_CLI_ARGS", `unknown role "${String(role)}"`);
-        }
-        if (role === "system_admin" && !isSystemAdminActor) {
+        const requestedRoles = parseRosterRoles(body);
+        if (requestedRoles.includes("system_admin") && !isSystemAdminActor) {
           throw new AccountingError("E_AUTH_DENIED", "only system_admin can grant system_admin");
         }
-        await state.auth.assignRole({
+        await state.auth.setRoles({
           companyId: targetCompanyId,
           userId,
-          role: role as never,
+          roles: requestedRoles as never[],
         });
+        await state.auth.setUserSystemAdmin(userId, requestedRoles.includes("system_admin"));
         invalidateWsClients(state, (client) => client.userId === userId, "role changed");
       } else {
         const status = asString(body.status, "status");

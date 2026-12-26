@@ -91,6 +91,7 @@ export interface AccountingAuth {
   logout(token: string): Promise<void>;
   getSession(token: string): Promise<{ identity: RoleIdentity; expiresAt: number; mfaVerified?: boolean; mfaAuthenticated?: boolean; mfaMethod?: string } | null>;
   assignRole(input: { companyId: string; userId: string; role: AccountingRole; policy?: unknown; id?: string }): Promise<{ id: string }>;
+  setRoles(input: { companyId: string; userId: string; roles: readonly AccountingRole[] }): Promise<{ roles: string[] }>;
   rolesFor(userId: string, companyId: string): Promise<string[]>;
   getUser(userId: string): Promise<UserSummary | null>;
   membershipsForUser(userId: string): Promise<Array<{ companyId: string; roles: string[] }>>;
@@ -107,6 +108,7 @@ export interface AccountingAuth {
   listUsers(companyId?: string): Promise<UserSummary[]>;
   createUser(email: string, password: string, displayName?: string): Promise<UserSummary>;
   setUserStatus(userId: string, status: "active" | "locked" | "disabled"): Promise<void>;
+  setUserSystemAdmin(userId: string, isSystemAdmin: boolean): Promise<void>;
   revokeUserSessions(userId: string, exceptToken?: string): Promise<void>;
 }
 
@@ -631,7 +633,7 @@ export async function createAccountingAuth(options: AccountingAuthOptions): Prom
 
   async function rolesFor(userId: string, companyId: string): Promise<string[]> {
     const rows = await options.driver.query(
-      `SELECT role FROM company_memberships WHERE user_id = ${ph(1)} AND company_id = ${ph(2)} ORDER BY created_at`,
+      `SELECT role FROM company_memberships WHERE user_id = ${ph(1)} AND company_id = ${ph(2)} ORDER BY role`,
       [userId, companyId],
     );
     return rows.map((row) => String(row.role));
@@ -641,7 +643,7 @@ export async function createAccountingAuth(options: AccountingAuthOptions): Prom
     userId: string,
   ): Promise<Array<{ companyId: string; roles: string[] }>> {
     const rows = await options.driver.query(
-      `SELECT company_id, role FROM company_memberships WHERE user_id = ${ph(1)} ORDER BY company_id, created_at`,
+      `SELECT company_id, role FROM company_memberships WHERE user_id = ${ph(1)} ORDER BY company_id, role`,
       [userId],
     );
     const grouped = new Map<string, string[]>();
@@ -995,36 +997,83 @@ export async function createAccountingAuth(options: AccountingAuthOptions): Prom
       };
     },
     async assignRole(input) {
-      assertRole(input.role);
+      const role = assertRole(input.role);
       const existing = await options.driver.query(
-        `SELECT id, version FROM company_memberships WHERE company_id = ${ph(1)} AND user_id = ${ph(2)}`,
+        `SELECT id, role FROM company_memberships WHERE company_id = ${ph(1)} AND user_id = ${ph(2)} ORDER BY created_at`,
         [input.companyId, input.userId],
       );
-      if (existing[0]) {
-        const id = input.id ?? String(existing[0].id);
+      const first = existing.length === 1 ? existing[0] : undefined;
+      if (first && String(first.role) === role) {
+        const id = input.id ?? String(first.id);
         await options.driver.execute(
-          `UPDATE company_memberships SET role = ${ph(1)}, policy_json = ${ph(2)}, version = version + 1 WHERE id = ${ph(3)}`,
-          [input.role, input.policy === undefined ? null : JSON.stringify(input.policy), String(existing[0].id)] as never[],
+          `UPDATE company_memberships SET policy_json = ${ph(1)}, version = version + 1 WHERE id = ${ph(2)}`,
+          [input.policy === undefined ? null : JSON.stringify(input.policy), id] as never[],
         );
         return { id };
       }
-      const id = input.id ?? newId();
+      const id = input.id ?? (first ? String(first.id) : newId());
       const timestamp = new Date(now()).toISOString();
       const values = [
         id,
         input.companyId,
         input.userId,
-        input.role,
+        role,
         input.policy === undefined ? null : JSON.stringify(input.policy),
         1,
         timestamp,
       ];
-      const marks = values.map((_, index) => ph(index + 1)).join(", ");
-      await options.driver.execute(
-        `INSERT INTO company_memberships (id, company_id, user_id, role, policy_json, version, created_at) VALUES (${marks})`,
-        values as never[],
-      );
+      await options.driver.withTransaction(async (tx) => {
+        const exec = tx as unknown as ExecutorLike;
+        const p = phFor(exec);
+        await exec.execute(
+          `DELETE FROM company_memberships WHERE company_id = ${p(1)} AND user_id = ${p(2)}`,
+          [input.companyId, input.userId] as never[],
+        );
+        const marks = values.map((_, index) => p(index + 1)).join(", ");
+        await exec.execute(
+          `INSERT INTO company_memberships (id, company_id, user_id, role, policy_json, version, created_at) VALUES (${marks})`,
+          values as never[],
+        );
+      });
       return { id };
+    },
+    async setRoles(input) {
+      const roles: AccountingRole[] = [];
+      for (const item of input.roles) {
+        const role = assertRole(String(item ?? "").trim());
+        if (!roles.includes(role)) roles.push(role);
+      }
+      if (roles.length === 0) {
+        throw new AccountingError("E_CLI_ARGS", "at least one role is required", { field: "roles" });
+      }
+      const timestamp = new Date(now()).toISOString();
+      await options.driver.withTransaction(async (tx) => {
+        const exec = tx as unknown as ExecutorLike;
+        const p = phFor(exec);
+        const existing = await exec.query(
+          `SELECT id, role FROM company_memberships WHERE company_id = ${p(1)} AND user_id = ${p(2)} ORDER BY created_at`,
+          [input.companyId, input.userId] as never[],
+        );
+        const existingRoles = new Set(existing.map((row) => String(row.role)));
+        for (const row of existing) {
+          if (!roles.includes(String(row.role) as AccountingRole)) {
+            await exec.execute(
+              `DELETE FROM company_memberships WHERE id = ${p(1)}`,
+              [String(row.id)] as never[],
+            );
+          }
+        }
+        for (const role of roles) {
+          if (existingRoles.has(role)) continue;
+          const values = [newId(), input.companyId, input.userId, role, null, 1, timestamp];
+          const marks = values.map((_, index) => p(index + 1)).join(", ");
+          await exec.execute(
+            `INSERT INTO company_memberships (id, company_id, user_id, role, policy_json, version, created_at) VALUES (${marks})`,
+            values as never[],
+          );
+        }
+      });
+      return { roles };
     },
     rolesFor,
     getUser,
@@ -1246,37 +1295,17 @@ export async function createAccountingAuth(options: AccountingAuthOptions): Prom
       return mfaEnabledCache.get(userId) === true;
     },
     async listUsers(companyId) {
-      const summaries: UserSummary[] = [];
-      if (companyId) {
-        const rows = await options.driver.query(
-          "SELECT u.id, u.email, u.display_name, u.is_system_admin, u.status, m.role AS membership_role " +
-            `FROM users u INNER JOIN company_memberships m ON m.user_id = u.id AND m.company_id = ${ph(1)} ` +
-            "ORDER BY u.email",
-          [companyId],
-        );
-        for (const row of rows) {
-          const userId = String(row.id);
-          const isSystemAdmin = readBool(row.is_system_admin);
-          const roles = [String(row.membership_role)];
-          if (isSystemAdmin && !roles.includes("system_admin")) roles.push("system_admin");
-          summaries.push({
-            id: userId,
-            email: String(row.email),
-            displayName: String(row.display_name ?? ""),
-            isSystemAdmin,
-            status: String(row.status ?? "active"),
-            roles,
-            mfaEnabled: mfaEnabledCache.get(userId) === true,
-          });
-        }
-        return summaries;
-      }
       const users = await options.driver.query(
         "SELECT id, email, display_name, is_system_admin, status FROM users ORDER BY email",
       );
-      const memberships = await options.driver.query(
-        "SELECT user_id, role FROM company_memberships ORDER BY role",
-      );
+      const memberships = companyId
+        ? await options.driver.query(
+            `SELECT user_id, role FROM company_memberships WHERE company_id = ${ph(1)} ORDER BY role`,
+            [companyId],
+          )
+        : await options.driver.query(
+            "SELECT user_id, role FROM company_memberships ORDER BY role",
+          );
       const rolesByUser = new Map<string, Set<string>>();
       for (const row of memberships) {
         const userId = String(row.user_id);
@@ -1284,8 +1313,11 @@ export async function createAccountingAuth(options: AccountingAuthOptions): Prom
         set.add(String(row.role));
         rolesByUser.set(userId, set);
       }
+      const scopedIds = companyId ? new Set(rolesByUser.keys()) : null;
+      const summaries: UserSummary[] = [];
       for (const row of users) {
         const userId = String(row.id);
+        if (scopedIds && !scopedIds.has(userId)) continue;
         const roleSet = new Set(rolesByUser.get(userId) ?? []);
         const isSystemAdmin = readBool(row.is_system_admin);
         if (isSystemAdmin) roleSet.add("system_admin");
@@ -1329,6 +1361,13 @@ export async function createAccountingAuth(options: AccountingAuthOptions): Prom
       if (status !== "active") {
         await revokeSessions(userId);
       }
+    },
+    async setUserSystemAdmin(userId, isSystemAdmin) {
+      const timestamp = new Date(now()).toISOString();
+      await options.driver.execute(
+        `UPDATE users SET is_system_admin = ${ph(1)}, version = version + 1, updated_at = ${ph(2)} WHERE id = ${ph(3)}`,
+        [boolParam(options.driver, isSystemAdmin), timestamp, userId] as never[],
+      );
     },
     async revokeUserSessions(userId, exceptToken) {
       await revokeSessions(userId, exceptToken);

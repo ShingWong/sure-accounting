@@ -305,21 +305,29 @@ async function grantDemoMemberships(driver: StoreDriver, options: DemoOptions): 
   const now = new Date().toISOString();
   const membershipRows = async (userId: string): Promise<Array<Record<string, unknown>>> =>
     driver.query(
-      `SELECT id, role FROM company_memberships WHERE company_id = ${ph(driver, 1)} AND user_id = ${ph(driver, 2)} LIMIT 1`,
+      `SELECT id, role FROM company_memberships WHERE company_id = ${ph(driver, 1)} AND user_id = ${ph(driver, 2)} ORDER BY created_at`,
       [EXAMPLE_COMPANY_ID, userId],
     );
   const upsertMembership = async (userId: string, role: string, downgradeExisting: boolean): Promise<void> => {
     const existing = await membershipRows(userId);
-    if (existing[0]) {
-      if (downgradeExisting && (String(existing[0].role) === "company_owner" || String(existing[0].role) === "system_admin")) {
-        await driver.execute(
-          `UPDATE company_memberships SET role = ${ph(driver, 1)} WHERE id = ${ph(driver, 2)} AND company_id = ${ph(driver, 3)}`,
-          [role, String(existing[0].id), EXAMPLE_COMPANY_ID],
-        );
+    const existingRoles = existing.map((row) => String(row.role));
+    if (downgradeExisting) {
+      for (const row of existing) {
+        const existingRole = String(row.role);
+        if (
+          (existingRole === "company_owner" || existingRole === "system_admin") &&
+          existingRole !== role
+        ) {
+          await driver.execute(
+            `DELETE FROM company_memberships WHERE id = ${ph(driver, 1)} AND company_id = ${ph(driver, 2)}`,
+            [String(row.id), EXAMPLE_COMPANY_ID],
+          );
+        }
       }
-      return;
     }
-    const suffix = createHash("sha256").update(userId, "utf8").digest("hex").slice(0, 16);
+    if (existingRoles.includes(role)) return;
+    if (existing.length > 0 && !downgradeExisting) return;
+    const suffix = createHash("sha256").update(`${userId}:${role}`, "utf8").digest("hex").slice(0, 16);
     const id = `demo-membership-${EXAMPLE_COMPANY_ID}-${suffix}`;
     const values: StoreValue[] = [
       id,

@@ -4,10 +4,19 @@
 All notable changes to `sure-accounting` are documented here. This project
 follows semantic versioning for its scoped packages.
 
-## [Unreleased] — 2026-12-26 (Active company persists across reload; self-service password change)
+## [Unreleased] — 2026-12-26 (Users & Roles multi-role assignments, active company persistence, self-service password change)
 
 No version bump, tag, npm publication or GitHub release is part of this change.
 
+- **Users & Roles multi-role support:** `company_memberships` now allows one
+  row per `(company_id, user_id, role)` (unique index) instead of one role per
+  user/company; `auth.setRoles` and the roster API accept `roles[]` (legacy
+  `role` still works and replaces the role set). The create-user role dropdown
+  includes all roles including `system_admin` and `agent_scoped`; selecting a
+  user shows multi-select role checkboxes. Assigning `system_admin` syncs the
+  global `users.is_system_admin` flag so new system admins see every company.
+  Schema startup migration drops the old one-role unique index on existing
+  databases.
 - **Active company persistence:** the browser remembers the selected company
   in `localStorage` and sends it as `x-company-id` when bootstrapping
   `/api/session` or logging back in, so refreshing while in the Example

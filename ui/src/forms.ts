@@ -9,6 +9,16 @@ const ACCOUNT_TYPES = [
   "EQUITY", "INCOME", "EXPENSE", "TRADING", "ROOT",
 ];
 
+export const ACCOUNTING_ROLES = [
+  "bookkeeper",
+  "controller",
+  "auditor",
+  "ap_ar_clerk",
+  "company_owner",
+  "agent_scoped",
+  "system_admin",
+] as const;
+
 export function loginSpec(): Record<string, unknown> {
   return {
     id: "login",
@@ -189,10 +199,11 @@ export function userCreateSpec(): Record<string, unknown> {
       field("email", "Email", { required: true, inputType: "email", type: "email" }),
       field("password", "Temporary password", { required: true, control: "password", inputType: "password", type: "password" }),
       field("displayName", "Display name", { type: "full-name" }),
-      field("newRole", "Company role", {
+      field("newRole", "Initial role", {
         required: true,
         control: "select",
-        options: ["bookkeeper", "controller", "auditor", "ap_ar_clerk", "company_owner"],
+        options: [...ACCOUNTING_ROLES],
+        help: "Select one initial role; assign additional roles after creating the user.",
       }),
     ],
   };
@@ -206,7 +217,7 @@ export function roleSpec(): Record<string, unknown> {
       field("role", "Company role", {
         required: true,
         control: "select",
-        options: ["bookkeeper", "controller", "auditor", "ap_ar_clerk", "company_owner", "agent_scoped", "system_admin"],
+        options: [...ACCOUNTING_ROLES],
       }),
     ],
   };
