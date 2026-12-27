@@ -38,8 +38,9 @@ An agentic-friendly, multi-platform double-entry accounting system built on the
   `sure-ui` `h()`, CSRF/origin checks, durable SQL users/MFA/RBAC, server-first
   `sure-state` sync with WS push and 409 conflict resync, grouped GL / AR / AP
   / Planning & Treasury workbenches with pickers and reusable exact line-item
-  editors, Settings → Demo & Training (Example Company create/open/reset/remove
-  with persistent demo banner and production return), Invoice branding panel
+  editors, Settings → Example Company / Example Companies (create/open/reset/
+  remove with persistent demo banner and production return), Invoice branding
+  panel
   (sanitized SVG preview, wordmark fallback, validation) and branded invoice
   preview/download/print, plus single-file Node SEA packaging via
   `sure-wasm-helper`.
@@ -59,15 +60,25 @@ An agentic-friendly, multi-platform double-entry accounting system built on the
   FX/revaluation, budgets/dimensions and scheduled journals; optional lazy
   `ai` workflows use injectable MailPort/BrainPort/`sure-gentic` adapters with
   deterministic offline providers for CI.
-- **Example Company (Demo & Training, RC2):** optional, deterministic,
-  synthetic `example-company` (`us-small-business-gaap`) dataset with populated
-  GL/periods, AR/AP invoices and payments, bank imports/reconciliations, FX,
-  budgets/dimensions/schedules, offline AI proposals and invoice branding.
-  Always **no WORM** (`worm_enabled=false`, no WORM rows or S3 calls), never
-  automatic/overwriting, non-destructive guarded create/reset/remove, simple-
-  profile company backfill, CLI/API/UI demo card/banner, company list/create/
-  switch and a production switch checklist in
-  [`docs/DEMO-COMPANY.md`](docs/DEMO-COMPANY.md).
+- **Example Companies (Demo & Training):** two opt-in, deterministic,
+  synthetic demo modes — always **no WORM** (`worm_enabled=false`, no WORM
+  rows or S3 calls), never automatic or overwriting, and strictly isolated
+  from production companies (`is_demo = true`):
+  - **Flag-OFF / CLI single Example Company (`example-company`,
+    `us-small-business-gaap`):** populated GL/periods, AR/AP invoices and
+    payments, bank imports/reconciliations, FX, budgets/dimensions/schedules,
+    offline AI proposals, and branded `DEMO-INV-1001` invoice.
+  - **Flag-ON 4-Company Louisiana Demo Suite
+    (`SURE_ACCOUNTING_ENTERPRISE_DEMO=1`, `152 W-2 + 1 Solo`):** managed via
+    `/api/demo/*` and `Settings → Example Companies` — Bayou Table Kitchens
+    LLC (`68 W-2`, 4 locations, inventory + payroll), Pelican Goods Retail
+    LLC (`44 W-2`, 3 stores, inventory + payroll), Bayou Advisory Consulting
+    LLC (Solo Schedule C, `selfEmployedTax` only), and Gulf Coast Mechanical
+    Systems LLC (`40 W-2`, inventory + payroll + projects/proposals/T&E/
+    commissions), with a one-time runtime-generated demo `payroll_clerk`
+    password scoped only to the 3 payroll demo companies.
+  See [`docs/DEMO-COMPANY.md`](docs/DEMO-COMPANY.md) for datasets, safety
+  rules, and the production switch checklist.
 - **Company branding & branded documents (RC2):** safe inline-SVG-only logo
   upload sanitized by `sure-document@0.3.1` (`sanitizeInlineSvg`, 32 KiB cap,
   SHA-256, wordmark fallback, monochrome/alt/maxHeight) plus deterministic
@@ -150,26 +161,33 @@ sure-accounting init --db ./data/extended.db --modules subledgers,advanced-gl,ai
 # Server-hosted Web UI (HTTP API + WebSocket push) on loopback
 sure-accounting init --db ./data/accounting.db
 sure-accounting serve --db ./data/accounting.db --port 8788 --no-open
-# In the UI, Settings → Demo & Training can create/open the synthetic Example
-# Company (never automatic, no WORM actions), and Settings → Invoice branding
+# In the UI, Settings → Example Company (or Settings → Example Companies when
+# built with SURE_ACCOUNTING_ENTERPRISE_DEMO=1) creates/opens synthetic demo
+# data (never automatic, no WORM actions), and Settings → Invoice Branding
 # edits branding/logo; branded invoices preview/download/print from Invoices.
 ```
 
-### Try the Example Company
+### Try the Example Companies
 
-The optional synthetic **Example Company (Demo & Training)** runs best in its
-own SQLite file. It is never created automatically, never overwrites production
-data, and is always WORM-free (`worm_enabled=false`); see
-[`docs/DEMO-COMPANY.md`](docs/DEMO-COMPANY.md) for the dataset, safety rules and
-production switch checklist.
+The optional synthetic demo data is never created automatically, never
+overwrites production data, and is always WORM-free (`worm_enabled=false`).
+Running the single CLI `example-company` in its own SQLite file is the fastest
+way to explore core accounting:
 
 ```sh
 sure-accounting demo create --db ./example-company.db --as-of 2026-12-16
 sure-accounting demo status --db ./example-company.db
 sure-accounting serve --db ./example-company.db --no-open
 # In the UI, open the demo company to see the banner/no-WORM behavior, then
-# try Settings → Invoice branding and the branded DEMO-INV-1001 invoice.
+# try Settings → Invoice Branding and the branded DEMO-INV-1001 invoice.
 ```
+
+When built with the optional enterprise flags
+(`SURE_ACCOUNTING_INVENTORY=1 SURE_ACCOUNTING_PAYROLL=1 SURE_ACCOUNTING_PROJECTS=1 SURE_ACCOUNTING_ENTERPRISE_DEMO=1`),
+open **Settings → Example Companies** (or `POST /api/demo/create`) to create
+the 4-company Louisiana demo suite (`152 W-2 + 1 Solo`); see
+[`docs/DEMO-COMPANY.md`](docs/DEMO-COMPANY.md) for all datasets, safety
+invariants, and the production switch checklist.
 
 ### From source
 
@@ -203,7 +221,7 @@ packages below are public (`publishConfig.access=public`) and depend on matching
 | `@shing.wong/sure-accounting-reports` | `packages/reports` | 11 deterministic `sure-document` reports plus branded invoice/credit-note/bill documents with closed-grammar `E_GUARD` checks, exact-rational HTML/JSON/CSV output and a `< 10 ms` 100-row projection gate. |
 | `@shing.wong/sure-accounting-host-node` | `packages/host-node` | SQLite/Turso/PostgreSQL `StoreDriver` adapters, `AccountingStore`, lazy auth/MFA/RBAC/locks, WORM/backup engine, REST/WS server and lazy `./subledgers`, `./bank-import`, `./ai-workflows`, `./branding`, `./demo` modules. |
 | `@shing.wong/sure-accounting-cli` | `packages/cli` | Dual human + `--agent` CLI (116 documented commands), bundled `SKILL.md`, `doctor`, `init`, `db`, GL/COA/GnuCash/report/WORM/subledger/AI/company/demo/branding verbs and `serve`. |
-| `@shing.wong/sure-accounting-ui` | `ui` | Zero-hydration server-hosted UI generated from `sure-factor@0.8.4` and styled by `sure-ui@0.6.0` across 7 themes, with server-first stores/WS sync, grouped GL/AR/AP/treasury data-entry workbenches, Demo & Training/banner, Invoice branding and Reports screens. |
+| `@shing.wong/sure-accounting-ui` | `ui` | Zero-hydration server-hosted UI generated from `sure-factor@0.8.4` and styled by `sure-ui@0.6.0` across 7 themes, with server-first stores/WS sync, grouped GL/AR/AP/treasury data-entry workbenches, Example Company / Example Companies settings & demo banner, Invoice branding, Reports, and tree-shaken optional enterprise screens. |
 
 Three additional private build-flag-gated workspace modules (`0.1.0-rc.6`, tree-shaken out of Flag-OFF builds) live under `packages/inventory` (`@shing.wong/sure-accounting-inventory`), `packages/payroll` (`@shing.wong/sure-accounting-payroll`), and `packages/projects` (`@shing.wong/sure-accounting-projects`).
 
@@ -260,7 +278,7 @@ See [`docs/index.md`](docs/index.md) for the complete documentation index:
 - [`docs/WEB-UI.md`](docs/WEB-UI.md) — Server-hosted UI screens, HTTP/WS API and 409 resync
 - [`docs/SCHEMA-DESIGN.md`](docs/SCHEMA-DESIGN.md) — Clean-room double-entry schema and GnuCash mapping
 - [`docs/FOUNDATION-GAPS.md`](docs/FOUNDATION-GAPS.md) — Phase 2 enhancements to the Sure stack and Positronic
-- [`docs/DEMO-COMPANY.md`](docs/DEMO-COMPANY.md) — Example Company (Demo & Training) synthetic dataset, safety/isolation and production switch checklist
+- [`docs/DEMO-COMPANY.md`](docs/DEMO-COMPANY.md) — Example Companies (single `example-company` and Flag-ON 4-company Louisiana demo suite), safety/isolation and production switch checklist
 - [`docs/INVOICE-BRANDING.md`](docs/INVOICE-BRANDING.md) — Company branding, inline SVG logo sanitizer contract and branded invoice documents
 - [`docs/ERRORS.md`](docs/ERRORS.md) — Stable `E_*` error code catalog
 - [`packages/cli/SKILL.md`](packages/cli/SKILL.md) — Bundled agent skill

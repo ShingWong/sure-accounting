@@ -18,7 +18,7 @@ Public contract and planning record for `sure-accounting`.
   multi-DB `sure-store` layer, auth/RBAC/MFA, locking, `--agent` CLI, mail,
   optional AI/Positronic, and S3 WORM provenance.
 - [Web UI](WEB-UI.md) — server-hosted zero-hydration UI, catalog generation, HTTP/WS API, auth/tenant scope, SEA packaging and perf gates.
-- [Example Company (Demo & Training)](DEMO-COMPANY.md) — synthetic deterministic demo dataset, safety/isolation, CLI/API usage and production switch checklist.
+- [Example Companies (Demo & Training)](DEMO-COMPANY.md) — synthetic deterministic single `example-company` and Flag-ON 4-company Louisiana demo suite (`152 W-2 + 1 Solo`), safety/isolation, CLI/API/UI usage and production switch checklist.
 - [Company Branding & Branded Invoice Documents](INVOICE-BRANDING.md) — `company_branding`, inline SVG sanitizer contract, API/CLI and branded `sure-document` invoice output/guards.
 - [Schema Design](SCHEMA-DESIGN.md) — clean-room MIT double-entry schema
   (inspired by GnuCash concepts), exact rational arithmetic, multi-company &
