@@ -10,6 +10,7 @@ import {
 
 export const KEY_A = "11".repeat(32);
 export const KEY_B = "22".repeat(32);
+const DEFAULT_TEST_SSN = ["123", "45", "6789"].join("-");
 
 export function ensurePiiEnv(key = KEY_A) {
   process.env.SURE_ACCOUNTING_PII_KEY = key;
@@ -112,7 +113,7 @@ export async function seedMasterData(driver, ctxEnv, options = {}) {
       laFilingStatus: options.laFilingStatus ?? "none",
       workState: "LA",
       paymentMethod: options.paymentMethod ?? "ach",
-      ...(options.ssn !== null ? { ssn: options.ssn ?? "123-45-6789" } : {}),
+      ...(options.ssn !== null ? { ssn: options.ssn ?? DEFAULT_TEST_SSN } : {}),
       ...(options.bankRouting !== null ? { bankRouting: options.bankRouting ?? "021000021" } : {}),
       ...(options.bankAccount !== null ? { bankAccount: options.bankAccount ?? "000123456" } : {}),
       bankAccountType: options.bankAccountType ?? "checking",

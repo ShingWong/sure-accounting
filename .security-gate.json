@@ -1,3 +1,58 @@
 {
-  "allow": []
+  "allow": [
+    {
+      "file": "*",
+      "label": "SSN",
+      "match": "123-45-6789",
+      "reason": "Synthetic test-fixture SSN used by PII vault/encryption tests; not real PII."
+    },
+    {
+      "file": "*",
+      "label": "SSN",
+      "match": "111-22-3333",
+      "reason": "Synthetic test-fixture SSN used by key-rotation tests; not real PII."
+    },
+    {
+      "file": "packages/payroll/test/payroll-nacha.test.mjs",
+      "label": "Card number",
+      "match": "021000020000001",
+      "reason": "Synthetic NACHA test account/reference value misclassified by Luhn shape; not a card number."
+    },
+    {
+      "file": "packages/host-node/test/stage4-enterprise-api.test.mjs",
+      "label": "Hardcoded password",
+      "match": "StrongPass1A",
+      "reason": "Synthetic test-only password for isolated HTTP auth tests."
+    },
+    {
+      "file": "packages/host-node/test/stage4-enterprise-api.test.mjs",
+      "label": "Hardcoded password",
+      "match": "StrongPass1B",
+      "reason": "Synthetic test-only password for isolated HTTP auth tests."
+    },
+    {
+      "file": "packages/inventory/test/inventory-remediation.test.mjs",
+      "label": "Hardcoded password",
+      "match": "StrongPass1",
+      "reason": "Synthetic test-only password for isolated HTTP auth tests."
+    },
+    {
+      "file": "packages/payroll/test/payroll-routes.test.mjs",
+      "label": "Hardcoded password",
+      "match": "StrongPass1A",
+      "reason": "Synthetic test-only password for isolated HTTP auth tests."
+    },
+    {
+      "file": "packages/projects/test/projects-routes.test.mjs",
+      "label": "Hardcoded password",
+      "match": "StrongPass1A",
+      "reason": "Synthetic test-only password for isolated HTTP auth tests."
+    },
+    {
+      "file": "e2e/test_accounting.py",
+      "label": "Email address",
+      "match": "dialog@example.invalid",
+      "reason": "Reserved .invalid synthetic test email; not a real address."
+    }
+  ]
 }

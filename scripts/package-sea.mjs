@@ -3,7 +3,7 @@
 // packager: bundled CLI/server + core.wasm + built UI assets. Linux x64 is the
 // hard-gated target; on Windows the same script produces sure-accounting.exe.
 
-import { existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createRequire } from "node:module";
@@ -77,6 +77,7 @@ const analysis = await build({
   define: { "import.meta.url": "__seaImportMetaUrl" },
 });
 const seaMetafilePath = resolve(ROOT, "dist", "sea.metafile.json");
+mkdirSync(resolve(ROOT, "dist"), { recursive: true });
 writeFileSync(seaMetafilePath, `${JSON.stringify(analysis.metafile, null, 2)}\n`, "utf8");
 const seaInputs = Object.keys(analysis.metafile.inputs).map((input) => input.replaceAll("\\", "/"));
 const forbidden = /(?:^|\/)(?:packages\/(?:inventory|payroll|projects)\/|ui\/src\/optional\/|node_modules\/@shing\.wong\/sure-accounting-(?:inventory|payroll|projects)\/)/;

@@ -433,6 +433,12 @@ certificates using `@shing.wong/sure-document` (zero headless browser).
 > `sure-factor@0.8.3` (consumed in Part B, see `session-state.md` §23); see
 > `session-state.md` §21.
 >
+> **Release Candidate 5 (`0.1.0-rc.5`, 2026-12-27):** packages the optional
+> inventory, Louisiana payroll and projects/proposals/commissions modules,
+> the 4-company Louisiana demo suite, tree-shaken optional UI and hardened SEA
+> packaging/verification on top of RC4. Root and all nine workspace packages
+> are versioned at `0.1.0-rc.5`; npm publication/tag verification is pending.
+>
 > **Release Candidate 4 (`0.1.0-rc.4`, 2026-12-18):** packages QuickBooks-grade
 > UX Stages 3 & 4 (query bars, money bars, full-canvas `.sure-sheet`
 > composers, slide-over `.sure-drawer` details), Stage 3/4 review P0/P1/P2

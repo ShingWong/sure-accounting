@@ -4,6 +4,17 @@
 All notable changes to `sure-accounting` are documented here. This project
 follows semantic versioning for its scoped packages.
 
+## [0.1.0-rc.5] — 2026-12-27 (Optional inventory/payroll/projects, 4-company LA demo suite & hardened SEA)
+
+Release Candidate 5 (`0.1.0-rc.5`) packages every change collected under the
+`[Unreleased]` entries below since RC4: the optional inventory, Louisiana
+payroll and projects/proposals/commissions modules, the 4-company Louisiana
+demo suite (`152 W-2 + 1 Solo`), the tree-shaken optional UI and settings
+extensions, the Stage 0–4 review remediations, and the Stage 5 SEA packaging,
+smoke, benchmark and live-readiness hardening. Version is bumped across the
+root and all nine workspace packages with aligned lockfile/internal
+dependencies.
+
 ## [Unreleased] — 2026-12-27 (Stage 5 dual-build verification, SEA packaging & pre-deploy drill)
 
 No version bump, tag, npm publication, GitHub release or live service change

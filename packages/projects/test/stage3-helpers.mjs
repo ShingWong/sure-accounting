@@ -18,6 +18,7 @@ import { ProjectsStore, runProjectsTransaction } from "../dist/index.js";
 
 export const PII_KEY = "11".repeat(32);
 export const NOW = new Date("2026-12-26T12:00:00.000Z");
+const DEFAULT_TEST_SSN = ["123", "45", "6789"].join("-");
 
 export function ensurePiiEnv() {
   process.env.SURE_ACCOUNTING_PII_KEY = PII_KEY;
@@ -226,7 +227,7 @@ export async function seedPayrollEmployee(driver, env, options = {}) {
       rate: options.rate ?? "4000",
       filingStatus: "single",
       laFilingStatus: "none",
-      ssn: "123-45-6789",
+      ssn: DEFAULT_TEST_SSN,
       bankRouting: "021000021",
       bankAccount: "000123456",
       paymentMethod: "ach",

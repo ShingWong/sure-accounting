@@ -723,3 +723,22 @@ spec-driven UI/documents** pattern established by `sure-mail`,
 - Upstream consumption: `@shing.wong/sure-ui@^0.6.0`,
   `@shing.wong/sure-factor@^0.8.4`, `@shing.wong/sure-document@^0.4.0`.
   Version is `0.1.0-rc.4`; `v1.0.0` stable and independent audit remain ahead.
+
+## 12. Release Candidate 5 Implementation Notes (2026-12-27)
+
+- RC5 adds the optional `inventory` (7 tables; WAC + Specific-ID serials,
+  perpetual COGS), `payroll` (8 tables; 2026 federal/Louisiana tax engine,
+  `v2` PII vault, NACHA PPD, separate accounting/payment state machines), and
+  `projects` (5 tables; proposals, atomic quote-to-invoice with inventory issue
+  and commission accrual, T&E billing, commissions) modules behind build flags.
+- The tree-shaken optional UI adds 11 screens, 17 generated FormSpecs, Settings
+  Modules and Example Companies panels, four new icons, conditional payroll
+  roles, and the deterministic 4-company Louisiana demo suite (`152 W-2 + 1
+  Solo`) with collision guards, one-time runtime clerk rotation and production
+  isolation. Flag-OFF builds keep zero optional workspace inputs/sentinels.
+- Stage 5 hardening records the SEA dependency metafile, scans the Flag-OFF
+  packaged binary for optional sentinels, exercises the Flag-ON optional API
+  end-to-end inside the packaged SEA, and wires explicit host subledger and
+  inventory ports into `ProjectsStore` for SEA-safe proposal conversion.
+- Version is `0.1.0-rc.5`; `v1.0.0` stable and independent security audit
+  remain ahead.
