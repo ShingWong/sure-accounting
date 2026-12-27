@@ -512,6 +512,77 @@ test("Stage 2B routes: gating, RBAC/MFA, lifecycle, documents, reports, portfoli
   assert.equal(cancelRun.status, 200, cancelRun.text);
   assert.equal(cancelRun.body.data.run.accountingStatus, "cancelled");
 
+  // REV-RC5-002 HTTP: constructive-receipt taxYear === year(payDate) guard.
+  const badTaxYearCreate = await clerk.request("/api/payroll/runs", {
+    method: "POST",
+    body: {
+      scheduleId,
+      runNumber: "ROUTE-REV002-BAD",
+      periodStart: "2026-12-28",
+      periodEnd: "2027-01-10",
+      payDate: "2027-01-08",
+      taxYear: 2026,
+      lines: [{ employeeId: employee.id, regularHours: "10", otHours: "0" }],
+    },
+  });
+  assert.equal(badTaxYearCreate.status, 400, badTaxYearCreate.text);
+  assert.equal(badTaxYearCreate.body.code, "E_CLI_ARGS");
+  assert.match(badTaxYearCreate.body.error ?? "", /taxYear must match payDate calendar year/);
+
+  const rolloverRun = await clerk.request("/api/payroll/runs", {
+    method: "POST",
+    body: {
+      scheduleId,
+      runNumber: "ROUTE-REV002-ROLL",
+      periodStart: "2026-12-21",
+      periodEnd: "2026-12-27",
+      payDate: "2026-12-31",
+      lines: [{ employeeId: employee.id, regularHours: "10", otHours: "0" }],
+    },
+  });
+  assert.equal(rolloverRun.status, 200, rolloverRun.text);
+  const rolloverRunId = rolloverRun.body.data.run.id;
+  assert.equal(rolloverRun.body.data.run.taxYear, 2026);
+  assert.equal(rolloverRun.body.data.run.taxRuleVersion, "2026-us-la-v1");
+
+  const badTaxYearPatch = await clerk.request(`/api/payroll/runs/${rolloverRunId}`, {
+    method: "PATCH",
+    body: { payDate: "2027-01-08", taxYear: 2026 },
+  });
+  assert.equal(badTaxYearPatch.status, 400, badTaxYearPatch.text);
+  assert.equal(badTaxYearPatch.body.code, "E_CLI_ARGS");
+  assert.match(badTaxYearPatch.body.error ?? "", /taxYear must match payDate calendar year/);
+
+  const autoTaxYearPatch = await clerk.request(`/api/payroll/runs/${rolloverRunId}`, {
+    method: "PATCH",
+    body: { payDate: "2027-01-08" },
+  });
+  assert.equal(autoTaxYearPatch.status, 200, autoTaxYearPatch.text);
+  assert.equal(autoTaxYearPatch.body.data.run.payDate, "2027-01-08");
+  assert.equal(autoTaxYearPatch.body.data.run.taxYear, 2027);
+  assert.equal(autoTaxYearPatch.body.data.run.taxRuleVersion, "2027-us-la-v1");
+  const cancelRollover = await clerk.request(`/api/payroll/runs/${rolloverRunId}/cancel`, {
+    method: "POST",
+    body: {},
+  });
+  assert.equal(cancelRollover.status, 200, cancelRollover.text);
+
+  // REV-RC5-003 HTTP: 2027 self-employed summary provenance + unsupported year.
+  const se2027 = await owner.request(
+    "/api/payroll/self-employed-summary?taxYear=2027&filingStatus=single",
+  );
+  assert.equal(se2027.status, 200, se2027.text);
+  assert.equal(se2027.body.data.summary.taxYear, 2027);
+  assert.equal(se2027.body.data.summary.taxRuleVersion, "2027-us-la-v1");
+  assert.equal(se2027.body.data.summary.louisianaProvisional, true);
+  assert.equal(se2027.body.data.quarterlyInstallments[0].dueDate, "2027-04-15");
+  assert.equal(se2027.body.data.quarterlyInstallments[3].dueDate, "2028-01-15");
+  const se2028 = await owner.request(
+    "/api/payroll/self-employed-summary?taxYear=2028&filingStatus=single",
+  );
+  assert.equal(se2028.status, 422, se2028.text);
+  assert.equal(se2028.body.code, "E_PAYROLL_UNSUPPORTED_SCENARIO");
+
   // Disable preserves data but closes HTTP access (no in-flight runs remain).
   const disable = await owner.request("/api/companies/route-co/modules", {
     method: "PATCH",

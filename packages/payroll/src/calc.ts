@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Controlled-preview 2026 federal/Louisiana payroll calculation engine.
+// Controlled-preview 2026-2027 federal/Louisiana payroll calculation engine.
 // Exact BigInt rational arithmetic, deterministic deduction priority,
 // FLSA tipped make-up/overtime floors, IRC §45B informational tip credit,
 // FICA/FUTA/SUTA caps and Solo SE flat estimate. Unsupported scenarios fail
@@ -26,21 +26,16 @@ import {
   type Rat,
 } from "./rational.js";
 import {
-  FEDERAL_INCOME_TAX_BRACKETS_2026,
-  FEDERAL_STANDARD_DEDUCTION_2026,
-  FICA_2026,
-  FLSA_2026,
-  FUTA_2026,
-  LA_SUTA_2026,
-  LDR_R1306_2026,
-  PUB15T_2026,
-  PUB15T_2026_TABLES,
-  TAX_RULE_VERSION,
   TAX_YEAR,
-  createTaxParamsSnapshot,
   type PercentageMethodRow,
-  type TaxParamsSnapshot,
 } from "./tax-tables-2026.js";
+import {
+  SUPPORTED_TAX_YEARS,
+  createTaxParamsSnapshot,
+  getTaxTablesForYear,
+  type TaxParamsSnapshot,
+  type TaxYearTables,
+} from "./tax-tables.js";
 
 
 type RawRecord = Record<string, unknown>;
@@ -60,6 +55,35 @@ function readLineField(input: PayrollLineInput, camel: string, snake?: string): 
   const top = readField(input, camel, snake);
   if (top !== undefined) return top;
   return readField(input.employee, camel, snake);
+}
+
+interface ResolvedTaxScope {
+  readonly taxYear: number;
+  readonly taxRuleVersion: string;
+  readonly tables: TaxYearTables;
+}
+
+function resolveTaxScopeValues(rawYear: unknown, rawVersion: unknown): ResolvedTaxScope {
+  const taxYear = Number(rawYear ?? TAX_YEAR);
+  if (!Number.isInteger(taxYear)) {
+    unsupported(`unsupported tax year ${String(rawYear)}`, {
+      taxYear: rawYear,
+      supported: SUPPORTED_TAX_YEARS,
+    });
+  }
+  const tables = getTaxTablesForYear(taxYear);
+  const taxRuleVersion =
+    rawVersion === undefined || rawVersion === null
+      ? tables.taxRuleVersion
+      : String(rawVersion);
+  if (taxRuleVersion !== tables.taxRuleVersion) {
+    unsupported(`unsupported tax_rule_version "${taxRuleVersion}"`, {
+      taxRuleVersion,
+      supported: tables.taxRuleVersion,
+      taxYear,
+    });
+  }
+  return { taxYear, taxRuleVersion: tables.taxRuleVersion, tables };
 }
 
 export type FilingStatus = "single" | "married_joint" | "head_of_household" | "none";
@@ -125,6 +149,7 @@ export function calculateFederalIncomeTax(input: {
   readonly step4aOtherIncome?: unknown;
   readonly step4bDeductions?: unknown;
   readonly extraWithholding?: unknown;
+  readonly taxYear?: number;
 }): {
   readonly withholding: Rat;
   readonly annualizedWages: Rat;
@@ -138,6 +163,7 @@ export function calculateFederalIncomeTax(input: {
   readonly step2Higher: boolean;
 } {
   const periods = assertPeriodsPerYear(input.periodsPerYear);
+  const tables = getTaxTablesForYear(Number(input.taxYear ?? TAX_YEAR));
   const filingStatus = parseFilingStatus(input.filingStatus ?? "single", "filingStatus");
   const step2Higher = input.step2Higher === true;
   const wages = parseNonNegativeRat(input.wagesPerPeriod, "wagesPerPeriod");
@@ -149,17 +175,17 @@ export function calculateFederalIncomeTax(input: {
   const annualizedWages = mul(wages, periodsRat, "annualized wages");
   const line1e = add(annualizedWages, step4a, "W-4 line 1e");
   const line1g = step2Higher
-    ? parseNonNegativeRat(PUB15T_2026.worksheet1A.step2Deduction, "line 1g")
+    ? parseNonNegativeRat(tables.federal.worksheet1A.step2Deduction, "line 1g")
     : parseNonNegativeRat(
         filingStatus === "married_joint"
-          ? PUB15T_2026.worksheet1A.noStep2DeductionMarriedJoint
-          : PUB15T_2026.worksheet1A.noStep2DeductionOther,
+          ? tables.federal.worksheet1A.noStep2DeductionMarriedJoint
+          : tables.federal.worksheet1A.noStep2DeductionOther,
         "line 1g",
       );
   const line1h = add(step4b, line1g, "W-4 line 1h");
   const adjustedAnnualWage = zeroFloor(sub(line1e, line1h, "W-4 line 1i"));
   const tableStatus = filingStatus === "none" ? "single" : filingStatus;
-  const schedule = step2Higher ? PUB15T_2026_TABLES.step2 : PUB15T_2026_TABLES.standard;
+  const schedule = step2Higher ? tables.federal.tables.step2 : tables.federal.tables.standard;
   const rows = schedule[tableStatus];
   const bracket = selectPercentageRow(rows, adjustedAnnualWage, step2Higher, tableStatus);
   const tentativeAnnual = add(
@@ -195,6 +221,7 @@ export function calculateLouisianaWithholding(input: {
   readonly wagesPerPeriod: unknown;
   readonly periodsPerYear: number;
   readonly filingStatus?: FilingStatus | string;
+  readonly taxYear?: number;
 }): {
   readonly withholding: Rat;
   readonly standardDeduction: Rat;
@@ -204,10 +231,11 @@ export function calculateLouisianaWithholding(input: {
   readonly filingStatus: FilingStatus;
 } {
   const periods = assertPeriodsPerYear(input.periodsPerYear);
+  const tables = getTaxTablesForYear(Number(input.taxYear ?? TAX_YEAR));
   const filingStatus = parseFilingStatus(input.filingStatus ?? "single", "laFilingStatus");
   const wages = parseNonNegativeRat(input.wagesPerPeriod, "wagesPerPeriod");
   const standardDeduction = parseNonNegativeRat(
-    LDR_R1306_2026.standardDeductions[filingStatus],
+    tables.louisiana.standardDeductions[filingStatus],
     "LA standard deduction",
   );
   const standardDeductionPerPeriod = div(
@@ -216,7 +244,7 @@ export function calculateLouisianaWithholding(input: {
     "LA standard deduction per period",
   );
   const taxableWages = zeroFloor(sub(wages, standardDeductionPerPeriod, "LA taxable wages"));
-  const rate = parseRat(LDR_R1306_2026.employerWithholdingRate, "LA withholding rate");
+  const rate = parseRat(tables.louisiana.employerWithholdingRate, "LA withholding rate");
   const withholding = roundHalfEvenCents(mul(taxableWages, rate, "LA withholding"));
   return {
     withholding,
@@ -612,20 +640,6 @@ function validateScenario(
   period: number,
   otHours: Rat,
 ): void {
-  const taxRuleVersion = readLineField(input, "taxRuleVersion", "tax_rule_version") ?? TAX_RULE_VERSION;
-  if (taxRuleVersion !== TAX_RULE_VERSION) {
-    unsupported(`unsupported tax_rule_version "${taxRuleVersion}"`, {
-      taxRuleVersion,
-      supported: TAX_RULE_VERSION,
-    });
-  }
-  const taxYear = readLineField(input, "taxYear", "tax_year") ?? TAX_YEAR;
-  if (taxYear !== TAX_YEAR) {
-    unsupported(`unsupported tax year ${String(taxYear)}`, {
-      taxYear,
-      supported: TAX_YEAR,
-    });
-  }
   const currency = String(
     readLineField(input, "currency") ?? readLineField(input, "currencyCode", "currency_code") ?? "USD",
   ).toUpperCase();
@@ -712,7 +726,11 @@ function deductionTier(category: DeductionCategory): number {
   }
 }
 
-function planAnnualLimit(plan: DeductionPlanDefinition, category: DeductionCategory): Rat | null {
+function planAnnualLimit(
+  plan: DeductionPlanDefinition,
+  category: DeductionCategory,
+  tables: TaxYearTables,
+): Rat | null {
   const annualLimit = readField(plan, "annualLimit", "annual_limit");
   if (annualLimit !== undefined && annualLimit !== null) {
     return parseNonNegativeRat(annualLimit, "annualLimit");
@@ -728,12 +746,12 @@ function planAnnualLimit(plan: DeductionPlanDefinition, category: DeductionCateg
     return div(num, denom, "annualLimit");
   }
   if (category === "401k_trad") {
-    return parseNonNegativeRat(FLSA_2026.default401kTradAnnualLimit, "401k default annual limit");
+    return parseNonNegativeRat(tables.flsa.default401kTradAnnualLimit, "401k default annual limit");
   }
   return null;
 }
 
-function normalizeDeductionInput(input: PayrollDeductionInput): {
+function normalizeDeductionInput(input: PayrollDeductionInput, tables: TaxYearTables): {
   readonly code: string;
   readonly name?: string;
   readonly category: DeductionCategory;
@@ -797,7 +815,7 @@ function normalizeDeductionInput(input: PayrollDeductionInput): {
     exemptLa: readField(planRecord, "exemptLa", "exempt_la") === true,
     employerMatchBps,
     employerMatchCapBps,
-    annualLimit: planAnnualLimit(plan, category),
+    annualLimit: planAnnualLimit(plan, category, tables),
     mode: modeValue,
     value,
     ytdContribution,
@@ -936,6 +954,11 @@ function calculatePayrollLineInternal(
   const reimbursement = parseNonNegativeRat(readLineField(input, "reimbursement") ?? 0, "reimbursement");
   const tips = add(cashTips, chargedTips, "total tips");
 
+  const taxScope = resolveTaxScopeValues(
+    readLineField(input, "taxYear", "tax_year"),
+    readLineField(input, "taxRuleVersion", "tax_rule_version"),
+  );
+  const tables = taxScope.tables;
   validateScenario(
     input,
     { payType, workState, filingStatus, laFilingStatus },
@@ -951,11 +974,11 @@ function calculatePayrollLineInternal(
       : payType === "salary" && readLineField(input, "regularHours", "regular_hours") === undefined
         ? roundHalfEvenCents(rate)
         : roundHalfEvenCents(mul(regularHours, rate, "regular pay"));
-  const federalMinimumWage = parseRat(FLSA_2026.federalMinimumWage);
+  const federalMinimumWage = parseRat(tables.flsa.federalMinimumWage);
   const regularBaseRate = maxRat(rate, federalMinimumWage);
   const tipCredit = minRat(
     zeroFloor(sub(federalMinimumWage, rate, "tip credit")),
-    parseRat(FLSA_2026.fullTipCredit, "full tip credit"),
+    parseRat(tables.flsa.fullTipCredit, "full tip credit"),
   );
   let overtimePay: Rat;
   let doubleTimePay: Rat;
@@ -967,7 +990,7 @@ function calculatePayrollLineInternal(
         sub(
           mul(
             regularBaseRate,
-            parseRat(FLSA_2026.overtimeMultiplier),
+            parseRat(tables.flsa.overtimeMultiplier),
             "FLSA OT floor",
           ),
           tipCredit,
@@ -982,7 +1005,7 @@ function calculatePayrollLineInternal(
         sub(
           mul(
             regularBaseRate,
-            parseRat(FLSA_2026.doubleTimeMultiplier),
+            parseRat(tables.flsa.doubleTimeMultiplier),
             "FLSA DT floor",
           ),
           tipCredit,
@@ -996,14 +1019,14 @@ function calculatePayrollLineInternal(
     overtimePay = roundHalfEvenCents(
       mul(
         otHours,
-        mul(rate, parseRat(FLSA_2026.overtimeMultiplier), "overtime rate"),
+        mul(rate, parseRat(tables.flsa.overtimeMultiplier), "overtime rate"),
         "overtime pay",
       ),
     );
     doubleTimePay = roundHalfEvenCents(
       mul(
         dtHours,
-        mul(rate, parseRat(FLSA_2026.doubleTimeMultiplier), "double time rate"),
+        mul(rate, parseRat(tables.flsa.doubleTimeMultiplier), "double time rate"),
         "double time pay",
       ),
     );
@@ -1013,7 +1036,7 @@ function calculatePayrollLineInternal(
       ? roundHalfEvenCents(
           zeroFloor(
             sub(
-              mul(regularHours, parseRat(FLSA_2026.federalMinimumWage), "FLSA minimum wage floor"),
+              mul(regularHours, parseRat(tables.flsa.federalMinimumWage), "FLSA minimum wage floor"),
               add(mul(regularHours, rate, "regular cash wage"), tips, "cash wage plus tips"),
               "tip make-up",
             ),
@@ -1032,7 +1055,7 @@ function calculatePayrollLineInternal(
                     sub(
                       mul(
                         regularHours,
-                        parseRat(FLSA_2026.irc45bBaselineTipRate),
+                        parseRat(tables.flsa.irc45bBaselineTipRate),
                         "IRC 45B baseline",
                       ),
                       mul(regularHours, rate, "regular cash wage"),
@@ -1042,7 +1065,7 @@ function calculatePayrollLineInternal(
                   "IRC 45B excess tips",
                 ),
               ),
-              parseRat(FLSA_2026.irc45bFicaRate),
+              parseRat(tables.flsa.irc45bFicaRate),
               "IRC 45B FICA tip credit",
             ),
           ),
@@ -1065,7 +1088,7 @@ function calculatePayrollLineInternal(
   const deductionInputs = (readLineField(input, "deductions") as readonly PayrollDeductionInput[] | undefined) ?? employee.deductions ?? [];
   const normalizedDeductions = deductionInputs
     .map((deduction, index) => {
-      const normalized = normalizeDeductionInput(deduction);
+      const normalized = normalizeDeductionInput(deduction, tables);
       return normalized ? { ...normalized, index } : null;
     })
     .filter((entry): entry is NonNullable<typeof entry> => entry !== null)
@@ -1134,22 +1157,24 @@ function calculatePayrollLineInternal(
     step4aOtherIncome: w4Step4aOtherIncome,
     step4bDeductions: w4Step4bDeductions,
     extraWithholding,
+    taxYear: taxScope.taxYear,
   });
   const la = calculateLouisianaWithholding({
     wagesPerPeriod: taxableLa,
     periodsPerYear: period.periodsPerYear,
     filingStatus: laFilingStatus,
+    taxYear: taxScope.taxYear,
   });
 
-  const ssCap = parseNonNegativeRat(FICA_2026.socialSecurityWageCap, "SS wage cap");
+  const ssCap = parseNonNegativeRat(tables.fica.socialSecurityWageCap, "SS wage cap");
   const ssRemaining = zeroFloor(sub(ssCap, priorNorm.ssWages, "SS remaining cap"));
   const ssTaxable = minRat(taxableFica, ssRemaining);
-  const ssRate = parseRat(FICA_2026.socialSecurityRate, "SS rate");
+  const ssRate = parseRat(tables.fica.socialSecurityRate, "SS rate");
   const ssTax = roundHalfEvenCents(mul(ssTaxable, ssRate, "SS tax"));
-  const medicareRate = parseRat(FICA_2026.medicareRate, "Medicare rate");
+  const medicareRate = parseRat(tables.fica.medicareRate, "Medicare rate");
   const medicareTax = roundHalfEvenCents(mul(taxableFica, medicareRate, "Medicare tax"));
   const addlMedicareThreshold = parseNonNegativeRat(
-    FICA_2026.additionalMedicareThreshold,
+    tables.fica.additionalMedicareThreshold,
     "Additional Medicare threshold",
   );
   const addlMedicareTaxable = zeroFloor(
@@ -1165,23 +1190,23 @@ function calculatePayrollLineInternal(
   const addlMedicareTax = roundHalfEvenCents(
     mul(
       addlMedicareTaxable,
-      parseRat(FICA_2026.additionalMedicareRate, "Additional Medicare rate"),
+      parseRat(tables.fica.additionalMedicareRate, "Additional Medicare rate"),
       "Additional Medicare tax",
     ),
   );
-  const futaCap = parseNonNegativeRat(FUTA_2026.wageCap, "FUTA wage cap");
+  const futaCap = parseNonNegativeRat(tables.futa.wageCap, "FUTA wage cap");
   const futaRemaining = zeroFloor(sub(futaCap, priorNorm.futaWages, "FUTA remaining cap"));
   const futaTaxable = minRat(taxableFica, futaRemaining);
   const futaTax = roundHalfEvenCents(
-    mul(futaTaxable, parseRat(FUTA_2026.netEmployerRate), "FUTA tax"),
+    mul(futaTaxable, parseRat(tables.futa.netEmployerRate), "FUTA tax"),
   );
   const sutaRaw = readLineField(input, "sutaRateBps", "suta_rate_bps");
   const sutaRateBps =
-    sutaRaw !== undefined && sutaRaw !== null ? Number(sutaRaw) : LA_SUTA_2026.defaultRateBps;
+    sutaRaw !== undefined && sutaRaw !== null ? Number(sutaRaw) : tables.suta.defaultRateBps;
   if (!Number.isFinite(sutaRateBps) || sutaRateBps < 0 || sutaRateBps > 10000) {
     throw new AccountingError("E_CLI_ARGS", "sutaRateBps must be between 0 and 10000");
   }
-  const sutaCap = parseNonNegativeRat(LA_SUTA_2026.wageCap, "SUTA wage cap");
+  const sutaCap = parseNonNegativeRat(tables.suta.wageCap, "SUTA wage cap");
   const sutaRemaining = zeroFloor(sub(sutaCap, priorNorm.sutaWages, "SUTA remaining cap"));
   const sutaTaxable = minRat(taxableFica, sutaRemaining);
   const sutaTax = roundHalfEvenCents(
@@ -1234,7 +1259,7 @@ function calculatePayrollLineInternal(
       "CCPA 25 percent cap",
     );
     const protectedAmount = mul(
-      mul(parseRat("30"), parseRat(FLSA_2026.federalMinimumWage), "CCPA protected weekly amount"),
+      mul(parseRat("30"), parseRat(tables.flsa.federalMinimumWage), "CCPA protected weekly amount"),
       weeksInPeriod,
       "CCPA protected period amount",
     );
@@ -1314,8 +1339,8 @@ function calculatePayrollLineInternal(
   }
 
   return {
-    taxRuleVersion: TAX_RULE_VERSION,
-    taxYear: TAX_YEAR,
+    taxRuleVersion: taxScope.taxRuleVersion,
+    taxYear: taxScope.taxYear,
     periodsPerYear: period.periodsPerYear,
     ...(period.frequency ? { frequency: period.frequency } : {}),
     ...(readField(input.employee, "id") !== undefined
@@ -1360,11 +1385,13 @@ function calculatePayrollLineInternal(
 export function calculateFederalIncomeTaxAnnual(input: {
   readonly taxableIncome: unknown;
   readonly filingStatus?: FilingStatus | string;
+  readonly taxYear?: number;
 }): Rat {
+  const tables = getTaxTablesForYear(Number(input.taxYear ?? TAX_YEAR));
   const filingStatus = parseFilingStatus(input.filingStatus ?? "single", "filingStatus");
   const taxableIncome = parseNonNegativeRat(input.taxableIncome, "taxableIncome");
   const scheduleStatus = filingStatus === "none" ? "single" : filingStatus;
-  const rows = FEDERAL_INCOME_TAX_BRACKETS_2026[scheduleStatus];
+  const rows = tables.federalIncomeTaxBrackets[scheduleStatus];
   const bracket = selectPercentageRow(rows, taxableIncome, false, scheduleStatus);
   const tax = add(
     parseRat(bracket.base, "bracket base"),
@@ -1393,6 +1420,7 @@ export function calculatePayrollLine(input: PayrollLineInput): PayrollLineResult
 
 export const calcPayrollLine = calculatePayrollLine;
 export const computePayrollLine = calculatePayrollLine;
+export const calculatePayLine = calculatePayrollLine;
 
 export interface PayrollRunInput {
   readonly lines: readonly PayrollLineInput[];
@@ -1442,9 +1470,13 @@ export function calculatePayrollRun(input: PayrollRunInput): PayrollRunResult {
     ...(runFrequency !== undefined ? { frequency: runFrequency } : {}),
     ...(runPeriods !== undefined ? { periodsPerYear: runPeriods } : {}),
   });
+  const runTaxScope = resolveTaxScopeValues(
+    readField(inputRecord, "taxYear", "tax_year"),
+    readField(inputRecord, "taxRuleVersion", "tax_rule_version"),
+  );
   const sutaRateBps =
     (readField(inputRecord, "sutaRateBps", "suta_rate_bps") as number | undefined) ??
-    LA_SUTA_2026.defaultRateBps;
+    runTaxScope.tables.suta.defaultRateBps;
   const lineResults: PayrollLineResult[] = [];
   const allTaxLines: Array<PayrollTaxLineResult & { lineIndex: number }> = [];
   const accumulated = new Map<string, NormalizedYtd>();
@@ -1452,6 +1484,20 @@ export function calculatePayrollRun(input: PayrollRunInput): PayrollRunResult {
     const rawLine = input.lines[index]!;
     const rawLineRecord = asRecord(rawLine);
     const rawEmployerRecord = asRecord(rawLine.employee);
+    const rawLineTaxYear = readLineField(rawLine, "taxYear", "tax_year");
+    if (rawLineTaxYear !== undefined && Number(rawLineTaxYear) !== runTaxScope.taxYear) {
+      unsupported("line taxYear must match payroll run taxYear", {
+        lineTaxYear: rawLineTaxYear,
+        runTaxYear: runTaxScope.taxYear,
+      });
+    }
+    const rawLineRule = readLineField(rawLine, "taxRuleVersion", "tax_rule_version");
+    if (rawLineRule !== undefined && String(rawLineRule) !== runTaxScope.taxRuleVersion) {
+      unsupported("line taxRuleVersion must match payroll run taxRuleVersion", {
+        lineTaxRuleVersion: rawLineRule,
+        runTaxRuleVersion: runTaxScope.taxRuleVersion,
+      });
+    }
     const employeeKey = String(
       readField(rawEmployerRecord, "id") ??
         readField(rawEmployerRecord, "empNo", "emp_no") ??
@@ -1475,18 +1521,8 @@ export function calculatePayrollRun(input: PayrollRunInput): PayrollRunResult {
       ...(readLineField(rawLine, "sutaRateBps", "suta_rate_bps") === undefined
         ? { sutaRateBps }
         : {}),
-      ...(readLineField(rawLine, "taxRuleVersion", "tax_rule_version") === undefined &&
-      readField(inputRecord, "taxRuleVersion", "tax_rule_version") !== undefined
-        ? {
-            taxRuleVersion: String(
-              readField(inputRecord, "taxRuleVersion", "tax_rule_version"),
-            ),
-          }
-        : {}),
-      ...(readLineField(rawLine, "taxYear", "tax_year") === undefined &&
-      readField(inputRecord, "taxYear", "tax_year") !== undefined
-        ? { taxYear: Number(readField(inputRecord, "taxYear", "tax_year")) }
-        : {}),
+      taxRuleVersion: runTaxScope.taxRuleVersion,
+      taxYear: runTaxScope.taxYear,
       ...(readLineField(rawLine, "currency") === undefined &&
       readField(inputRecord, "currency") !== undefined
         ? { currency: String(readField(inputRecord, "currency")) }
@@ -1538,8 +1574,8 @@ export function calculatePayrollRun(input: PayrollRunInput): PayrollRunResult {
     net: sumLines((line) => line.net),
   };
   return {
-    taxRuleVersion: TAX_RULE_VERSION,
-    taxYear: TAX_YEAR,
+    taxRuleVersion: runTaxScope.taxRuleVersion,
+    taxYear: runTaxScope.taxYear,
     ...(period.frequency ? { frequency: period.frequency } : {}),
     periodsPerYear: period.periodsPerYear,
     sutaRateBps,
@@ -1547,7 +1583,7 @@ export function calculatePayrollRun(input: PayrollRunInput): PayrollRunResult {
     lines: lineResults,
     taxLines: allTaxLines,
     totals,
-    taxParamsSnapshot: createTaxParamsSnapshot(),
+    taxParamsSnapshot: createTaxParamsSnapshot({ taxYear: runTaxScope.taxYear }),
   };
 }
 
@@ -1596,6 +1632,8 @@ export interface SelfEmployedTaxResult {
   readonly federalIncomeTax: Rat;
   readonly totalEstimatedTax: Rat;
   readonly quarterlyInstallments: readonly SelfEmployedQuarterlyInstallment[];
+  readonly louisianaProvisional?: boolean;
+  readonly louisianaProvisionalReason?: string;
   readonly disclaimer: "ESTIMATE ONLY — CONSULT CPA";
 }
 
@@ -1606,10 +1644,13 @@ export function calculateSelfEmployedTax(input: SelfEmployedTaxInput): SelfEmplo
   const currency = String(
     readField(record, "currency") ?? readField(record, "currencyCode", "currency_code") ?? "USD",
   ).toUpperCase();
-  const taxRuleVersion = readField(record, "taxRuleVersion", "tax_rule_version") ?? TAX_RULE_VERSION;
-  const taxYear = readField(record, "taxYear", "tax_year") ?? TAX_YEAR;
-  if (taxRuleVersion !== TAX_RULE_VERSION) unsupported(`unsupported tax_rule_version "${taxRuleVersion}"`);
-  if (taxYear !== TAX_YEAR) unsupported(`unsupported tax year ${String(taxYear)}`);
+  const taxScope = resolveTaxScopeValues(
+    readField(record, "taxYear", "tax_year"),
+    readField(record, "taxRuleVersion", "tax_rule_version"),
+  );
+  const taxYear = taxScope.taxYear;
+  const tables = taxScope.tables;
+  const taxRuleVersion = taxScope.taxRuleVersion;
   if (workState.toUpperCase() !== "LA") unsupported(`work_state "${workState}" is out of Louisiana preview scope`);
   if (currency !== "USD") unsupported(`non-USD payroll currency "${currency}" is out of preview scope`);
   const incomeInput =
@@ -1624,13 +1665,13 @@ export function calculateSelfEmployedTax(input: SelfEmployedTaxInput): SelfEmplo
     "netSelfEmploymentIncome",
   );
   const standardDeduction = parseNonNegativeRat(
-    LDR_R1306_2026.standardDeductions[filingStatus],
+    tables.louisiana.standardDeductions[filingStatus],
     "LA standard deduction",
   );
   const taxableIncome = zeroFloor(
     sub(netSelfEmploymentIncome, standardDeduction, "SE taxable income"),
   );
-  const rate = parseRat(LDR_R1306_2026.individualIncomeTaxRate, "LA individual rate");
+  const rate = parseRat(tables.louisiana.individualIncomeTaxRate, "LA individual rate");
   const louisianaIncomeTax = roundHalfEvenCents(mul(taxableIncome, rate, "Solo SE LA tax"));
 
   const seBase = mul(
@@ -1638,18 +1679,18 @@ export function calculateSelfEmployedTax(input: SelfEmployedTaxInput): SelfEmplo
     parseNonNegativeRat("0.9235", "SE earnings factor"),
     "SE base",
   );
-  const ssCap = parseNonNegativeRat(FICA_2026.socialSecurityWageCap, "SS wage cap");
+  const ssCap = parseNonNegativeRat(tables.fica.socialSecurityWageCap, "SS wage cap");
   const ssTax = roundHalfEvenCents(
     mul(
       minRat(seBase, ssCap),
-      mul(parseRat(FICA_2026.socialSecurityRate), parseRat("2"), "SE social security rate"),
+      mul(parseRat(tables.fica.socialSecurityRate), parseRat("2"), "SE social security rate"),
       "SE social security tax",
     ),
   );
   const medicareTax = roundHalfEvenCents(
     mul(
       seBase,
-      mul(parseRat(FICA_2026.medicareRate), parseRat("2"), "SE Medicare combined rate"),
+      mul(parseRat(tables.fica.medicareRate), parseRat("2"), "SE Medicare combined rate"),
       "SE Medicare tax",
     ),
   );
@@ -1660,7 +1701,7 @@ export function calculateSelfEmployedTax(input: SelfEmployedTaxInput): SelfEmplo
   const additionalMedicareTax = roundHalfEvenCents(
     mul(
       zeroFloor(sub(seBase, additionalMedicareThreshold, "SE additional Medicare excess")),
-      parseRat(FICA_2026.additionalMedicareRate, "Additional Medicare rate"),
+      parseRat(tables.fica.additionalMedicareRate, "Additional Medicare rate"),
       "SE additional Medicare tax",
     ),
   );
@@ -1680,7 +1721,7 @@ export function calculateSelfEmployedTax(input: SelfEmployedTaxInput): SelfEmplo
     sub(netSelfEmploymentIncome, halfSeDeduction, "federal AGI"),
   );
   const federalStandardDeduction = parseNonNegativeRat(
-    FEDERAL_STANDARD_DEDUCTION_2026[filingStatus],
+    tables.federalStandardDeduction[filingStatus],
     "federal standard deduction",
   );
   const federalTaxableIncome = zeroFloor(
@@ -1689,6 +1730,7 @@ export function calculateSelfEmployedTax(input: SelfEmployedTaxInput): SelfEmplo
   const federalIncomeTax = calculateFederalIncomeTaxAnnual({
     taxableIncome: federalTaxableIncome,
     filingStatus,
+    taxYear,
   });
   const totalEstimatedTax = add(
     add(seTaxTotal, federalIncomeTax, "SE plus federal tax"),
@@ -1702,32 +1744,38 @@ export function calculateSelfEmployedTax(input: SelfEmployedTaxInput): SelfEmplo
   const quarterlyInstallments: SelfEmployedQuarterlyInstallment[] = [
     {
       quarter: "Q1",
-      dueDate: `${TAX_YEAR}-04-15`,
+      dueDate: `${taxYear}-04-15`,
       dueDateLabel: "Apr 15",
       amount: ratFromCents(quarterAmounts[0]!),
     },
     {
       quarter: "Q2",
-      dueDate: `${TAX_YEAR}-06-15`,
+      dueDate: `${taxYear}-06-15`,
       dueDateLabel: "Jun 15",
       amount: ratFromCents(quarterAmounts[1]!),
     },
     {
       quarter: "Q3",
-      dueDate: `${TAX_YEAR}-09-15`,
+      dueDate: `${taxYear}-09-15`,
       dueDateLabel: "Sep 15",
       amount: ratFromCents(quarterAmounts[2]!),
     },
     {
       quarter: "Q4",
-      dueDate: `${TAX_YEAR + 1}-01-15`,
+      dueDate: `${taxYear + 1}-01-15`,
       dueDateLabel: "Jan 15",
       amount: ratFromCents(quarterAmounts[3]!),
     },
   ];
+  const louisianaProvisional =
+    "provisional" in tables.louisiana && tables.louisiana.provisional === true;
+  const louisianaProvisionalReason =
+    louisianaProvisional && "provisionalReason" in tables.louisiana
+      ? String(tables.louisiana.provisionalReason)
+      : undefined;
   return {
-    taxRuleVersion: TAX_RULE_VERSION,
-    taxYear: TAX_YEAR,
+    taxRuleVersion,
+    taxYear,
     filingStatus,
     rate,
     standardDeduction,
@@ -1747,6 +1795,14 @@ export function calculateSelfEmployedTax(input: SelfEmployedTaxInput): SelfEmplo
     federalIncomeTax,
     totalEstimatedTax,
     quarterlyInstallments,
+    ...(louisianaProvisional
+      ? {
+          louisianaProvisional: true,
+          ...(louisianaProvisionalReason !== undefined
+            ? { louisianaProvisionalReason }
+            : {}),
+        }
+      : {}),
     disclaimer: "ESTIMATE ONLY — CONSULT CPA",
   };
 }

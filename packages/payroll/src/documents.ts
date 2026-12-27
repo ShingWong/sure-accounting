@@ -8,6 +8,7 @@ import { createHash } from "node:crypto";
 import { DocumentError, renderDocument } from "@shing.wong/sure-document";
 import { attachReportStylesheet } from "@shing.wong/sure-accounting-reports";
 import type { StoreDriver } from "@shing.wong/sure-store";
+import { groupIntegerDigits } from "@shing.wong/sure-accounting-model/rational";
 import { AccountingError } from "./errors.js";
 import {
   ZERO,
@@ -34,6 +35,10 @@ import {
   toBigInt,
 } from "./sql.js";
 import { getSelfEmployedSummary } from "./store.js";
+import {
+  defaultSupportedTaxYear,
+  getTaxTablesForYear,
+} from "./tax-tables.js";
 
 export type PayrollReportType =
   | "payroll-stub"
@@ -76,7 +81,7 @@ export const PAYROLL_REPORT_CATALOG: readonly PayrollReportCatalogEntry[] = Obje
   Object.freeze({
     type: "self-employed-tax",
     title: "Self-Employed Tax Estimate",
-    description: "Schedule C net profit, owner draws, 2026 federal SE/federal income tax and Louisiana 3.00% flat Q1-Q4 estimates.",
+    description: "Schedule C net profit, owner draws, annual federal SE/federal income tax and Louisiana 3.00% flat Q1-Q4 estimates.",
     requiresWorm: false,
     formats: Object.freeze(["html", "json", "csv"] as const),
   }),
@@ -229,6 +234,9 @@ export interface PayrollTaxSummaryPayload {
   readonly runId: string | null;
   readonly aggregationBasis: "current_posted_runs" | "single_run";
   readonly taxYear: number;
+  readonly taxRuleVersion: string;
+  readonly louisianaProvisional: boolean;
+  readonly louisianaProvisionalReason?: string;
   readonly quarter: number | null;
   readonly banner: "PREVIEW WORKSHEET — NOT FOR OFFICIAL FILING";
   readonly watermark: "CONTROLLED PREVIEW";
@@ -265,6 +273,8 @@ export interface SelfEmployedTaxSummaryPayload {
   readonly watermark: "CONTROLLED PREVIEW";
   readonly disclaimer: "ESTIMATE ONLY — CONSULT CPA";
   readonly summary: PayrollSelfEmployedSummaryWire;
+  readonly louisianaProvisional?: boolean;
+  readonly louisianaProvisionalReason?: string;
   readonly breakdownRows: readonly SelfEmployedTaxBreakdownRow[];
   readonly quarterlyRows: readonly {
     readonly quarter: string;
@@ -304,6 +314,8 @@ export interface PayrollSelfEmployedSummaryWire {
     readonly dueDateLabel: string;
     readonly amount: WireRational;
   }[];
+  readonly louisianaProvisional?: boolean;
+  readonly louisianaProvisionalReason?: string;
   readonly disclaimer: "ESTIMATE ONLY — CONSULT CPA";
   readonly ownerDraws: WireRational;
   readonly scheduleCNetProfit: WireRational;
@@ -783,22 +795,30 @@ export async function buildPayrollTaxSummaryPayload(
   const scopeBase = { companyId: input.companyId, bookId: input.bookId };
   const bookName = await loadBookName(driver, scopeBase);
   const companyName = await loadCompanyName(driver, input.companyId);
+  const scopedRun: Record<string, unknown> | null = input.runId
+    ? await loadRun(driver, scopeBase, input.runId)
+    : null;
   const taxYear =
     input.taxYear !== undefined
       ? Number(input.taxYear)
-      : input.runId
-        ? Number((await loadRun(driver, scopeBase, input.runId)).tax_year ?? TAX_YEAR_VALUE)
-        : TAX_YEAR_VALUE;
+      : scopedRun
+        ? Number(scopedRun.tax_year ?? 0)
+        : defaultSupportedTaxYear();
   if (!Number.isInteger(taxYear) || taxYear < 2000 || taxYear > 2100) {
     throw new AccountingError("E_CLI_ARGS", "taxYear must be a four-digit year");
   }
+  const taxTables = getTaxTablesForYear(taxYear);
+  const louisianaProvisional =
+    "provisional" in taxTables.louisiana && taxTables.louisiana.provisional === true;
+  const louisianaProvisionalReason =
+    louisianaProvisional && "provisionalReason" in taxTables.louisiana
+      ? String(taxTables.louisiana.provisionalReason)
+      : undefined;
   const quarter =
     input.quarter !== undefined && input.quarter !== null ? Number(input.quarter) : null;
   if (quarter !== null && (!Number.isInteger(quarter) || quarter < 1 || quarter > 4)) {
     throw new AccountingError("E_CLI_ARGS", "quarter must be 1..4");
   }
-  let scopedRun: Record<string, unknown> | null = null;
-  if (input.runId) scopedRun = await loadRun(driver, scopeBase, input.runId);
   const params: unknown[] = [input.companyId, input.bookId, taxYear];
   let sql =
     `SELECT tl.tax_code, tl.payer, tl.taxable_wages_num, tl.taxable_wages_denom, tl.tax_amount_num, tl.tax_amount_denom ` +
@@ -891,6 +911,11 @@ export async function buildPayrollTaxSummaryPayload(
     runId: input.runId ?? null,
     aggregationBasis: input.runId ? "single_run" : "current_posted_runs",
     taxYear,
+    taxRuleVersion: taxTables.taxRuleVersion,
+    louisianaProvisional,
+    ...(louisianaProvisional && louisianaProvisionalReason !== undefined
+      ? { louisianaProvisionalReason }
+      : {}),
     quarter,
     banner: "PREVIEW WORKSHEET — NOT FOR OFFICIAL FILING",
     watermark: "CONTROLLED PREVIEW",
@@ -913,7 +938,6 @@ export async function buildPayrollTaxSummaryPayload(
   };
 }
 
-const TAX_YEAR_VALUE = 2026;
 
 function toSelfEmployedWire(
   summary: Awaited<ReturnType<typeof getSelfEmployedSummary>>,
@@ -947,6 +971,14 @@ function toSelfEmployedWire(
     federalIncomeTax: wire(summary.federalIncomeTax),
     totalEstimatedTax: wire(summary.totalEstimatedTax),
     quarterlyInstallments: quarterly,
+    ...(summary.louisianaProvisional === true
+      ? {
+          louisianaProvisional: true,
+          ...(summary.louisianaProvisionalReason !== undefined
+            ? { louisianaProvisionalReason: summary.louisianaProvisionalReason }
+            : {}),
+        }
+      : {}),
     disclaimer: "ESTIMATE ONLY — CONSULT CPA",
     ownerDraws: wire(summary.ownerDraws),
     scheduleCNetProfit: wire(summary.scheduleCNetProfit),
@@ -969,6 +1001,7 @@ export async function buildSelfEmployedTaxPayload(
   const scopeBase = { companyId: input.companyId, bookId: input.bookId };
   const bookName = await loadBookName(driver, scopeBase);
   const companyName = await loadCompanyName(driver, input.companyId);
+  const taxTables = getTaxTablesForYear(input.taxYear);
   const summaryRaw = await getSelfEmployedSummary(driver, {
     companyId: input.companyId,
     bookId: input.bookId,
@@ -976,11 +1009,19 @@ export async function buildSelfEmployedTaxPayload(
     ...(input.filingStatus ? { filingStatus: input.filingStatus } : {}),
   });
   const summary = toSelfEmployedWire(summaryRaw);
+  const louisianaProvisional =
+    summary.louisianaProvisional === true ||
+    ("provisional" in taxTables.louisiana && taxTables.louisiana.provisional === true);
+  const louisianaProvisionalReason =
+    summary.louisianaProvisionalReason ??
+    (louisianaProvisional && "provisionalReason" in taxTables.louisiana
+      ? String(taxTables.louisiana.provisionalReason)
+      : undefined);
   const breakdownRows: SelfEmployedTaxBreakdownRow[] = [
     ["Schedule C Net Profit", summary.scheduleCNetProfit],
     ["Owner Draws", summary.ownerDraws],
     ["Self-Employment Earnings Base (92.35%)", summary.seBase],
-    ["Social Security Tax (12.4% up to $184,500)", summary.ssTax],
+    [`Social Security Tax (12.4% up to $${groupIntegerDigits(taxTables.fica.socialSecurityWageCap)})`, summary.ssTax],
     ["Medicare Tax (2.9%)", summary.medicareTax],
     ["Additional Medicare Tax (0.9% over threshold)", summary.additionalMedicareTax],
     ["Total Self-Employment Tax", summary.seTaxTotal],
@@ -988,7 +1029,7 @@ export async function buildSelfEmployedTaxPayload(
     ["Federal AGI", summary.federalAgi],
     ["Federal Standard Deduction", summary.federalStandardDeduction],
     ["Federal Taxable Income", summary.federalTaxableIncome],
-    ["2026 Federal Income Tax", summary.federalIncomeTax],
+    [`${summary.taxYear} Federal Income Tax`, summary.federalIncomeTax],
     ["Louisiana Income Tax (3.00% flat)", summary.louisianaIncomeTax],
     ["Total Estimated Tax", summary.totalEstimatedTax],
   ].map(([item, amount]) => ({
@@ -1019,6 +1060,14 @@ export async function buildSelfEmployedTaxPayload(
     watermark: "CONTROLLED PREVIEW",
     disclaimer: "ESTIMATE ONLY — CONSULT CPA",
     summary,
+    ...(louisianaProvisional
+      ? {
+          louisianaProvisional: true,
+          ...(louisianaProvisionalReason !== undefined
+            ? { louisianaProvisionalReason }
+            : {}),
+        }
+      : { louisianaProvisional: false }),
     breakdownRows,
     quarterlyRows,
     guards: [
@@ -1462,6 +1511,11 @@ export function renderPayrollReport(
         ? "Basis: currently posted runs only (excludes non-posted runs; not a historical reversal cutoff)"
         : `Basis: single-run inspection${payload.runId ? ` (${payload.runId})` : ""}`,
       `Tax year ${payload.taxYear}${payload.quarter ? ` · Q${payload.quarter}` : ""}${payload.runId ? ` · Run ${payload.runId}` : ""}`,
+      ...(payload.louisianaProvisional
+        ? [
+            `Louisiana withholding provisional: ${payload.louisianaProvisionalReason ?? "pending LDR Form R-1306 publication"}`,
+          ]
+        : []),
       `Employee withholding ${payload.totals.employeeTaxDisplay} · Employer tax ${payload.totals.employerTaxDisplay} · Total ${payload.totals.totalTaxDisplay}`,
     ];
     displayRows = payload.rows.map((row) => {
@@ -1519,6 +1573,11 @@ export function renderPayrollReport(
       payload.banner,
       `Tax year ${payload.taxYear} · Filing status ${payload.filingStatus} · Schedule C Net Profit ${formatMoney(parseRat(payload.summary.scheduleCNetProfit, "netProfit"))} · Owner Draws ${formatMoney(parseRat(payload.summary.ownerDraws, "ownerDraws"))}`,
       `SE Tax ${formatMoney(parseWireRational(payload.summary.seTaxTotal, "seTaxTotal"))} · Federal Income Tax ${formatMoney(parseWireRational(payload.summary.federalIncomeTax, "federalIncomeTax"))} · Louisiana 3.00% ${formatMoney(parseWireRational(payload.summary.louisianaIncomeTax, "louisianaIncomeTax"))}`,
+      ...(payload.louisianaProvisional === true || payload.summary.louisianaProvisional === true
+        ? [
+            `Louisiana withholding provisional: ${payload.louisianaProvisionalReason ?? payload.summary.louisianaProvisionalReason ?? "pending LDR Form R-1306 publication"}`,
+          ]
+        : []),
       `Total estimated tax ${formatMoney(total)} · ESTIMATE ONLY — CONSULT CPA`,
     ];
     displayRows = [
@@ -1744,7 +1803,7 @@ export async function buildPayrollReportPayload(
       ...(title ? { title } : {}),
     });
   }
-  const taxYearRaw = params.taxYear ?? params.tax_year ?? TAX_YEAR_VALUE;
+  const taxYearRaw = params.taxYear ?? params.tax_year ?? String(defaultSupportedTaxYear());
   const taxYear = Number(taxYearRaw);
   if (!Number.isInteger(taxYear)) throw new AccountingError("E_CLI_ARGS", "taxYear must be numeric");
   const filingStatus =

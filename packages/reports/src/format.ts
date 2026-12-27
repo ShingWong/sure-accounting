@@ -5,7 +5,7 @@
 
 import { compose } from "@shing.wong/sure-ui/compose";
 import { ReportError } from "./errors.js";
-import { formatAmount, gcd, type Rat } from "./rational.js";
+import { abs, formatAmount, gcd, type Rat } from "./rational.js";
 import type { ReportColumn } from "./types.js";
 
 export const REPORT_THEME = "nord";
@@ -183,8 +183,8 @@ export function createGuardScaler(values: readonly Rat[]): GuardScaler {
     let sumAbs = 0n;
     for (const value of normalized) {
       const scaled = value.num * (scale / value.denom);
-      const abs = scaled < 0n ? -scaled : scaled;
-      sumAbs += abs;
+      const scaledAbs = abs(scaled);
+      sumAbs += scaledAbs;
       if (sumAbs > MAX_SAFE) {
         throw new ReportError(
           "E_REPORT_NUMERIC",
@@ -205,8 +205,8 @@ export function createGuardScaler(values: readonly Rat[]): GuardScaler {
           throw new ReportError("E_REPORT_NUMERIC", "report rational has a non-positive denominator");
         }
         const scaled = value.num * (1n / value.denom);
-        const abs = scaled < 0n ? -scaled : scaled;
-        if (abs > MAX_SAFE) {
+        const scaledAbs = abs(scaled);
+        if (scaledAbs > MAX_SAFE) {
           throw new ReportError(
             "E_REPORT_NUMERIC",
             "report guard values exceed the exact numeric range; cannot render a closed-grammar guard safely",
@@ -236,8 +236,8 @@ export function createGuardScaler(values: readonly Rat[]): GuardScaler {
         return 0;
       }
       const scaled = normalizedValue.num * (scale / normalizedValue.denom);
-      const abs = scaled < 0n ? -scaled : scaled;
-      if (abs > MAX_SAFE) {
+      const scaledAbs = abs(scaled);
+      if (scaledAbs > MAX_SAFE) {
         throw new ReportError(
           "E_REPORT_NUMERIC",
           "report guard values exceed the exact numeric range; cannot render a closed-grammar guard safely",

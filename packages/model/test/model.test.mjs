@@ -12,22 +12,43 @@ import {
   CORE_TABLES,
   I64_MAX,
   I64_MIN,
+  ONE,
   SCHEMA_NAMES,
+  ZERO,
+  absBigInt,
+  absRational,
   addRational,
   buildSchemaInfo,
+  ceilCents,
   compareRational,
   divRational,
+  equalRational,
+  fixedDecimalUnits,
+  formatMoney,
+  formatQuantity,
+  gcd,
   getSchema,
+  groupIntegerDigits,
+  isIntegerRational,
+  lcm,
   listSchemas,
+  minRational,
   mulRational,
+  negRational,
   normalizeRational,
+  parseRational,
+  parseRationalUnbounded,
   rational,
   rationalFromWire,
   rationalToWire,
   renderDdl,
   renderSchemaDdl,
   resolveModuleSelection,
+  roundHalfEvenCents,
+  roundHalfEvenInteger,
+  roundHalfEvenUnits,
   subRational,
+  toIntegerBigInt,
 } from "../dist/index.js";
 import { introspectSchemaFromDdl } from "@shing.wong/sure-factor/introspect";
 
@@ -194,4 +215,65 @@ test("SchemaInfo is sure-factor shaped and matches the DDL tables", () => {
     introspected.tables.map((table) => table.tableName).sort(),
     CORE_SCHEMA_INFO.tables.map((table) => table.tableName).sort(),
   );
+});
+
+test("exact rational canonical parsing, math, rounding and fixed-decimal formatting", () => {
+  // Exact parsing covers decimals, fractions, integers and wire/object forms.
+  assert.deepEqual(parseRational("12.34"), { num: 617n, denom: 50n });
+  assert.deepEqual(parseRational("-0.5"), { num: -1n, denom: 2n });
+  assert.deepEqual(parseRational(".25"), { num: 1n, denom: 4n });
+  assert.deepEqual(parseRational("3/2"), { num: 3n, denom: 2n });
+  assert.deepEqual(parseRational("7"), { num: 7n, denom: 1n });
+  assert.deepEqual(parseRational({ num: 6n, denom: 8n }), { num: 3n, denom: 4n });
+  assert.deepEqual(parseRational({ num: "6", denom: "8" }), { num: 3n, denom: 4n });
+  assert.deepEqual(parseRationalUnbounded("90071992547409931234567890/3"), {
+    num: 30023997515803310411522630n,
+    denom: 1n,
+  });
+
+  // Canonical integer primitives and predicates.
+  assert.equal(gcd(48n, 18n), 6n);
+  assert.equal(gcd(-48n, 18n), 6n);
+  assert.equal(lcm(21n, 6n), 42n);
+  assert.equal(absBigInt(-9n), 9n);
+  assert.deepEqual(negRational(rational(3n, 2n)), rational(-3n, 2n));
+  assert.deepEqual(absRational(rational(-3n, 2n)), rational(3n, 2n));
+  assert.equal(equalRational(rational(2n, 4n), rational(1n, 2n)), true);
+  assert.deepEqual(minRational(rational(1n, 2n), rational(1n, 3n)), rational(1n, 3n));
+  assert.equal(isIntegerRational(rational(4n, 2n)), true);
+  assert.equal(isIntegerRational(rational(1n, 2n)), false);
+  assert.equal(toIntegerBigInt(rational(4n, 2n)), 2n);
+  assert.deepEqual(ZERO, { num: 0n, denom: 1n });
+  assert.deepEqual(ONE, { num: 1n, denom: 1n });
+
+  // Half-even ties: 0.005 -> 0.00, 0.015 -> 0.02, 0.025 -> 0.02.
+  assert.deepEqual(roundHalfEvenCents(rational(1n, 200n)), rational(0n, 1n));
+  assert.deepEqual(roundHalfEvenCents(rational(3n, 200n)), rational(1n, 50n));
+  assert.deepEqual(roundHalfEvenCents(rational(5n, 200n)), rational(1n, 50n));
+  assert.equal(roundHalfEvenInteger(15n, 10n), 2n);
+  assert.equal(roundHalfEvenInteger(-15n, 10n), -2n);
+  assert.equal(roundHalfEvenInteger(25n, 10n), 2n);
+  assert.deepEqual(roundHalfEvenUnits(rational(1n, 8n), 2), rational(3n, 25n));
+
+  // Ceil toward +infinity for positive and negative values.
+  assert.deepEqual(ceilCents(rational(1001n, 1000n)), rational(101n, 100n));
+  assert.deepEqual(ceilCents(rational(-1001n, 1000n)), rational(-1n, 1n));
+  assert.deepEqual(ceilCents(rational(100n, 100n)), rational(1n, 1n));
+
+  assert.deepEqual(fixedDecimalUnits(rational(3n, 2n), 2), { negative: false, magnitude: 150n });
+  assert.equal(groupIntegerDigits("1234567"), "1,234,567");
+  assert.equal(groupIntegerDigits("-1234"), "-1,234");
+
+  // Money and quantity formatting (including the inventory live-bug cases).
+  assert.equal(formatMoney(rational(1n, 200n)), "0.00");
+  assert.equal(formatMoney(rational(3n, 200n)), "0.02");
+  assert.equal(formatMoney(rational(5n, 200n)), "0.02");
+  assert.equal(formatMoney(rational(100n, 1n)), "100.00");
+  assert.equal(formatMoney(rational(3n, 2n)), "1.50");
+  assert.equal(formatMoney(rational(-3n, 2n)), "-1.50");
+  assert.equal(formatMoney(rational(123456789n, 100n)), "1,234,567.89");
+  assert.equal(formatQuantity(rational(5n, 1n)), "5");
+  assert.equal(formatQuantity(rational(5n, 2n)), "2.5");
+  assert.equal(formatQuantity(rational(1n, 2000n)), "0.0005");
+  assert.equal(formatQuantity(rational(-5n, 1n)), "-5");
 });

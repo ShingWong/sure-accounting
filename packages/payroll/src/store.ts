@@ -32,11 +32,11 @@ import {
   type YtdContext,
 } from "./calc.js";
 import {
-  TAX_RULE_VERSION,
-  TAX_YEAR,
   createTaxParamsSnapshot,
+  getTaxTablesForYear,
   type TaxParamsSnapshot,
-} from "./tax-tables-2026.js";
+  type TaxYearTables,
+} from "./tax-tables.js";
 import {
   ZERO,
   add,
@@ -407,6 +407,70 @@ function scopeFromInput(
     throw new AccountingError("E_CLI_ARGS", "payroll input scope must match ExecutionContext scope");
   }
   return { companyId, bookId };
+}
+
+function payDateTaxYear(payDate: string): number {
+  const year = Number(payDate.slice(0, 4));
+  if (!Number.isInteger(year) || year < 2000 || year > 2100) {
+    throw new AccountingError("E_CLI_ARGS", "taxYear must be a four-digit year");
+  }
+  return year;
+}
+
+function assertPayDateTaxYear(inputTaxYear: unknown, payDate: string): void {
+  const derived = payDateTaxYear(payDate);
+  if (inputTaxYear !== undefined && Number(inputTaxYear) !== derived) {
+    throw new AccountingError("E_CLI_ARGS", "taxYear must match payDate calendar year", {
+      taxYear: inputTaxYear,
+      payDate,
+      payDateYear: derived,
+    });
+  }
+}
+
+function resolveRunTaxYear(
+  inputTaxYear: unknown,
+  payDate: string,
+): { readonly taxYear: number; readonly tables: TaxYearTables } {
+  const taxYear = payDateTaxYear(payDate);
+  assertPayDateTaxYear(inputTaxYear, payDate);
+  return { taxYear, tables: getTaxTablesForYear(taxYear) };
+}
+
+function resolveRunTaxRuleVersion(requested: unknown, tables: TaxYearTables): string {
+  if (requested === undefined || requested === null) return tables.taxRuleVersion;
+  const value = optionalText(requested, "taxRuleVersion", 120);
+  if (value === undefined) return tables.taxRuleVersion;
+  if (value !== tables.taxRuleVersion) {
+    throw new AccountingError("E_CLI_ARGS", "taxRuleVersion must match tax year", {
+      taxRuleVersion: value,
+      taxYear: tables.taxYear,
+      expected: tables.taxRuleVersion,
+    });
+  }
+  return value;
+}
+
+function assertRunTaxYearIntegrity(run: PayrollRunRecord): TaxYearTables {
+  const derived = payDateTaxYear(run.payDate);
+  if (!Number.isInteger(run.taxYear) || run.taxYear !== derived) {
+    throw new AccountingError("E_CLI_ARGS", "taxYear must match payDate calendar year", {
+      runId: run.id,
+      taxYear: run.taxYear,
+      payDate: run.payDate,
+      payDateYear: derived,
+    });
+  }
+  const tables = getTaxTablesForYear(run.taxYear);
+  if (run.taxRuleVersion !== tables.taxRuleVersion) {
+    throw new AccountingError("E_CLI_ARGS", "taxRuleVersion must match tax year", {
+      runId: run.id,
+      taxYear: run.taxYear,
+      taxRuleVersion: run.taxRuleVersion,
+      expected: tables.taxRuleVersion,
+    });
+  }
+  return tables;
 }
 
 function readScope(input: PayrollScope): { companyId: string; bookId: string } {
@@ -2516,12 +2580,8 @@ export class PayrollStore {
     const periodEnd = assertIsoDate(input.periodEnd, "periodEnd");
     if (periodStart > periodEnd) throw new AccountingError("E_CLI_ARGS", "periodStart must be on or before periodEnd");
     const payDate = assertIsoDate(input.payDate, "payDate");
-    const taxYear =
-      input.taxYear !== undefined ? Number(input.taxYear) : Number(payDate.slice(0, 4));
-    if (!Number.isInteger(taxYear) || taxYear < 2000 || taxYear > 2100) {
-      throw new AccountingError("E_CLI_ARGS", "taxYear must be a four-digit year");
-    }
-    const taxRuleVersion = optionalText(input.taxRuleVersion, "taxRuleVersion", 120) ?? TAX_RULE_VERSION;
+    const { taxYear, tables: taxTables } = resolveRunTaxYear(input.taxYear, payDate);
+    const taxRuleVersion = resolveRunTaxRuleVersion(input.taxRuleVersion, taxTables);
     const memo = optionalText(input.memo, "memo", 1000);
     const requestedRunNumber =
       input.runNumber !== undefined ? requiredText(input.runNumber, "runNumber", 80) : undefined;
@@ -2659,21 +2719,45 @@ export class PayrollStore {
       input.periodEnd !== undefined ? assertIsoDate(input.periodEnd, "periodEnd") : existing.periodEnd;
     if (periodStart > periodEnd) throw new AccountingError("E_CLI_ARGS", "periodStart must be on or before periodEnd");
     const payDate = input.payDate !== undefined ? assertIsoDate(input.payDate, "payDate") : existing.payDate;
-    const taxYear = input.taxYear !== undefined ? Number(input.taxYear) : existing.taxYear;
+    const payDateYear = payDateTaxYear(payDate);
+    if (input.taxYear !== undefined && Number(input.taxYear) !== payDateYear) {
+      throw new AccountingError("E_CLI_ARGS", "taxYear must match payDate calendar year", {
+        taxYear: input.taxYear,
+        payDate,
+        payDateYear,
+      });
+    }
+    if (input.taxYear === undefined && input.payDate === undefined && existing.taxYear !== payDateYear) {
+      throw new AccountingError("E_CLI_ARGS", "taxYear must match payDate calendar year", {
+        taxYear: existing.taxYear,
+        payDate,
+        payDateYear,
+      });
+    }
+    const taxYear =
+      input.taxYear !== undefined
+        ? Number(input.taxYear)
+        : input.payDate !== undefined
+          ? payDateYear
+          : existing.taxYear;
     if (!Number.isInteger(taxYear) || taxYear < 2000 || taxYear > 2100) {
       throw new AccountingError("E_CLI_ARGS", "taxYear must be a four-digit year");
     }
+    const taxTables = getTaxTablesForYear(taxYear);
     const taxRuleVersion =
       input.taxRuleVersion !== undefined
-        ? optionalText(input.taxRuleVersion, "taxRuleVersion", 120) ?? TAX_RULE_VERSION
-        : existing.taxRuleVersion;
+        ? resolveRunTaxRuleVersion(input.taxRuleVersion, taxTables)
+        : taxTables.taxRuleVersion;
     const memo = input.memo !== undefined ? optionalText(input.memo, "memo", 1000) : existing.memo;
     const editingLines = input.lines !== undefined;
+    const taxYearChanged =
+      taxYear !== existing.taxYear || taxRuleVersion !== existing.taxRuleVersion;
     let preparedLines: PreparedRunLine[] | null = null;
     if (editingLines) {
       preparedLines = await prepareRunLineRows(ctx, scope, input.lines ?? []);
     }
-    const resetToDraft = editingLines && existing.accountingStatus === "calculated";
+    const resetToDraft =
+      (editingLines || taxYearChanged) && existing.accountingStatus === "calculated";
     const nextAccountingStatus = resetToDraft ? "draft" : existing.accountingStatus;
     const nextSnapshot = resetToDraft ? null : existingRow.tax_params_snapshot_json ?? null;
     const nextGross = resetToDraft ? ZERO : existing.gross;
@@ -2824,6 +2908,7 @@ export class PayrollStore {
     const scope = { companyId: ctx.companyId, bookId: ctx.bookId };
     const runRow = await loadRunRow(ctx.tx, scope, runId);
     const run = mapRun(runRow);
+    const runTaxTables = assertRunTaxYearIntegrity(run);
     if (run.accountingStatus !== "draft" && run.accountingStatus !== "calculated") {
       throw new AccountingError(
         "E_PAYROLL_INVALID_STATE",
@@ -2967,6 +3052,7 @@ export class PayrollStore {
       calcTotals.net = add(calcTotals.net, result.net, "run net");
     }
     const snapshot = createTaxParamsSnapshot({
+      taxYear: run.taxYear,
       generatedAt: now,
       sutaRateBps: schedule.sutaRateBps,
     });
@@ -2981,7 +3067,7 @@ export class PayrollStore {
         `WHERE id = ${ph(ctx.tx, 21)} AND company_id = ${ph(ctx.tx, 22)} AND book_id = ${ph(ctx.tx, 23)} AND version = ${ph(ctx.tx, 24)} ` +
         `AND accounting_status IN ('draft', 'calculated')`,
       [
-        TAX_RULE_VERSION,
+        runTaxTables.taxRuleVersion,
         JSON.stringify(snapshot),
         computed.length,
         calcTotals.gross.num,
@@ -3042,6 +3128,7 @@ export class PayrollStore {
           : JSON.stringify(runRow.tax_params_snapshot_json)
         : JSON.stringify(
             createTaxParamsSnapshot({
+              taxYear: run.taxYear,
               generatedAt: ctx.now.toISOString(),
               sutaRateBps: schedule.sutaRateBps,
             }),
@@ -3112,6 +3199,7 @@ export class PayrollStore {
     const scope = { companyId: ctx.companyId, bookId: ctx.bookId };
     const runRow = await loadRunRow(ctx.tx, scope, runId);
     const run = mapRun(runRow);
+    assertRunTaxYearIntegrity(run);
     if (run.accountingStatus === "posted") {
       const glId = run.glTxId;
       if (!glId) throw new AccountingError("E_PAYROLL_INVALID_STATE", "posted payroll run is missing gl_tx_id");
@@ -4154,6 +4242,7 @@ export async function getSelfEmployedSummary(
   if (!Number.isInteger(taxYear) || taxYear < 2000 || taxYear > 2100) {
     throw new AccountingError("E_CLI_ARGS", "taxYear must be a four-digit year");
   }
+  getTaxTablesForYear(taxYear);
   await requireBook(driver, scope);
   const startDate = `${taxYear}-01-01`;
   const endDate = `${taxYear}-12-31`;

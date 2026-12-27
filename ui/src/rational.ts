@@ -1,24 +1,27 @@
 // SPDX-License-Identifier: MIT
 // Exact BigInt rational helpers for client-side validation and previews.
-// Monetary math never uses floating point; server responses remain the
-// authoritative totals and are compared against these exact values.
+// Parsing, normalization, gcd and rounding compose on the canonical pure-model
+// implementation; this module only preserves the legacy {n,d} UI shape and
+// bounded wire parsing that returns RAT_ZERO on malformed server data.
 
+import {
+  addRational,
+  compareRational,
+  divRational,
+  gcd as canonicalGcd,
+  mulRational,
+  negRational,
+  parseRationalUnbounded,
+  rational as canonicalRational,
+  roundHalfAwayFromZeroInteger,
+  subRational,
+  type RationalAmount,
+} from "@shing.wong/sure-accounting-model/rational";
 import type { RationalWire } from "./helpers.ts";
 
 export interface Rat {
   n: bigint;
   d: bigint;
-}
-
-function gcd(left: bigint, right: bigint): bigint {
-  let a = left < 0n ? -left : left;
-  let b = right < 0n ? -right : right;
-  while (b !== 0n) {
-    const next = a % b;
-    a = b;
-    b = next;
-  }
-  return a === 0n ? 1n : a;
 }
 
 export function rat(n: bigint, d: bigint = 1n): Rat {
@@ -29,15 +32,18 @@ export function rat(n: bigint, d: bigint = 1n): Rat {
     num = -num;
     den = -den;
   }
-  if (num === 0n) return { n: 0n, d: 1n };
-  const divisor = gcd(num, den);
-  return { n: num / divisor, d: den / divisor };
+  const out = canonicalRational(num, den);
+  return { n: out.num, d: out.denom };
+}
+
+function fromAmount(value: RationalAmount): Rat {
+  return { n: value.num, d: value.denom };
 }
 
 export const RAT_ZERO: Rat = { n: 0n, d: 1n };
 export const RAT_ONE: Rat = { n: 1n, d: 1n };
 
-function safeBigInt(text: unknown, label: string): bigint | null {
+function safeBigInt(text: unknown): bigint | null {
   if (typeof text === "bigint") return text;
   if (typeof text === "number" && Number.isSafeInteger(text)) return BigInt(text);
   const raw = String(text ?? "").trim();
@@ -45,24 +51,23 @@ function safeBigInt(text: unknown, label: string): bigint | null {
   const digits = raw.startsWith("-") ? raw.slice(1) : raw;
   if (digits.length > 128) return null;
   try {
-    return BigInt(raw);
+    return parseRationalUnbounded(raw).num;
   } catch {
     return null;
   }
-  void label;
 }
 
 export function ratFromWire(value: RationalWire | { n: bigint; d: bigint } | null | undefined): Rat {
   if (!value || typeof value !== "object") return RAT_ZERO;
   try {
     if ("n" in value && "d" in value) {
-      const n = safeBigInt((value as { n: unknown }).n, "n");
-      const d = safeBigInt((value as { d: unknown }).d, "d");
+      const n = safeBigInt((value as { n: unknown }).n);
+      const d = safeBigInt((value as { d: unknown }).d);
       if (n === null || d === null) return RAT_ZERO;
       return rat(n, d);
     }
-    const n = safeBigInt((value as RationalWire).num, "num");
-    const d = safeBigInt((value as RationalWire).denom, "denom");
+    const n = safeBigInt((value as RationalWire).num);
+    const d = safeBigInt((value as RationalWire).denom);
     if (n === null || d === null) return RAT_ZERO;
     return rat(n, d);
   } catch {
@@ -71,8 +76,8 @@ export function ratFromWire(value: RationalWire | { n: bigint; d: bigint } | nul
 }
 
 export function wireOf(value: Rat): RationalWire {
-  const normalized = rat(value.n, value.d);
-  return { num: normalized.n.toString(), denom: normalized.d.toString() };
+  const normalized = canonicalRational(value.n, value.d);
+  return { num: normalized.num.toString(), denom: normalized.denom.toString() };
 }
 
 export function parseDecimal(text: string | number | bigint | null | undefined): Rat | null {
@@ -81,67 +86,59 @@ export function parseDecimal(text: string | number | bigint | null | undefined):
   if (raw === "") return RAT_ZERO;
   if (/^[+-]?\d+$/.test(raw)) {
     if (raw.replace(/^[+-]/, "").length > 128) return null;
-    try {
-      return rat(BigInt(raw));
-    } catch {
-      return null;
-    }
-  }
-  if (/^[+-]?(?:\d+\.\d*|\.\d+)$/.test(raw)) {
-    const negative = raw.startsWith("-");
+  } else if (/^[+-]?(?:\d+\.\d*|\.\d+)$/.test(raw)) {
     const unsigned = raw.replace(/^[+-]/, "");
     const [whole, fraction = ""] = unsigned.split(".");
     if ((whole ?? "").length + fraction.length > 128) return null;
-    const digits = `${whole || "0"}${fraction}`;
-    try {
-      const num = BigInt(digits);
-      const denom = 10n ** BigInt(fraction.length);
-      return rat(negative ? -num : num, denom);
-    } catch {
+  } else {
+    const slash = /^([+-]?\d+)\s*\/\s*([+-]?\d+)$/.exec(raw);
+    if (!slash) return null;
+    if (
+      slash[1]!.replace(/^[+-]/, "").length > 128 ||
+      slash[2]!.replace(/^[+-]/, "").length > 128
+    ) {
       return null;
     }
   }
-  const slash = /^([+-]?\d+)\s*\/\s*([+-]?\d+)$/.exec(raw);
-  if (slash) {
-    if (slash[1]!.replace(/^[+-]/, "").length > 128 || slash[2]!.replace(/^[+-]/, "").length > 128) return null;
-    try {
-      return rat(BigInt(slash[1]!), BigInt(slash[2]!));
-    } catch {
-      return null;
-    }
+  try {
+    return fromAmount(parseRationalUnbounded(raw));
+  } catch {
+    return null;
   }
-  return null;
 }
 
 export function addRat(left: Rat, right: Rat): Rat {
-  return rat(left.n * right.d + right.n * left.d, left.d * right.d);
+  return fromAmount(addRational({ num: left.n, denom: left.d }, { num: right.n, denom: right.d }));
 }
 
 export function subRat(left: Rat, right: Rat): Rat {
-  return rat(left.n * right.d - right.n * left.d, left.d * right.d);
+  return fromAmount(subRational({ num: left.n, denom: left.d }, { num: right.n, denom: right.d }));
 }
 
 export function mulRat(left: Rat, right: Rat): Rat {
-  return rat(left.n * right.n, left.d * right.d);
+  return fromAmount(mulRational({ num: left.n, denom: left.d }, { num: right.n, denom: right.d }));
 }
 
 export function divRat(left: Rat, right: Rat): Rat | null {
   if (right.n === 0n) return null;
-  return rat(left.n * right.d, left.d * right.n);
+  return fromAmount(divRational({ num: left.n, denom: left.d }, { num: right.n, denom: right.d }));
 }
 
 export function negRat(value: Rat): Rat {
-  return rat(-value.n, value.d);
+  return fromAmount(negRational({ num: value.n, denom: value.d }));
 }
 
 export function compareRat(left: Rat, right: Rat): number {
-  const a = left.n * right.d;
-  const b = right.n * left.d;
-  return a === b ? 0 : a < b ? -1 : 1;
+  return compareRational({ num: left.n, denom: left.d }, { num: right.n, denom: right.d });
 }
 
 export function sumRats(values: readonly Rat[]): Rat {
-  return values.reduce<Rat>((total, value) => addRat(total, value), RAT_ZERO);
+  return fromAmount(
+    values.reduce<RationalAmount>(
+      (total, value) => addRational(total, { num: value.n, denom: value.d }),
+      { num: 0n, denom: 1n },
+    ),
+  );
 }
 
 export function decimalToWire(text: string | number | bigint | null | undefined): RationalWire | null {
@@ -169,21 +166,26 @@ export function decimalsForFraction(fraction: string | number | undefined | null
   return decimals;
 }
 
+// Keep legacy exported helper semantics (gcd available to callers/tests).
+export function gcdRat(left: bigint, right: bigint): bigint {
+  return canonicalGcd(left, right);
+}
+
 export function formatRatFixed(value: Rat, decimals = 2): string {
-  const normalized = rat(value.n, value.d);
-  const negative = normalized.n < 0n;
-  const abs = negative ? -normalized.n : normalized.n;
-  const places = Math.max(0, Math.min(18, Math.trunc(decimals)));
-  const factor = 10n ** BigInt(places);
-  const scaled = abs * factor;
-  let quotient = scaled / normalized.d;
-  const remainder = scaled % normalized.d;
-  if (remainder * 2n >= normalized.d) quotient += 1n;
-  if (quotient === 0n) return places > 0 ? `0.${"0".repeat(places)}` : "0";
-  const whole = quotient / factor;
-  const frac = quotient % factor;
-  const fracText = places > 0 ? `.${frac.toString().padStart(places, "0")}` : "";
-  return `${negative ? "-" : ""}${whole.toString()}${fracText}`;
+  // Existing UI behavior rounds half-away-from-zero for display previews.
+  return (() => {
+    const normalized = canonicalRational(value.n, value.d);
+    const negative = normalized.num < 0n;
+    const magnitude = negative ? -normalized.num : normalized.num;
+    const places = Math.max(0, Math.min(18, Math.trunc(decimals)));
+    const factor = 10n ** BigInt(places);
+    const quotient = roundHalfAwayFromZeroInteger(magnitude * factor, normalized.denom);
+    if (quotient === 0n) return places > 0 ? `0.${"0".repeat(places)}` : "0";
+    const whole = quotient / factor;
+    const frac = quotient % factor;
+    const fracText = places > 0 ? `.${frac.toString().padStart(places, "0")}` : "";
+    return `${negative ? "-" : ""}${whole.toString()}${fracText}`;
+  })();
 }
 
 export function formatRat(value: Rat | RationalWire | null | undefined, decimals = 2): string {

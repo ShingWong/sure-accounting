@@ -28,6 +28,9 @@ import {
   buildInventorySerialsPayload,
   buildInventoryValuationPayload,
   getReportCatalog,
+  formatMoney,
+  formatQuantity,
+  getPortfolioSummary,
   renderInventoryReport,
   roundHalfEvenCents,
   runInventoryTransaction,
@@ -1085,4 +1088,136 @@ test("Stage 1 inventory: HTTP routes enforce inventory RBAC actions (auditor rea
   });
   assert.equal(receiptDenied.status, 403);
   assert.equal(receiptDenied.body.code, "E_AUTH_DENIED");
+});
+
+test("REV-RC5-001 inventory fixed-decimal formatting regression: $100.00, $1.50 and quantity 5", async (t) => {
+  // Canonical model formatting fixes the prior "1.00"/"0.03"/"0.0005" bug.
+  assert.equal(formatMoney(parseRat("100", "money")), "100.00");
+  assert.equal(formatMoney(parseRat("1.5", "money")), "1.50");
+  assert.equal(formatQuantity(parseRat("5", "qty")), "5");
+
+  const dir = tempDir(t);
+  const driver = await openDriver({ engine: "sqlite", path: join(dir, "rational-format.db") });
+  t.after(() => driver.close());
+  const { scope, inventory, accounts } = await setup(driver, t);
+  const location = await makeLocation(driver, scope, inventory, "FMT-LOC");
+  const serialItem = await makeItem(driver, scope, inventory, accounts, {
+    sku: "RAT-SER-100",
+    name: "Serialized $100 asset",
+    itemType: "equipment",
+    costingMethod: "specific_id",
+    trackSerials: true,
+    unitPrice: "20",
+  });
+  await exec(driver, scope, (ctx, options) =>
+    inventory.receiveStock(
+      ctx,
+      {
+        itemId: serialItem.id,
+        locationId: location.id,
+        movementDate: "2026-12-10",
+        quantity: "5",
+        unitCost: "20",
+        offsetAccountId: accounts.offset.id,
+        serialNumbers: ["RF-1", "RF-2", "RF-3", "RF-4", "RF-5"],
+      },
+      options,
+    ),
+  );
+
+  // Receipt GL description renders quantity 5 (not "0.0005").
+  let descriptions = (await driver.query(
+    "SELECT description FROM transactions WHERE description LIKE 'Inventory receipt %' ORDER BY created_at",
+  )).map((row) => String(row.description));
+  assert.ok(descriptions.includes("Inventory receipt RAT-SER-100 × 5"), JSON.stringify(descriptions));
+
+  // Valuation report and route/portfolio totals render 100.00 and quantity 5.
+  let valuation = await buildInventoryValuationPayload(driver, { ...scope, asOf: null });
+  let row = valuation.rows.find((entry) => entry.sku === "RAT-SER-100");
+  assert.equal(row.qtyOnHandDisplay, "5");
+  assert.equal(row.availableDisplay, "5");
+  assert.equal(row.unitCostDisplay, "20.00");
+  assert.equal(row.totalValueDisplay, "100.00");
+  let rendered = renderInventoryReport(valuation, { format: "json" });
+  assert.equal(rendered.jsonData.rows.find((entry) => entry.sku === "RAT-SER-100").totalValueDisplay, "100.00");
+  assert.equal(rendered.jsonData.totalsDisplay.totalValue, "100.00");
+  const htmlValuation = renderInventoryReport(valuation, { format: "html" });
+  assert.match(htmlValuation.html, /100\.00/);
+  let portfolio = await getPortfolioSummary({ driver, ...scope });
+  assert.equal(portfolio.totalInventoryCostDisplay, "100.00");
+
+  // Serial report renders 100.00 for the five active serials before issue.
+  const serial100 = await buildInventorySerialsPayload(driver, {
+    companyId: scope.companyId,
+    bookId: scope.bookId,
+    itemId: serialItem.id,
+  });
+  assert.equal(serial100.totals.activeSerialCostDisplay, "100.00");
+  assert.equal(serial100.totals.stockCostDisplay, "100.00");
+  assert.equal(serial100.rows.every((entry) => entry.unitCostDisplay === "20.00"), true);
+  const serialRendered = renderInventoryReport(serial100, { format: "html" });
+  assert.match(serialRendered.html, /100\.00/);
+
+  // Issue all five serialized units: GL description renders quantity 5.
+  await exec(driver, scope, (ctx, options) =>
+    inventory.issueStock(
+      ctx,
+      {
+        itemId: serialItem.id,
+        locationId: location.id,
+        movementDate: "2026-12-11",
+        quantity: "5",
+        serialNumbers: ["RF-1", "RF-2", "RF-3", "RF-4", "RF-5"],
+      },
+      options,
+    ),
+  );
+  descriptions = (await driver.query(
+    "SELECT description FROM transactions WHERE description LIKE 'Inventory issue %' ORDER BY created_at",
+  )).map((row) => String(row.description));
+  assert.ok(descriptions.includes("Inventory issue RAT-SER-100 × 5"), JSON.stringify(descriptions));
+
+  // Create a $1.50 serialized item: valuation, serial report and route totals render 1.50.
+  const smallItem = await makeItem(driver, scope, inventory, accounts, {
+    sku: "RAT-SER-150",
+    name: "Serialized $1.50 asset",
+    itemType: "equipment",
+    costingMethod: "specific_id",
+    trackSerials: true,
+    unitPrice: "1.5",
+  });
+  await exec(driver, scope, (ctx, options) =>
+    inventory.receiveStock(
+      ctx,
+      {
+        itemId: smallItem.id,
+        locationId: location.id,
+        movementDate: "2026-12-12",
+        quantity: "1",
+        unitCost: "1.5",
+        offsetAccountId: accounts.offset.id,
+        serialNumbers: ["RF-SMALL-1"],
+      },
+      options,
+    ),
+  );
+
+  valuation = await buildInventoryValuationPayload(driver, { ...scope, asOf: null });
+  const smallRow = valuation.rows.find((entry) => entry.sku === "RAT-SER-150");
+  assert.equal(smallRow.totalValueDisplay, "1.50");
+  assert.equal(smallRow.unitCostDisplay, "1.50");
+  const serial150 = await buildInventorySerialsPayload(driver, {
+    companyId: scope.companyId,
+    bookId: scope.bookId,
+    itemId: smallItem.id,
+  });
+  assert.equal(serial150.totals.activeSerialCostDisplay, "1.50");
+  assert.equal(serial150.totals.stockCostDisplay, "1.50");
+  assert.equal(serial150.rows[0].unitCostDisplay, "1.50");
+  const serialSmallRendered = renderInventoryReport(serial150, { format: "csv" });
+  assert.match(serialSmallRendered.csv, /1\.50/);
+
+  // Route/portfolio summary total for the remaining stock is 1.50.
+  portfolio = await getPortfolioSummary({ driver, ...scope });
+  assert.equal(portfolio.totalInventoryCostDisplay, "1.50");
 });

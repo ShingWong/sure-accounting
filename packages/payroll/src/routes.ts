@@ -23,6 +23,7 @@ import {
   resolvePayrollReportType,
 } from "./documents.js";
 import { wireRat } from "./rational.js";
+import { defaultSupportedTaxYear } from "./tax-tables.js";
 
 interface RouteScope {
   readonly companyId: string;
@@ -359,7 +360,11 @@ export async function handleOptionalApiRoute(context: Record<string, unknown>): 
   if (resource === "self-employed-summary" && !id) {
     if (method !== "GET") return false;
     await requirePayrollPermission(route, "payroll:read");
-    const taxYear = Number(url.searchParams.get("taxYear") ?? url.searchParams.get("tax_year") ?? "2026");
+    const taxYear = Number(
+      url.searchParams.get("taxYear") ??
+        url.searchParams.get("tax_year") ??
+        String(defaultSupportedTaxYear()),
+    );
     const filingStatus = url.searchParams.get("filingStatus") ?? url.searchParams.get("filing_status") ?? "single";
     const summary = await getSelfEmployedSummary(driver, {
       companyId: scope.companyId,

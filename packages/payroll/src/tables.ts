@@ -233,7 +233,7 @@ const runs: TableSpec = {
     T("schedule_id", { references: { table: "payroll_schedules", column: "id" } }),
     T("run_number"),
     INT("tax_year"),
-    T("tax_rule_version", { default: "2026-us-la-v1" }),
+    T("tax_rule_version"),
     JSONT("tax_params_snapshot_json", { nullable: true }),
     T("period_start"),
     T("period_end"),
