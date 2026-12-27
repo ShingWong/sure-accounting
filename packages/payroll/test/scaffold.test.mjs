@@ -29,7 +29,7 @@ test("payroll package exposes the optional contract and 8 Stage 2A tables", asyn
       "payroll_run_tax_lines",
     ],
   );
-  assert.deepEqual(getReportCatalog(), []);
-  assert.equal(await renderOptionalReport(), null);
-  assert.equal(await handleOptionalApiRoute(), false);
+  assert.equal(getReportCatalog().length, 4);
+  assert.equal(await renderOptionalReport("not-a-report", {}, {}), null);
+  assert.equal(await handleOptionalApiRoute({ method: "GET", path: "/api/not-payroll", url: new URL("http://x"), scope: { companyId: "c", bookId: "b", roles: [] }, companyModules: { inventory: false, payroll: false, projects: false, selfEmployedTax: false } }), false);
 });

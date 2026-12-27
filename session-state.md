@@ -3278,3 +3278,27 @@ unit/contract, host HTTP, isolated SEA smoke, and Playwright E2E regressions.
 - Stage 2A gates: Flag-ON payroll build and payroll + Stage 0 tests pass;
   Flag-OFF build/offline suite, docs/skill/security/check-stack-reuse gates
   verified; no version bump, tag, publish or live service changes.
+
+
+## Stage 2B payroll store, reports and API (2026-12-26)
+
+- Added `packages/payroll/src/store.ts`, `documents.ts` and `routes.ts` plus
+  package exports: transactional PayrollStore CRUD/lifecycles using
+  `ExecutionContext`, separated accounting/payment status machines, strict
+  SoD/demo override auditing, conditional optimistic updates, idempotent
+  create/post/reverse, atomic balanced GL/WORM receipts, commission/T&E
+  integration hooks/fallback, NACHA encrypted artifact persistence/replay,
+  PII rotation/reference scanning for employee columns + artifact slot, WORM v2
+  snapshot historical-key restore/decrypt, Solo SE query and portfolio hook.
+- Added four `sure-document` reports (stub, register, tax summary, self-employed
+  tax) with masked PII, preview banners/watermarks, guards and `<10 ms` pure
+  register render; wired `/api/payroll/*` routes with module gating,
+  RBAC/MFA-aware permissions, entity documents, reports dispatch, NACHA
+  attachment/no-store/audit and portfolio summary.
+- Stage 2B tests cover multi-engine SQLite/Turso/PostgreSQL parity, state
+  separation, failure-injection rollback/idempotency, historical-key restore,
+  adversarial PII leakage (responses/errors/audit/WORM/reports/raw DB bytes),
+  demo override hard-block, RBAC/MFA HTTP routes and pure render benchmark.
+- Gates: Flag-ON build + payroll/Stage 0 tests PASS; Flag-OFF build + full
+  offline test suite + docs/skill/security/check-stack-reuse PASS; version
+  remains `0.1.0-rc.4` with no tag/publish or live service changes.

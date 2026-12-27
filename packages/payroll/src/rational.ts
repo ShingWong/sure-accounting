@@ -267,10 +267,16 @@ export function roundHalfEvenUnits(value: Rat, decimals: number): Rat {
   return normalizeSafe(rational(negative ? -units : units, scale), "roundHalfEvenUnits");
 }
 
-export function formatMoney(value: Rat, decimals = 2): string {
+function fixedUnits(value: Rat, decimals: number): { negative: boolean; magnitude: bigint } {
   const rounded = roundHalfEvenUnits(value, decimals);
+  const scale = 10n ** BigInt(decimals);
   const negative = rounded.num < 0n;
-  const magnitude = negative ? -rounded.num : rounded.num;
+  const numerator = (negative ? -rounded.num : rounded.num) * scale;
+  return { negative, magnitude: numerator / rounded.denom };
+}
+
+export function formatMoney(value: Rat, decimals = 2): string {
+  const { negative, magnitude } = fixedUnits(value, decimals);
   const scale = 10n ** BigInt(decimals);
   const whole = magnitude / scale;
   const fraction = decimals > 0 ? String(magnitude % scale).padStart(decimals, "0") : "";
@@ -279,9 +285,7 @@ export function formatMoney(value: Rat, decimals = 2): string {
 }
 
 export function formatQuantity(value: Rat, maxDecimals = 4): string {
-  const rounded = roundHalfEvenUnits(value, maxDecimals);
-  const negative = rounded.num < 0n;
-  const magnitude = negative ? -rounded.num : rounded.num;
+  const { negative, magnitude } = fixedUnits(value, maxDecimals);
   const scale = 10n ** BigInt(maxDecimals);
   const whole = magnitude / scale;
   let fraction = maxDecimals > 0 ? String(magnitude % scale).padStart(maxDecimals, "0") : "";

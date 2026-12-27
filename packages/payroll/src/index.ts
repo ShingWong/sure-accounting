@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: MIT
-// Public surface for the optional payroll package. Stage 2A delivers the eight
-// tables, 2026 tax tables/snapshot, calculation engine, PII vault and NACHA PPD.
+// Public surface for the optional payroll package: tables, 2026 tax engine,
+// PII vault, NACHA PPD, store/lifecycles, sure-document reports and routes.
 
 import type { TableSpec } from "@shing.wong/sure-accounting-model";
+import { renderOptionalPayrollReport, type PayrollOptionalReportContext } from "./documents.js";
+import { handleOptionalApiRoute } from "./routes.js";
 
 export const OPTIONAL_MODULE_NAME = "payroll" as const;
 export const OPTIONAL_SCHEMA_VERSION = 1;
@@ -14,19 +16,19 @@ export * from "./tax-tables-2026.js";
 export * from "./calc.js";
 export * from "./pii.js";
 export * from "./nacha.js";
+export * from "./store.js";
+export * from "./documents.js";
+export * from "./routes.js";
 
-export { getTableSpecs } from "./tables.js";
+export { handleOptionalApiRoute };
+export { getPayrollPortfolioSummary as getPortfolioSummary } from "./store.js";
 
-export function getReportCatalog(): readonly [] {
-  return [];
-}
-
-export async function renderOptionalReport(): Promise<null> {
-  return null;
-}
-
-export async function handleOptionalApiRoute(): Promise<boolean> {
-  return false;
+export async function renderOptionalReport(
+  type: string,
+  params: Record<string, unknown>,
+  context: PayrollOptionalReportContext,
+): Promise<Record<string, unknown> | null> {
+  return renderOptionalPayrollReport(type, params, context);
 }
 
 export type PayrollTableSpec = TableSpec;

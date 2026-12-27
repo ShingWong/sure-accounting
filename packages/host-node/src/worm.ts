@@ -166,7 +166,7 @@ const WORM_EVENT_TYPES = new Set([
   "ai.decision_sealed",
 ]);
 
-const EVENT_TYPE_PREFIXES = ["period.", "subledger."];
+const EVENT_TYPE_PREFIXES = ["period.", "subledger.", "payroll."];
 
 let wormLibPromise: Promise<SureWormLib> | undefined;
 let simulatorLibPromise: Promise<SimulatorLib> | undefined;
@@ -1783,19 +1783,32 @@ interface DatabaseSnapshotV2 {
 
 type DatabaseSnapshot = DatabaseSnapshotV1 | DatabaseSnapshotV2;
 
+function extractEncryptedEnvelopeKeyId(value: unknown, keyIds: Set<string>): void {
+  if (typeof value !== "string") return;
+  const match = /^v[0-9]+:([0-9a-f]{32}):/.exec(value);
+  if (match) keyIds.add(match[1]!);
+}
+
 function extractPiiKeyIds(tables: readonly SnapshotTable[]): string[] {
   const keyIds = new Set<string>();
   for (const table of tables) {
     const encryptedColumns = table.columns
       .map((column, index) => ({ column, index }))
       .filter(({ column }) => column.endsWith("_enc") || column.includes("ssn") || column.includes("bank"));
-    if (encryptedColumns.length === 0) continue;
     for (const row of table.rows) {
       for (const { index } of encryptedColumns) {
-        const value = row[index];
-        if (typeof value !== "string") continue;
-        const match = /^v[0-9]+:([0-9a-f]{32}):/.exec(value);
-        if (match) keyIds.add(match[1]!);
+        extractEncryptedEnvelopeKeyId(row[index], keyIds);
+      }
+    }
+    if (table.name === "metadata_slots") {
+      const slotIndex = table.columns.indexOf("slot_key");
+      const valueIndex = table.columns.indexOf("string_val");
+      if (slotIndex >= 0 && valueIndex >= 0) {
+        for (const row of table.rows) {
+          if (row[slotIndex] === "payroll.nacha_artifact_enc") {
+            extractEncryptedEnvelopeKeyId(row[valueIndex], keyIds);
+          }
+        }
       }
     }
   }

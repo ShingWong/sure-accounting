@@ -14,6 +14,8 @@ import { engineOf, ph, tableExists, type Executor } from "./sql.js";
 export const PII_CIPHERTEXT_VERSION = "v2";
 export const PII_KEY_ENV = "SURE_ACCOUNTING_PII_KEY";
 export const PII_OLD_KEYS_ENV = "SURE_ACCOUNTING_PII_OLD_KEYS";
+export const PAYROLL_NACHA_ARTIFACT_SLOT = "payroll.nacha_artifact_enc";
+export const PAYROLL_NACHA_ARTIFACT_FIELD = "nacha_artifact";
 export const PII_FIELDS = Object.freeze({
   ssn: Object.freeze({ column: "ssn_enc", field: "ssn", last4Column: "ssn_last4" }),
   bankRouting: Object.freeze({ column: "bank_routing_enc", field: "bank_routing" }),
@@ -223,20 +225,34 @@ export async function listReferencedPiiKeyIds(
   if (typeof companyId !== "string" || companyId.length === 0) {
     throw new AccountingError("E_CLI_ARGS", "companyId is required");
   }
-  if (!(await tableExists(executor, engineOf(executor), "payroll_employees", "payroll_employees"))) {
-    return [];
-  }
-  const rows = await executor.query(
-    `SELECT ssn_enc, bank_routing_enc, bank_account_enc FROM payroll_employees WHERE company_id = ${ph(executor, 1)}`,
-    [companyId],
-  );
   const ids = new Set<string>();
-  for (const row of rows) {
-    for (const column of ["ssn_enc", "bank_routing_enc", "bank_account_enc"] as const) {
-      const value = row[column];
+  if (await tableExists(executor, engineOf(executor), "payroll_employees", "payroll_employees")) {
+    const rows = await executor.query(
+      `SELECT ssn_enc, bank_routing_enc, bank_account_enc FROM payroll_employees WHERE company_id = ${ph(executor, 1)}`,
+      [companyId],
+    );
+    for (const row of rows) {
+      for (const column of ["ssn_enc", "bank_routing_enc", "bank_account_enc"] as const) {
+        const value = row[column];
+        if (value === null || value === undefined || value === "") continue;
+        if (typeof value !== "string") {
+          throw keyError("payroll PII column is not a ciphertext string");
+        }
+        ids.add(parsePiiEnvelope(value).keyId);
+      }
+    }
+  }
+  if (await tableExists(executor, engineOf(executor), "metadata_slots", "metadata_slots")) {
+    const params: unknown[] = [companyId, PAYROLL_NACHA_ARTIFACT_SLOT];
+    let sql =
+      `SELECT string_val FROM metadata_slots WHERE company_id = ${ph(executor, 1)} ` +
+      `AND slot_key = ${ph(executor, 2)}`;
+    const slotRows = await executor.query(sql, params as never[]);
+    for (const row of slotRows) {
+      const value = row.string_val;
       if (value === null || value === undefined || value === "") continue;
       if (typeof value !== "string") {
-        throw keyError("payroll PII column is not a ciphertext string");
+        throw keyError("payroll NACHA artifact slot is not a ciphertext string");
       }
       ids.add(parsePiiEnvelope(value).keyId);
     }
@@ -289,77 +305,126 @@ export async function rotateEmployeePiiKeys(
   if (typeof ctx.companyId !== "string" || ctx.companyId.length === 0) {
     throw new AccountingError("E_CLI_ARGS", "rotateEmployeePiiKeys companyId is required");
   }
-  const params: unknown[] = [ctx.companyId];
-  let sql =
-    `SELECT id, ssn_enc, bank_routing_enc, bank_account_enc FROM payroll_employees ` +
-    `WHERE company_id = ${ph(ctx.tx, 1)}`;
-  if (ctx.bookId !== undefined) {
-    params.push(ctx.bookId);
-    sql += ` AND book_id = ${ph(ctx.tx, params.length)}`;
-  }
-  sql += " ORDER BY id";
-  const rows = await ctx.tx.query(sql, params as never[]);
   const remainingByKeyId: Record<string, number> = {};
   for (const keyId of keyRing.keys.keys()) remainingByKeyId[keyId] = 0;
   let scanned = 0;
   let rotated = 0;
   const now = (ctx.now ?? new Date()).toISOString();
-  for (const row of rows) {
-    scanned += 1;
-    const employeeId = String(row.id ?? "");
-    if (!employeeId) continue;
-    const nextValues: Record<string, string | null> = {};
-    let rowRotated = false;
-    for (const fieldDef of PII_FIELD_LIST) {
-      const current = row[fieldDef.column];
-      if (current === null || current === undefined || current === "") {
-        nextValues[fieldDef.column] = null;
-        continue;
+
+  if (await tableExists(ctx.tx, engineOf(ctx.tx), "payroll_employees", "payroll_employees")) {
+    const params: unknown[] = [ctx.companyId];
+    let sql =
+      `SELECT id, ssn_enc, bank_routing_enc, bank_account_enc FROM payroll_employees ` +
+      `WHERE company_id = ${ph(ctx.tx, 1)}`;
+    if (ctx.bookId !== undefined) {
+      params.push(ctx.bookId);
+      sql += ` AND book_id = ${ph(ctx.tx, params.length)}`;
+    }
+    sql += " ORDER BY id";
+    const rows = await ctx.tx.query(sql, params as never[]);
+    for (const row of rows) {
+      scanned += 1;
+      const employeeId = String(row.id ?? "");
+      if (!employeeId) continue;
+      const nextValues: Record<string, string | null> = {};
+      let rowRotated = false;
+      for (const fieldDef of PII_FIELD_LIST) {
+        const current = row[fieldDef.column];
+        if (current === null || current === undefined || current === "") {
+          nextValues[fieldDef.column] = null;
+          continue;
+        }
+        if (typeof current !== "string") {
+          throw keyError("payroll PII column is not a ciphertext string");
+        }
+        const envelope = parsePiiEnvelope(current);
+        if (!(envelope.keyId in remainingByKeyId)) remainingByKeyId[envelope.keyId] = 0;
+        let stored = current;
+        if (envelope.keyId !== keyRing.primary.keyId) {
+          const plaintext = decryptPiiField(current, {
+            keyRing,
+            companyId: ctx.companyId,
+            employeeId,
+            field: fieldDef.field,
+          });
+          stored = encryptPiiField(plaintext, {
+            keyRing,
+            companyId: ctx.companyId,
+            employeeId,
+            field: fieldDef.field,
+          });
+          rowRotated = true;
+        }
+        const storedKeyId = parsePiiEnvelope(stored).keyId;
+        remainingByKeyId[storedKeyId] = (remainingByKeyId[storedKeyId] ?? 0) + 1;
+        nextValues[fieldDef.column] = stored;
       }
+      if (rowRotated) {
+        const updateParams: unknown[] = [
+          nextValues.ssn_enc ?? null,
+          nextValues.bank_routing_enc ?? null,
+          nextValues.bank_account_enc ?? null,
+          now,
+        ];
+        let where = `WHERE id = ${ph(ctx.tx, 5)} AND company_id = ${ph(ctx.tx, 6)}`;
+        updateParams.push(employeeId, ctx.companyId);
+        if (ctx.bookId !== undefined) {
+          where += ` AND book_id = ${ph(ctx.tx, 7)}`;
+          updateParams.push(ctx.bookId);
+        }
+        await ctx.tx.execute(
+          `UPDATE payroll_employees SET ssn_enc = ${ph(ctx.tx, 1)}, bank_routing_enc = ${ph(ctx.tx, 2)}, ` +
+            `bank_account_enc = ${ph(ctx.tx, 3)}, updated_at = ${ph(ctx.tx, 4)}, version = version + 1 ${where}`,
+          updateParams as never[],
+        );
+        rotated += 1;
+      }
+    }
+  }
+
+  if (await tableExists(ctx.tx, engineOf(ctx.tx), "metadata_slots", "metadata_slots")) {
+    const slotRows = await ctx.tx.query(
+      `SELECT id, obj_id, string_val FROM metadata_slots WHERE company_id = ${ph(ctx.tx, 1)} ` +
+        `AND slot_key = ${ph(ctx.tx, 2)} ORDER BY id`,
+      [ctx.companyId, PAYROLL_NACHA_ARTIFACT_SLOT],
+    );
+    for (const row of slotRows) {
+      scanned += 1;
+      const current = row.string_val;
+      if (current === null || current === undefined || current === "") continue;
       if (typeof current !== "string") {
-        throw keyError("payroll PII column is not a ciphertext string");
+        throw keyError("payroll NACHA artifact slot is not a ciphertext string");
       }
+      const runId = String(row.obj_id ?? "");
+      if (!runId) continue;
       const envelope = parsePiiEnvelope(current);
       if (!(envelope.keyId in remainingByKeyId)) remainingByKeyId[envelope.keyId] = 0;
       let stored = current;
+      let slotRotated = false;
       if (envelope.keyId !== keyRing.primary.keyId) {
         const plaintext = decryptPiiField(current, {
           keyRing,
           companyId: ctx.companyId,
-          employeeId,
-          field: fieldDef.field,
+          employeeId: runId,
+          field: PAYROLL_NACHA_ARTIFACT_FIELD,
         });
         stored = encryptPiiField(plaintext, {
           keyRing,
           companyId: ctx.companyId,
-          employeeId,
-          field: fieldDef.field,
+          employeeId: runId,
+          field: PAYROLL_NACHA_ARTIFACT_FIELD,
         });
-        rowRotated = true;
+        slotRotated = true;
       }
       const storedKeyId = parsePiiEnvelope(stored).keyId;
       remainingByKeyId[storedKeyId] = (remainingByKeyId[storedKeyId] ?? 0) + 1;
-      nextValues[fieldDef.column] = stored;
-    }
-    if (rowRotated) {
-      const updateParams: unknown[] = [
-        nextValues.ssn_enc ?? null,
-        nextValues.bank_routing_enc ?? null,
-        nextValues.bank_account_enc ?? null,
-        now,
-      ];
-      let where = `WHERE id = ${ph(ctx.tx, 5)} AND company_id = ${ph(ctx.tx, 6)}`;
-      updateParams.push(employeeId, ctx.companyId);
-      if (ctx.bookId !== undefined) {
-        where += ` AND book_id = ${ph(ctx.tx, 7)}`;
-        updateParams.push(ctx.bookId);
+      if (slotRotated) {
+        await ctx.tx.execute(
+          `UPDATE metadata_slots SET string_val = ${ph(ctx.tx, 1)} WHERE id = ${ph(ctx.tx, 2)} AND company_id = ${ph(ctx.tx, 3)}`,
+          [stored, String(row.id), ctx.companyId],
+        );
+        rotated += 1;
       }
-      await ctx.tx.execute(
-        `UPDATE payroll_employees SET ssn_enc = ${ph(ctx.tx, 1)}, bank_routing_enc = ${ph(ctx.tx, 2)}, ` +
-          `bank_account_enc = ${ph(ctx.tx, 3)}, updated_at = ${ph(ctx.tx, 4)}, version = version + 1 ${where}`,
-        updateParams as never[],
-      );
-      rotated += 1;
     }
   }
   return { scanned, rotated, remainingByKeyId };

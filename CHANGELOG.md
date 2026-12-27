@@ -4,6 +4,46 @@
 All notable changes to `sure-accounting` are documented here. This project
 follows semantic versioning for its scoped packages.
 
+## [Unreleased] — 2026-12-26 (Stage 2B payroll store, reports and API)
+
+No version bump, tag, npm publication or GitHub release is part of this change.
+
+- **`packages/payroll` store:** added transactional `PayrollStore` using the
+  shared transaction-bound `ExecutionContext` contract with CRUD for locations,
+  employees, deduction plans/enrollments and schedules; separated
+  `accounting_status` (`draft → calculated → approved → posted → reversed` plus
+  `cancelled`) and `payment_status` (`not_generated → generated → exported →
+  submitted → settled | rejected`, `voided`) state machines; strict SoD with
+  fail-closed `demoSingleUserOverride` limited to `is_demo` companies and
+  audited as `payroll.demo_sod_override`; conditional optimistic updates and
+  idempotent create/post/reverse paths; balanced atomic GL postings/reversals;
+  redacted WORM receipts; project commission/T&E fallback integration plus
+  optional `PayrollIntegrationPort`; employee termination/deletion guards;
+  standalone Solo self-employed query and host portfolio summary hook.
+- **NACHA & PII:** first export encrypts the exact NACHA artifact in
+  `metadata_slots` (`payroll.nacha_artifact_enc`) with run-scoped AAD, stores
+  `nacha_sha256`/`nacha_exported_at`, sets `payment_status = exported`, and
+  writes a redacted `payroll.nacha_exported` audit event; re-exports return the
+  byte-identical artifact without state mutation even after bank detail edits
+  or PII key rotation. Rotation and reference scans include employee vault
+  columns and NACHA artifact slots; WORM v2 snapshots record both in
+  `piiKeyIds` and restore into a fresh DB decrypts historical PII/NACHA with an
+  old-key ring. Post-export reversal requires `confirmPostExportReversal`,
+  keeps `payment_status` unchanged, moves paid commissions to
+  `recovery_pending` (never auto-reopening) and is audited.
+- **Reports & routes:** added four `sure-document` reports with pure render
+  paths (`payroll-stub`, `payroll-register`, `payroll-tax-summary`,
+  `self-employed-tax`), masked last-4 PII, preview banners/watermarks, closed
+  guard math and `<10 ms` 100-row register render; added conditional
+  `/api/payroll/*` routes gated by effective modules with RBAC/MFA checks,
+  entity register/stub/NACHA endpoints, reports/self-employed summary/portfolio
+  dispatch, `Cache-Control: no-store`, attachment NACHA delivery and PII-free
+  responses/errors/audit/WORM payloads.
+- **Verification:** Flag-ON payroll + Stage 0 suite PASS (55/55, SQLite/Turso/
+  PostgreSQL); Flag-OFF build, offline suite, docs, skill, security and
+  `check-stack-reuse.mjs` gates PASS; no version bump/tag/publish/live service
+  changes.
+
 ## [Unreleased] — 2026-12-26 (Stage 2A optional payroll core engine)
 
 No version bump, tag, npm publication or GitHub release is part of this change.
