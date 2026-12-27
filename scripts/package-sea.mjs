@@ -7,7 +7,9 @@ import { existsSync, readdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createRequire } from "node:module";
+import { build } from "esbuild";
 import { packageApp } from "@shing.wong/sure-wasm-helper/packager";
+import { resolveBuildFlags } from "./build-flags.mjs";
 
 const require = createRequire(import.meta.url);
 
@@ -58,6 +60,33 @@ const out =
   argValue("out") ??
   resolve(ROOT, "dist", process.platform === "win32" ? "sure-accounting.exe" : "sure-accounting");
 
+const SEA_EXTERNAL = ["pg", "@tursodatabase/database", "@tursodatabase/database/compat"];
+const flags = resolveBuildFlags();
+if (!flags.inventory && !flags.payroll && !flags.projects && !flags.enterpriseDemo) {
+  const analysis = await build({
+    absWorkingDir: ROOT,
+    entryPoints: [entry],
+    bundle: true,
+    write: false,
+    platform: "node",
+    format: "cjs",
+    target: "node22",
+    external: SEA_EXTERNAL,
+    metafile: true,
+    logLevel: "silent",
+    define: { "import.meta.url": "__seaImportMetaUrl" },
+  });
+  const forbidden = /(?:^|\/)(?:packages\/(?:inventory|payroll|projects)\/|ui\/src\/optional\/|node_modules\/@shing\.wong\/sure-accounting-(?:inventory|payroll|projects)\/)/;
+  const leaked = Object.keys(analysis.metafile.inputs)
+    .map((input) => input.replaceAll("\\", "/"))
+    .filter((input) => forbidden.test(input));
+  if (leaked.length > 0) {
+    console.error(`package:sea Flag-OFF metafile proof FAILED — optional modules in bundle: ${leaked.join(", ")}`);
+    process.exit(1);
+  }
+  console.log(`package:sea metafile proof ok — ${Object.keys(analysis.metafile.inputs).length} inputs, 0 optional modules`);
+}
+
 try {
   const result = await packageApp({
     app: "sure-accounting",
@@ -71,7 +100,7 @@ try {
       "contracts/engines.json": require.resolve("@shing.wong/sure-store/contracts"),
       ...coaAssets,
     },
-    external: ["pg", "@tursodatabase/database", "@tursodatabase/database/compat"],
+    external: SEA_EXTERNAL,
     log: (message) => console.log(message),
   });
   console.log(`package:sea ok ${result.out} (${(result.size / 1024 / 1024).toFixed(1)} MB, ui-${result.stamp})`);

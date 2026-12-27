@@ -25,7 +25,9 @@ export type AccountingRole =
   | "bookkeeper"
   | "ap_ar_clerk"
   | "auditor"
-  | "agent_scoped";
+  | "agent_scoped"
+  | "payroll_clerk"
+  | "payroll_approver";
 
 const ACCOUNTING_ROLE_SET = new Set<string>([
   "system_admin",
@@ -35,6 +37,8 @@ const ACCOUNTING_ROLE_SET = new Set<string>([
   "ap_ar_clerk",
   "auditor",
   "agent_scoped",
+  "payroll_clerk",
+  "payroll_approver",
 ]);
 
 const ADMIN_POLICY_ROLES = new Set<string>(["system_admin", "company_owner", "controller"]);
@@ -131,6 +135,10 @@ function buildAccountingPolicy(state: {
               "worm:verify",
               "audit:read",
               "ai:read",
+              "inventory:read",
+              "project:read",
+              "commission:read",
+              "payroll:read",
             ],
           },
         ],
@@ -146,6 +154,10 @@ function buildAccountingPolicy(state: {
               "vendor:manage",
               "payment:manage",
               "ai:manage",
+              "inventory:read",
+              "inventory:manage",
+              "project:read",
+              "project:manage",
             ],
           },
           { action: "journal:draft" },
@@ -156,6 +168,7 @@ function buildAccountingPolicy(state: {
         permissions: [
           { action: "journal:draft" },
           { action: ["journal:read", "account:read", "report:read", "period:read"], creator: "any" },
+          { action: ["payroll:read"] },
           {
             action: [
               "bank:import",
@@ -173,20 +186,76 @@ function buildAccountingPolicy(state: {
         permissions: [
           { action: ["journal:approve", "journal:post"], creator: "other" },
           { action: ["period:soft-close", "period:hard-close", "period:year-end-close", "period:open", "period:reopen"] },
-          { action: ["account:manage", "coa:apply", "report:export", "worm:verify", "ai:approve"] },
+          {
+            action: [
+              "account:manage",
+              "coa:apply",
+              "report:export",
+              "worm:verify",
+              "ai:approve",
+              "inventory:adjust",
+              "project:approve",
+              "project:bill",
+              "commission:read",
+              "commission:approve",
+              "payroll:read",
+              "payroll:export",
+            ],
+          },
+          { action: ["payroll:approve", "payroll:post"], creator: "other" },
         ],
       },
       company_owner: {
         inherits: ["controller"],
         permissions: [
-          { action: ["company:manage", "user:manage", "role:grant", "policy:set", "worm:configure", "backup:run"] },
+          {
+            action: [
+              "company:manage",
+              "user:manage",
+              "role:grant",
+              "policy:set",
+              "worm:configure",
+              "backup:run",
+              "payroll:prepare",
+              "payroll:pii:write",
+            ],
+          },
+        ],
+      },
+      payroll_clerk: {
+        permissions: [
+          { action: ["commission:read", "payroll:read", "payroll:prepare", "payroll:pii:write"] },
+        ],
+      },
+      payroll_approver: {
+        permissions: [
+          { action: ["commission:read", "commission:approve", "payroll:read", "payroll:export"] },
+          { action: ["payroll:approve", "payroll:post"], creator: "other" },
         ],
       },
       agent_scoped: {
         permissions: [
-          { action: ["journal:read", "account:read", "report:read"] },
+          { action: ["journal:read", "account:read", "report:read", "inventory:read", "project:read", "payroll:read"] },
           { action: "journal:draft" },
-          { action: ["journal:post", "period:hard-close", "worm:configure"], effect: "deny" },
+          {
+            action: [
+              "journal:post",
+              "period:hard-close",
+              "worm:configure",
+              "inventory:manage",
+              "inventory:adjust",
+              "project:manage",
+              "project:approve",
+              "project:bill",
+              "commission:approve",
+              "payroll:prepare",
+              "payroll:approve",
+              "payroll:post",
+              "payroll:export",
+              "payroll:pii:write",
+            ],
+            effect: "deny",
+          },
         ],
       },
     },
@@ -200,6 +269,11 @@ function buildAccountingPolicy(state: {
         id: "sod-draft-approve",
         roles: ["bookkeeper", "controller"],
         reason: "Bookkeeper drafting and controller approval must be separate assignments",
+      },
+      {
+        id: "sod-payroll-clerk-approver",
+        roles: ["payroll_clerk", "payroll_approver"],
+        reason: "Payroll preparation and approval must be separate assignments",
       },
     ],
     defaultEffect: "deny",

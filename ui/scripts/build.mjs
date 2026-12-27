@@ -7,7 +7,7 @@
 import { cp, mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { createRequire } from "node:module";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
 import { generateClientComponent } from "@shing.wong/sure-factor";
@@ -16,14 +16,17 @@ import { COMPONENTS, MAIL_COMPONENTS, compose } from "@shing.wong/sure-ui/compos
 import { SKIN_MODULES } from "../src/skins/skins/index.ts";
 import { skinOverlay } from "../src/skins/engine.ts";
 import { buildSchemaInfo } from "@shing.wong/sure-accounting-model";
+import { resolveBuildFlags, writeGeneratedArtifacts } from "../../scripts/build-flags.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const UI_ROOT = resolve(here, "..");
+const REPO_ROOT = resolve(UI_ROOT, "..");
 const DIST = join(UI_ROOT, "dist");
 const GENERATED = join(UI_ROOT, "src", "generated");
 const require = createRequire(import.meta.url);
 const THEMES = ["nord", "forest", "dracula", "dark", "positronic", "vision-system", "vision-atkinson"];
 const UI_COMPONENTS = COMPONENTS.filter((name) => !MAIL_COMPONENTS.includes(name));
+const GENERATED_COMPONENT_FILES = ["form.ts", "data-table.ts", "tree-table.ts", "split-line-editor.ts", "approval-banner.ts"];
 
 function schemaFor(tableName) {
   const full = buildSchemaInfo({ profile: "all" });
@@ -40,8 +43,10 @@ function storeComponent(name) {
 }
 
 async function generateComponents() {
-  await rm(GENERATED, { recursive: true, force: true });
   await mkdir(GENERATED, { recursive: true });
+  for (const file of GENERATED_COMPONENT_FILES) {
+    await rm(join(GENERATED, file), { force: true });
+  }
   const definitions = [
     { file: "form.ts", table: "accounts", component: "form", exportName: "AccountForm" },
     { file: "data-table.ts", table: "transactions", component: "data-table", exportName: "DataTable" },
@@ -81,12 +86,14 @@ async function generateComponents() {
 }
 
 async function main() {
+  const flags = resolveBuildFlags();
+  writeGeneratedArtifacts(flags);
   await rm(DIST, { recursive: true, force: true });
   await mkdir(join(DIST, "themes"), { recursive: true });
   await mkdir(join(DIST, "skins"), { recursive: true });
   const generatedCount = await generateComponents();
-  await build({
-    absWorkingDir: resolve(UI_ROOT, ".."),
+  const buildResult = await build({
+    absWorkingDir: REPO_ROOT,
     entryPoints: [join(UI_ROOT, "src", "main.ts")],
     outfile: join(DIST, "app.js"),
     bundle: true,
@@ -97,7 +104,24 @@ async function main() {
     minify: true,
     legalComments: "none",
     logLevel: "warning",
+    metafile: true,
+    define: {
+      __SURE_INVENTORY_ENABLED__: flags.inventory ? "true" : "false",
+      __SURE_PAYROLL_ENABLED__: flags.payroll ? "true" : "false",
+      __SURE_PROJECTS_ENABLED__: flags.projects ? "true" : "false",
+      __SURE_ENTERPRISE_DEMO__: flags.enterpriseDemo ? "true" : "false",
+    },
   });
+  await writeFile(join(DIST, "app.metafile.json"), JSON.stringify(buildResult.metafile, null, 2), "utf8");
+  if (!flags.inventory && !flags.payroll && !flags.projects && !flags.enterpriseDemo) {
+    const forbidden = /(?:^|\/)(?:packages\/(?:inventory|payroll|projects)\/|ui\/src\/optional\/|node_modules\/@shing\.wong\/sure-accounting-(?:inventory|payroll|projects)\/)/;
+    const leaked = Object.keys(buildResult.metafile.inputs)
+      .map((input) => input.replaceAll("\\", "/"))
+      .filter((input) => forbidden.test(input) || forbidden.test(relative(REPO_ROOT, resolve(REPO_ROOT, input)).replaceAll("\\", "/")));
+    if (leaked.length > 0) {
+      throw new Error(`Flag-OFF UI build leaked optional modules into app.js: ${leaked.join(", ")}`);
+    }
+  }
   await cp(join(UI_ROOT, "index.html"), join(DIST, "index.html"));
   await cp(join(UI_ROOT, "src", "app.css"), join(DIST, "app.css"));
   for (const theme of THEMES) {

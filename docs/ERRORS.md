@@ -62,6 +62,23 @@ In `--agent` mode, stdout emits `{ "ok": false, "code": "E_...", "error": "...",
 | `E_RECONCILIATION_MISMATCH` | `host` | `409` | `1` | Bank line/session reconciliation cannot match or close: statement amount differs from the GL split or unmatched lines/difference remain; match or exclude lines and retry. |
 | `E_BRANDING_INVALID` | `host` | `422` | `1` | Invalid company branding input: text/contact/color/prefix/pattern validation failure, remote URL/`src`/HTML logo attempt, invalid UTF-8 base64, or missing/unknown assigned user; correct the payload and retry. |
 | `E_SVG` | `host` | `422` | `1` | Inline SVG logo rejected by `@shing.wong/sure-document` `sanitizeInlineSvg` (`E_SVG`): malformed XML, non-allowlisted element/attribute, script/event handler/`foreignObject`/nested `<svg>`/CSS `url()`/`@import`/external `href`, invalid options/alt, or over 32 KiB / 512 elements / depth 32; supply safe inline SVG vector markup (`E_ASYNC` for non-empty image `src` remains rejected by the document layer). |
+| `E_MODULE_DISABLED` | `host` | `503` | `1` | Optional module operation requested while the build flag is OFF, the module is disabled for the active company, or a required prerequisite module is not installed. |
+| `E_MODULE_DEPENDENCY_BLOCKED` | `host` | `409` | `1` | Module disable refused because in-flight mutable documents, active reservations, or a dependent optional module require it; finish or settle the work before disabling. |
+| `E_INVENTORY_NOT_FOUND` | `host` | `404` | `1` | Referenced inventory location, item, stock, serial, movement, count or count line does not exist in the active company/book scope. |
+| `E_INVENTORY_INSUFFICIENT_STOCK` | `host` | `409` | `1` | Requested inventory issue/reservation exceeds available stock (`qty_on_hand - qty_reserved`) or violates non-negative stock invariants. |
+| `E_INVENTORY_SERIAL_CONFLICT` | `host` | `409` | `1` | Serial number already exists for the item or its transition (reserved/issued/returned) is invalid for the requested inventory operation. |
+| `E_INVENTORY_IMMUTABLE` | `host` | `409` | `1` | Attempted to mutate a posted/immutable inventory movement, count, or serialized issue; use a reversing movement or new count instead. |
+| `E_PAYROLL_NOT_FOUND` | `host` | `404` | `1` | Referenced payroll location, employee, deduction plan, schedule, run or run line does not exist in the active company/book scope. |
+| `E_PAYROLL_INVALID_STATE` | `host` | `409` | `1` | Payroll run/line lifecycle transition is invalid for the current `accounting_status`/`payment_status` (for example approving a draft or posting an unapproved run). |
+| `E_PAYROLL_SOD_VIOLATION` | `host` | `403` | `3` | Payroll separation-of-duties rule violated: creator cannot approve/post on a non-demo company unless the documented demo-only override is explicitly enabled and audited. |
+| `E_PAYROLL_NEGATIVE_NET` | `host` | `422` | `1` | Calculated employee net pay would be negative after taxes and deductions; refuse the run or adjust deductions/inputs. |
+| `E_PAYROLL_INVALID_BANK` | `host` | `422` | `1` | Employee bank routing number failed the ABA 9-digit mod-10 checksum or bank account data is invalid. |
+| `E_PAYROLL_UNSUPPORTED_SCENARIO` | `host` | `422` | `1` | Payroll input falls outside the controlled preview engine scope (non-LA work state, NRA, statutory employee, multi-state, blended tipped overtime, amended payroll, non-USD, child-support/levy tier). |
+| `E_PII_KEY_CONFIG` | `host` | `500` | `1` | Payroll PII encryption key (`SURE_ACCOUNTING_PII_KEY` / `SURE_ACCOUNTING_PII_OLD_KEYS`) is missing, invalid, or the ciphertext envelope cannot be decrypted. |
+| `E_PROJECT_NOT_FOUND` | `host` | `404` | `1` | Referenced project proposal, line, time entry, expense, job or commission does not exist in the active company/book scope. |
+| `E_PROJECT_INVALID_STATE` | `host` | `409` | `1` | Project/proposal/commission transition is invalid for its current status (for example winning a draft proposal or converting a non-won proposal). |
+| `E_PROJECT_ALREADY_BILLED` | `host` | `409` | `1` | Proposal or time/expense row was already converted to an invoice; refuse double-billing. |
+| `E_COMMISSION_ALREADY_PAID` | `host` | `409` | `1` | Sales commission was already marked paid by a payroll run or is in recovery pending state; refuse double payment. |
 
 
 ## HTTP / Web Host Notes (Phase 4B)

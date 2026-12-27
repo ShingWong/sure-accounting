@@ -4,6 +4,30 @@
 All notable changes to `sure-accounting` are documented here. This project
 follows semantic versioning for its scoped packages.
 
+## [Unreleased] — 2026-12-26 (Stage 0 optional-module host foundation)
+
+No version bump, tag, npm publication or GitHub release is part of this change.
+
+- **Shared host contracts:** added `tx-context.ts` (`ExecutionContext` bound to
+  a single DB transaction, deterministic `deriveStepIdempotencyKey`, payload
+  consistency 409 checks, transient-only serialization retry), transaction-bound
+  `createInvoiceInTransaction` / `createJobInTransaction` subledger helpers with
+  thin opening wrappers, `modules-policy.ts` (build flag && per-company opt-in &&
+  prerequisites effective-module resolution and fail-closed disable policy) and
+  host-owned `GET /api/portfolio` aggregation.
+- **Build flags & scaffolds:** added `.env.local`-driven build flag generation
+  (`scripts/build-flags.mjs`, `scripts/build.mjs`, `scripts/test.mjs`), zero-import
+  generated optional registries with UI esbuild `define`s + metafile zero-byte
+  proof, and empty typed scaffolds for `packages/inventory`, `packages/payroll`
+  and `packages/projects`.
+- **Schema/WORM/auth:** added `companies.enabled_modules_json`, the 9-role
+  `company_memberships` CHECK rebuild migration, WORM snapshot v2 metadata with
+  fail-closed restore validation, 17 additive `E_*` codes, and additive
+  `payroll_clerk`/`payroll_approver` RBAC + SoD policy. Session responses now
+  expose `buildFlags`/`companyModules`; `PATCH /api/companies/:id/modules` and
+  is_demo API immutability are enforced; reports dispatch optionally delegates
+  through the generated registry.
+
 ## [Unreleased] — 2026-12-26 (Users & Roles multi-role assignments, active company persistence, self-service password change)
 
 No version bump, tag, npm publication or GitHub release is part of this change.

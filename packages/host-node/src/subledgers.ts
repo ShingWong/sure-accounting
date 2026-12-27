@@ -8,7 +8,7 @@
 // by the default Core GL entrypoint.
 
 import { createHash } from "node:crypto";
-import type { StoreDriver, StoreExecutor, StoreValue } from "@shing.wong/sure-store";
+import type { StoreDriver, StoreExecutor, StoreTransaction, StoreValue } from "@shing.wong/sure-store";
 import {
   addRational,
   compareRational,
@@ -20,6 +20,7 @@ import {
 } from "@shing.wong/sure-accounting-model";
 import { AccountingError } from "./errors.js";
 import { placeholderFor } from "./driver.js";
+import { assertIdempotencyPayloadConsistency } from "./tx-context.js";
 import { boolParam, newId, readBool } from "./schema.js";
 import type { AccountingStore, TransactionRecord } from "./store.js";
 import {
@@ -327,7 +328,7 @@ async function tableExists(executor: Executor, table: string): Promise<boolean> 
   }
 }
 
-async function requireSubledgerSchema(driver: StoreDriver, extra: string[] = []): Promise<void> {
+async function requireSubledgerSchema(driver: Executor, extra: string[] = []): Promise<void> {
   const required = ["customers", "vendors", "invoices", "invoice_entries", "invoice_payments", ...extra];
   for (const table of required) {
     if (!(await tableExists(driver, table))) {
@@ -373,7 +374,7 @@ async function flushIfStrict(store: AccountingStore, strict: boolean, companyId:
   if (strict) await store.flushStrictWorm(companyId, bookId);
 }
 
-async function assertBookScope(driver: StoreDriver, scope: ReportScope): Promise<{ id: string; companyId: string; name: string }> {
+async function assertBookScope(driver: Executor, scope: ReportScope): Promise<{ id: string; companyId: string; name: string }> {
   const rows = await driver.query(
     `SELECT id, company_id, name FROM books WHERE id = ${ph(driver, 1)} AND company_id = ${ph(driver, 2)}`,
     [scope.bookId, scope.companyId],
@@ -591,7 +592,7 @@ export async function listVendors(
   return rows.map((row) => mapContact(row, "vendor"));
 }
 
-export async function getCustomer(driver: StoreDriver, input: { companyId?: string; bookId: string; id: string }): Promise<ContactRecord> {
+export async function getCustomer(driver: Executor, input: { companyId?: string; bookId: string; id: string }): Promise<ContactRecord> {
   await requireSubledgerSchema(driver);
   const scope = scopeOf(input);
   const rows = await driver.query(
@@ -602,7 +603,7 @@ export async function getCustomer(driver: StoreDriver, input: { companyId?: stri
   return mapContact(rows[0], "customer");
 }
 
-export async function getVendor(driver: StoreDriver, input: { companyId?: string; bookId: string; id: string }): Promise<ContactRecord> {
+export async function getVendor(driver: Executor, input: { companyId?: string; bookId: string; id: string }): Promise<ContactRecord> {
   await requireSubledgerSchema(driver);
   const scope = scopeOf(input);
   const rows = await driver.query(
@@ -821,18 +822,18 @@ export async function listCostCenters(driver: StoreDriver, input: { companyId?: 
   }));
 }
 
-export async function createJob(
-  driver: StoreDriver,
+export async function createJobInTransaction(
+  tx: StoreTransaction,
   input: { id?: string; companyId?: string; bookId: string; code: string; name: string; customerId?: string | null },
 ): Promise<DimensionRecord> {
   const scope = scopeOf(input);
-  await assertBookScope(driver, scope);
+  await assertBookScope(tx, scope);
   if (input.customerId) {
-    await getCustomer(driver, { ...scope, id: input.customerId });
+    await getCustomer(tx, { ...scope, id: input.customerId });
   }
   const id = input.id ?? newId();
   const now = new Date().toISOString();
-  await insertRow(driver, "jobs", {
+  await insertRow(tx, "jobs", {
     id,
     company_id: scope.companyId,
     book_id: scope.bookId,
@@ -845,6 +846,13 @@ export async function createJob(
     updated_at: now,
   });
   return { id, companyId: scope.companyId, bookId: scope.bookId, code: input.code, name: input.name, status: "active", version: 1 };
+}
+
+export async function createJob(
+  driver: StoreDriver,
+  input: { id?: string; companyId?: string; bookId: string; code: string; name: string; customerId?: string | null },
+): Promise<DimensionRecord> {
+  return driver.withTransaction((tx) => createJobInTransaction(tx, input));
 }
 
 export async function listJobs(driver: StoreDriver, input: { companyId?: string; bookId: string }): Promise<DimensionRecord[]> {
@@ -1084,7 +1092,7 @@ interface PreparedInvoiceLine {
 }
 
 async function prepareInvoiceLines(
-  driver: StoreDriver,
+  driver: Executor,
   scope: ReportScope,
   currencyId: string,
   lines: readonly InvoiceLineInput[],
@@ -1175,14 +1183,75 @@ async function prepareInvoiceLines(
   return { prepared, subtotal, tax, total: rationalAdd(subtotal, tax, "invoice total") };
 }
 
-export async function createInvoice(
-  driver: StoreDriver,
+export interface CreateInvoiceTransactionOptions {
+  readonly wormSchema?: boolean;
+  readonly now?: Date;
+}
+
+export interface CreateInvoiceTransactionResult {
+  readonly invoice: InvoiceRecord;
+  readonly replayed: boolean;
+  readonly strict: boolean;
+}
+
+interface InvoiceFinancialPayload {
+  docType: InvoiceDocType;
+  number: string;
+  contactId: string;
+  issueDate: string;
+  dueDate: string;
+  currencyId: string;
+  memo: string | null;
+  lines: Array<{
+    description: string;
+    accountId: string;
+    quantity: RationalAmount;
+    unitPrice: RationalAmount;
+    amount: RationalAmount;
+    taxCode: string | null;
+    taxAmount: RationalAmount;
+    costCenterId: string | null;
+    jobId: string | null;
+  }>;
+}
+
+function normalizeInvoicePayload(payload: InvoiceFinancialPayload): Record<string, unknown> {
+  return {
+    docType: payload.docType,
+    number: payload.number,
+    contactId: payload.contactId,
+    issueDate: payload.issueDate,
+    dueDate: payload.dueDate,
+    currencyId: payload.currencyId,
+    memo: payload.memo,
+    lines: payload.lines.map((line) => ({
+      description: line.description,
+      accountId: line.accountId,
+      quantity: wireRational(line.quantity),
+      unitPrice: wireRational(line.unitPrice),
+      amount: wireRational(line.amount),
+      taxCode: line.taxCode,
+      taxAmount: wireRational(line.taxAmount),
+      costCenterId: line.costCenterId,
+      jobId: line.jobId,
+    })),
+  };
+}
+
+/**
+ * Core invoice-creation path. Must run inside a caller-owned transaction via
+ * the transaction-bound handle so invoice rows, entries and WORM events commit
+ * or roll back atomically with surrounding financial mutations.
+ */
+export async function createInvoiceInTransaction(
+  tx: StoreTransaction,
   store: AccountingStore,
   input: CreateInvoiceInput,
-): Promise<{ invoice: InvoiceRecord; replayed: boolean }> {
+  options: CreateInvoiceTransactionOptions = {},
+): Promise<CreateInvoiceTransactionResult> {
   const scope = scopeOf(input);
-  await requireSubledgerSchema(driver);
-  await assertBookScope(driver, scope);
+  await requireSubledgerSchema(tx);
+  await assertBookScope(tx, scope);
   const docType = input.docType;
   if (!DOC_TYPES.includes(docType)) {
     throw new AccountingError("E_CLI_ARGS", `docType must be one of ${DOC_TYPES.join(", ")}`);
@@ -1196,136 +1265,177 @@ export async function createInvoice(
   }
   if (input.lines.length > 256) throw new AccountingError("E_CLI_ARGS", "invoice exceeds 256 lines");
   if (!input.currencyId) throw new AccountingError("E_CLI_ARGS", "currencyId is required");
-  const currencyRows = await driver.query(
-    `SELECT id FROM commodities WHERE company_id = ${ph(driver, 1)} AND (id = ${ph(driver, 2)} OR (namespace = ${ph(driver, 3)} AND upper(mnemonic) = upper(${ph(driver, 4)}))) LIMIT 1`,
+  const memo = optionalText(input.memo, "memo", 2000);
+  const idempotencyKey = optionalText(input.idempotencyKey, "idempotencyKey", 200);
+  const createdBy = optionalText(input.createdBy, "createdBy", 128);
+  const currencyRows = await tx.query(
+    `SELECT id FROM commodities WHERE company_id = ${ph(tx, 1)} AND (id = ${ph(tx, 2)} OR (namespace = ${ph(tx, 3)} AND upper(mnemonic) = upper(${ph(tx, 4)}))) LIMIT 1`,
     [scope.companyId, input.currencyId, "CURRENCY", input.currencyId],
   );
   if (!currencyRows[0]) throw new AccountingError("E_CLI_ARGS", `currency "${input.currencyId}" does not exist in company`);
   const resolvedCurrencyId = String(currencyRows[0].id);
   const contactType = CONTACT_TYPE_FOR[docType];
   if (contactType === "customer") {
-    await getCustomer(driver, { ...scope, id: input.contactId });
+    await getCustomer(tx, { ...scope, id: input.contactId });
   } else {
-    await getVendor(driver, { ...scope, id: input.contactId });
+    await getVendor(tx, { ...scope, id: input.contactId });
   }
+  const { prepared, subtotal, tax, total } = await prepareInvoiceLines(tx, scope, resolvedCurrencyId, input.lines);
   // Resolve existing idempotency key replay before inserting.
-  if (input.idempotencyKey) {
-    const existing = await driver.query(
-      `SELECT * FROM invoices WHERE book_id = ${ph(driver, 1)} AND idempotency_key = ${ph(driver, 2)}`,
-      [scope.bookId, input.idempotencyKey],
+  if (idempotencyKey) {
+    const existing = await tx.query(
+      `SELECT * FROM invoices WHERE book_id = ${ph(tx, 1)} AND idempotency_key = ${ph(tx, 2)}`,
+      [scope.bookId, idempotencyKey],
     );
     if (existing[0]) {
-      const invoice = await getInvoice(driver, { ...scope, id: String(existing[0].id) });
-      if (
-        invoice.docType === docType &&
-        invoice.number === number &&
-        invoice.contactId === input.contactId &&
-        invoice.issueDate === issueDate &&
-        invoice.currencyId === resolvedCurrencyId
-      ) {
-        return { invoice, replayed: true };
-      }
-      throw new AccountingError("E_CONFLICT", `idempotency key "${input.idempotencyKey}" was reused with a different invoice payload`);
+      const invoice = await getInvoiceWith(tx, scope, String(existing[0].id));
+      assertIdempotencyPayloadConsistency(
+        idempotencyKey,
+        normalizeInvoicePayload({
+          docType: invoice.docType,
+          number: invoice.number,
+          contactId: invoice.contactId,
+          issueDate: invoice.issueDate,
+          dueDate: invoice.dueDate,
+          currencyId: invoice.currencyId,
+          memo: invoice.memo,
+          lines: invoice.entries.map((entry) => ({
+            description: entry.description,
+            accountId: entry.accountId,
+            quantity: entry.quantity,
+            unitPrice: entry.unitPrice,
+            amount: entry.amount,
+            taxCode: entry.taxCode,
+            taxAmount: entry.taxAmount,
+            costCenterId: entry.costCenterId,
+            jobId: entry.jobId,
+          })),
+        }),
+        normalizeInvoicePayload({
+          docType,
+          number,
+          contactId: input.contactId,
+          issueDate,
+          dueDate,
+          currencyId: resolvedCurrencyId,
+          memo,
+          lines: prepared,
+        }),
+      );
+      return { invoice, replayed: true, strict: false };
     }
   }
-  const duplicate = await driver.query(
-    `SELECT id FROM invoices WHERE book_id = ${ph(driver, 1)} AND doc_type = ${ph(driver, 2)} AND number = ${ph(driver, 3)}`,
+  const duplicate = await tx.query(
+    `SELECT id FROM invoices WHERE book_id = ${ph(tx, 1)} AND doc_type = ${ph(tx, 2)} AND number = ${ph(tx, 3)}`,
     [scope.bookId, docType, number],
   );
   if (duplicate[0]) {
     throw new AccountingError("E_CONFLICT", `${docType} number "${number}" already exists in the active book`);
   }
-  const { prepared: preparedLines, subtotal, tax, total } = await prepareInvoiceLines(driver, scope, resolvedCurrencyId, input.lines);
-  const prepared = preparedLines;
   const id = input.id ?? newId();
-  const now = new Date().toISOString();
-  const hasWorm = await store.hasWormSchema();
+  const now = (options.now ?? new Date()).toISOString();
+  const hasWorm = options.wormSchema === true;
   let strict = false;
   try {
-    await driver.withTransaction(async (tx) => {
-      await insertRow(tx, "invoices", {
-        id,
-        company_id: scope.companyId,
-        book_id: scope.bookId,
-        doc_type: docType,
-        number,
-        contact_type: contactType,
-        contact_id: input.contactId,
-        issue_date: issueDate,
-        due_date: dueDate,
-        currency_id: resolvedCurrencyId,
-        memo: optionalText(input.memo, "memo", 2000),
-        subtotal_num: subtotal.num,
-        subtotal_denom: subtotal.denom,
-        tax_num: tax.num,
-        tax_denom: tax.denom,
-        total_num: total.num,
-        total_denom: total.denom,
-        status: "draft",
-        gl_tx_id: null,
-        created_by: optionalText(input.createdBy, "createdBy", 128),
-        approved_by: null,
-        posted_by: null,
-        posted_at: null,
-        idempotency_key: optionalText(input.idempotencyKey, "idempotencyKey", 200),
-        version: 1,
-        created_at: now,
-        updated_at: now,
-      });
-      for (let index = 0; index < prepared.length; index += 1) {
-        const line = prepared[index]!;
-        await insertRow(tx, "invoice_entries", {
-          id: newId(),
-          company_id: scope.companyId,
-          invoice_id: id,
-          line_no: index,
-          description: line.description,
-          account_id: line.accountId,
-          quantity_num: line.quantity.num,
-          quantity_denom: line.quantity.denom,
-          unit_price_num: line.unitPrice.num,
-          unit_price_denom: line.unitPrice.denom,
-          amount_num: line.amount.num,
-          amount_denom: line.amount.denom,
-          tax_code: line.taxCode,
-          tax_amount_num: line.taxAmount.num,
-          tax_amount_denom: line.taxAmount.denom,
-          cost_center_id: line.costCenterId,
-          job_id: line.jobId,
-        });
-      }
-      const event = await appendWormEventSafe(store, tx, {
-        companyId: scope.companyId,
-        bookId: scope.bookId,
-        eventType: "subledger.invoice.created",
-        objId: id,
-        payload: {
-          documentType: docType,
-          documentId: id,
-          number,
-          contactType,
-          contactId: input.contactId,
-          currencyId: resolvedCurrencyId,
-          issueDate,
-          dueDate,
-          subtotal: wireRational(subtotal),
-          tax: wireRational(tax),
-          total: wireRational(total),
-          lines: prepared.length,
-        },
-        actor: input.createdBy ?? null,
-        occurredAt: now,
-      }, hasWorm);
-      if (event?.strict) strict = true;
+    await insertRow(tx, "invoices", {
+      id,
+      company_id: scope.companyId,
+      book_id: scope.bookId,
+      doc_type: docType,
+      number,
+      contact_type: contactType,
+      contact_id: input.contactId,
+      issue_date: issueDate,
+      due_date: dueDate,
+      currency_id: resolvedCurrencyId,
+      memo,
+      subtotal_num: subtotal.num,
+      subtotal_denom: subtotal.denom,
+      tax_num: tax.num,
+      tax_denom: tax.denom,
+      total_num: total.num,
+      total_denom: total.denom,
+      status: "draft",
+      gl_tx_id: null,
+      created_by: createdBy,
+      approved_by: null,
+      posted_by: null,
+      posted_at: null,
+      idempotency_key: idempotencyKey,
+      version: 1,
+      created_at: now,
+      updated_at: now,
     });
+    for (let index = 0; index < prepared.length; index += 1) {
+      const line = prepared[index]!;
+      await insertRow(tx, "invoice_entries", {
+        id: newId(),
+        company_id: scope.companyId,
+        invoice_id: id,
+        line_no: index,
+        description: line.description,
+        account_id: line.accountId,
+        quantity_num: line.quantity.num,
+        quantity_denom: line.quantity.denom,
+        unit_price_num: line.unitPrice.num,
+        unit_price_denom: line.unitPrice.denom,
+        amount_num: line.amount.num,
+        amount_denom: line.amount.denom,
+        tax_code: line.taxCode,
+        tax_amount_num: line.taxAmount.num,
+        tax_amount_denom: line.taxAmount.denom,
+        cost_center_id: line.costCenterId,
+        job_id: line.jobId,
+      });
+    }
+    const event = await appendWormEventSafe(store, tx, {
+      companyId: scope.companyId,
+      bookId: scope.bookId,
+      eventType: "subledger.invoice.created",
+      objId: id,
+      payload: {
+        documentType: docType,
+        documentId: id,
+        number,
+        contactType,
+        contactId: input.contactId,
+        currencyId: resolvedCurrencyId,
+        issueDate,
+        dueDate,
+        subtotal: wireRational(subtotal),
+        tax: wireRational(tax),
+        total: wireRational(total),
+        lines: prepared.length,
+      },
+      actor: createdBy,
+      occurredAt: now,
+    }, hasWorm);
+    if (event?.strict) strict = true;
   } catch (error) {
+    if (error instanceof AccountingError) throw error;
     if (/unique constraint|duplicate key|UNIQUE constraint/i.test(errorMessage(error))) {
       throw new AccountingError("E_CONFLICT", `${docType} number "${number}" or idempotency key already exists`);
     }
     throw error;
   }
-  await flushIfStrict(store, strict, scope.companyId, scope.bookId);
-  return { invoice: await getInvoice(driver, { ...scope, id }), replayed: false };
+  return { invoice: await getInvoiceWith(tx, scope, id), replayed: false, strict };
+}
+
+export async function createInvoice(
+  driver: StoreDriver,
+  store: AccountingStore,
+  input: CreateInvoiceInput,
+): Promise<{ invoice: InvoiceRecord; replayed: boolean }> {
+  const hasWorm = await store.hasWormSchema();
+  const outcome = await driver.withTransaction((tx) =>
+    createInvoiceInTransaction(tx, store, input, { wormSchema: hasWorm }),
+  );
+  const scope = scopeOf(input);
+  if (outcome.strict) await flushIfStrict(store, true, scope.companyId, scope.bookId);
+  return {
+    invoice: await getInvoice(driver, { ...scope, id: outcome.invoice.id }),
+    replayed: outcome.replayed,
+  };
 }
 
 export interface UpdateInvoiceInput {

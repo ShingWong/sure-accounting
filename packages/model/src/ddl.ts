@@ -123,7 +123,7 @@ function indexName(table: TableSpec, index: IndexSpec): string {
   return `${table.name}_${index.columns.join("_")}_${suffix}`;
 }
 
-function renderIndex(engine: SupportedEngine, table: TableSpec, index: IndexSpec): string {
+export function renderIndex(engine: SupportedEngine, table: TableSpec, index: IndexSpec): string {
   const columns = index.columns.map((name) => quoteIdentifier(engine, name)).join(", ");
   const unique = index.unique ? "UNIQUE " : "";
   const where = index.where ? ` WHERE ${index.where}` : "";

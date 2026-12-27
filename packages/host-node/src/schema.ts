@@ -10,18 +10,25 @@ import {
   renderIntrospection,
   writeSchemaVersion,
   type StoreDriver,
+  type StoreExecutor,
   type StoreValue,
 } from "@shing.wong/sure-store";
 import {
   ALL_MODULES,
   CORE_MODULES,
   SCHEMA_VERSION,
+  TABLES,
+  renderColumnType,
+  renderCreateTable,
+  renderIndex,
   renderSchemaDdl,
   resolveModuleSelection,
   type ModuleName,
   type RenderedDdl,
   type SupportedEngine as ModelEngine,
+  type TableSpec,
 } from "@shing.wong/sure-accounting-model";
+import { OPTIONAL_MODULE_NAMES, getOptionalTableSpecs } from "./generated/optional-registry.js";
 import { AccountingError } from "./errors.js";
 import { contractDocument, placeholderFor } from "./driver.js";
 
@@ -92,148 +99,366 @@ async function ensureMetaTable(driver: StoreDriver): Promise<void> {
   );
 }
 
+function quoteSqlIdentifier(name: string): string {
+  return `"${name.replaceAll('"', '""')}"`;
+}
+
+function companyMembershipsSpec(): TableSpec {
+  const spec = TABLES.find((table) => table.name === "company_memberships");
+  if (!spec) throw new AccountingError("E_CLI_FAILED", "company_memberships table spec is missing");
+  return spec;
+}
+
+function companyMembershipRoles(): string[] {
+  const column = companyMembershipsSpec().columns.find((entry) => entry.name === "role");
+  return column?.enumValues ? [...column.enumValues] : [];
+}
+
+function splitOptionalModules(options: SchemaOptions): {
+  coreOptions: SchemaOptions;
+  optionalModules: string[];
+} {
+  if (!options.modules) return { coreOptions: options, optionalModules: [] };
+  const modelModules: string[] = [];
+  const optionalModules: string[] = [];
+  for (const candidate of options.modules) {
+    const name = String(candidate).trim();
+    if (!name) continue;
+    if ((OPTIONAL_MODULE_NAMES as readonly string[]).includes(name)) {
+      if (!optionalModules.includes(name)) optionalModules.push(name);
+      continue;
+    }
+    if (name === "inventory" || name === "payroll" || name === "projects") {
+      throw new AccountingError(
+        "E_MODULE_DISABLED",
+        `optional module "${name}" is not compiled into this build`,
+      );
+    }
+    modelModules.push(name);
+  }
+  const coreOptions: SchemaOptions =
+    modelModules.length > 0
+      ? { ...options, modules: modelModules }
+      : options.profile
+        ? { profile: options.profile }
+        : {};
+  return { coreOptions, optionalModules };
+}
+
+async function sqliteMembershipNeedsRoleCheckRebuild(driver: StoreDriver): Promise<boolean> {
+  try {
+    const rows = await driver.query(
+      `SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'company_memberships' LIMIT 1`,
+    );
+    const sql = rows[0]?.sql;
+    if (!sql) return false;
+    const text = String(sql);
+    return !text.includes("'payroll_clerk'") || !text.includes("'payroll_approver'");
+  } catch {
+    return false;
+  }
+}
+
+async function rebuildCompanyMembershipsSqlite(
+  tx: StoreExecutor,
+  engine: "sqlite" | "turso",
+): Promise<void> {
+  const spec = companyMembershipsSpec();
+  const tempSpec: TableSpec = { ...spec, name: "company_memberships__new" };
+  const info = await tx.query(`PRAGMA table_info("company_memberships")`);
+  const existingColumns = new Set(info.map((row) => String(row.name)));
+  const schemaRows = await tx.query(
+    `SELECT type, name, sql FROM sqlite_master WHERE tbl_name = 'company_memberships' AND sql IS NOT NULL`,
+  );
+  const triggers: string[] = [];
+  const customIndexes: string[] = [];
+  for (const row of schemaRows) {
+    const type = String(row.type);
+    const name = String(row.name);
+    const sql = String(row.sql);
+    if (type === "trigger") triggers.push(sql);
+    else if (type === "index") {
+      if (
+        name === "company_memberships_company_id_user_id_uniq" ||
+        name === "company_memberships_company_id_user_id_role_uniq"
+      ) {
+        continue;
+      }
+      customIndexes.push(sql);
+    }
+  }
+  const countBefore = Number(
+    (await tx.query(`SELECT COUNT(*) AS n FROM "company_memberships"`))[0]?.n ?? 0,
+  );
+  await tx.execute(`DROP TABLE IF EXISTS "company_memberships__new"`);
+  await tx.execute(renderCreateTable(engine, tempSpec));
+  const copyColumns = spec.columns
+    .map((column) => column.name)
+    .filter((name) => existingColumns.has(name));
+  if (copyColumns.length === 0) {
+    throw new AccountingError(
+      "E_CLI_FAILED",
+      "company_memberships migration could not determine copy columns",
+    );
+  }
+  const columnList = copyColumns.map(quoteSqlIdentifier).join(", ");
+  await tx.execute(
+    `INSERT INTO "company_memberships__new" (${columnList}) SELECT ${columnList} FROM "company_memberships"`,
+  );
+  const countAfter = Number(
+    (await tx.query(`SELECT COUNT(*) AS n FROM "company_memberships__new"`))[0]?.n ?? 0,
+  );
+  if (countAfter !== countBefore) {
+    throw new AccountingError(
+      "E_CLI_FAILED",
+      "company_memberships migration row count mismatch",
+      { before: countBefore, after: countAfter },
+    );
+  }
+  await tx.execute(`DROP TABLE "company_memberships"`);
+  await tx.execute(`ALTER TABLE "company_memberships__new" RENAME TO "company_memberships"`);
+  for (const sql of customIndexes) await tx.execute(sql);
+  for (const sql of triggers) await tx.execute(sql);
+}
+
+async function migrateCompanyMembershipsPostgres(tx: StoreExecutor): Promise<void> {
+  const rows = await tx.query(
+    `SELECT c.conname AS name, pg_get_constraintdef(c.oid) AS def ` +
+      `FROM pg_constraint c JOIN pg_class t ON t.oid = c.conrelid JOIN pg_namespace n ON n.oid = t.relnamespace ` +
+      `WHERE t.relname = 'company_memberships' AND n.nspname = current_schema() AND c.contype = 'c'`,
+  );
+  const roleChecks = rows.filter((row) => /\brole\b/i.test(String(row.def ?? "")));
+  if (
+    roleChecks.some((row) => {
+      const def = String(row.def ?? "");
+      return !def.includes("'payroll_clerk'") || !def.includes("'payroll_approver'");
+    })
+  ) {
+    for (const row of roleChecks) {
+      await tx.execute(
+        `ALTER TABLE "company_memberships" DROP CONSTRAINT IF EXISTS ${quoteSqlIdentifier(String(row.name))}`,
+      );
+    }
+    const values = companyMembershipRoles()
+      .map((value) => `'${value.replaceAll("'", "''")}'`)
+      .join(", ");
+    await tx.execute(
+      `ALTER TABLE "company_memberships" ADD CONSTRAINT "company_memberships_role_check" CHECK ("role" IN (${values}))`,
+    );
+  }
+}
+
+/** Apply selected optional-module tables/DDL inside one transaction. */
+export async function applyOptionalSchema(
+  driver: StoreDriver,
+  modules: readonly string[],
+): Promise<{ modules: string[]; tables: string[] }> {
+  const engine = assertEngine(driver);
+  const requested = [...new Set(modules.map((value) => String(value).trim()).filter(Boolean))];
+  if (requested.length === 0) return { modules: [], tables: [] };
+  for (const name of requested) {
+    if ((OPTIONAL_MODULE_NAMES as readonly string[]).includes(name)) continue;
+    if (name === "inventory" || name === "payroll" || name === "projects") {
+      throw new AccountingError(
+        "E_MODULE_DISABLED",
+        `optional module "${name}" is not compiled into this build`,
+      );
+    }
+    throw new AccountingError("E_CLI_ARGS", `unknown optional schema module "${name}"`);
+  }
+  const specs = await getOptionalTableSpecs(requested);
+  if (!specs || specs.length === 0) return { modules: requested, tables: [] };
+  await driver.withTransaction(async (tx) => {
+    for (const spec of specs) {
+      await tx.execute(renderCreateTable(engine, spec));
+    }
+    for (const spec of specs) {
+      for (const index of spec.indexes ?? []) {
+        await tx.execute(renderIndex(engine, spec, index));
+      }
+    }
+  });
+  return { modules: requested, tables: specs.map((spec) => spec.name) };
+}
+
 /** Apply the selected schema modules idempotently and write the schema version. */
 export async function applySchema(driver: StoreDriver, options: SchemaOptions = {}): Promise<RenderedDdl> {
   const engine = assertEngine(driver);
-  const modules = resolveModuleSelection(options);
+  const { coreOptions, optionalModules } = splitOptionalModules(options);
   await ensureMetaTable(driver);
-  const rendered = renderSchemaDdl(engine, options);
-  // One transaction batches DDL + schema-version write fsyncs (SQLite/Turso)
-  // and keeps schema application atomic across all three engines.
-  await driver.withTransaction(async (tx) => {
-    // Create tables first so in-place column upgrades can run before indexes.
-    const tableStatements: string[] = [];
-    const indexStatements: string[] = [];
-    for (const statement of rendered.statements) {
-      if (/^\s*CREATE\s+TABLE\b/i.test(statement)) tableStatements.push(statement);
-      else indexStatements.push(statement);
-    }
-    for (const statement of tableStatements) {
-      await tx.execute(statement);
-    }
-    // Idempotent column upgrades for databases created by earlier phases
-    // (Phase 5/6A ai_proposals lacked created_by/book_id/resulting_invoice_id;
-    // pre-RC2 companies lacked the additive is_demo marker).
-    const ph = (index: number) => placeholderFor(tx as never, index);
-    const columnsOf = async (table: string): Promise<string[]> => {
-      try {
-        if (engine === "postgres") {
-          const rows = await tx.query(
-            `SELECT column_name FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = ${ph(1)}`,
-            [table] as never[],
-          );
-          return rows.map((row) => String(row.column_name));
-        }
-        const rows = await tx.query(`PRAGMA table_info("${table}")`);
-        return rows.map((row) => String(row.name));
-      } catch {
-        return [];
+  const rendered = renderSchemaDdl(engine, coreOptions);
+  const sqliteMembershipMigration =
+    (engine === "sqlite" || engine === "turso") && (await sqliteMembershipNeedsRoleCheckRebuild(driver));
+  if (sqliteMembershipMigration) {
+    // PRAGMA foreign_keys is a no-op inside a transaction and must be toggled
+    // outside it on the exact same connection.
+    await driver.execute("PRAGMA foreign_keys = OFF");
+  }
+  try {
+    // One transaction batches DDL + schema-version write fsyncs (SQLite/Turso)
+    // and keeps schema application atomic across all three engines.
+    await driver.withTransaction(async (tx) => {
+      // Create tables first so in-place column upgrades can run before indexes.
+      const tableStatements: string[] = [];
+      const indexStatements: string[] = [];
+      for (const statement of rendered.statements) {
+        if (/^\s*CREATE\s+TABLE\b/i.test(statement)) tableStatements.push(statement);
+        else indexStatements.push(statement);
       }
-    };
-    const aiColumns = await columnsOf("ai_proposals");
-    if (aiColumns.length > 0) {
-      for (const column of ["created_by", "resulting_invoice_id", "book_id"]) {
-        if (!aiColumns.includes(column)) {
-          await tx.execute(`ALTER TABLE "ai_proposals" ADD COLUMN "${column}" TEXT`);
-        }
+      for (const statement of tableStatements) {
+        await tx.execute(statement);
       }
-    }
-    const companyColumns = await columnsOf("companies");
-    if (companyColumns.length > 0 && !companyColumns.includes("is_demo")) {
-      await tx.execute(
-        engine === "postgres"
-          ? `ALTER TABLE "companies" ADD COLUMN "is_demo" BOOLEAN NOT NULL DEFAULT FALSE`
-          : `ALTER TABLE "companies" ADD COLUMN "is_demo" BOOLEAN NOT NULL DEFAULT 0`,
-      );
-    }
-    // Separation-of-duties editor tracking added after RC2.
-    for (const table of ["transactions", "invoices"]) {
-      const tableColumns = await columnsOf(table);
-      if (tableColumns.length > 0 && !tableColumns.includes("last_edited_by")) {
-        await tx.execute(`ALTER TABLE "${table}" ADD COLUMN "last_edited_by" TEXT`);
-      }
-    }
-    // Member multi-role support: older databases had one row per (company,user)
-    // enforced by a unique index; replace it with the per-role uniqueness index
-    // rendered above so one user can hold multiple roles in the same company.
-    const membershipColumns = await columnsOf("company_memberships");
-    if (membershipColumns.length > 0) {
-      await tx.execute(`DROP INDEX IF EXISTS "company_memberships_company_id_user_id_uniq"`);
-    }
-    for (const statement of indexStatements) {
-      await tx.execute(statement);
-    }
-    // When multi-company is added to an existing simple-profile database,
-    // backfill companies rows for every orphaned books.company_id (default,
-    // etc.) so existing production data remains visible and selectable.
-    const bookColumns = await columnsOf("books");
-    const companyColumnsAfter = companyColumns.length > 0 ? await columnsOf("companies") : [];
-    if (bookColumns.length > 0 && companyColumnsAfter.length > 0) {
-      const existing = await tx.query(`SELECT id, slug FROM companies`);
-      const knownIds = new Set(existing.map((row) => String(row.id)));
-      const knownSlugs = new Set(existing.map((row) => String(row.slug)));
-      const orphanRows = await tx.query(
-        `SELECT DISTINCT company_id FROM books ORDER BY company_id`,
-      );
-      const timestamp = new Date().toISOString();
-      const boolFalse = boolParam({ engineName: engine }, false);
-      for (const row of orphanRows) {
-        const id = String(row.company_id ?? "default");
-        if (knownIds.has(id)) continue;
-        const bookRows = await tx.query(
-          `SELECT name FROM books WHERE company_id = ${ph(1)} ORDER BY created_at LIMIT 1`,
-          [id] as never[],
-        );
-        const bookName = bookRows[0]?.name ? String(bookRows[0].name) : id;
-        let currency = "USD";
+      // Idempotent column upgrades for databases created by earlier phases
+      // (Phase 5/6A ai_proposals lacked created_by/book_id/resulting_invoice_id;
+      // pre-RC2 companies lacked the additive is_demo marker).
+      const ph = (index: number) => placeholderFor(tx as never, index);
+      const columnsOf = async (table: string): Promise<string[]> => {
         try {
-          const commodityRows = await tx.query(
-            `SELECT mnemonic FROM commodities WHERE company_id = ${ph(1)} AND namespace = ${ph(2)} ORDER BY id LIMIT 1`,
-            [id, "CURRENCY"] as never[],
-          );
-          if (commodityRows[0]?.mnemonic) currency = String(commodityRows[0].mnemonic).toUpperCase();
-        } catch {
-          // keep USD fallback when commodities are absent or unreadable
-        }
-        const legalName = bookName && bookName !== id ? bookName : (id === "default" ? "Default Company" : id);
-        let slug = (id === "default" ? "default" : id).toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/^-+|-+$/g, "") || "company";
-        if (knownSlugs.has(slug)) {
-          let candidate = `${slug}-${id.slice(0, 8)}`;
-          let suffix = 2;
-          while (knownSlugs.has(candidate)) {
-            candidate = `${slug}-${id.slice(0, 8)}-${suffix}`;
-            suffix += 1;
+          if (engine === "postgres") {
+            const rows = await tx.query(
+              `SELECT column_name FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = ${ph(1)}`,
+              [table] as never[],
+            );
+            return rows.map((row) => String(row.column_name));
           }
-          slug = candidate;
+          const rows = await tx.query(`PRAGMA table_info("${table}")`);
+          return rows.map((row) => String(row.name));
+        } catch {
+          return [];
         }
-        const values = [
-          id,
-          slug,
-          legalName,
-          currency,
-          1,
-          "off",
-          0n,
-          1n,
-          boolFalse,
-          "outbox",
-          "active",
-          boolFalse,
-          1,
-          timestamp,
-          timestamp,
-        ];
-        const marks = values.map((_, index) => ph(index + 1)).join(", ");
-        await tx.execute(
-          `INSERT INTO companies (id, slug, legal_name, base_currency_code, fiscal_year_start_month, mfa_policy, sod_threshold_num, sod_threshold_denom, worm_enabled, worm_mode, status, is_demo, version, created_at, updated_at) VALUES (${marks})`,
-          values as never[],
-        );
-        knownIds.add(id);
-        knownSlugs.add(slug);
+      };
+      const aiColumns = await columnsOf("ai_proposals");
+      if (aiColumns.length > 0) {
+        for (const column of ["created_by", "resulting_invoice_id", "book_id"]) {
+          if (!aiColumns.includes(column)) {
+            await tx.execute(`ALTER TABLE "ai_proposals" ADD COLUMN "${column}" TEXT`);
+          }
+        }
       }
+      const companyColumns = await columnsOf("companies");
+      if (companyColumns.length > 0 && !companyColumns.includes("is_demo")) {
+        await tx.execute(
+          engine === "postgres"
+            ? `ALTER TABLE "companies" ADD COLUMN "is_demo" BOOLEAN NOT NULL DEFAULT FALSE`
+            : `ALTER TABLE "companies" ADD COLUMN "is_demo" BOOLEAN NOT NULL DEFAULT 0`,
+        );
+      }
+      if (companyColumns.length > 0 && !companyColumns.includes("enabled_modules_json")) {
+        await tx.execute(
+          `ALTER TABLE "companies" ADD COLUMN "enabled_modules_json" ${renderColumnType(engine, "json")}`,
+        );
+      }
+      // Separation-of-duties editor tracking added after RC2.
+      for (const table of ["transactions", "invoices"]) {
+        const tableColumns = await columnsOf(table);
+        if (tableColumns.length > 0 && !tableColumns.includes("last_edited_by")) {
+          await tx.execute(`ALTER TABLE "${table}" ADD COLUMN "last_edited_by" TEXT`);
+        }
+      }
+      // Member multi-role support: older databases had one row per (company,user)
+      // enforced by a unique index; replace it with the per-role uniqueness index
+      // rendered above so one user can hold multiple roles in the same company.
+      const membershipColumns = await columnsOf("company_memberships");
+      if (membershipColumns.length > 0) {
+        await tx.execute(`DROP INDEX IF EXISTS "company_memberships_company_id_user_id_uniq"`);
+        if (engine === "postgres") {
+          await migrateCompanyMembershipsPostgres(tx);
+        } else if (sqliteMembershipMigration) {
+          await rebuildCompanyMembershipsSqlite(tx, engine);
+        }
+      }
+      for (const statement of indexStatements) {
+        await tx.execute(statement);
+      }
+      if (sqliteMembershipMigration) {
+        const violations = await tx.query("PRAGMA foreign_key_check");
+        if (Array.isArray(violations) && violations.length > 0) {
+          throw new AccountingError(
+            "E_CLI_FAILED",
+            "foreign key check failed after company_memberships migration",
+            { violations: violations.slice(0, 10) },
+          );
+        }
+      }
+      // When multi-company is added to an existing simple-profile database,
+      // backfill companies rows for every orphaned books.company_id (default,
+      // etc.) so existing production data remains visible and selectable.
+      const bookColumns = await columnsOf("books");
+      const companyColumnsAfter = companyColumns.length > 0 ? await columnsOf("companies") : [];
+      if (bookColumns.length > 0 && companyColumnsAfter.length > 0) {
+        const existing = await tx.query(`SELECT id, slug FROM companies`);
+        const knownIds = new Set(existing.map((row) => String(row.id)));
+        const knownSlugs = new Set(existing.map((row) => String(row.slug)));
+        const orphanRows = await tx.query(
+          `SELECT DISTINCT company_id FROM books ORDER BY company_id`,
+        );
+        const timestamp = new Date().toISOString();
+        const boolFalse = boolParam({ engineName: engine }, false);
+        for (const row of orphanRows) {
+          const id = String(row.company_id ?? "default");
+          if (knownIds.has(id)) continue;
+          const bookRows = await tx.query(
+            `SELECT name FROM books WHERE company_id = ${ph(1)} ORDER BY created_at LIMIT 1`,
+            [id] as never[],
+          );
+          const bookName = bookRows[0]?.name ? String(bookRows[0].name) : id;
+          let currency = "USD";
+          try {
+            const commodityRows = await tx.query(
+              `SELECT mnemonic FROM commodities WHERE company_id = ${ph(1)} AND namespace = ${ph(2)} ORDER BY id LIMIT 1`,
+              [id, "CURRENCY"] as never[],
+            );
+            if (commodityRows[0]?.mnemonic) currency = String(commodityRows[0].mnemonic).toUpperCase();
+          } catch {
+            // keep USD fallback when commodities are absent or unreadable
+          }
+          const legalName = bookName && bookName !== id ? bookName : (id === "default" ? "Default Company" : id);
+          let slug = (id === "default" ? "default" : id).toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/^-+|-+$/g, "") || "company";
+          if (knownSlugs.has(slug)) {
+            let candidate = `${slug}-${id.slice(0, 8)}`;
+            let suffix = 2;
+            while (knownSlugs.has(candidate)) {
+              candidate = `${slug}-${id.slice(0, 8)}-${suffix}`;
+              suffix += 1;
+            }
+            slug = candidate;
+          }
+          const values = [
+            id,
+            slug,
+            legalName,
+            currency,
+            1,
+            "off",
+            0n,
+            1n,
+            boolFalse,
+            "outbox",
+            "active",
+            boolFalse,
+            1,
+            timestamp,
+            timestamp,
+          ];
+          const marks = values.map((_, index) => ph(index + 1)).join(", ");
+          await tx.execute(
+            `INSERT INTO companies (id, slug, legal_name, base_currency_code, fiscal_year_start_month, mfa_policy, sod_threshold_num, sod_threshold_denom, worm_enabled, worm_mode, status, is_demo, version, created_at, updated_at) VALUES (${marks})`,
+            values as never[],
+          );
+          knownIds.add(id);
+          knownSlugs.add(slug);
+        }
+      }
+      await writeSchemaVersion(tx, engine, tx.bindingName, rendered.schemaVersion, contractDocument());
+    });
+  } finally {
+    if (sqliteMembershipMigration) {
+      await driver.execute("PRAGMA foreign_keys = ON");
     }
-    await writeSchemaVersion(tx, engine, tx.bindingName, rendered.schemaVersion, contractDocument());
-  });
+  }
+  if (optionalModules.length > 0) {
+    await applyOptionalSchema(driver, optionalModules);
+  }
   return rendered;
 }
 
@@ -290,19 +515,24 @@ export async function schemaStatus(driver: StoreDriver, options: SchemaOptions =
   missingTables: string[];
   unexpectedTables: string[];
 }> {
-  const modules = resolveModuleSelection(options);
-  const rendered = renderSchemaDdl(assertEngine(driver), options);
+  const engine = assertEngine(driver);
+  const { coreOptions, optionalModules } = splitOptionalModules(options);
+  const modules = resolveModuleSelection(coreOptions);
+  const rendered = renderSchemaDdl(engine, coreOptions);
+  const optionalTables = optionalModules.length > 0
+    ? (await getOptionalTableSpecs(optionalModules)).map((spec) => spec.name)
+    : [];
   const actualTables = await introspectActualTables(driver);
-  const expected = new Set(rendered.tables);
+  const expected = new Set([...rendered.tables, ...optionalTables]);
   const actual = new Set(actualTables);
   return {
     engine: driver.engineName,
     schemaVersion: await readSchemaVersionSafe(driver),
     expectedVersion: SCHEMA_VERSION,
     modules,
-    expectedTables: rendered.tables,
+    expectedTables: [...expected],
     actualTables,
-    missingTables: rendered.tables.filter((name) => !actual.has(name)),
+    missingTables: [...expected].filter((name) => !actual.has(name)),
     unexpectedTables: actualTables.filter((name) => !expected.has(name)),
   };
 }
@@ -518,6 +748,17 @@ export async function createCompany(driver: StoreDriver, input: CreateCompanyInp
   bookId: string;
   seeded: boolean;
 }> {
+  if (
+    input &&
+    typeof input === "object" &&
+    (Object.prototype.hasOwnProperty.call(input, "isDemo") ||
+      Object.prototype.hasOwnProperty.call(input, "is_demo"))
+  ) {
+    throw new AccountingError(
+      "E_CLI_ARGS",
+      "is_demo is immutable and cannot be supplied through the company API",
+    );
+  }
   const rawId = (input.id ?? input.slug ?? "").trim().toLowerCase();
   const rawSlug = (input.slug ?? input.id ?? "").trim().toLowerCase();
   if (!rawId || !COMPANY_ID_RE.test(rawId)) {

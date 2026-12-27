@@ -1,0 +1,32 @@
+{
+  "$comment": "SPDX-License-Identifier: MIT",
+  "name": "@shing.wong/sure-accounting-inventory",
+  "version": "0.1.0-rc.4",
+  "private": true,
+  "description": "Optional perpetual inventory module (Stage 0 scaffold; implemented in Stage 1)",
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": ">=22"
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist",
+    "LICENSE"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "node --test test/*.test.mjs"
+  },
+  "dependencies": {
+    "@shing.wong/sure-accounting-model": "0.1.0-rc.4"
+  }
+}

@@ -45,6 +45,23 @@ export type AccountingErrorCode =
   | "E_RECONCILIATION_MISMATCH"
   | "E_BRANDING_INVALID"
   | "E_SVG"
+  | "E_MODULE_DISABLED"
+  | "E_MODULE_DEPENDENCY_BLOCKED"
+  | "E_INVENTORY_NOT_FOUND"
+  | "E_INVENTORY_INSUFFICIENT_STOCK"
+  | "E_INVENTORY_SERIAL_CONFLICT"
+  | "E_INVENTORY_IMMUTABLE"
+  | "E_PAYROLL_NOT_FOUND"
+  | "E_PAYROLL_INVALID_STATE"
+  | "E_PAYROLL_SOD_VIOLATION"
+  | "E_PAYROLL_NEGATIVE_NET"
+  | "E_PAYROLL_INVALID_BANK"
+  | "E_PAYROLL_UNSUPPORTED_SCENARIO"
+  | "E_PII_KEY_CONFIG"
+  | "E_PROJECT_NOT_FOUND"
+  | "E_PROJECT_INVALID_STATE"
+  | "E_PROJECT_ALREADY_BILLED"
+  | "E_COMMISSION_ALREADY_PAID"
   | "E_CLI_FAILED";
 
 interface ErrorMeta {
@@ -95,6 +112,23 @@ const ERROR_META: Record<AccountingErrorCode, ErrorMeta> = {
   E_RECONCILIATION_MISMATCH: { httpStatus: 409, exitCode: 1 },
   E_BRANDING_INVALID: { httpStatus: 422, exitCode: 1 },
   E_SVG: { httpStatus: 422, exitCode: 1 },
+  E_MODULE_DISABLED: { httpStatus: 503, exitCode: 1 },
+  E_MODULE_DEPENDENCY_BLOCKED: { httpStatus: 409, exitCode: 1 },
+  E_INVENTORY_NOT_FOUND: { httpStatus: 404, exitCode: 1 },
+  E_INVENTORY_INSUFFICIENT_STOCK: { httpStatus: 409, exitCode: 1 },
+  E_INVENTORY_SERIAL_CONFLICT: { httpStatus: 409, exitCode: 1 },
+  E_INVENTORY_IMMUTABLE: { httpStatus: 409, exitCode: 1 },
+  E_PAYROLL_NOT_FOUND: { httpStatus: 404, exitCode: 1 },
+  E_PAYROLL_INVALID_STATE: { httpStatus: 409, exitCode: 1 },
+  E_PAYROLL_SOD_VIOLATION: { httpStatus: 403, exitCode: 3 },
+  E_PAYROLL_NEGATIVE_NET: { httpStatus: 422, exitCode: 1 },
+  E_PAYROLL_INVALID_BANK: { httpStatus: 422, exitCode: 1 },
+  E_PAYROLL_UNSUPPORTED_SCENARIO: { httpStatus: 422, exitCode: 1 },
+  E_PII_KEY_CONFIG: { httpStatus: 500, exitCode: 1 },
+  E_PROJECT_NOT_FOUND: { httpStatus: 404, exitCode: 1 },
+  E_PROJECT_INVALID_STATE: { httpStatus: 409, exitCode: 1 },
+  E_PROJECT_ALREADY_BILLED: { httpStatus: 409, exitCode: 1 },
+  E_COMMISSION_ALREADY_PAID: { httpStatus: 409, exitCode: 1 },
   E_CLI_FAILED: { httpStatus: 500, exitCode: 1 },
 };
 

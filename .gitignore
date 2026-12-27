@@ -27,6 +27,9 @@ data/
 ui/src/generated/
 packages/reports/src/generated/
 
+# Build-time generated optional-module registry (build flags)
+packages/host-node/src/generated/
+
 # Build-time mirrored COA catalog inside the publishable host package
 packages/host-node/catalog/
 

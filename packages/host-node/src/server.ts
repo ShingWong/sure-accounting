@@ -17,10 +17,39 @@ import type { StoreDriver } from "@shing.wong/sure-store";
 import { AccountingError, type AccountingErrorCode } from "./errors.js";
 import { createAccountingAuth, type AccountingAuth, type RoleIdentity } from "./auth.js";
 import { placeholderFor } from "./driver.js";
-import { applySchema, createCompany, initCoreBook, listCompanies as discoverCompanies, readBool, readSchemaVersionSafe, SCHEMA_VERSION, type CompanySummary } from "./schema.js";
+import {
+  applyOptionalSchema,
+  applySchema,
+  createCompany,
+  initCoreBook,
+  listCompanies as discoverCompanies,
+  readBool,
+  type CompanySummary,
+} from "./schema.js";
 import { createAccountingStore, type AccountRecord, type PeriodRecord, type TransactionRecord, type SplitRecordInput } from "./store.js";
 import { openDriver, type OpenDriverOptions } from "./driver.js";
 import { listCoaTemplates, applyCoaTemplate } from "./coa.js";
+import {
+  BUILD_FLAGS,
+  OPTIONAL_MODULE_NAMES,
+  OPTIONAL_REPORT_IDS,
+  getOptionalReportCatalog,
+  handleOptionalApiRoute,
+  renderOptionalReport,
+} from "./generated/optional-registry.js";
+import {
+  DEFAULT_COMPANY_OPTIONAL_MODULES,
+  assertModuleDisableAllowed,
+  buildFlagForModule,
+  readStoredCompanyModules,
+  resolveEffectiveModules,
+  validateCompanyModulePatch,
+  writeStoredCompanyModules,
+  type CompanyModuleKey,
+  type CompanyOptionalModules,
+  type OptionalBuildFlags,
+} from "./modules-policy.js";
+import { buildOwnerPortfolio } from "./portfolio.js";
 import {
   sanitizeWormText,
   validateWormBackupId,
@@ -894,7 +923,46 @@ const ROSTER_ROLE_VALUES = new Set<string>([
   "ap_ar_clerk",
   "auditor",
   "agent_scoped",
+  "payroll_clerk",
+  "payroll_approver",
 ]);
+
+function buildFlagsPayload(): Required<OptionalBuildFlags> {
+  return {
+    inventory: BUILD_FLAGS.inventory === true,
+    payroll: BUILD_FLAGS.payroll === true,
+    projects: BUILD_FLAGS.projects === true,
+    enterpriseDemo: BUILD_FLAGS.enterpriseDemo === true,
+  };
+}
+
+function emptyCompanyModules(): CompanyOptionalModules {
+  return { ...DEFAULT_COMPANY_OPTIONAL_MODULES };
+}
+
+async function effectiveCompanyModules(
+  state: ServerState,
+  companyId: string | null | undefined,
+): Promise<CompanyOptionalModules> {
+  if (!companyId) return emptyCompanyModules();
+  const stored = await readStoredCompanyModules(state.driver, companyId);
+  return resolveEffectiveModules({
+    buildFlags: BUILD_FLAGS,
+    companyModules: stored,
+    installedModules: state.modules,
+  });
+}
+
+function optionalReportModuleEnabled(
+  reportType: string,
+  effective: CompanyOptionalModules,
+): boolean {
+  if (reportType.startsWith("inventory-")) return effective.inventory;
+  if (reportType.startsWith("project-") || reportType.startsWith("commission-")) return effective.projects;
+  if (reportType === "payroll-tax-summary") return effective.payroll;
+  if (reportType === "self-employed-tax") return effective.selfEmployedTax || effective.payroll;
+  return false;
+}
 
 function parseRosterRoles(body: Record<string, unknown>): string[] {
   let raw: unknown[];
@@ -1219,6 +1287,8 @@ async function sessionPayload(
       registrationOpen: await registrationOpen(state),
       csrfToken: ctx.csrfToken,
       modules: state.modules,
+      buildFlags: buildFlagsPayload(),
+      companyModules: emptyCompanyModules(),
       version: "0.1.0-rc.4",
     };
   }
@@ -1234,6 +1304,8 @@ async function sessionPayload(
       user: user ? { email: user.email, displayName: user.displayName } : null,
       csrfToken: ctx.csrfToken,
       modules: state.modules,
+      buildFlags: buildFlagsPayload(),
+      companyModules: emptyCompanyModules(),
       version: "0.1.0-rc.4",
     };
   }
@@ -1275,6 +1347,9 @@ async function sessionPayload(
       }
     }
   }
+  const companyModules = activeCompanyId
+    ? await effectiveCompanyModules(state, activeCompanyId)
+    : emptyCompanyModules();
   return {
     authActive: state.authActive,
     authenticated: true,
@@ -1288,6 +1363,8 @@ async function sessionPayload(
     baseCurrency,
     baseCurrencyId,
     modules: state.modules,
+    buildFlags: buildFlagsPayload(),
+    companyModules,
     version: "0.1.0-rc.4",
   };
 }
@@ -1652,6 +1729,15 @@ async function handleRequest(state: ServerState, req: IncomingMessage, res: Serv
         await requireSystemAdmin(state, ctx, "creating a company");
       }
       const body = await readJsonBody(req);
+      if (
+        Object.prototype.hasOwnProperty.call(body, "isDemo") ||
+        Object.prototype.hasOwnProperty.call(body, "is_demo")
+      ) {
+        throw new AccountingError(
+          "E_CLI_ARGS",
+          "is_demo is immutable and cannot be supplied through the company API",
+        );
+      }
       const created = await createCompany(state.driver, {
         ...(asOptionalString(body.id) ? { id: asOptionalString(body.id)! } : {}),
         ...(asOptionalString(body.slug) ? { slug: asOptionalString(body.slug)! } : {}),
@@ -1673,6 +1759,127 @@ async function handleRequest(state: ServerState, req: IncomingMessage, res: Serv
       await refreshCompanies(state);
       await broadcast(state, { entityType: "company", type: "reload", companyId: scope.companyId, bookId: scope.bookId });
       sendJson(res, 200, { ok: true, data: created });
+      return true;
+    }
+
+    const companyPatchMatch = /^\/api\/companies\/([^/]+)$/.exec(path);
+    if (method === "PATCH" && companyPatchMatch) {
+      const targetId = decodePathParam(companyPatchMatch[1]!);
+      await requireAuthorized(state, ctx, "company:manage", targetId);
+      const body = await readJsonBody(req);
+      if (
+        Object.prototype.hasOwnProperty.call(body, "isDemo") ||
+        Object.prototype.hasOwnProperty.call(body, "is_demo")
+      ) {
+        throw new AccountingError(
+          "E_CLI_ARGS",
+          "is_demo is immutable and cannot be supplied through the company API",
+        );
+      }
+      throw new AccountingError(
+        "E_CLI_UNSUPPORTED",
+        `PATCH /api/companies/${targetId} is not supported; use PATCH /api/companies/${targetId}/modules`,
+      );
+    }
+
+    const companyModulesMatch = /^\/api\/companies\/([^/]+)\/modules$/.exec(path);
+    if (method === "PATCH" && companyModulesMatch) {
+      const targetId = decodePathParam(companyModulesMatch[1]!);
+      const allCompanies = await discoverCompanies(state.driver, state.store);
+      if (!allCompanies.some((company) => company.id === targetId)) {
+        throw new AccountingError("E_COMPANY_NOT_FOUND", `company "${targetId}" does not exist`);
+      }
+      await requireAuthorized(state, ctx, "company:manage", targetId);
+      if (
+        state.authActive &&
+        state.auth &&
+        ctx.session &&
+        state.auth.isMfaEnabled(ctx.session.identity.id) &&
+        ctx.session.mfaVerified !== true
+      ) {
+        throw new AccountingError(
+          "E_MFA_REQUIRED",
+          "MFA verification is required before changing company modules",
+        );
+      }
+      const body = await readJsonBody(req);
+      const patch = validateCompanyModulePatch(body);
+      const current = await readStoredCompanyModules(state.driver, targetId);
+      const next: CompanyOptionalModules = {
+        inventory: patch.inventory ?? current.inventory,
+        payroll: patch.payroll ?? current.payroll,
+        projects: patch.projects ?? current.projects,
+        selfEmployedTax: patch.selfEmployedTax ?? current.selfEmployedTax,
+      };
+      for (const key of Object.keys(patch) as CompanyModuleKey[]) {
+        if (patch[key] !== true) continue;
+        if (!buildFlagForModule(key, BUILD_FLAGS)) {
+          throw new AccountingError(
+            "E_MODULE_DISABLED",
+            `optional module "${key}" is not compiled into this build`,
+          );
+        }
+        if (key === "inventory" || key === "payroll" || key === "projects") {
+          const subledgersInstalled =
+            state.modules.subledgers === true || (await tableExists(state.driver, "customers"));
+          if (!subledgersInstalled) {
+            throw new AccountingError(
+              "E_MODULE_DISABLED",
+              `optional module "${key}" requires the subledgers schema module`,
+            );
+          }
+        }
+      }
+      await assertModuleDisableAllowed(state.driver, targetId, current, next);
+      for (const key of ["inventory", "payroll", "projects"] as const) {
+        if (patch[key] === true && current[key] !== true) {
+          await applyOptionalSchema(state.driver, [key]);
+        }
+      }
+      await writeStoredCompanyModules(state.driver, targetId, next);
+      await recordAuditEvent(state, ctx, targetId, "company.modules_updated", "company", targetId, {
+        companyId: targetId,
+        previous: current,
+        next,
+        buildFlags: buildFlagsPayload(),
+      });
+      await broadcast(state, { entityType: "company", type: "reload", companyId: targetId });
+      const effective = await effectiveCompanyModules(state, targetId);
+      sendJson(res, 200, {
+        ok: true,
+        data: {
+          companyId: targetId,
+          companyModules: effective,
+          stored: next,
+          buildFlags: buildFlagsPayload(),
+        },
+      });
+      return true;
+    }
+
+    if (method === "GET" && path === "/api/portfolio") {
+      await requireAuthorized(state, ctx, "report:read", scope.companyId);
+      const allCompanies = await refreshCompanies(state);
+      let visible = allCompanies;
+      if (state.authActive && state.auth && ctx.session) {
+        const [memberships, account] = await Promise.all([
+          state.auth.membershipsForUser(ctx.session.identity.id),
+          state.auth.getUser(ctx.session.identity.id),
+        ]);
+        const isAdmin = Boolean(account?.isSystemAdmin);
+        const allowed = new Set(memberships.map((entry) => entry.companyId));
+        visible = isAdmin ? allCompanies : allCompanies.filter((company) => allowed.has(company.id));
+      }
+      const portfolio = await buildOwnerPortfolio({
+        driver: state.driver,
+        companies: visible.map((company) => ({
+          id: company.id,
+          name: company.name,
+          isDemo: company.isDemo,
+        })),
+        installedModules: state.modules,
+      });
+      sendJson(res, 200, { ok: true, data: portfolio });
       return true;
     }
 
@@ -2309,9 +2516,14 @@ async function handleRequest(state: ServerState, req: IncomingMessage, res: Serv
       if (state.authActive && state.auth && ctx.session) {
         canWorm = await state.auth.can(ctx.session.identity, "worm:verify", { companyId: scope.companyId });
       }
-      const available = reports.REPORT_CATALOG.filter(
-        (entry) => !entry.requiresWorm || (Boolean(state.modules.worm) && canWorm),
-      );
+      const effectiveModules = await effectiveCompanyModules(state, scope.companyId);
+      const optionalCatalog = await getOptionalReportCatalog(effectiveModules);
+      const available = [
+        ...reports.REPORT_CATALOG.filter(
+          (entry) => !entry.requiresWorm || (Boolean(state.modules.worm) && canWorm),
+        ),
+        ...optionalCatalog,
+      ];
       const commodities = await state.store.listCommodities(scope.companyId);
       const currencies = commodities
         .filter((commodity) => commodity.namespace === "CURRENCY")
@@ -2428,6 +2640,72 @@ async function handleRequest(state: ServerState, req: IncomingMessage, res: Serv
       const reports = await import("@shing.wong/sure-accounting-reports");
       const entry = reports.REPORT_CATALOG.find((item) => item.type === reportType);
       if (!entry) {
+        const effectiveModules = await effectiveCompanyModules(state, scope.companyId);
+        if (OPTIONAL_REPORT_IDS.includes(reportType)) {
+          if (!optionalReportModuleEnabled(reportType, effectiveModules)) {
+            throw new AccountingError(
+              "E_MODULE_DISABLED",
+              `report "${reportType}" is not enabled for this company`,
+            );
+          }
+          await requireAuthorized(state, ctx, "report:read", scope.companyId);
+          const optionalFormatRaw = (url.searchParams.get("format") ?? "json").toLowerCase();
+          if (
+            optionalFormatRaw !== "html" &&
+            optionalFormatRaw !== "json" &&
+            optionalFormatRaw !== "csv"
+          ) {
+            throw new AccountingError("E_CLI_ARGS", "format must be html, json or csv");
+          }
+          const optionalParams = Object.fromEntries(url.searchParams.entries());
+          const optionalResult = await renderOptionalReport(reportType, optionalParams, {
+            companyId: scope.companyId,
+            bookId: scope.bookId,
+            effective: effectiveModules,
+            reportType,
+            params: optionalParams,
+            format: optionalFormatRaw,
+            actorRoles: scope.roles,
+            driver: state.driver,
+            store: state.store,
+          });
+          if (!optionalResult) {
+            throw new AccountingError(
+              "E_CLI_ARGS",
+              `unknown report type "${reportType}" (expected: ${reports.REPORT_CATALOG.map((item) => item.type).join(", ")})`,
+            );
+          }
+          if (typeof optionalResult.content === "string") {
+            res.writeHead(200, {
+              "content-type":
+                optionalResult.contentType ??
+                (optionalFormatRaw === "html"
+                  ? "text/html; charset=utf-8"
+                  : optionalFormatRaw === "csv"
+                    ? "text/csv; charset=utf-8"
+                    : "application/json; charset=utf-8"),
+              "cache-control": "no-store",
+              "x-content-type-options": "nosniff",
+              ...(optionalResult.filename
+                ? { "content-disposition": `attachment; filename="${optionalResult.filename}"` }
+                : {}),
+              ...(optionalResult.sha256 ? { "x-sure-report-sha256": optionalResult.sha256 } : {}),
+              ...(optionalResult.sheetCount !== undefined
+                ? { "x-sure-report-sheets": String(optionalResult.sheetCount) }
+                : {}),
+              ...(optionalResult.guards
+                ? { "x-sure-report-guards": String(optionalResult.guards.length) }
+                : {}),
+            });
+            res.end(optionalResult.content);
+            return true;
+          }
+          sendJson(res, 200, {
+            ok: true,
+            data: optionalResult.jsonData ?? optionalResult.data ?? optionalResult,
+          });
+          return true;
+        }
         throw new AccountingError(
           "E_CLI_ARGS",
           `unknown report type "${reportType}" (expected: ${reports.REPORT_CATALOG.map((item) => item.type).join(", ")})`,
@@ -4278,6 +4556,22 @@ async function handleRequest(state: ServerState, req: IncomingMessage, res: Serv
       }
     }
 
+    if (OPTIONAL_MODULE_NAMES.length > 0) {
+      const effective = await effectiveCompanyModules(state, scope.companyId);
+      const handled = await handleOptionalApiRoute({
+        method,
+        path,
+        url,
+        scope,
+        companyModules: effective,
+        request: req,
+        response: res,
+        state,
+        context: ctx,
+      });
+      if (handled) return true;
+    }
+
     sendJson(res, 404, { ok: false, code: "E_CLI_UNSUPPORTED", error: `unknown API route ${method} ${path}` });
     return true;
   } catch (error) {
@@ -4337,13 +4631,9 @@ export async function startAccountingServer(options: AccountingServerOptions): P
         ...(options.baseCurrency ? { baseCurrency: options.baseCurrency } : {}),
       });
     } else {
-      let version = 0;
-      try {
-        version = await readSchemaVersionSafe(driver);
-      } catch {
-        version = 0;
-      }
-      if (version < SCHEMA_VERSION) await applySchema(driver, {});
+      // applySchema is idempotent and runs additive column/enum migrations on
+      // existing databases even when the schema version number is unchanged.
+      await applySchema(driver, {});
     }
     const [hasUsers, hasSessions, hasCompanies, hasWorm, hasPrices, hasAi, hasSubledgers] = await Promise.all([
       tableExists(driver, "users"),

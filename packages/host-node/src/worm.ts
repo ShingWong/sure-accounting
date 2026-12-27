@@ -20,6 +20,7 @@ import type {
 } from "@shing.wong/sure-worm";
 import {
   ALL_MODULES,
+  SCHEMA_VERSION,
   TABLES,
   effectivePrimaryKey,
   type ModuleName,
@@ -27,7 +28,12 @@ import {
 } from "@shing.wong/sure-accounting-model";
 import { AccountingError, asAccountingError } from "./errors.js";
 import { placeholderFor } from "./driver.js";
-import { applySchema, boolParam, newId, readBool } from "./schema.js";
+import { applyOptionalSchema, applySchema, boolParam, newId, readBool } from "./schema.js";
+import {
+  OPTIONAL_MODULE_NAMES,
+  OPTIONAL_MODULE_SCHEMA_VERSIONS,
+  getOptionalTableSpecs,
+} from "./generated/optional-registry.js";
 
 type SureWormLib = typeof import("@shing.wong/sure-worm");
 type SimulatorLib = typeof import("@shing.wong/sure-worm/simulator");
@@ -1737,6 +1743,15 @@ async function tableExistsWithExecutor(executor: StoreExecutor, table: string): 
   }
 }
 
+type OptionalSnapshotModule = "inventory" | "payroll" | "projects";
+type SnapshotModuleName = ModuleName | OptionalSnapshotModule;
+const OPTIONAL_SNAPSHOT_MODULES: readonly OptionalSnapshotModule[] = ["inventory", "payroll", "projects"];
+const APP_VERSION = "0.1.0-rc.4";
+
+function isOptionalSnapshotModule(value: unknown): value is OptionalSnapshotModule {
+  return typeof value === "string" && (OPTIONAL_SNAPSHOT_MODULES as readonly string[]).includes(value);
+}
+
 interface SnapshotTable {
   name: string;
   columns: string[];
@@ -1744,12 +1759,53 @@ interface SnapshotTable {
   rows: unknown[][];
 }
 
-interface DatabaseSnapshot {
+interface DatabaseSnapshotV1 {
   snapshotVersion: 1;
   engine: string;
   createdAt: string;
   modules: ModuleName[];
   tables: SnapshotTable[];
+}
+
+interface DatabaseSnapshotV2 {
+  snapshotVersion: 2;
+  engine: string;
+  createdAt: string;
+  schemaVersion: number;
+  moduleSchemaVersions: Record<string, number>;
+  requiredModules: string[];
+  modules: SnapshotModuleName[];
+  piiKeyIds: string[];
+  appVersion: string;
+  migrationProvenance: Record<string, unknown>;
+  tables: SnapshotTable[];
+}
+
+type DatabaseSnapshot = DatabaseSnapshotV1 | DatabaseSnapshotV2;
+
+function extractPiiKeyIds(tables: readonly SnapshotTable[]): string[] {
+  const keyIds = new Set<string>();
+  for (const table of tables) {
+    const encryptedColumns = table.columns
+      .map((column, index) => ({ column, index }))
+      .filter(({ column }) => column.endsWith("_enc") || column.includes("ssn") || column.includes("bank"));
+    if (encryptedColumns.length === 0) continue;
+    for (const row of table.rows) {
+      for (const { index } of encryptedColumns) {
+        const value = row[index];
+        if (typeof value !== "string") continue;
+        const match = /^v[0-9]+:([0-9a-f]{32}):/.exec(value);
+        if (match) keyIds.add(match[1]!);
+      }
+    }
+  }
+  return [...keyIds].sort();
+}
+
+function moduleSchemaVersionFor(name: string): number {
+  if (name === "core") return SCHEMA_VERSION;
+  if (isOptionalSnapshotModule(name)) return Number(OPTIONAL_MODULE_SCHEMA_VERSIONS[name] ?? 1);
+  return SCHEMA_VERSION;
 }
 
 const EPHEMERAL_SNAPSHOT_TABLES = new Set([
@@ -1763,7 +1819,7 @@ export async function snapshotDatabase(
 ): Promise<{
   bytes: Uint8Array;
   plaintextSha256: string;
-  modules: ModuleName[];
+  modules: SnapshotModuleName[];
   tables: string[];
   modulesTables: SnapshotTable[];
   anchors: Record<string, { seqNo: number; hash: string }>;
@@ -1784,9 +1840,12 @@ export async function snapshotDatabase(
     "audit_events",
     "ai_proposals",
   ]);
+  const optionalSpecs = (await getOptionalTableSpecs()).slice();
+  const optionalTableNames = new Set(optionalSpecs.map((table) => table.name));
   const orderedTables = [
     ...TABLES.filter((table) => !tailTables.has(table.name)),
     ...TABLES.filter((table) => tailTables.has(table.name)),
+    ...optionalSpecs,
   ];
   const existingTables = new Set<string>();
   for (const table of orderedTables) {
@@ -1797,12 +1856,23 @@ export async function snapshotDatabase(
     if (driver.engineName === "postgres") {
       await tx.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY");
     }
-    const modules = new Set<ModuleName>(["core"]);
+    const modules = new Set<string>(["core"]);
+    const demoCompanyIds = new Set<string>();
+    if (existingTables.has("companies")) {
+      try {
+        const companyRows = await tx.query("SELECT id, is_demo FROM companies");
+        for (const row of companyRows) {
+          if (readBool(row.is_demo)) demoCompanyIds.add(String(row.id));
+        }
+      } catch {
+        // ignore unavailable companies metadata
+      }
+    }
     const snapshotTables: SnapshotTable[] = [];
     for (const table of orderedTables) {
       if (EPHEMERAL_SNAPSHOT_TABLES.has(table.name)) continue;
       if (!existingTables.has(table.name)) continue;
-      modules.add(table.module);
+      modules.add(String(table.module));
       const columns = table.columns.map((column) => column.name);
       const types = table.columns.map((column) => column.type);
       const pk = effectivePrimaryKey(table);
@@ -1810,11 +1880,18 @@ export async function snapshotDatabase(
       const rows = await tx.query(
         `SELECT ${columns.join(", ")} FROM ${table.name}${orderBy}`,
       );
+      let selectedRows = rows;
+      if (optionalTableNames.has(table.name) && demoCompanyIds.size > 0) {
+        const companyIndex = columns.indexOf("company_id");
+        if (companyIndex >= 0) {
+          selectedRows = rows.filter((row) => !demoCompanyIds.has(String(row.company_id ?? "")));
+        }
+      }
       snapshotTables.push({
         name: table.name,
         columns,
         types,
-        rows: rows.map((row) => columns.map((column) => valueForJson(row[column]))),
+        rows: selectedRows.map((row) => columns.map((column) => valueForJson(row[column]))),
       });
     }
     const anchors: Record<string, { seqNo: number; hash: string }> = {};
@@ -1835,12 +1912,28 @@ export async function snapshotDatabase(
     }
     return { modules, snapshotTables, anchors };
   });
-  const orderedModules = ALL_MODULES.filter((module) => snapshotData.modules.has(module));
-  const snapshot: DatabaseSnapshot = {
-    snapshotVersion: 1,
+  const orderedModules: SnapshotModuleName[] = [
+    ...ALL_MODULES.filter((module) => snapshotData.modules.has(module)),
+    ...(OPTIONAL_MODULE_NAMES as readonly OptionalSnapshotModule[]).filter((module) =>
+      snapshotData.modules.has(module),
+    ),
+  ];
+  const moduleSchemaVersions: Record<string, number> = {};
+  for (const module of orderedModules) moduleSchemaVersions[String(module)] = moduleSchemaVersionFor(String(module));
+  const snapshot: DatabaseSnapshotV2 = {
+    snapshotVersion: 2,
     engine: driver.engineName,
     createdAt,
+    schemaVersion: SCHEMA_VERSION,
+    moduleSchemaVersions,
+    requiredModules: orderedModules.map(String),
     modules: orderedModules,
+    piiKeyIds: extractPiiKeyIds(snapshotData.snapshotTables),
+    appVersion: APP_VERSION,
+    migrationProvenance: {
+      snapshotFormat: 2,
+      sourceSchemaVersion: SCHEMA_VERSION,
+    },
     tables: snapshotData.snapshotTables,
   };
   const text = lib.canonicalJson(snapshot);
@@ -1890,7 +1983,7 @@ function orderSnapshotRows(tableName: string, columns: string[], rows: unknown[]
 export async function restoreDatabaseSnapshot(
   runtime: WormRuntime,
   bytes: Uint8Array,
-): Promise<{ tables: string[]; rows: number; modules: ModuleName[] }> {
+): Promise<{ tables: string[]; rows: number; modules: SnapshotModuleName[] }> {
   const driver = runtime.driver;
   if (!(bytes instanceof Uint8Array) || bytes.byteLength > WORM_MAX_RESTORE_BYTES) {
     throw new AccountingError(
@@ -1906,15 +1999,110 @@ export async function restoreDatabaseSnapshot(
       cause: error,
     });
   }
-  if (!snapshot || snapshot.snapshotVersion !== 1 || !Array.isArray(snapshot.tables)) {
+  if (
+    !snapshot ||
+    (snapshot.snapshotVersion !== 1 && snapshot.snapshotVersion !== 2) ||
+    !Array.isArray(snapshot.tables)
+  ) {
     throw new AccountingError("E_WORM_BACKUP_FAILED", "unsupported backup snapshot format");
   }
-  const snapshotModules = Array.isArray(snapshot.modules) ? snapshot.modules : ["core"];
-  const modules = snapshotModules.filter((module): module is ModuleName =>
-    (ALL_MODULES as readonly string[]).includes(module),
-  );
-  await applySchema(driver, { modules: modules.length > 0 ? modules : ["core"] });
-  const tableByName = new Map(TABLES.map((table) => [table.name, table]));
+  const compiledOptional = new Set<string>(OPTIONAL_MODULE_NAMES as readonly string[]);
+  const rawModules: unknown[] = Array.isArray(snapshot.modules) ? snapshot.modules : ["core"];
+  const modelModules: ModuleName[] = [];
+  const optionalModules: OptionalSnapshotModule[] = [];
+  const addModule = (raw: unknown): void => {
+    if (typeof raw !== "string" || raw.trim().length === 0) {
+      throw new AccountingError("E_WORM_BACKUP_FAILED", "backup snapshot contains an invalid module entry");
+    }
+    const name = raw.trim();
+    if (isOptionalSnapshotModule(name)) {
+      if (!compiledOptional.has(name)) {
+        throw new AccountingError(
+          "E_MODULE_DISABLED",
+          `backup snapshot requires optional module "${name}" which is not compiled into this build`,
+          { module: name },
+        );
+      }
+      if (!optionalModules.includes(name)) optionalModules.push(name);
+      return;
+    }
+    if ((ALL_MODULES as readonly string[]).includes(name)) {
+      const module = name as ModuleName;
+      if (!modelModules.includes(module)) modelModules.push(module);
+      return;
+    }
+    if (name === "inventory" || name === "payroll" || name === "projects") {
+      throw new AccountingError(
+        "E_MODULE_DISABLED",
+        `backup snapshot requires optional module "${name}" which is not compiled into this build`,
+        { module: name },
+      );
+    }
+    throw new AccountingError("E_WORM_BACKUP_FAILED", `backup snapshot references unknown module "${name}"`);
+  };
+  for (const raw of rawModules) addModule(raw);
+  if (snapshot.snapshotVersion === 2) {
+    if (Array.isArray(snapshot.requiredModules)) {
+      for (const raw of snapshot.requiredModules) addModule(raw);
+    }
+    if (
+      !snapshot.moduleSchemaVersions ||
+      typeof snapshot.moduleSchemaVersions !== "object" ||
+      Array.isArray(snapshot.moduleSchemaVersions)
+    ) {
+      throw new AccountingError("E_WORM_BACKUP_FAILED", "backup snapshot is missing moduleSchemaVersions");
+    }
+    if (snapshot.schemaVersion !== undefined && Number(snapshot.schemaVersion) !== SCHEMA_VERSION) {
+      throw new AccountingError(
+        "E_WORM_BACKUP_FAILED",
+        `incompatible backup schema version ${String(snapshot.schemaVersion)} (supported: ${SCHEMA_VERSION})`,
+      );
+    }
+    for (const [moduleName, rawVersion] of Object.entries(snapshot.moduleSchemaVersions)) {
+      if (
+        moduleName !== "core" &&
+        !isOptionalSnapshotModule(moduleName) &&
+        !(ALL_MODULES as readonly string[]).includes(moduleName)
+      ) {
+        throw new AccountingError(
+          "E_WORM_BACKUP_FAILED",
+          `backup snapshot references unknown module "${moduleName}" in moduleSchemaVersions`,
+        );
+      }
+      if (isOptionalSnapshotModule(moduleName) && !compiledOptional.has(moduleName)) {
+        throw new AccountingError(
+          "E_MODULE_DISABLED",
+          `backup snapshot requires optional module "${moduleName}" which is not compiled into this build`,
+          { module: moduleName },
+        );
+      }
+      const expected = moduleSchemaVersionFor(moduleName);
+      if (!Number.isInteger(Number(rawVersion)) || Number(rawVersion) !== expected) {
+        throw new AccountingError(
+          "E_WORM_BACKUP_FAILED",
+          `incompatible schema version for module "${moduleName}"`,
+          { module: moduleName, recorded: rawVersion, supported: expected },
+        );
+      }
+    }
+    for (const moduleName of [...modelModules, ...optionalModules]) {
+      if (!Object.prototype.hasOwnProperty.call(snapshot.moduleSchemaVersions, moduleName)) {
+        throw new AccountingError(
+          "E_WORM_BACKUP_FAILED",
+          `backup snapshot module "${moduleName}" is missing a schema version`,
+          { module: moduleName },
+        );
+      }
+    }
+  }
+  const effectiveModelModules: ModuleName[] = modelModules.length > 0 ? modelModules : ["core"];
+  await applySchema(driver, { modules: effectiveModelModules });
+  if (optionalModules.length > 0) {
+    await applyOptionalSchema(driver, optionalModules);
+  }
+  const optionalSpecs = optionalModules.length > 0 ? await getOptionalTableSpecs(optionalModules) : [];
+  const allTables: TableSpec[] = [...TABLES, ...optionalSpecs];
+  const tableByName = new Map(allTables.map((table) => [table.name, table]));
   const seenTables = new Set<string>();
   const validatedTables: SnapshotTable[] = [];
   for (const rawTable of snapshot.tables) {
@@ -1968,11 +2156,11 @@ export async function restoreDatabaseSnapshot(
     .slice()
     .sort(
       (left, right) =>
-        TABLES.findIndex((table) => table.name === left.name) -
-        TABLES.findIndex((table) => table.name === right.name),
+        allTables.findIndex((table) => table.name === left.name) -
+        allTables.findIndex((table) => table.name === right.name),
     );
   const existingTables = new Set<string>();
-  for (const table of TABLES) {
+  for (const table of allTables) {
     if (await tableExistsWithExecutor(driver, table.name)) existingTables.add(table.name);
   }
   await driver.withTransaction(async (tx) => {
@@ -1980,7 +2168,7 @@ export async function restoreDatabaseSnapshot(
     // Clear every existing table in reverse dependency order. Self-referential
     // foreign keys are nulled first, and DELETE errors are never swallowed
     // (a swallowed error leaves PostgreSQL transactions aborted with 25P02).
-    for (const table of [...TABLES].reverse()) {
+    for (const table of [...allTables].reverse()) {
       if (!existingTables.has(table.name)) continue;
       if (table.name === "accounts") {
         await tx.execute("UPDATE accounts SET parent_id = NULL WHERE parent_id IS NOT NULL");
@@ -2016,7 +2204,11 @@ export async function restoreDatabaseSnapshot(
     }
   });
   const rows = ordered.reduce((sum, table) => sum + table.rows.length, 0);
-  return { tables: ordered.map((table) => table.name), rows, modules };
+  const restoredModules: SnapshotModuleName[] = [
+    ...ALL_MODULES.filter((module) => effectiveModelModules.includes(module)),
+    ...optionalModules,
+  ];
+  return { tables: ordered.map((table) => table.name), rows, modules: restoredModules };
 }
 
 async function upsertEpochAndManifest(
@@ -2717,7 +2909,7 @@ export async function restoreWormBackup(
       `backup snapshot exceeds the ${WORM_MAX_RESTORE_BYTES} byte restore limit`,
     );
   }
-  let snapshotInfo: { tables: string[]; rows: number; modules: ModuleName[] };
+  let snapshotInfo: { tables: string[]; rows: number; modules: SnapshotModuleName[] };
   try {
     snapshotInfo = await restoreDatabaseSnapshot(runtime, restored.bytes);
   } catch (error) {
