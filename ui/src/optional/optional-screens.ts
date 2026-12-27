@@ -1910,11 +1910,15 @@ export function payrollRunsScreen(ctx: ScreenContext): ScreenHandle {
       notify("error", "Posting requires payroll:post.");
       return;
     }
+    const paymentStatus = String(run.paymentStatus ?? run.payment_status ?? "not_generated");
+    const postExportReversal = action === "reverse" && ["exported", "submitted", "settled"].includes(paymentStatus);
     if (action === "reverse") {
       const confirmed = await openConfirmDialog({
         title: `Reverse payroll run ${String(run.runNumber)}?`,
-        detail: "Reversing posts a balanced reversing GL entry and preserves the original run and payment status. Paid commissions may enter recovery_pending.",
-        confirmLabel: "Reverse run",
+        detail: postExportReversal
+          ? "NACHA has already been exported for this run. Reversing posts a balanced reversing GL entry and preserves the original run and payment status. Linked paid commissions will enter recovery_pending."
+          : "Reversing posts a balanced reversing GL entry and preserves the original run and payment status. Paid commissions may enter recovery_pending.",
+        confirmLabel: postExportReversal ? "Confirm post-export reversal" : "Reverse run",
         danger: true,
       });
       if (!confirmed) return;
@@ -1922,7 +1926,7 @@ export function payrollRunsScreen(ctx: ScreenContext): ScreenHandle {
     try {
       await api(`/api/payroll/runs/${encodeURIComponent(String(run.id))}/${action}`, {
         method: "POST",
-        body: {},
+        body: postExportReversal ? { confirmPostExportReversal: true } : {},
       });
       notify("success", `Payroll run ${action} completed.`);
       await refresh();

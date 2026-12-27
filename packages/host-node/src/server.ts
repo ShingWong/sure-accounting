@@ -36,6 +36,7 @@ import {
   getOptionalReportCatalog,
   handleOptionalApiRoute,
   isOptionalReportEnabled,
+  loadEnterpriseDemoSuite,
   renderOptionalReport,
 } from "./generated/optional-registry.js";
 import {
@@ -1989,134 +1990,136 @@ async function handleRequest(state: ServerState, req: IncomingMessage, res: Serv
 
     if (path === "/api/demo" || path === "/api/demo/status" || path === "/api/demo/create" || path === "/api/demo/reset") {
       if (BUILD_FLAGS.enterpriseDemo === true) {
-        const suite = await import("./demo-la-suite.js");
-        const requireDemoAdmin = async (): Promise<void> => {
-          if (state.authActive) {
-            await requireSystemAdmin(state, ctx, "demo administration");
-          } else {
-            await requireAuthorized(state, ctx, "company:manage", scope.companyId);
-          }
-        };
-        const demoActor = state.authActive && ctx.session
-          ? { actorId: ctx.session.identity.id, actorRoles: ["system_admin"] }
-          : {};
-        const broadcastSuite = async (): Promise<void> => {
-          for (const id of suite.LA_DEMO_COMPANY_IDS) {
-            await broadcast(state, { entityType: "company", type: "reload", companyId: id });
-          }
-          await broadcast(state, { entityType: "company", type: "reload", companyId: scope.companyId, bookId: scope.bookId });
-        };
-        if (method === "GET" && path === "/api/demo/status") {
-          if (state.authActive && !(await sessionGlobalSystemAdmin(state, ctx))) {
-            let allowedDemoRead = false;
-            if (state.auth && ctx.session) {
-              for (const companyId of suite.LA_DEMO_COMPANY_IDS) {
-                if (await state.auth.can(ctx.session.identity, "report:read", { companyId })) {
-                  allowedDemoRead = true;
-                  break;
+        const suite = await loadEnterpriseDemoSuite();
+        if (suite) {
+          const requireDemoAdmin = async (): Promise<void> => {
+            if (state.authActive) {
+              await requireSystemAdmin(state, ctx, "demo administration");
+            } else {
+              await requireAuthorized(state, ctx, "company:manage", scope.companyId);
+            }
+          };
+          const demoActor = state.authActive && ctx.session
+            ? { actorId: ctx.session.identity.id, actorRoles: ["system_admin"] }
+            : {};
+          const broadcastSuite = async (): Promise<void> => {
+            for (const id of suite.LA_DEMO_COMPANY_IDS) {
+              await broadcast(state, { entityType: "company", type: "reload", companyId: id });
+            }
+            await broadcast(state, { entityType: "company", type: "reload", companyId: scope.companyId, bookId: scope.bookId });
+          };
+          if (method === "GET" && path === "/api/demo/status") {
+            if (state.authActive && !(await sessionGlobalSystemAdmin(state, ctx))) {
+              let allowedDemoRead = false;
+              if (state.auth && ctx.session) {
+                for (const companyId of suite.LA_DEMO_COMPANY_IDS) {
+                  if (await state.auth.can(ctx.session.identity, "report:read", { companyId })) {
+                    allowedDemoRead = true;
+                    break;
+                  }
                 }
               }
+              if (!allowedDemoRead) {
+                throw new AccountingError(
+                  "E_AUTH_DENIED",
+                  "demo status requires system_admin or membership on a demo company",
+                );
+              }
             }
-            if (!allowedDemoRead) {
-              throw new AccountingError(
-                "E_AUTH_DENIED",
-                "demo status requires system_admin or membership on a demo company",
-              );
+            const status = await suite.laDemoSuiteStatus(state.driver);
+            sendJson(res, 200, { ok: true, data: { status, isDemo: status.isDemo && status.seeded, suite: status } });
+            return true;
+          }
+          if (method === "POST" && path === "/api/demo/create") {
+            await requireDemoAdmin();
+            const body = await readJsonBody(req);
+            const allowed = new Set(["asOf", "assignEmail", "confirm"]);
+            for (const key of Object.keys(body)) {
+              if (!allowed.has(key)) throw new AccountingError("E_CLI_ARGS", `unknown demo field "${key}"`);
             }
+            const asOf = asOptionalString(body.asOf);
+            const assignEmail = asOptionalString(body.assignEmail);
+            const result = await suite.createLaDemoSuite(state.driver, state.store, {
+              ...(asOf ? { asOf } : {}),
+              ...(assignEmail ? { assignEmail } : {}),
+              ...(body.confirm !== undefined ? { confirm: booleanValue(body.confirm) } : {}),
+              ...demoActor,
+            });
+            state.modules["multi-company"] = true;
+            state.modules.subledgers = true;
+            state.modules["advanced-gl"] = true;
+            state.modules.ai = true;
+            await refreshCompanies(state);
+            const demoAuditCompany = await nonDemoAuditCompany(state, scope.companyId);
+            await recordAuditEvent(state, ctx, demoAuditCompany, "demo.seeded", "company", "la-demo-suite", {
+              suite: true,
+              created: result.created,
+              existing: result.existing,
+              companyIds: suite.LA_DEMO_COMPANY_IDS,
+              timings: result.timings,
+              status: result.status.companyStatus,
+            });
+            await broadcastSuite();
+            sendJson(res, 200, { ok: true, data: { ...result, isDemo: true } });
+            return true;
           }
-          const status = await suite.laDemoSuiteStatus(state.driver);
-          sendJson(res, 200, { ok: true, data: { status, isDemo: status.isDemo && status.seeded, suite: status } });
-          return true;
-        }
-        if (method === "POST" && path === "/api/demo/create") {
-          await requireDemoAdmin();
-          const body = await readJsonBody(req);
-          const allowed = new Set(["asOf", "assignEmail", "confirm"]);
-          for (const key of Object.keys(body)) {
-            if (!allowed.has(key)) throw new AccountingError("E_CLI_ARGS", `unknown demo field "${key}"`);
+          if (method === "POST" && path === "/api/demo/reset") {
+            await requireDemoAdmin();
+            const body = await readJsonBody(req);
+            const allowed = new Set(["asOf", "assignEmail", "confirm"]);
+            for (const key of Object.keys(body)) {
+              if (!allowed.has(key)) throw new AccountingError("E_CLI_ARGS", `unknown demo field "${key}"`);
+            }
+            if (body.confirm !== true) {
+              throw new AccountingError("E_CLI_ARGS", "demo reset requires confirm:true");
+            }
+            const asOf = asOptionalString(body.asOf);
+            const assignEmail = asOptionalString(body.assignEmail);
+            const result = await suite.resetLaDemoSuite(state.driver, state.store, {
+              ...(asOf ? { asOf } : {}),
+              ...(assignEmail ? { assignEmail } : {}),
+              confirm: true,
+              ...demoActor,
+            });
+            await refreshCompanies(state);
+            const demoAuditCompany = await nonDemoAuditCompany(state, scope.companyId);
+            await recordAuditEvent(state, ctx, demoAuditCompany, "demo.reset", "company", "la-demo-suite", {
+              suite: true,
+              companyIds: suite.LA_DEMO_COMPANY_IDS,
+              timings: result.timings,
+              status: result.status.companyStatus,
+            });
+            await broadcastSuite();
+            sendJson(res, 200, { ok: true, data: { ...result, isDemo: true } });
+            return true;
           }
-          const asOf = asOptionalString(body.asOf);
-          const assignEmail = asOptionalString(body.assignEmail);
-          const result = await suite.createLaDemoSuite(state.driver, state.store, {
-            ...(asOf ? { asOf } : {}),
-            ...(assignEmail ? { assignEmail } : {}),
-            ...(body.confirm !== undefined ? { confirm: booleanValue(body.confirm) } : {}),
-            ...demoActor,
-          });
-          state.modules["multi-company"] = true;
-          state.modules.subledgers = true;
-          state.modules["advanced-gl"] = true;
-          state.modules.ai = true;
-          await refreshCompanies(state);
-          const demoAuditCompany = await nonDemoAuditCompany(state, scope.companyId);
-          await recordAuditEvent(state, ctx, demoAuditCompany, "demo.seeded", "company", "la-demo-suite", {
-            suite: true,
-            created: result.created,
-            existing: result.existing,
-            companyIds: suite.LA_DEMO_COMPANY_IDS,
-            timings: result.timings,
-            status: result.status.companyStatus,
-          });
-          await broadcastSuite();
-          sendJson(res, 200, { ok: true, data: { ...result, isDemo: true } });
-          return true;
-        }
-        if (method === "POST" && path === "/api/demo/reset") {
-          await requireDemoAdmin();
-          const body = await readJsonBody(req);
-          const allowed = new Set(["asOf", "assignEmail", "confirm"]);
-          for (const key of Object.keys(body)) {
-            if (!allowed.has(key)) throw new AccountingError("E_CLI_ARGS", `unknown demo field "${key}"`);
+          if (method === "DELETE" && path === "/api/demo") {
+            await requireDemoAdmin();
+            const body = await readJsonBody(req);
+            const allowed = new Set(["confirm"]);
+            for (const key of Object.keys(body)) {
+              if (!allowed.has(key)) throw new AccountingError("E_CLI_ARGS", `unknown demo field "${key}"`);
+            }
+            if (body.confirm !== true) {
+              throw new AccountingError("E_CLI_ARGS", "demo remove requires confirm:true");
+            }
+            const result = await suite.removeLaDemoSuite(state.driver, state.store, {
+              confirm: true,
+              ...demoActor,
+            });
+            await refreshCompanies(state);
+            const demoAuditCompany = await nonDemoAuditCompany(state, scope.companyId);
+            await recordAuditEvent(state, ctx, demoAuditCompany, "demo.removed", "company", "la-demo-suite", {
+              suite: true,
+              removedCompanyIds: result.removedCompanyIds,
+              skippedProductionIds: result.skippedProductionIds,
+              deletedRows: result.deletedRows,
+              deletedUsers: result.deletedUsers,
+            });
+            await broadcastSuite();
+            sendJson(res, 200, { ok: true, data: { ...result, isDemo: false } });
+            return true;
           }
-          if (body.confirm !== true) {
-            throw new AccountingError("E_CLI_ARGS", "demo reset requires confirm:true");
-          }
-          const asOf = asOptionalString(body.asOf);
-          const assignEmail = asOptionalString(body.assignEmail);
-          const result = await suite.resetLaDemoSuite(state.driver, state.store, {
-            ...(asOf ? { asOf } : {}),
-            ...(assignEmail ? { assignEmail } : {}),
-            confirm: true,
-            ...demoActor,
-          });
-          await refreshCompanies(state);
-          const demoAuditCompany = await nonDemoAuditCompany(state, scope.companyId);
-          await recordAuditEvent(state, ctx, demoAuditCompany, "demo.reset", "company", "la-demo-suite", {
-            suite: true,
-            companyIds: suite.LA_DEMO_COMPANY_IDS,
-            timings: result.timings,
-            status: result.status.companyStatus,
-          });
-          await broadcastSuite();
-          sendJson(res, 200, { ok: true, data: { ...result, isDemo: true } });
-          return true;
-        }
-        if (method === "DELETE" && path === "/api/demo") {
-          await requireDemoAdmin();
-          const body = await readJsonBody(req);
-          const allowed = new Set(["confirm"]);
-          for (const key of Object.keys(body)) {
-            if (!allowed.has(key)) throw new AccountingError("E_CLI_ARGS", `unknown demo field "${key}"`);
-          }
-          if (body.confirm !== true) {
-            throw new AccountingError("E_CLI_ARGS", "demo remove requires confirm:true");
-          }
-          const result = await suite.removeLaDemoSuite(state.driver, state.store, {
-            confirm: true,
-            ...demoActor,
-          });
-          await refreshCompanies(state);
-          const demoAuditCompany = await nonDemoAuditCompany(state, scope.companyId);
-          await recordAuditEvent(state, ctx, demoAuditCompany, "demo.removed", "company", "la-demo-suite", {
-            suite: true,
-            removedCompanyIds: result.removedCompanyIds,
-            skippedProductionIds: result.skippedProductionIds,
-            deletedRows: result.deletedRows,
-            deletedUsers: result.deletedUsers,
-          });
-          await broadcastSuite();
-          sendJson(res, 200, { ok: true, data: { ...result, isDemo: false } });
-          return true;
         }
       }
       const demo = await import("./demo-company.js");

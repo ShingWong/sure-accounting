@@ -20,6 +20,7 @@ import {
 import {
   canCommissionApprove,
   canCommissionRead,
+  canInventoryManage,
   canInventoryRead,
   canPayrollRead,
   canPayrollPrepare,
@@ -155,7 +156,7 @@ export function optionalQuickNewItems(session: SessionData): any[] {
     items.push({ kind: "time-entry", screen: "project-te", label: "New Time Entry", group: "Sales / AR" });
     items.push({ kind: "project-expense", screen: "project-te", label: "New Project Expense", group: "Purchases / AP" });
   }
-  if (session.companyModules?.inventory && canInventoryRead(session)) {
+  if (session.companyModules?.inventory && canInventoryManage(session)) {
     items.push({ kind: "inventory-item", screen: "inventory-items", label: "New Inventory Item", group: "Purchases / AP" });
     items.push({ kind: "inventory-receipt", screen: "inventory-items", label: "Receive Inventory", group: "Purchases / AP" });
   }
@@ -170,9 +171,8 @@ export function optionalCanAccessScreen(session: SessionData, name: string): boo
   switch (name) {
     case "portfolio":
       return canPortfolioRead(session) &&
-        (session.buildFlags?.inventory || session.buildFlags?.payroll || session.buildFlags?.projects
-          ? true
-          : true);
+        Boolean(session.buildFlags?.inventory || session.buildFlags?.payroll || session.buildFlags?.projects) &&
+        (session.companies?.length ?? 0) >= 2;
     case "inventory-items":
     case "inventory-movements":
     case "inventory-counts":

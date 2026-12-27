@@ -25,6 +25,11 @@ import {
 } from "./schema.js";
 import { createAccountingStore, type AccountingStore } from "./store.js";
 import { createAccountingAuth } from "./auth.js";
+import {
+  loadInventoryPackage,
+  loadPayrollPackage,
+  loadProjectsPackage,
+} from "./generated/optional-registry.js";
 import * as sub from "./subledgers.js";
 
 const ZERO_HASH = "0".repeat(64);
@@ -244,17 +249,14 @@ function withSuiteMutex<T>(driver: StoreDriver, fn: () => Promise<T>): Promise<T
 async function loadOptionalToolkit(): Promise<OptionalToolkit> {
   if (!toolkitPromise) {
     toolkitPromise = (async () => {
-      const inventorySpecifier = "@shing.wong/sure-accounting-inventory";
-      const payrollSpecifier = "@shing.wong/sure-accounting-payroll";
-      const projectsSpecifier = "@shing.wong/sure-accounting-projects";
       const [invMod, payMod, projMod] = await Promise.all([
-        import(inventorySpecifier),
-        import(payrollSpecifier),
-        import(projectsSpecifier),
+        loadInventoryPackage(),
+        loadPayrollPackage(),
+        loadProjectsPackage(),
       ]);
-      const InventoryStore = (invMod as AnyRecord).InventoryStore;
-      const PayrollStore = (payMod as AnyRecord).PayrollStore;
-      const ProjectsStore = (projMod as AnyRecord).ProjectsStore;
+      const InventoryStore = (invMod as unknown as AnyRecord | null)?.InventoryStore;
+      const PayrollStore = (payMod as unknown as AnyRecord | null)?.PayrollStore;
+      const ProjectsStore = (projMod as unknown as AnyRecord | null)?.ProjectsStore;
       if (
         typeof InventoryStore !== "function" ||
         typeof PayrollStore !== "function" ||

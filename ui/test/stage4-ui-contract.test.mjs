@@ -150,6 +150,26 @@ test("Stage 4 optional UI has zero innerHTML/window.confirm and token-only CSS",
   assert.equal(/\brgba?\(|\bhsla?\(/.test(css), false, "literal colors are not token-only");
 });
 
+test("Stage 4 REV-S4-002: Quick New inventory items require manage and Portfolio gating matches nav visibility", () => {
+  const source = read("ui/src/optional/index.ts");
+  assert.match(source, /canInventoryManage/);
+  assert.match(source, /session\.companyModules\?\.inventory && canInventoryManage\(session\)/);
+  assert.equal(source.includes("? true\n          : true"), false);
+  assert.match(
+    source,
+    /case "portfolio":\s+return canPortfolioRead\(session\) &&\s+Boolean\(session\.buildFlags\?\.inventory \|\| session\.buildFlags\?\.payroll \|\| session\.buildFlags\?\.projects\) &&\s+\(session\.companies\?\.length \?\? 0\) >= 2;/,
+  );
+});
+
+test("Stage 4 REV-S4-003: payroll reversal requests post-export confirmation when payment is exported or later", () => {
+  const source = read("ui/src/optional/optional-screens.ts");
+  assert.match(source, /\["exported", "submitted", "settled"\]\.includes\(paymentStatus\)/);
+  assert.match(source, /NACHA has already been exported/);
+  assert.match(source, /Linked paid commissions will enter recovery_pending/);
+  assert.match(source, /confirmLabel: postExportReversal \? "Confirm post-export reversal" : "Reverse run"/);
+  assert.match(source, /body: postExportReversal \? \{ confirmPostExportReversal: true \} : \{\}/);
+});
+
 test("Stage 4 generated optional UI and esbuild metafile obey compile flags", () => {
   assert.ok(existsSync(resolve(ROOT, "ui/src/generated/optional-ui.ts")));
   const generated = read("ui/src/generated/optional-ui.ts");

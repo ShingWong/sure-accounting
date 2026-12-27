@@ -717,6 +717,22 @@ test("Stage 0: build flags precedence, generated registry reproducibility and fl
   }
 });
 
+test("Stage 4 REV-S4-001: SEA-safe optional imports delegate through generated registry", () => {
+  const server = readFileSync(resolve(REPO_ROOT, "packages/host-node/src/server.ts"), "utf8");
+  assert.equal(server.includes('import("./demo-la-suite.js")'), false);
+  assert.match(server, /loadEnterpriseDemoSuite\(\)/);
+  assert.match(server, /from "\.\/generated\/optional-registry\.js"/);
+  const suite = readFileSync(resolve(REPO_ROOT, "packages/host-node/src/demo-la-suite.ts"), "utf8");
+  assert.equal(suite.includes("@shing.wong/sure-accounting-inventory"), false);
+  assert.equal(suite.includes("@shing.wong/sure-accounting-payroll"), false);
+  assert.equal(suite.includes("@shing.wong/sure-accounting-projects"), false);
+  assert.equal(/import\s*\(\s*(?:inventorySpecifier|payrollSpecifier|projectsSpecifier)/.test(suite), false);
+  assert.match(suite, /loadInventoryPackage\(\)/);
+  assert.match(suite, /loadPayrollPackage\(\)/);
+  assert.match(suite, /loadProjectsPackage\(\)/);
+  assert.match(suite, /from "\.\/generated\/optional-registry\.js"/);
+});
+
 test("Stage 0: is_demo immutability, session buildFlags/companyModules and PATCH modules API (Flag OFF)", async (t) => {
   const dir = tempDir(t);
   const handle = await startAccountingServer({
