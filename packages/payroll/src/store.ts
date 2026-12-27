@@ -3108,6 +3108,7 @@ export class PayrollStore {
     const scope = { companyId: ctx.companyId, bookId: ctx.bookId };
     const runRow = await loadRunRow(ctx.tx, scope, runId);
     const run = mapRun(runRow);
+    assertRunTaxYearIntegrity(run);
     if (run.accountingStatus === "approved") return loadRunWithDetails(ctx.tx, scope, run.id);
     if (run.accountingStatus !== "calculated") {
       throw new AccountingError(

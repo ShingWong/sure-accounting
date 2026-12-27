@@ -128,3 +128,23 @@ test("users & roles UI offers system_admin on create and multi-role checkboxes",
     assert.ok(settings.includes(needle), `settings-screen.ts missing ${needle}`);
   }
 });
+
+test("ui/src/rational.ts composes on unbounded model helpers without i64 preview overflows", () => {
+  const text = readFileSync(join(ROOT, "ui", "src", "rational.ts"), "utf8");
+  assert.match(text, /from "@shing\.wong\/sure-accounting-model\/rational"/);
+  for (const helper of [
+    "normalizeRationalUnbounded",
+    "parseRationalUnbounded",
+    "addRationalUnbounded",
+    "subRationalUnbounded",
+    "mulRationalUnbounded",
+    "divRationalUnbounded",
+    "compareRationalUnbounded",
+    "roundHalfAwayFromZeroInteger",
+  ]) {
+    assert.ok(text.includes(helper), `ui/src/rational.ts missing ${helper}`);
+  }
+  assert.ok(!/\baddRational\s*\(/.test(text), "ui/src/rational.ts must not use i64-capped addRational");
+  assert.ok(!/\bmulRational\s*\(/.test(text), "ui/src/rational.ts must not use i64-capped mulRational");
+  assert.ok(!/\bcanonicalRational\s*\(/.test(text), "ui/src/rational.ts must not use i64-capped canonicalRational");
+});

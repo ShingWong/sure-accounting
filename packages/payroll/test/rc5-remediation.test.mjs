@@ -496,6 +496,21 @@ test("REV-RC5-002: createRun/updateRun enforce taxYear === year(payDate) and cal
     }),
   );
   await runPtx(driver, env.scope, "clerk-1", (ctx) => env.payroll.calculateRun(ctx, tamperPost.id));
+  await driver.execute("UPDATE payroll_runs SET pay_date = ? WHERE id = ?", [
+    "2027-01-08",
+    tamperPost.id,
+  ]);
+  await assert.rejects(
+    () => runPtx(driver, env.scope, "approver-1", (ctx) => env.payroll.approveRun(ctx, tamperPost.id)),
+    (error) =>
+      error instanceof AccountingError &&
+      error.code === "E_CLI_ARGS" &&
+      /taxYear must match payDate calendar year/.test(error.message),
+  );
+  await driver.execute("UPDATE payroll_runs SET pay_date = ? WHERE id = ?", [
+    "2026-12-31",
+    tamperPost.id,
+  ]);
   await runPtx(driver, env.scope, "approver-1", (ctx) => env.payroll.approveRun(ctx, tamperPost.id));
   await driver.execute("UPDATE payroll_runs SET pay_date = ? WHERE id = ?", [
     "2027-01-08",

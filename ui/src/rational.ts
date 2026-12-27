@@ -5,16 +5,16 @@
 // bounded wire parsing that returns RAT_ZERO on malformed server data.
 
 import {
-  addRational,
-  compareRational,
-  divRational,
+  addRationalUnbounded,
+  compareRationalUnbounded,
+  divRationalUnbounded,
   gcd as canonicalGcd,
-  mulRational,
+  mulRationalUnbounded,
   negRational,
+  normalizeRationalUnbounded,
   parseRationalUnbounded,
-  rational as canonicalRational,
   roundHalfAwayFromZeroInteger,
-  subRational,
+  subRationalUnbounded,
   type RationalAmount,
 } from "@shing.wong/sure-accounting-model/rational";
 import type { RationalWire } from "./helpers.ts";
@@ -26,13 +26,7 @@ export interface Rat {
 
 export function rat(n: bigint, d: bigint = 1n): Rat {
   if (d === 0n) throw new Error("rational denominator must not be zero");
-  let num = n;
-  let den = d;
-  if (den < 0n) {
-    num = -num;
-    den = -den;
-  }
-  const out = canonicalRational(num, den);
+  const out = normalizeRationalUnbounded({ num: n, denom: d });
   return { n: out.num, d: out.denom };
 }
 
@@ -76,7 +70,7 @@ export function ratFromWire(value: RationalWire | { n: bigint; d: bigint } | nul
 }
 
 export function wireOf(value: Rat): RationalWire {
-  const normalized = canonicalRational(value.n, value.d);
+  const normalized = normalizeRationalUnbounded({ num: value.n, denom: value.d });
   return { num: normalized.num.toString(), denom: normalized.denom.toString() };
 }
 
@@ -108,20 +102,20 @@ export function parseDecimal(text: string | number | bigint | null | undefined):
 }
 
 export function addRat(left: Rat, right: Rat): Rat {
-  return fromAmount(addRational({ num: left.n, denom: left.d }, { num: right.n, denom: right.d }));
+  return fromAmount(addRationalUnbounded({ num: left.n, denom: left.d }, { num: right.n, denom: right.d }));
 }
 
 export function subRat(left: Rat, right: Rat): Rat {
-  return fromAmount(subRational({ num: left.n, denom: left.d }, { num: right.n, denom: right.d }));
+  return fromAmount(subRationalUnbounded({ num: left.n, denom: left.d }, { num: right.n, denom: right.d }));
 }
 
 export function mulRat(left: Rat, right: Rat): Rat {
-  return fromAmount(mulRational({ num: left.n, denom: left.d }, { num: right.n, denom: right.d }));
+  return fromAmount(mulRationalUnbounded({ num: left.n, denom: left.d }, { num: right.n, denom: right.d }));
 }
 
 export function divRat(left: Rat, right: Rat): Rat | null {
   if (right.n === 0n) return null;
-  return fromAmount(divRational({ num: left.n, denom: left.d }, { num: right.n, denom: right.d }));
+  return fromAmount(divRationalUnbounded({ num: left.n, denom: left.d }, { num: right.n, denom: right.d }));
 }
 
 export function negRat(value: Rat): Rat {
@@ -129,13 +123,13 @@ export function negRat(value: Rat): Rat {
 }
 
 export function compareRat(left: Rat, right: Rat): number {
-  return compareRational({ num: left.n, denom: left.d }, { num: right.n, denom: right.d });
+  return compareRationalUnbounded({ num: left.n, denom: left.d }, { num: right.n, denom: right.d });
 }
 
 export function sumRats(values: readonly Rat[]): Rat {
   return fromAmount(
     values.reduce<RationalAmount>(
-      (total, value) => addRational(total, { num: value.n, denom: value.d }),
+      (total, value) => addRationalUnbounded(total, { num: value.n, denom: value.d }),
       { num: 0n, denom: 1n },
     ),
   );
@@ -174,7 +168,7 @@ export function gcdRat(left: bigint, right: bigint): bigint {
 export function formatRatFixed(value: Rat, decimals = 2): string {
   // Existing UI behavior rounds half-away-from-zero for display previews.
   return (() => {
-    const normalized = canonicalRational(value.n, value.d);
+    const normalized = normalizeRationalUnbounded({ num: value.n, denom: value.d });
     const negative = normalized.num < 0n;
     const magnitude = negative ? -normalized.num : normalized.num;
     const places = Math.max(0, Math.min(18, Math.trunc(decimals)));

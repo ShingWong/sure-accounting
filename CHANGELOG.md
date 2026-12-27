@@ -4,6 +4,38 @@
 All notable changes to `sure-accounting` are documented here. This project
 follows semantic versioning for its scoped packages.
 
+## [Unreleased] — 2026-12-27 (Post-RC5 review remediation `REV-RC5-001`..`003`)
+
+No version bump, tag, npm publication or live service change is part of this
+change.
+
+- **Canonical rational consolidation (`REV-RC5-001`):** consolidated exact
+  BigInt parsing, rounding (`roundHalfEvenInteger`, `roundHalfEvenUnits`,
+  `roundHalfEvenCents`, `ceilCents`, `roundHalfAwayFromZeroInteger`),
+  `fixedDecimalUnits`, `groupIntegerDigits`, `formatMoney`, and
+  `formatQuantity` into `@shing.wong/sure-accounting-model`
+  (`packages/model/src/rational.ts`, exported as
+  `@shing.wong/sure-accounting-model/rational`). Reduced
+  `packages/inventory`, `packages/payroll`, and `packages/projects` rational
+  modules to 56-line domain error adapters, composed `packages/reports` and
+  `ui/src/rational.ts` on the canonical unbounded model helpers, and fixed the
+  live `packages/inventory` `formatMoney`/`formatQuantity` scaling defect for
+  reduced fractions (`$100.00`, `$1.50`, quantity `5`).
+- **Constructive-receipt tax-year guard (`REV-RC5-002`):** `PayrollStore`
+  enforces `taxYear === year(payDate)` and matching `tax_rule_version` across
+  `createRun`, `updateRun` (auto-syncing `taxYear` and resetting `calculated`
+  runs to `draft` on cross-year `payDate` edits), `calculateRun`, `approveRun`,
+  and `postRun`.
+- **2027 tax year support (`REV-RC5-003`):** added multi-year tax-table
+  registry (`packages/payroll/src/tax-tables.ts`, `tax-tables-2027.ts`)
+  supporting `2026` and `2027` with primary-source pins from official IRS
+  Publication 15-T (2027), IRS Revenue Procedure 2026-35, SSA 2027 OASDI cap
+  (`$192,300`), and IRS 2027 401(k) deferral limit (`$25,500`), plus
+  explicitly marked provisional Louisiana 2027 carryover (`provisional: true`)
+  pending LDR Form R-1306 (2027) publication, dynamic default tax-year
+  resolution in routes/reports, and full January 2027 pay-run YTD isolation
+  and golden-vector coverage.
+
 ## [0.1.0-rc.5] — 2026-12-27 (Optional inventory/payroll/projects, 4-company LA demo suite & hardened SEA)
 
 Release Candidate 5 (`0.1.0-rc.5`) packages every change collected under the
