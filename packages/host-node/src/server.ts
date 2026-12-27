@@ -1281,7 +1281,7 @@ async function sessionPayload(
       modules: state.modules,
       buildFlags: buildFlagsPayload(),
       companyModules: emptyCompanyModules(),
-      version: "0.1.0-rc.5",
+      version: "0.1.0-rc.6",
     };
   }
   if (state.authActive && ctx.session?.mfaVerified === false) {
@@ -1298,7 +1298,7 @@ async function sessionPayload(
       modules: state.modules,
       buildFlags: buildFlagsPayload(),
       companyModules: emptyCompanyModules(),
-      version: "0.1.0-rc.5",
+      version: "0.1.0-rc.6",
     };
   }
   const companies = await discoverCompanies(state.driver, state.store);
@@ -1357,7 +1357,7 @@ async function sessionPayload(
     modules: state.modules,
     buildFlags: buildFlagsPayload(),
     companyModules,
-    version: "0.1.0-rc.5",
+    version: "0.1.0-rc.6",
   };
 }
 
@@ -1503,7 +1503,7 @@ async function handleRequest(state: ServerState, req: IncomingMessage, res: Serv
           registrationOpen: await registrationOpen(state),
           csrfToken,
           modules: state.modules,
-          version: "0.1.0-rc.5",
+          version: "0.1.0-rc.6",
         },
       });
       return true;

@@ -1746,7 +1746,7 @@ async function tableExistsWithExecutor(executor: StoreExecutor, table: string): 
 type OptionalSnapshotModule = "inventory" | "payroll" | "projects";
 type SnapshotModuleName = ModuleName | OptionalSnapshotModule;
 const OPTIONAL_SNAPSHOT_MODULES: readonly OptionalSnapshotModule[] = ["inventory", "payroll", "projects"];
-const APP_VERSION = "0.1.0-rc.5";
+const APP_VERSION = "0.1.0-rc.6";
 
 function isOptionalSnapshotModule(value: unknown): value is OptionalSnapshotModule {
   return typeof value === "string" && (OPTIONAL_SNAPSHOT_MODULES as readonly string[]).includes(value);

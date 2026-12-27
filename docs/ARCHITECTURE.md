@@ -740,5 +740,25 @@ spec-driven UI/documents** pattern established by `sure-mail`,
   packaged binary for optional sentinels, exercises the Flag-ON optional API
   end-to-end inside the packaged SEA, and wires explicit host subledger and
   inventory ports into `ProjectsStore` for SEA-safe proposal conversion.
-- Version is `0.1.0-rc.5`; `v1.0.0` stable and independent security audit
+- RC5 version was `0.1.0-rc.5`; `v1.0.0` stable and independent security audit
+  remain ahead.
+
+## 13. Release Candidate 6 Implementation Notes (2026-12-27)
+
+- RC6 consolidates exact rational parsing, checked/unbounded math, rounding
+  and fixed-decimal formatting into `@shing.wong/sure-accounting-model/rational`
+  (pure TypeScript + BigInt); inventory/payroll/projects keep only small
+  error-mapping adapters, reports and UI compose on the model, and the
+  inventory `formatMoney`/`formatQuantity` scaling defect is fixed.
+- `PayrollStore` enforces the constructive-receipt invariant
+  `taxYear === year(payDate)` with matching `tax_rule_version` across
+  `createRun`, `updateRun`, `calculateRun`, `approveRun` and `postRun`;
+  cross-year `payDate` edits auto-update the tax year/rule version.
+- Added the multi-year tax-table registry for `2026` + `2027`
+  (`getTaxTablesForYear`, `SUPPORTED_TAX_YEARS`, deep-frozen snapshots), with
+  official 2027 IRS Pub 15-T / Rev. Proc. 2026-35 / SSA OASDI (`$192,300`) /
+  IRS 401(k) (`$25,500`) pins, hand-worked golden vectors, cap-crossing and
+  January-2027 end-to-end coverage, and explicitly provisional Louisiana
+  R-1306 carryover pending 2027 LDR publication.
+- Version is `0.1.0-rc.6`; `v1.0.0` stable and independent security audit
   remain ahead.

@@ -4,10 +4,12 @@
 All notable changes to `sure-accounting` are documented here. This project
 follows semantic versioning for its scoped packages.
 
-## [Unreleased] — 2026-12-27 (Post-RC5 review remediation `REV-RC5-001`..`003`)
+## [0.1.0-rc.6] — 2026-12-27 (Post-RC5 review remediation `REV-RC5-001`..`003`)
 
-No version bump, tag, npm publication or live service change is part of this
-change.
+Release Candidate 6 (`0.1.0-rc.6`) packages the post-RC5 review remediation
+below on top of RC5. Root and all nine workspace packages are versioned at
+`0.1.0-rc.6` with aligned lockfile/internal dependencies; no npm publication or
+live service change is part of this release/tag.
 
 - **Canonical rational consolidation (`REV-RC5-001`):** consolidated exact
   BigInt parsing, rounding (`roundHalfEvenInteger`, `roundHalfEvenUnits`,

@@ -7,13 +7,16 @@ An agentic-friendly, multi-platform double-entry accounting system built on the
 `sure-gentic`, and optional Positronic memory; future Android packaging targets
 `sure-android-helper`).
 
-> **Status: Release Candidate 5 (`0.1.0-rc.5`, 2026-12-27) — public MIT repository.**
-> RC5 packages the optional Inventory (WAC + serialized equipment), Louisiana
-> Payroll (2026 tax engine, PII vault, NACHA PPD), and Projects/Proposals/T&E/
-> Commissions modules; the deterministic 4-company Louisiana demo suite
-> (`152 W-2 + 1 Solo`) with tree-shaken optional UI and settings extensions;
-> and the Stage 5 dual-build/SEA packaging, smoke and benchmark hardening on
-> top of RC4.
+> **Status: Release Candidate 6 (`0.1.0-rc.6`, 2026-12-27) — public MIT repository.**
+> RC6 packages the post-RC5 review remediation: canonical exact rational
+> parsing/math/rounding/formatting shared through the model package (with the
+> inventory formatting fix), constructive-receipt payroll `taxYear ===
+> year(payDate)` guards, and 2027 payroll tax-table support with official
+> federal pins and explicitly provisional Louisiana carryover, on top of RC5's
+> optional Inventory (WAC + serialized equipment), Louisiana Payroll (2026/2027
+> tax engine, PII vault, NACHA PPD), Projects/Proposals/T&E/Commissions
+> modules, 4-company Louisiana demo suite (`152 W-2 + 1 Solo`), tree-shaken
+> optional UI and Stage 5 SEA hardening.
 
 ## Capabilities
 
@@ -90,8 +93,8 @@ An agentic-friendly, multi-platform double-entry accounting system built on the
   hardening, and 37-flow Playwright coverage. See
   [`CHANGELOG.md`](CHANGELOG.md) and the
   [`docs/`](docs/index.md) index for details.
-- **Release Candidate 5 packages:** the six public scoped packages and three
-  optional workspace modules are versioned at `0.1.0-rc.5` (npm publication
+- **Release Candidate 6 packages:** the six public scoped packages and three
+  optional workspace modules are versioned at `0.1.0-rc.6` (npm publication
   follows verification):
   `@shing.wong/sure-accounting-model`,
   `@shing.wong/sure-accounting-core`,
@@ -111,10 +114,10 @@ An agentic-friendly, multi-platform double-entry accounting system built on the
 
 ## Install and Quick Start
 
-### From npm (Release Candidate 3 latest; RC5 source/tag on GitHub)
+### From npm (Release Candidate 3 latest; RC6 source/tag on GitHub)
 
 The current published npm release is `0.1.0-rc.3` (source and annotated GitHub
-tag `v0.1.0-rc.5` are live; RC5 npm publication is pending):
+tag `v0.1.0-rc.6` are live; RC6 npm publication is pending):
 
 ```sh
 npm install -g @shing.wong/sure-accounting-cli@0.1.0-rc.3
@@ -191,7 +194,7 @@ npm run package:sea:win
 
 The root `package.json` is a private workspace aggregator; the six scoped
 packages below are public (`publishConfig.access=public`) and depend on matching
-`0.1.0-rc.5` internal versions.
+`0.1.0-rc.6` internal versions.
 
 | npm package | Path | Purpose |
 | --- | --- | --- |
@@ -202,7 +205,7 @@ packages below are public (`publishConfig.access=public`) and depend on matching
 | `@shing.wong/sure-accounting-cli` | `packages/cli` | Dual human + `--agent` CLI (116 documented commands), bundled `SKILL.md`, `doctor`, `init`, `db`, GL/COA/GnuCash/report/WORM/subledger/AI/company/demo/branding verbs and `serve`. |
 | `@shing.wong/sure-accounting-ui` | `ui` | Zero-hydration server-hosted UI generated from `sure-factor@0.8.4` and styled by `sure-ui@0.6.0` across 7 themes, with server-first stores/WS sync, grouped GL/AR/AP/treasury data-entry workbenches, Demo & Training/banner, Invoice branding and Reports screens. |
 
-Three additional private build-flag-gated workspace modules (`0.1.0-rc.5`, tree-shaken out of Flag-OFF builds) live under `packages/inventory` (`@shing.wong/sure-accounting-inventory`), `packages/payroll` (`@shing.wong/sure-accounting-payroll`), and `packages/projects` (`@shing.wong/sure-accounting-projects`).
+Three additional private build-flag-gated workspace modules (`0.1.0-rc.6`, tree-shaken out of Flag-OFF builds) live under `packages/inventory` (`@shing.wong/sure-accounting-inventory`), `packages/payroll` (`@shing.wong/sure-accounting-payroll`), and `packages/projects` (`@shing.wong/sure-accounting-projects`).
 
 ## Key Design Goals
 
@@ -250,7 +253,7 @@ Three additional private build-flag-gated workspace modules (`0.1.0-rc.5`, tree-
 
 See [`docs/index.md`](docs/index.md) for the complete documentation index:
 
-- [`CHANGELOG.md`](CHANGELOG.md) — Release Candidate 5 (`0.1.0-rc.5`) optional inventory/Louisiana payroll/projects modules, 4-company LA demo suite, optional UI and hardened SEA packaging (plus historical RC4/RC3/RC2/RC1 notes)
+- [`CHANGELOG.md`](CHANGELOG.md) — Release Candidate 6 (`0.1.0-rc.6`) post-RC5 remediation (canonical rationals, constructive-receipt tax-year guard, 2027 tax tables) plus RC5 optional inventory/Louisiana payroll/projects modules, 4-company LA demo suite, optional UI and SEA packaging (plus historical RC4/RC3/RC2/RC1 notes)
 - [`docs/STACK-STRENGTHS.md`](docs/STACK-STRENGTHS.md) — Stack package strengths, Positronic episodic memory and strategic positioning
 - [`docs/PLAN.md`](docs/PLAN.md) — Multi-phase roadmap (Phase 1 through Phase 6B+)
 - [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — System architecture and ports
@@ -266,6 +269,6 @@ See [`docs/index.md`](docs/index.md) for the complete documentation index:
 ## License
 
 MIT — Copyright (c) 2026 Shing Wong / Project Sure. First released publicly
-under MIT as Release Candidate 1 (`0.1.0-rc.1`) and now at Release Candidate 5
-(`0.1.0-rc.5`); the first stable release (`v1.0.0`) and independent security
+under MIT as Release Candidate 1 (`0.1.0-rc.1`) and now at Release Candidate 6
+(`0.1.0-rc.6`); the first stable release (`v1.0.0`) and independent security
 audit are still ahead.

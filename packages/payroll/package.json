@@ -1,7 +1,7 @@
 {
   "$comment": "SPDX-License-Identifier: MIT",
   "name": "@shing.wong/sure-accounting-payroll",
-  "version": "0.1.0-rc.5",
+  "version": "0.1.0-rc.6",
   "private": true,
   "description": "Optional Louisiana payroll module: 8 tables, 2026 tax engine, PII vault and NACHA PPD",
   "type": "module",
@@ -27,8 +27,8 @@
     "test": "node --test test/*.test.mjs"
   },
   "dependencies": {
-    "@shing.wong/sure-accounting-model": "0.1.0-rc.5",
-    "@shing.wong/sure-accounting-reports": "0.1.0-rc.5",
+    "@shing.wong/sure-accounting-model": "0.1.0-rc.6",
+    "@shing.wong/sure-accounting-reports": "0.1.0-rc.6",
     "@shing.wong/sure-document": "^0.4.0",
     "@shing.wong/sure-store": "^0.6.1"
   }
