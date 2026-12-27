@@ -85,6 +85,18 @@ opt-in feature modules** (applied only when enabled):
   (`open | soft_closed | hard_closed`), `closed_by`, `closed_at`,
   `closing_tx_id`, `version`.
 
+### 3.1a Optional Inventory Module (`inventory`, 7 tables, build flag OFF by default)
+- **`inventory_locations`**, **`inventory_items`**, **`inventory_stock`**,
+  **`inventory_serials`**, **`inventory_movements`**, **`inventory_counts`**,
+  **`inventory_count_lines`** are created only when the optional inventory
+  package is compiled in and enabled for a company (`enabled_modules_json`),
+  while core/subledger references remain additive (books, accounts, vendors,
+  jobs, cost_centers, invoices). All quantity/cost columns are exact BigInt
+  rational pairs with positive-denominator checks; `inventory_movements` is an
+  immutable ledger with a partial unique `(book_id, idempotency_key)` index and
+  serialized equipment `returned` is an out-of-stock terminal state excluded
+  from valuation.
+
 ### 3.2 Commodities & Prices
 - **`commodities`**: `id`, `company_id`, `namespace` (`CURRENCY`, `STOCK`,
   `CRYPTO`, etc.), `mnemonic` (`USD`, `EUR`, …), `fullname`, `cusip`,

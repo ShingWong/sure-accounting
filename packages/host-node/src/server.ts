@@ -2656,6 +2656,15 @@ async function handleRequest(state: ServerState, req: IncomingMessage, res: Serv
           ) {
             throw new AccountingError("E_CLI_ARGS", "format must be html, json or csv");
           }
+          const optionalDownloadRaw = (url.searchParams.get("download") ?? "").toLowerCase();
+          if (
+            optionalDownloadRaw !== "" &&
+            !["0", "1", "true", "false"].includes(optionalDownloadRaw)
+          ) {
+            throw new AccountingError("E_CLI_ARGS", "download must be true or false");
+          }
+          const optionalDownload =
+            optionalDownloadRaw === "1" || optionalDownloadRaw === "true";
           const optionalParams = Object.fromEntries(url.searchParams.entries());
           const optionalResult = await renderOptionalReport(reportType, optionalParams, {
             companyId: scope.companyId,
@@ -2674,26 +2683,43 @@ async function handleRequest(state: ServerState, req: IncomingMessage, res: Serv
               `unknown report type "${reportType}" (expected: ${reports.REPORT_CATALOG.map((item) => item.type).join(", ")})`,
             );
           }
+          if (optionalFormatRaw === "json" && !optionalDownload) {
+            sendJson(res, 200, {
+              ok: true,
+              data: optionalResult.jsonData ?? optionalResult.data ?? optionalResult,
+            });
+            return true;
+          }
           if (typeof optionalResult.content === "string") {
+            const contentType =
+              optionalResult.contentType ??
+              (optionalFormatRaw === "html"
+                ? "text/html; charset=utf-8"
+                : optionalFormatRaw === "csv"
+                  ? "text/csv; charset=utf-8"
+                  : "application/json; charset=utf-8");
+            const stamp = (optionalResult.generatedAt ?? "report").slice(0, 10).replace(/[^0-9A-Za-z-]/g, "-");
+            const filename = optionalResult.filename ?? `${reportType}-${stamp}.${optionalFormatRaw}`;
             res.writeHead(200, {
-              "content-type":
-                optionalResult.contentType ??
-                (optionalFormatRaw === "html"
-                  ? "text/html; charset=utf-8"
-                  : optionalFormatRaw === "csv"
-                    ? "text/csv; charset=utf-8"
-                    : "application/json; charset=utf-8"),
+              "content-type": contentType,
               "cache-control": "no-store",
               "x-content-type-options": "nosniff",
-              ...(optionalResult.filename
-                ? { "content-disposition": `attachment; filename="${optionalResult.filename}"` }
-                : {}),
+              "content-disposition": `${optionalDownload ? "attachment" : "inline"}; filename="${filename}"`,
               ...(optionalResult.sha256 ? { "x-sure-report-sha256": optionalResult.sha256 } : {}),
               ...(optionalResult.sheetCount !== undefined
                 ? { "x-sure-report-sheets": String(optionalResult.sheetCount) }
                 : {}),
               ...(optionalResult.guards
                 ? { "x-sure-report-guards": String(optionalResult.guards.length) }
+                : {}),
+              ...(optionalFormatRaw === "html"
+                ? {
+                    "content-security-policy":
+                      "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; sandbox",
+                    "x-frame-options": "DENY",
+                    "referrer-policy": "no-referrer",
+                    "cross-origin-opener-policy": "same-origin",
+                  }
                 : {}),
             });
             res.end(optionalResult.content);

@@ -147,6 +147,27 @@ export class AccountingError extends Error {
     this.exitCode = meta.exitCode;
     if (details !== undefined) this.details = details;
   }
+
+  /**
+   * Cross-package structural recognition for optional modules that build
+   * before host-node and therefore carry a mirrored AccountingError contract.
+   */
+  static override [Symbol.hasInstance](value: unknown): boolean {
+    if (!value || typeof value !== "object") return false;
+    const record = value as {
+      name?: unknown;
+      code?: unknown;
+      httpStatus?: unknown;
+      exitCode?: unknown;
+    };
+    return (
+      record.name === "AccountingError" &&
+      typeof record.code === "string" &&
+      record.code.startsWith("E_") &&
+      typeof record.httpStatus === "number" &&
+      typeof record.exitCode === "number"
+    );
+  }
 }
 
 export function asAccountingError(error: unknown, fallbackCode: AccountingErrorCode = "E_CLI_FAILED"): AccountingError {

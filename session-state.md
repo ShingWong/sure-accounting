@@ -3242,3 +3242,22 @@ unit/contract, host HTTP, isolated SEA smoke, and Playwright E2E regressions.
   role dropdown and multi-select role checkboxes for the selected user.
 - Added host-node multi-role API + schema-migration tests and UI contract
   coverage; verified targeted suites and live deployment.
+
+## Stage 1 optional inventory engine (2026-12-26)
+
+- Added `packages/inventory` with 7 schema tables (`inventory_locations`,
+  `inventory_items`, `inventory_stock`, `inventory_serials`,
+  `inventory_movements`, `inventory_counts`, `inventory_count_lines`), exact
+  BigInt WAC with half-even partial issue rounding + final-unit zero residual,
+  Specific-ID serialized lifecycle including terminal `returned`/restock
+  semantics, conditional optimistic updates + derived idempotency keys via
+  `ExecutionContext`, perpetual COGS/asset/shrinkage GL postings,
+  cost-preserving zero-GL transfers, `InventoryPort`, `sure-document`
+  valuation/reorder/serials reports, conditional `/api/inventory/*` routes and
+  host portfolio summary hook.
+- Stage 1 gates: Flag-OFF build + offline suite 300/300 pass; Flag-ON build +
+  inventory suite 12/12 pass (SQLite/Turso parity; PostgreSQL covered when
+  configured); race 1-winner/1-409, failure-injection rollback, current +
+  historical valuation reconciliation and pure `<10 ms` render tests pass;
+  Flag-OFF esbuild metafile has 0 optional modules in `ui/dist/app.js`;
+  docs/skill/security/check-stack-reuse gates verified after commit.

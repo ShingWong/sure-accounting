@@ -522,14 +522,19 @@ test("Stage 0: module policy pure + DB evidence and optional schema flag gating"
   assert.equal(typeof BUILD_FLAGS.payroll, "boolean");
   assert.equal(typeof BUILD_FLAGS.projects, "boolean");
   assert.equal(typeof BUILD_FLAGS.enterpriseDemo, "boolean");
-  assert.deepEqual(await getOptionalTableSpecs(), []);
+  const optionalTables = await getOptionalTableSpecs();
+  if (INVENTORY_BUILD_ENABLED) {
+    assert.ok(optionalTables.some((table) => table.name === "inventory_items"));
+  } else {
+    assert.deepEqual(optionalTables, []);
+  }
   assert.deepEqual(await getOptionalReportCatalog({
     inventory: false,
     payroll: false,
     projects: false,
     selfEmployedTax: false,
   }), []);
-  assert.equal(await renderOptionalReport("inventory-valuation", {}, {}), null);
+  assert.equal(await renderOptionalReport("not-a-report", {}, {}), null);
   assert.equal(
     isOptionalReportEnabled("inventory-valuation", {
       inventory: false,
@@ -539,7 +544,20 @@ test("Stage 0: module policy pure + DB evidence and optional schema flag gating"
     }),
     false,
   );
-  assert.equal(await handleOptionalApiRoute({ method: "GET", path: "/api/inventory/items", url: new URL("http://x"), scope: { companyId: "c", bookId: "b", roles: [] }, companyModules: { inventory: false, payroll: false, projects: false, selfEmployedTax: false } }), false);
+  assert.equal(await handleOptionalApiRoute({ method: "GET", path: "/api/not-inventory", url: new URL("http://x"), scope: { companyId: "c", bookId: "b", roles: [] }, companyModules: { inventory: false, payroll: false, projects: false, selfEmployedTax: false } }), false);
+  if (INVENTORY_BUILD_ENABLED) {
+    await assert.rejects(
+      () =>
+        handleOptionalApiRoute({
+          method: "GET",
+          path: "/api/inventory/stock",
+          url: new URL("http://x"),
+          scope: { companyId: "c", bookId: "b", roles: [] },
+          companyModules: { inventory: false, payroll: false, projects: false, selfEmployedTax: false },
+        }),
+      (error) => error instanceof AccountingError && error.code === "E_MODULE_DISABLED",
+    );
+  }
   assert.equal(await loadEnterpriseDemoSuite(), null);
 
   const dir = tempDir(t);
@@ -605,9 +623,7 @@ test("Stage 0: module policy pure + DB evidence and optional schema flag gating"
     () => assertModuleDisableAllowed(driver, "c1", enabledAll, enabledNoProjects),
     (error) => error instanceof AccountingError && error.code === "E_MODULE_DEPENDENCY_BLOCKED",
   );
-  if (INVENTORY_BUILD_ENABLED) {
-    await applyOptionalSchema(driver, ["inventory"]);
-  } else {
+  if (!INVENTORY_BUILD_ENABLED) {
     await assert.rejects(
       () => applyOptionalSchema(driver, ["inventory"]),
       (error) =>
@@ -775,7 +791,10 @@ test("Stage 0: WORM snapshot v2 metadata and fail-closed restore checks", async 
   const dir = tempDir(t);
   const driver = await openDriver({ engine: "sqlite", path: join(dir, "worm.db") });
   t.after(() => driver.close());
-  await initCoreBook(driver, { bookName: "WORM v2 Book" });
+  await initCoreBook(driver, {
+    bookName: "WORM v2 Book",
+    modules: ["multi-company", "subledgers", "advanced-gl"],
+  });
   const worm = await import("../dist/worm.js");
   const runtime = { driver };
   const snapshot = await worm.snapshotDatabase(runtime, { createdAt: "2026-12-26T00:00:00.000Z" });
@@ -793,9 +812,9 @@ test("Stage 0: WORM snapshot v2 metadata and fail-closed restore checks", async 
 
   const optionalFake = {
     ...parsed,
-    modules: ["core", "inventory"],
-    requiredModules: ["core", "inventory"],
-    moduleSchemaVersions: { core: 1, inventory: 1 },
+    modules: [...new Set([...parsed.modules, "inventory"])],
+    requiredModules: [...new Set([...parsed.requiredModules, "inventory"])],
+    moduleSchemaVersions: { ...parsed.moduleSchemaVersions, inventory: 1 },
   };
   if (INVENTORY_BUILD_ENABLED) {
     const restoredOptional = await worm.restoreDatabaseSnapshot(

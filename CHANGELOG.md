@@ -4,6 +4,24 @@
 All notable changes to `sure-accounting` are documented here. This project
 follows semantic versioning for its scoped packages.
 
+## [Unreleased] — 2026-12-26 (Stage 1 optional inventory engine)
+
+No version bump, tag, npm publication or GitHub release is part of this change.
+
+- **`packages/inventory`:** added the 7-table schema (locations, items,
+  stock, serials, movements, counts, count lines), exact BigInt WAC with
+  half-even partial-issue rounding and final-unit zero-residual policy,
+  Specific-ID serialized equipment lifecycle including terminal `returned`
+  semantics/restocking, conditional optimistic updates + derived idempotency
+  keys through `ExecutionContext`, perpetual COGS/asset/shrinkage GL postings,
+  cost-preserving transfers, `InventoryPort` reservation/issue hooks, and
+  `sure-document` valuation/reorder/serials reports.
+- **API integration:** conditional `/api/inventory/*` routes (gated by compiled
+  build flag + per-company module + RBAC/MFA-aware permissions), unified
+  `/api/reports` dispatch for inventory reports, and host portfolio summary via
+  generated optional registry. Flag-OFF builds retain zero optional bytes in
+  `ui/dist/app.js` and unchanged 300-test offline suite.
+
 ## [Unreleased] — 2026-12-26 (Stage 0 optional-module host foundation)
 
 No version bump, tag, npm publication or GitHub release is part of this change.
