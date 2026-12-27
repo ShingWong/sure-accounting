@@ -11,10 +11,24 @@ import {
   renderOptionalReport,
 } from "../dist/index.js";
 
-test("payroll Stage 0 scaffold exposes the optional package contract", async () => {
+test("payroll package exposes the optional contract and 8 Stage 2A tables", async () => {
   assert.equal(OPTIONAL_MODULE_NAME, "payroll");
   assert.equal(OPTIONAL_SCHEMA_VERSION, 1);
-  assert.deepEqual(getTableSpecs(), []);
+  const tables = getTableSpecs();
+  assert.equal(tables.length, 8);
+  assert.deepEqual(
+    tables.map((table) => table.name),
+    [
+      "payroll_locations",
+      "payroll_employees",
+      "payroll_deduction_plans",
+      "payroll_employee_deductions",
+      "payroll_schedules",
+      "payroll_runs",
+      "payroll_run_lines",
+      "payroll_run_tax_lines",
+    ],
+  );
   assert.deepEqual(getReportCatalog(), []);
   assert.equal(await renderOptionalReport(), null);
   assert.equal(await handleOptionalApiRoute(), false);

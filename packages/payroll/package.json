@@ -3,7 +3,7 @@
   "name": "@shing.wong/sure-accounting-payroll",
   "version": "0.1.0-rc.4",
   "private": true,
-  "description": "Optional Louisiana payroll module (Stage 0 scaffold; implemented in Stage 2)",
+  "description": "Optional Louisiana payroll module: 8 tables, 2026 tax engine, PII vault and NACHA PPD",
   "type": "module",
   "license": "MIT",
   "engines": {
@@ -27,6 +27,7 @@
     "test": "node --test test/*.test.mjs"
   },
   "dependencies": {
-    "@shing.wong/sure-accounting-model": "0.1.0-rc.4"
+    "@shing.wong/sure-accounting-model": "0.1.0-rc.4",
+    "@shing.wong/sure-store": "^0.6.1"
   }
 }

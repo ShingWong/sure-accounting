@@ -4,6 +4,23 @@
 All notable changes to `sure-accounting` are documented here. This project
 follows semantic versioning for its scoped packages.
 
+## [Unreleased] — 2026-12-26 (Stage 2A optional payroll core engine)
+
+No version bump, tag, npm publication or GitHub release is part of this change.
+
+- **`packages/payroll`:** added the 8-table payroll schema (locations,
+  employees with full 2020+ W-4 fields, deduction plans and enrollments,
+  schedules, runs with separated accounting/payment status, run lines and tax
+  lines), pinned 2026 IRS Pub 15-T percentage-method tables and LDR Form
+  R-1306 Louisiana fixtures with independently sourced golden vectors, exact
+  BigInt rational gross-to-net calculator (deterministic deduction priority,
+  CCPA garnishment cap, FLSA tipped make-up and $5.76 tipped-OT floor,
+  informational IRC §45B credit, mid-run FICA/FUTA/SUTA caps, Solo SE 3.00%
+  estimator and fail-closed unsupported-scenario rejections), `v2:<keyId>`
+  AES-256-GCM PII vault with key rotation/retirement guards and SSN/ABA
+  mod-10 validation, plus deterministic 94-character NACHA PPD output with a
+  TEST/PREVIEW `000000000` destination guard.
+
 ## [Unreleased] — 2026-12-26 (Stage 1 optional inventory engine)
 
 No version bump, tag, npm publication or GitHub release is part of this change.

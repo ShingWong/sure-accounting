@@ -39,6 +39,8 @@ import {
   ENTERPRISE_DEMO_BUILD_ENABLED,
   INVENTORY_BUILD_ENABLED,
   OPTIONAL_MODULE_NAMES,
+  PAYROLL_BUILD_ENABLED,
+  PROJECTS_BUILD_ENABLED,
   getOptionalReportCatalog,
   getOptionalTableSpecs,
   handleOptionalApiRoute,
@@ -516,16 +518,33 @@ test("Stage 0: module policy pure + DB evidence and optional schema flag gating"
     assert.ok(OPTIONAL_MODULE_NAMES.includes("inventory"));
     assert.equal(BUILD_FLAGS.inventory, true);
   } else {
-    assert.deepEqual(OPTIONAL_MODULE_NAMES, []);
+    assert.ok(!OPTIONAL_MODULE_NAMES.includes("inventory"));
     assert.equal(BUILD_FLAGS.inventory, false);
   }
-  assert.equal(typeof BUILD_FLAGS.payroll, "boolean");
+  if (PAYROLL_BUILD_ENABLED) {
+    assert.ok(OPTIONAL_MODULE_NAMES.includes("payroll"));
+    assert.equal(BUILD_FLAGS.payroll, true);
+  } else {
+    assert.ok(!OPTIONAL_MODULE_NAMES.includes("payroll"));
+    assert.equal(BUILD_FLAGS.payroll, false);
+  }
   assert.equal(typeof BUILD_FLAGS.projects, "boolean");
   assert.equal(typeof BUILD_FLAGS.enterpriseDemo, "boolean");
+  if (!INVENTORY_BUILD_ENABLED && !PAYROLL_BUILD_ENABLED && !PROJECTS_BUILD_ENABLED) {
+    assert.deepEqual(OPTIONAL_MODULE_NAMES, []);
+  }
   const optionalTables = await getOptionalTableSpecs();
   if (INVENTORY_BUILD_ENABLED) {
     assert.ok(optionalTables.some((table) => table.name === "inventory_items"));
   } else {
+    assert.ok(!optionalTables.some((table) => table.name.startsWith("inventory_")));
+  }
+  if (PAYROLL_BUILD_ENABLED) {
+    assert.ok(optionalTables.some((table) => table.name === "payroll_employees"));
+  } else {
+    assert.ok(!optionalTables.some((table) => table.name.startsWith("payroll_")));
+  }
+  if (!INVENTORY_BUILD_ENABLED && !PAYROLL_BUILD_ENABLED && !PROJECTS_BUILD_ENABLED) {
     assert.deepEqual(optionalTables, []);
   }
   assert.deepEqual(await getOptionalReportCatalog({

@@ -3261,3 +3261,20 @@ unit/contract, host HTTP, isolated SEA smoke, and Playwright E2E regressions.
   historical valuation reconciliation and pure `<10 ms` render tests pass;
   Flag-OFF esbuild metafile has 0 optional modules in `ui/dist/app.js`;
   docs/skill/security/check-stack-reuse gates verified after commit.
+
+
+## Stage 2A optional payroll core engine (2026-12-26)
+
+- Added `packages/payroll` Stage 2A: 8 payroll tables, pinned 2026 IRS
+  Publication 15-T and Louisiana LDR R-1306 source fixtures/golden vectors,
+  exact-rational gross-to-net engine with deduction priority/401k cap, CCPA
+  garnishment cap, FLSA tipped make-up and tipped-OT floor, IRC §45B tip
+  credit, mid-run SS/Medicare/FUTA/SUTA caps, Solo SE 3.00% estimator and
+  unsupported-scenario 422 fail-closed guards.
+- Added `v2:<keyId>` AES-256-GCM PII vault with AAD binding, SSN/ABA mod-10
+  validators, transactional key rotation, referenced-key scan and backup-aware
+  retirement guard; added deterministic 94-character NACHA PPD generator with
+  10-line padding, SHA-256 and TEST/PREVIEW destination sentinel guard.
+- Stage 2A gates: Flag-ON payroll build and payroll + Stage 0 tests pass;
+  Flag-OFF build/offline suite, docs/skill/security/check-stack-reuse gates
+  verified; no version bump, tag, publish or live service changes.

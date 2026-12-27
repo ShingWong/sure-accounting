@@ -97,6 +97,17 @@ opt-in feature modules** (applied only when enabled):
   serialized equipment `returned` is an out-of-stock terminal state excluded
   from valuation.
 
+### 3.1b Optional Payroll Module (`payroll`, 8 tables, build flag OFF by default)
+- **`payroll_locations`**, **`payroll_employees`**, **`payroll_deduction_plans`**,
+  **`payroll_employee_deductions`**, **`payroll_schedules`**, **`payroll_runs`**,
+  **`payroll_run_lines`**, **`payroll_run_tax_lines`** are created only when the
+  optional payroll package is compiled in and enabled for a company.
+  Employee records persist full 2020+ W-4 fields, encrypted PII (`ssn_enc`,
+  `bank_routing_enc`, `bank_account_enc`) and masked last-4 columns. Runs carry
+  separate `accounting_status` and `payment_status`, immutable
+  `tax_rule_version = '2026-us-la-v1'`, `tax_params_snapshot_json`, NACHA hash/
+  export metadata and exact BigInt rational pay/tax/deduction columns.
+
 ### 3.2 Commodities & Prices
 - **`commodities`**: `id`, `company_id`, `namespace` (`CURRENCY`, `STOCK`,
   `CRYPTO`, etc.), `mnemonic` (`USD`, `EUR`, …), `fullname`, `cusip`,
