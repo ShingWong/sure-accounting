@@ -203,7 +203,7 @@ export async function collectModuleDisableEvidence(
   companyId: string,
 ): Promise<ModuleDisableEvidence> {
   const ph1 = placeholderFor(driver, 1);
-  const [inventoryCounts, stocks, serials, projectReservations, projectDocs, payrollRuns] = await Promise.all([
+  const [inventoryCounts, stocks, serials, projectSerials, projectReservations, projectDocs, payrollRuns] = await Promise.all([
     tableExistsForPolicy(driver, "inventory_counts").then((exists) =>
       exists
         ? queryCountPositive(
@@ -227,6 +227,15 @@ export async function collectModuleDisableEvidence(
         ? queryHasRows(
             driver,
             `SELECT 1 AS one FROM "inventory_serials" WHERE company_id = ${ph1} AND status = 'reserved' LIMIT 1`,
+            [companyId],
+          )
+        : false,
+    ),
+    tableExistsForPolicy(driver, "inventory_serials").then((exists) =>
+      exists
+        ? queryHasRows(
+            driver,
+            `SELECT 1 AS one FROM "inventory_serials" WHERE company_id = ${ph1} AND status = 'reserved' AND reserved_proposal_id IS NOT NULL LIMIT 1`,
             [companyId],
           )
         : false,
@@ -296,7 +305,7 @@ export async function collectModuleDisableEvidence(
   return {
     inFlightInventoryCounts: inventoryCounts,
     activeInventoryReservations: stocks || serials,
-    activeProjectReservations: projectReservations || serials,
+    activeProjectReservations: projectReservations || projectSerials,
     inFlightProjectDocuments: projectDocs,
     inFlightPayrollRuns: payrollRuns,
   };

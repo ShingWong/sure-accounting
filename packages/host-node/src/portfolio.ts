@@ -41,6 +41,7 @@ export interface OwnerPortfolio {
 }
 
 async function loadSummaryForCompany(
+  driver: StoreDriver,
   companyId: string,
   bookId: string | null,
   effective: CompanyOptionalModules,
@@ -56,13 +57,14 @@ async function loadSummaryForCompany(
     if (!effective[moduleKey] || !(OPTIONAL_MODULE_NAMES as readonly string[]).includes(moduleKey)) continue;
     const pkg = (await loader()) as {
       getPortfolioSummary?: (input: {
+        driver: StoreDriver;
         companyId: string;
         bookId: string;
         effective: CompanyOptionalModules;
       }) => Promise<Record<string, unknown> | null> | Record<string, unknown> | null;
     } | null;
     if (!pkg || typeof pkg.getPortfolioSummary !== "function") continue;
-    const result = await pkg.getPortfolioSummary({ companyId, bookId, effective });
+    const result = await pkg.getPortfolioSummary({ driver, companyId, bookId, effective });
     if (result && typeof result === "object") summary[moduleKey] = result;
   }
   return Object.keys(summary).length > 0 ? summary : null;
@@ -105,7 +107,7 @@ export async function buildOwnerPortfolio(input: {
     } catch {
       bookId = null;
     }
-    const summary = await loadSummaryForCompany(company.id, bookId, effective);
+    const summary = await loadSummaryForCompany(input.driver, company.id, bookId, effective);
     companies.push({
       companyId: company.id,
       name: company.name,

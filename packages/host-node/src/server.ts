@@ -35,6 +35,7 @@ import {
   OPTIONAL_REPORT_IDS,
   getOptionalReportCatalog,
   handleOptionalApiRoute,
+  isOptionalReportEnabled,
   renderOptionalReport,
 } from "./generated/optional-registry.js";
 import {
@@ -953,17 +954,6 @@ async function effectiveCompanyModules(
   });
 }
 
-function optionalReportModuleEnabled(
-  reportType: string,
-  effective: CompanyOptionalModules,
-): boolean {
-  if (reportType.startsWith("inventory-")) return effective.inventory;
-  if (reportType.startsWith("project-") || reportType.startsWith("commission-")) return effective.projects;
-  if (reportType === "payroll-tax-summary") return effective.payroll;
-  if (reportType === "self-employed-tax") return effective.selfEmployedTax || effective.payroll;
-  return false;
-}
-
 function parseRosterRoles(body: Record<string, unknown>): string[] {
   let raw: unknown[];
   if (body.roles !== undefined) {
@@ -1785,11 +1775,14 @@ async function handleRequest(state: ServerState, req: IncomingMessage, res: Serv
     const companyModulesMatch = /^\/api\/companies\/([^/]+)\/modules$/.exec(path);
     if (method === "PATCH" && companyModulesMatch) {
       const targetId = decodePathParam(companyModulesMatch[1]!);
+      await requireAuthorized(state, ctx, "company:manage", targetId);
       const allCompanies = await discoverCompanies(state.driver, state.store);
       if (!allCompanies.some((company) => company.id === targetId)) {
         throw new AccountingError("E_COMPANY_NOT_FOUND", `company "${targetId}" does not exist`);
       }
-      await requireAuthorized(state, ctx, "company:manage", targetId);
+      if (!state.modules.subledgers && (await tableExists(state.driver, "customers"))) {
+        state.modules.subledgers = true;
+      }
       if (
         state.authActive &&
         state.auth &&
@@ -1820,9 +1813,7 @@ async function handleRequest(state: ServerState, req: IncomingMessage, res: Serv
           );
         }
         if (key === "inventory" || key === "payroll" || key === "projects") {
-          const subledgersInstalled =
-            state.modules.subledgers === true || (await tableExists(state.driver, "customers"));
-          if (!subledgersInstalled) {
+          if (state.modules.subledgers !== true) {
             throw new AccountingError(
               "E_MODULE_DISABLED",
               `optional module "${key}" requires the subledgers schema module`,
@@ -1862,13 +1853,21 @@ async function handleRequest(state: ServerState, req: IncomingMessage, res: Serv
       const allCompanies = await refreshCompanies(state);
       let visible = allCompanies;
       if (state.authActive && state.auth && ctx.session) {
-        const [memberships, account] = await Promise.all([
-          state.auth.membershipsForUser(ctx.session.identity.id),
-          state.auth.getUser(ctx.session.identity.id),
-        ]);
+        const account = await state.auth.getUser(ctx.session.identity.id);
         const isAdmin = Boolean(account?.isSystemAdmin);
-        const allowed = new Set(memberships.map((entry) => entry.companyId));
-        visible = isAdmin ? allCompanies : allCompanies.filter((company) => allowed.has(company.id));
+        if (!isAdmin) {
+          const readable: CompanySummary[] = [];
+          for (const company of allCompanies) {
+            if (
+              await state.auth.can(ctx.session.identity, "report:read", {
+                companyId: company.id,
+              })
+            ) {
+              readable.push(company);
+            }
+          }
+          visible = readable;
+        }
       }
       const portfolio = await buildOwnerPortfolio({
         driver: state.driver,
@@ -2642,7 +2641,7 @@ async function handleRequest(state: ServerState, req: IncomingMessage, res: Serv
       if (!entry) {
         const effectiveModules = await effectiveCompanyModules(state, scope.companyId);
         if (OPTIONAL_REPORT_IDS.includes(reportType)) {
-          if (!optionalReportModuleEnabled(reportType, effectiveModules)) {
+          if (!isOptionalReportEnabled(reportType, effectiveModules)) {
             throw new AccountingError(
               "E_MODULE_DISABLED",
               `report "${reportType}" is not enabled for this company`,

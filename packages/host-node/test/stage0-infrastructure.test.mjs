@@ -42,6 +42,7 @@ import {
   getOptionalReportCatalog,
   getOptionalTableSpecs,
   handleOptionalApiRoute,
+  isOptionalReportEnabled,
   loadEnterpriseDemoSuite,
   renderOptionalReport,
 } from "../dist/generated/optional-registry.js";
@@ -167,6 +168,41 @@ for (const engine of ["sqlite", "turso"]) {
       assert.equal(Number(Object.values(fkRow ?? {})[0]), 1, "PRAGMA foreign_keys must be restored in finally");
       const rows = await driver.query(`SELECT id FROM "company_memberships" ORDER BY id`);
       assert.deepEqual(rows.map((row) => String(row.id)), ["m1", "m2"]);
+    } finally {
+      await driver.close();
+    }
+  });
+}
+
+for (const engine of ["sqlite", "turso"]) {
+  test(`Stage 0 REV-S0-001: core-only applySchema preserves company_memberships role index (${engine})`, async (t) => {
+    const dir = tempDir(t);
+    const driver = await openDriver({ engine, path: join(dir, "core-only.db") });
+    try {
+      await createOldMembershipFixture(driver);
+      await applySchema(driver, {});
+      const indexes = (await driver.query(
+        `SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'company_memberships' ORDER BY name`,
+      )).map((row) => String(row.name));
+      assert.ok(
+        indexes.includes("company_memberships_company_id_user_id_role_uniq"),
+        `canonical membership role index missing after core-only applySchema on ${engine}`,
+      );
+      assert.ok(!indexes.includes("company_memberships_company_id_user_id_uniq"));
+      // Canonical unique (company_id, user_id, role) must reject duplicates.
+      await driver.execute(
+        `INSERT INTO "company_memberships" ("id", "company_id", "user_id", "role", "version", "created_at") VALUES (?, ?, ?, ?, ?, ?)`,
+        ["dup-1", "company-b", "user-9", "bookkeeper", 1, "2026-01-05T00:00:00.000Z"],
+      );
+      await assert.rejects(
+        () =>
+          driver.execute(
+            `INSERT INTO "company_memberships" ("id", "company_id", "user_id", "role", "version", "created_at") VALUES (?, ?, ?, ?, ?, ?)`,
+            ["dup-2", "company-b", "user-9", "bookkeeper", 1, "2026-01-06T00:00:00.000Z"],
+          ),
+      );
+      const preserved = await driver.query(`SELECT id FROM "company_memberships" WHERE id IN ('m1','m2','dup-1') ORDER BY id`);
+      assert.deepEqual(preserved.map((row) => String(row.id)), ["dup-1", "m1", "m2"]);
     } finally {
       await driver.close();
     }
@@ -357,6 +393,39 @@ test("Stage 0: createInvoice/createJob wrappers delegate to atomic InTransaction
   t.after(() => driver.close());
   const { init, store, usd, revenue, customer, scope } = await seedSubledgerFixture(driver);
 
+  // Transaction-bound helpers reject the root StoreDriver at runtime (E_CLI_ARGS).
+  await assert.rejects(
+    () =>
+      sub.createJobInTransaction(driver, {
+        ...scope,
+        id: "root-job",
+        code: "JOB-ROOT",
+        name: "Root driver rejected",
+      }),
+    (error) => error instanceof AccountingError && error.code === "E_CLI_ARGS",
+  );
+  await assert.rejects(
+    () =>
+      sub.createInvoiceInTransaction(
+        driver,
+        store,
+        {
+          ...scope,
+          docType: "invoice",
+          number: "INV-ROOT",
+          contactId: customer.id,
+          issueDate: "2026-01-09",
+          currencyId: usd.id,
+          lines: [{ description: "Root driver rejected", accountId: revenue.id, amount: "1.00" }],
+          createdBy: "stage0-user",
+        },
+        { wormSchema: false },
+      ),
+    (error) => error instanceof AccountingError && error.code === "E_CLI_ARGS",
+  );
+  assert.equal(Number((await driver.query(`SELECT COUNT(*) AS n FROM invoices`))[0].n), 0);
+  assert.equal(Number((await driver.query(`SELECT COUNT(*) AS n FROM jobs`))[0].n), 0);
+
   // Atomic rollback within a caller-owned transaction.
   await assert.rejects(
     () =>
@@ -461,6 +530,15 @@ test("Stage 0: module policy pure + DB evidence and optional schema flag gating"
     selfEmployedTax: false,
   }), []);
   assert.equal(await renderOptionalReport("inventory-valuation", {}, {}), null);
+  assert.equal(
+    isOptionalReportEnabled("inventory-valuation", {
+      inventory: false,
+      payroll: false,
+      projects: false,
+      selfEmployedTax: false,
+    }),
+    false,
+  );
   assert.equal(await handleOptionalApiRoute({ method: "GET", path: "/api/inventory/items", url: new URL("http://x"), scope: { companyId: "c", bookId: "b", roles: [] }, companyModules: { inventory: false, payroll: false, projects: false, selfEmployedTax: false } }), false);
   assert.equal(await loadEnterpriseDemoSuite(), null);
 
@@ -468,36 +546,63 @@ test("Stage 0: module policy pure + DB evidence and optional schema flag gating"
   const driver = await openDriver({ engine: "sqlite", path: join(dir, "policy.db") });
   t.after(() => driver.close());
   await driver.execute(`CREATE TABLE "inventory_counts" ("id" TEXT, "company_id" TEXT, "status" TEXT)`);
+  await driver.execute(`CREATE TABLE "inventory_serials" ("id" TEXT, "company_id" TEXT, "status" TEXT, "reserved_proposal_id" TEXT)`);
   await driver.execute(`CREATE TABLE "payroll_runs" ("id" TEXT, "company_id" TEXT, "accounting_status" TEXT)`);
   await driver.execute(`CREATE TABLE "project_proposals" ("id" TEXT, "company_id" TEXT, "status" TEXT, "converted_invoice_id" TEXT)`);
   await driver.execute(`INSERT INTO "payroll_runs" VALUES ('r1', 'c1', 'calculated')`);
   await driver.execute(`INSERT INTO "project_proposals" VALUES ('p1', 'c1', 'won', NULL)`);
+  await driver.execute(`INSERT INTO "inventory_serials" VALUES ('s1', 'c1', 'reserved', NULL)`);
+  await driver.execute(`INSERT INTO "inventory_serials" VALUES ('s2', 'c2', 'reserved', NULL)`);
+  await driver.execute(`INSERT INTO "inventory_serials" VALUES ('s3', 'c3', 'reserved', 'prop-1')`);
 
   const enabledAll = { inventory: true, payroll: true, projects: true, selfEmployedTax: true };
   const disabled = { inventory: false, payroll: false, projects: false, selfEmployedTax: false };
   const enabledNoPayroll = { inventory: true, payroll: false, projects: true, selfEmployedTax: true };
-  assert.throws(
-    () =>
-      assertModuleDisablePolicy(enabledAll, disabled, { inFlightPayrollRuns: true }),
-    (error) => error instanceof AccountingError && error.code === "E_MODULE_DEPENDENCY_BLOCKED" && error.httpStatus === 409,
+  const enabledNoProjects = { inventory: true, payroll: true, projects: false, selfEmployedTax: true };
+  const enabledNoInventory = { inventory: false, payroll: true, projects: true, selfEmployedTax: true };
+
+  // Pure policy checks.
+  assert.doesNotThrow(
+    () => assertModuleDisablePolicy(enabledAll, enabledNoProjects, { activeInventoryReservations: true }),
   );
   assert.throws(
     () =>
-      assertModuleDisablePolicy(enabledAll, disabled, { activeInventoryReservations: true }),
+      assertModuleDisablePolicy(enabledAll, enabledNoInventory, { activeInventoryReservations: true }),
     (error) => error instanceof AccountingError && error.code === "E_MODULE_DEPENDENCY_BLOCKED",
   );
-  assert.doesNotThrow(() => assertModuleDisablePolicy(enabledAll, enabledNoPayroll, { activeProjectReservations: false }));
+  assert.throws(
+    () =>
+      assertModuleDisablePolicy(enabledAll, enabledNoPayroll, { inFlightPayrollRuns: true }),
+    (error) =>
+      error instanceof AccountingError &&
+      error.code === "E_MODULE_DEPENDENCY_BLOCKED" &&
+      error.httpStatus === 409,
+  );
+  assert.throws(
+    () =>
+      assertModuleDisablePolicy(enabledAll, enabledNoProjects, { activeProjectReservations: true }),
+    (error) => error instanceof AccountingError && error.code === "E_MODULE_DEPENDENCY_BLOCKED",
+  );
 
+  // DB evidence scoping: non-proposal reserved serials block inventory disable
+  // but must not falsely block disabling projects.
+  await assert.rejects(
+    () => assertModuleDisableAllowed(driver, "c1", enabledAll, enabledNoInventory),
+    (error) => error instanceof AccountingError && error.code === "E_MODULE_DEPENDENCY_BLOCKED",
+  );
+  await assert.doesNotReject(() =>
+    assertModuleDisableAllowed(driver, "c2", enabledAll, enabledNoProjects),
+  );
+  await assert.rejects(
+    () => assertModuleDisableAllowed(driver, "c3", enabledAll, enabledNoProjects),
+    (error) => error instanceof AccountingError && error.code === "E_MODULE_DEPENDENCY_BLOCKED",
+  );
   await assert.rejects(
     () => assertModuleDisableAllowed(driver, "c1", enabledAll, enabledNoPayroll),
     (error) => error instanceof AccountingError && error.code === "E_MODULE_DEPENDENCY_BLOCKED",
   );
   await assert.rejects(
-    () => assertModuleDisableAllowed(driver, "c1", enabledAll, { ...enabledAll, payroll: false }),
-    (error) => error instanceof AccountingError && error.code === "E_MODULE_DEPENDENCY_BLOCKED",
-  );
-  await assert.rejects(
-    () => assertModuleDisableAllowed(driver, "c1", enabledAll, { ...enabledAll, projects: false }),
+    () => assertModuleDisableAllowed(driver, "c1", enabledAll, enabledNoProjects),
     (error) => error instanceof AccountingError && error.code === "E_MODULE_DEPENDENCY_BLOCKED",
   );
   if (INVENTORY_BUILD_ENABLED) {
@@ -546,6 +651,11 @@ test("Stage 0: build flags precedence, generated registry reproducibility and fl
   const hostOff = readFileSync(pathsOff.hostRegistry, "utf8");
   const uiOff = readFileSync(pathsOff.uiRegistry, "utf8");
   assert.match(hostOff, /INVENTORY_BUILD_ENABLED = false/);
+  assert.match(hostOff, /export function isOptionalReportEnabled/);
+  assert.ok(!hostOff.includes("inventory-valuation"));
+  assert.ok(!hostOff.includes("inventory-reorder"));
+  assert.ok(!hostOff.includes("payroll-tax-summary"));
+  assert.ok(!hostOff.includes("self-employed-tax"));
   assert.ok(!hostOff.includes("@shing.wong/sure-accounting-inventory"));
   assert.ok(!hostOff.includes("@shing.wong/sure-accounting-payroll"));
   assert.ok(!hostOff.includes("@shing.wong/sure-accounting-projects"));
@@ -555,6 +665,7 @@ test("Stage 0: build flags precedence, generated registry reproducibility and fl
   const hostOn = readFileSync(pathsOn.hostRegistry, "utf8");
   assert.match(hostOn, /INVENTORY_BUILD_ENABLED = true/);
   assert.match(hostOn, /import\("@shing\.wong\/sure-accounting-inventory"\)/);
+  assert.match(hostOn, /inventory-valuation/);
   const pathsOffAgain = flagsModule.writeGeneratedArtifacts(off, dir);
   assert.equal(readFileSync(pathsOffAgain.hostRegistry, "utf8"), hostOff);
   assert.equal(readFileSync(pathsOffAgain.uiRegistry, "utf8"), uiOff);

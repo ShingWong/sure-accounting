@@ -217,6 +217,9 @@ async function rebuildCompanyMembershipsSqlite(
   }
   await tx.execute(`DROP TABLE "company_memberships"`);
   await tx.execute(`ALTER TABLE "company_memberships__new" RENAME TO "company_memberships"`);
+  for (const index of spec.indexes ?? []) {
+    await tx.execute(renderIndex(engine, spec, index));
+  }
   for (const sql of customIndexes) await tx.execute(sql);
   for (const sql of triggers) await tx.execute(sql);
 }
@@ -365,6 +368,10 @@ export async function applySchema(driver: StoreDriver, options: SchemaOptions = 
           await migrateCompanyMembershipsPostgres(tx);
         } else if (sqliteMembershipMigration) {
           await rebuildCompanyMembershipsSqlite(tx, engine);
+        }
+        const membershipSpec = companyMembershipsSpec();
+        for (const index of membershipSpec.indexes ?? []) {
+          await tx.execute(renderIndex(engine, membershipSpec, index));
         }
       }
       for (const statement of indexStatements) {

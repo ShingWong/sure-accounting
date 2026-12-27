@@ -154,7 +154,7 @@ function hostRegistrySource(flags) {
   lines.push("  readonly getReportCatalog?: (effective?: CompanyOptionalModules) => readonly OptionalReportCatalogEntry[] | Promise<readonly OptionalReportCatalogEntry[]>;");
   lines.push("  readonly renderOptionalReport?: (type: string, params: Record<string, unknown>, context: OptionalReportContext) => Promise<OptionalReportResult | null> | OptionalReportResult | null;");
   lines.push("  readonly handleOptionalApiRoute?: (context: OptionalRouteContext) => Promise<boolean> | boolean;");
-  lines.push("  readonly getPortfolioSummary?: (input: { readonly companyId: string; readonly bookId: string; readonly effective: CompanyOptionalModules }) => Promise<Record<string, unknown> | null> | Record<string, unknown> | null;");
+  lines.push("  readonly getPortfolioSummary?: (input: { readonly driver: unknown; readonly companyId: string; readonly bookId: string; readonly effective: CompanyOptionalModules }) => Promise<Record<string, unknown> | null> | Record<string, unknown> | null;");
   lines.push("}");
   lines.push("");
   lines.push(`export const INVENTORY_BUILD_ENABLED = ${flags.inventory ? "true" : "false"};`);
@@ -177,6 +177,24 @@ function hostRegistrySource(flags) {
     ...(flags.payroll ? ["payroll-tax-summary", "self-employed-tax"] : []),
   ];
   lines.push(`export const OPTIONAL_REPORT_IDS: readonly string[] = ${JSON.stringify(compiledReportIds)};`);
+  lines.push("");
+  lines.push("export function isOptionalReportEnabled(reportType: string, effective: CompanyOptionalModules): boolean {");
+  if (flags.inventory) {
+    lines.push('  if (reportType === "inventory-valuation" || reportType === "inventory-reorder" || reportType === "inventory-serials") return effective.inventory === true;');
+  }
+  if (flags.projects) {
+    lines.push('  if (reportType === "project-profitability" || reportType === "commission-statement") return effective.projects === true;');
+  }
+  if (flags.payroll) {
+    lines.push('  if (reportType === "payroll-tax-summary") return effective.payroll === true;');
+    lines.push('  if (reportType === "self-employed-tax") return effective.selfEmployedTax === true || effective.payroll === true;');
+  }
+  if (!flags.inventory && !flags.projects && !flags.payroll) {
+    lines.push("  void reportType;");
+    lines.push("  void effective;");
+  }
+  lines.push("  return false;");
+  lines.push("}");
   lines.push("");
   for (const name of ["inventory", "payroll", "projects"]) {
     const fn = loaderNames[name];

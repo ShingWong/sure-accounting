@@ -3211,8 +3211,13 @@ unit/contract, host HTTP, isolated SEA smoke, and Playwright E2E regressions.
   hooks. Stage 0 gates verified Flag OFF build + metafile zero-optional proof,
   Flag ON build + precedence tests, SQLite/Turso migration tests, tx rollback,
   is_demo immutability, module disable policy, and flag-flip reproducibility;
-  full suite 298/299 with only the live LAN S3 WORM test failing on external
-  network access; docs/skill/security/check-stack-reuse green.
+  full suite 300/301 offline (301 total with only the live LAN S3 WORM test
+  failing on external network access; 300/300 offline suite exiting cleanly);
+  docs/skill/security/check-stack-reuse green. Remediation commit tightened
+  core-only `applySchema` membership index preservation, transaction-handle
+  runtime checks in subledger helpers, auth-before-lookup module patch ordering,
+  per-company portfolio permission filtering, proposal-scoped serial reservation
+  policy evidence, and generated `isOptionalReportEnabled` dispatch.
 
 ## Active company reload persistence (2026-12-26)
 

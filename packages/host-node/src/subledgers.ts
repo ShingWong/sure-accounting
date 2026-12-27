@@ -20,7 +20,7 @@ import {
 } from "@shing.wong/sure-accounting-model";
 import { AccountingError } from "./errors.js";
 import { placeholderFor } from "./driver.js";
-import { assertIdempotencyPayloadConsistency } from "./tx-context.js";
+import { assertIdempotencyPayloadConsistency, assertTransactionScoped } from "./tx-context.js";
 import { boolParam, newId, readBool } from "./schema.js";
 import type { AccountingStore, TransactionRecord } from "./store.js";
 import {
@@ -826,6 +826,7 @@ export async function createJobInTransaction(
   tx: StoreTransaction,
   input: { id?: string; companyId?: string; bookId: string; code: string; name: string; customerId?: string | null },
 ): Promise<DimensionRecord> {
+  assertTransactionScoped(tx);
   const scope = scopeOf(input);
   await assertBookScope(tx, scope);
   if (input.customerId) {
@@ -1249,6 +1250,7 @@ export async function createInvoiceInTransaction(
   input: CreateInvoiceInput,
   options: CreateInvoiceTransactionOptions = {},
 ): Promise<CreateInvoiceTransactionResult> {
+  assertTransactionScoped(tx);
   const scope = scopeOf(input);
   await requireSubledgerSchema(tx);
   await assertBookScope(tx, scope);
