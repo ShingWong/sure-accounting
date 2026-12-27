@@ -1,0 +1,13 @@
+/* SPDX-License-Identifier: MIT — optional enterprise module UI tokens only */
+.sa-optional-kpis { margin: 0; }
+.sa-optional-detail { display: flex; flex-direction: column; gap: 0.6rem; min-width: 0; max-width: 100%; }
+.sa-optional-detail h3 { margin: 0; font-size: 0.95rem; }
+.sa-optional-status-pair { display: flex; flex-wrap: wrap; align-items: center; gap: 0.35rem; margin: 0; color: var(--muted); font-size: 0.84rem; }
+.sa-optional-module-list { display: flex; flex-direction: column; gap: 0.45rem; }
+.sa-optional-module-toggle { justify-content: flex-start; }
+.sa-optional-demo-table { width: 100%; border-collapse: collapse; }
+.sa-optional-demo-table .sure-table__cell { text-align: left; vertical-align: top; overflow-wrap: anywhere; }
+.sa-optional-modules-cell { max-width: 22rem; overflow-wrap: anywhere; font-family: var(--font-mono, ui-monospace, monospace); font-size: 0.72rem; }
+.sa-optional-filter { margin: 0; }
+.sa-optional-credential-line { margin: 0; overflow-wrap: anywhere; }
+.sa-portfolio-switcher { margin-top: 0.5rem; }

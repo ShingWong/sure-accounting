@@ -18,6 +18,7 @@ import {
   openDriver,
 } from "../dist/index.js";
 import { startAccountingServer } from "../dist/server.js";
+import { BUILD_FLAGS } from "../dist/generated/optional-registry.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const UI_DIR = resolve(here, "..", "..", "..", "ui", "dist");
@@ -84,7 +85,10 @@ const ADMIN_PASSWORD = ["Admin", "Pass", "123"].join("");
 const AUDITOR_EMAIL = "auditor@example.example";
 const VALID_SVG = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 80 40"><rect x="0" y="0" width="10" height="10" fill="#123456"/><text x="12" y="20" font-size="12">API Co</text></svg>';
 
-test("RC2 simple API: demo lifecycle, companies, branding/invoice, update/filter endpoints", async (t) => {
+test(
+  "RC2 simple API: demo lifecycle, companies, branding/invoice, update/filter endpoints",
+  { skip: BUILD_FLAGS.enterpriseDemo ? "Flag-ON /api/demo manages the 4-company LA suite; legacy API is covered Flag-OFF" : false },
+  async (t) => {
   const dir = tempDir(t);
   const path = join(dir, "simple.db");
   const handle = await startAccountingServer({ uiDir: UI_DIR, path, port: 0, noOpen: true });
@@ -422,7 +426,10 @@ async function prepareAuthDb(path) {
   await driver.close();
 }
 
-test("RC2 auth-active API: system_admin demo/company RBAC, limited assignEmail, branding/invoice scoping, audit", async (t) => {
+test(
+  "RC2 auth-active API: system_admin demo/company RBAC, limited assignEmail, branding/invoice scoping, audit",
+  { skip: BUILD_FLAGS.enterpriseDemo ? "Flag-ON /api/demo manages the 4-company LA suite; legacy API is covered Flag-OFF" : false },
+  async (t) => {
   const dir = tempDir(t);
   const path = join(dir, "auth.db");
   await prepareAuthDb(path);

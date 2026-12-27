@@ -4,6 +4,48 @@
 All notable changes to `sure-accounting` are documented here. This project
 follows semantic versioning for its scoped packages.
 
+## [Unreleased] — 2026-12-27 (Stage 4 4-company Louisiana demo suite & tree-shaken optional UI)
+
+No version bump, tag, npm publication or GitHub release is part of this change.
+
+- **Louisiana demo suite (`packages/host-node/src/demo-la-suite.ts`):** added
+  the Flag-ON (`SURE_ACCOUNTING_ENTERPRISE_DEMO=1`) deterministic 4-company
+  suite with 152 W-2 employees + 1 Solo consulting company:
+  `example-la-restaurant` (Bayou Table Kitchens LLC — 68 W-2 across 4 LA
+  locations, tipped FOH + BOH OT, 4-location kitchen inventory + posted waste
+  count), `example-la-retail` (Pelican Goods Retail LLC — 44 W-2 across 3
+  stores, semi-monthly payroll with Operations Director crossing SS/Addl-Med
+  caps, retail commissions, 401k/health, 3-store SKU inventory with reorder
+  alerts and transfer), `example-la-consulting` (Bayou Advisory Consulting LLC
+  — Solo Schedule C, AR invoices, Owner Draws, 2026 SE tax data, zero
+  payroll rows), and `example-la-mechanical` (Gulf Coast Mechanical Systems
+  LLC — 40 W-2, warehouse + trucks with serialized HVAC chillers, 4 proposals
+  including won/reserved chiller, active projects with unbilled T&E,
+  accrued/approved commissions, 3 posted + 1 draft payroll run). Create/reset
+  rotates a runtime-generated non-deterministic `payroll_clerk` password
+  returned once and never stored in plaintext/logs/audit; delete removes all
+  demo rows + credentials and preserves production companies; collision guard
+  refuses any reserved ID with `is_demo=0`; module disable/re-enable and
+  cross-company isolation enforced. SQLite/Turso/PostgreSQL timings measured.
+- **Optional UI (`ui/src/optional/`):** added tree-shaken optional module
+  registration, all 11 primary screens with stable `#sa-*` DOM hooks,
+  `Settings → Modules` optional-module toggles, `Settings → Example Companies`
+  suite lifecycle + one-time clerk notice, conditional payroll roles, 4 new
+  24×24 monochrome SVG icons, Quick New items, full `can*` client gating
+  helpers, all 17 `sure-factor` FormSpecs and token-only optional CSS using
+  `sure-ui@0.6.0` primitives + generated forms only. Flag-OFF build keeps 0
+  optional workspace inputs in `app.metafile.json` and 0 optional sentinel
+  strings in `ui/dist/app.js`.
+- **Reports:** optional `sure-document` report HTML now shares the host report
+  stylesheet shell (sure-ui document/table CSS) and payroll tax summary basis
+  text fits the flow-sheet summary row so all new reports pass the layout
+  audit.
+- **Tests:** added Stage 4 demo-suite multi-engine parity/security tests,
+  enterprise API permission/isolation/module-policy/report tests, UI contract
+  tests and `e2e/test_enterprise_modules.py` (4 companies, settings, demo
+  clerk isolation, report layout audit, desktop/tablet/phone and zero
+  console/CSP errors).
+
 ## [Unreleased] — 2026-12-26 (Stage 3 optional projects, proposals, T&E and commissions)
 
 No version bump, tag, npm publication or GitHub release is part of this change.

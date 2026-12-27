@@ -17,6 +17,9 @@ export const ACCOUNTING_ROLES = [
   "company_owner",
   "agent_scoped",
   "system_admin",
+  ...(__SURE_PAYROLL_ENABLED__
+    ? (["payroll_clerk", "payroll_approver"] as const)
+    : ([] as const)),
 ] as const;
 
 export function loginSpec(): Record<string, unknown> {

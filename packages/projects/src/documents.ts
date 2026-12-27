@@ -5,6 +5,7 @@
 
 import { createHash } from "node:crypto";
 import { DocumentError, renderDocument } from "@shing.wong/sure-document";
+import { attachReportStylesheet } from "@shing.wong/sure-accounting-reports";
 import type { StoreDriver } from "@shing.wong/sure-store";
 import { AccountingError } from "./errors.js";
 import {
@@ -1102,7 +1103,7 @@ export function renderProjectsReport(
   if (format === "html") {
     try {
       const rendered = renderDocument({ layout, data: { params, rows: displayRows } });
-      html = wrapHtml(payload.title, rendered.html);
+      html = attachReportStylesheet(rendered.html, payload.title);
       sheetCount = rendered.sheetCount;
     } catch (error) {
       if (error instanceof DocumentError) {

@@ -72,6 +72,26 @@ const SHAPES: Record<string, Shape> = {
     { tag: "path", attrs: { d: "M4 13l2.5-7h11L20 13v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1v-5z" } },
     { tag: "path", attrs: { d: "M4 13h4l1.5 2h5L16 13h4" } },
   ],
+  portfolio: [
+    { tag: "rect", attrs: { x: "4", y: "4", width: "7", height: "7", rx: "1" } },
+    { tag: "rect", attrs: { x: "13", y: "4", width: "7", height: "7", rx: "1" } },
+    { tag: "rect", attrs: { x: "4", y: "13", width: "7", height: "7", rx: "1" } },
+    { tag: "path", attrs: { d: "M13 16.5h7M16.5 13v7" } },
+  ],
+  inventory: [
+    { tag: "path", attrs: { d: "M4 8l8-4 8 4-8 4-8-4z" } },
+    { tag: "path", attrs: { d: "M4 8v8l8 4 8-4V8M12 12v8" } },
+  ],
+  projects: [
+    { tag: "path", attrs: { d: "M5 5h14v14H5z" } },
+    { tag: "path", attrs: { d: "M8 9h8M8 13h8M8 17h5" } },
+    { tag: "path", attrs: { d: "M4 5l-2 2M20 5l2 2" } },
+  ],
+  payroll: [
+    { tag: "rect", attrs: { x: "4", y: "5", width: "16", height: "14", rx: "2" } },
+    { tag: "circle", attrs: { cx: "12", cy: "12", r: "2.5" } },
+    { tag: "path", attrs: { d: "M8 16h8" } },
+  ],
 };
 
 function appendShape(svg: SVGSVGElement, shape: Shape[number]): void {

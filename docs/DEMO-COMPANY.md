@@ -233,3 +233,41 @@ Use this checklist before running real books (and see
     `isDemo: false` companies, no demo badge/banner, and the production
     company should be the selected scope. Re-run `doctor`, `verify:docs`,
     backups and access checks before go-live.
+
+## Louisiana 4-Company Demo Suite (`SURE_ACCOUNTING_ENTERPRISE_DEMO=1`)
+
+When the optional enterprise demo flag is compiled ON, `POST /api/demo/create`
+creates the deterministic 4-company Louisiana training suite instead of the
+single legacy Example Company:
+
+| Company ID | Legal name | Enabled modules | Headcount |
+| --- | --- | --- | --- |
+| `example-la-restaurant` | Bayou Table Kitchens LLC | inventory, payroll | 68 W-2 across 4 locations (NOLA 20 / BR 18 / Lafayette 16 / Metairie 14) |
+| `example-la-retail` | Pelican Goods Retail LLC | inventory, payroll | 44 W-2 across 3 stores (Mandeville 16 / Slidell 15 / Shreveport 13) |
+| `example-la-consulting` | Bayou Advisory Consulting LLC | selfEmployedTax only | 1 Solo owner (no payroll rows) |
+| `example-la-mechanical` | Gulf Coast Mechanical Systems LLC | inventory, payroll, projects | 40 W-2 |
+
+Safety and credential rules:
+
+- Every company is created with `is_demo = true`, `worm_enabled = false`, and
+  the exact `enabled_modules_json` shown above. Production companies
+  (`is_demo = 0`) are never touched; create/reset fail closed with
+  `409 E_CONFLICT` if any reserved demo ID already exists as production data.
+- Create/reset generates a runtime random `payroll_clerk` password returned
+  once in the API response (and in Settings → Example Companies via
+  `#sa-demo-clerk-notice`). Only the auth password hash is stored; plaintext
+  is never written to logs, audit events, metadata or WORM. The demo clerk is
+  a member of the three payroll demo companies only and cannot see or access
+  production companies.
+- `DELETE /api/demo` removes all four Louisiana demo companies, demo
+  credentials and any legacy `example-company` marked `is_demo = 1`, while
+  leaving production companies intact. Reset/remove require `confirm: true`.
+- Deterministic fixtures include restaurant tipped FOH/BOH OT, kitchen
+  inventory and a posted waste count; retail semi-monthly payroll with the
+  Operations Director crossing Social Security/Additional Medicare caps,
+  retail commissions, 401k/health deductions, 3-store SKU stock with reorder
+  alerts and an inter-store transfer; consulting Schedule C AR invoices,
+  Owner Draws and 2026 SE tax data; and mechanical serialized HVAC chillers,
+  four proposals (draft/sent/won/lost with a reserved chiller), active
+  projects with unbilled T&E, accrued/approved commissions and three posted
+  plus one draft payroll run.

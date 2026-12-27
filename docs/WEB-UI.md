@@ -519,3 +519,29 @@ name fixes, and mobile header wrapping. Branding validates website URLs
 evaluation errors as `ReportError`, renders multi-page panels with summaries
 only on the final sheet and corrects credit-note/bill-credit/voided
 presentation. See `session-state.md` §20 for per-finding evidence.
+
+## Optional Enterprise UI (Stage 4, tree-shaken)
+
+When any optional build flag is enabled, the generated `ui/src/generated/optional-ui.ts`
+imports `ui/src/optional/index.ts`; Flag-OFF builds emit no optional imports,
+no optional inputs in `ui/dist/app.metafile.json` and no optional sentinel
+strings in `ui/dist/app.js`.
+
+- **Navigation:** Portfolio (owner rollup when ≥2 visible companies and any
+  optional build flag), Inventory (items, movements/serials, counts/waste,
+  valuation/reorder report presets), Projects (proposals, T&E, commissions,
+  profitability preset) and Payroll or Self-Employed Tax.
+- **11 primary screens:** portfolio, inventory-items, inventory-movements,
+  inventory-counts, proposals, project-te, commissions, payroll-runs (both
+  `accounting_status` and `payment_status` badges), payroll-employees,
+  payroll-settings and self-employed-tax, each with stable `#sa-*` DOM IDs.
+- **Settings extensions:** `Settings → Modules` adds company optional-module
+  toggles (`#sa-mod-inventory`, `#sa-mod-payroll`, `#sa-mod-projects`,
+  `#sa-mod-self-employed`); `Settings → Example Companies` adds the 4-company
+  Louisiana suite panel (`#sa-demo-create`, `#sa-demo-reset`,
+  `#sa-demo-remove`, `[data-demo-open]`, one-time `#sa-demo-clerk-notice`).
+- **Roles & Forms:** `payroll_clerk` and `payroll_approver` are appended to
+  the role picker only when `__SURE_PAYROLL_ENABLED__` is compiled ON; all 17
+  `sure-factor` FormSpecs live in `ui/src/optional/optional-forms.ts` and are
+  rendered through the generated form renderer with strict CSP and token-only
+  CSS.

@@ -577,7 +577,11 @@ test("Stage 0: module policy pure + DB evidence and optional schema flag gating"
       (error) => error instanceof AccountingError && error.code === "E_MODULE_DISABLED",
     );
   }
-  assert.equal(await loadEnterpriseDemoSuite(), null);
+  if (ENTERPRISE_DEMO_BUILD_ENABLED) {
+    assert.ok(await loadEnterpriseDemoSuite());
+  } else {
+    assert.equal(await loadEnterpriseDemoSuite(), null);
+  }
 
   const dir = tempDir(t);
   const driver = await openDriver({ engine: "sqlite", path: join(dir, "policy.db") });

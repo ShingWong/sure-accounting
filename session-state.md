@@ -3324,3 +3324,33 @@ unit/contract, host HTTP, isolated SEA smoke, and Playwright E2E regressions.
 - Gates: Flag-ON projects/inventory/payroll/Stage 0 suite PASS; Flag-OFF
   build/offline tests/docs/skill/security/check-stack-reuse PASS; version
   remains `0.1.0-rc.4` with no tag/publish or live service changes.
+
+
+## Stage 4 4-company Louisiana demo suite & tree-shaken optional UI (2026-12-27)
+
+- Added `packages/host-node/src/demo-la-suite.ts` gated by
+  `SURE_ACCOUNTING_ENTERPRISE_DEMO`: deterministic 4-company suite with 152
+  W-2 + 1 Solo (restaurant 68 across 4 LA locations, retail 44 across 3 stores
+  with semi-monthly payroll/Ops Director cap crossing/commissions/401k/health/
+  inventory transfer+reorder, consulting Schedule C/AR/Owner Draws/SE tax with
+  no payroll rows, mechanical 40 with serialized chillers, 4 proposals incl.
+  reserved won chiller, active unbilled T&E, accrued/approved commissions and
+  3 posted + 1 draft payroll runs). Runtime random `payroll_clerk` credential
+  returned once on create/reset; demo-only memberships; collision guard for
+  reserved IDs with `is_demo=0`; delete removes all four + legacy demo only,
+  never production. Seed timings measured for SQLite/Turso/PostgreSQL.
+- Added tree-shaken optional UI under `ui/src/optional/`: 11 screens with exact
+  `#sa-*` IDs, 17 sure-factor FormSpecs, 4 new icons, helper gating matrix,
+  conditional payroll roles, Quick New items, Settings → Modules and Example
+  Companies extensions (including one-time clerk notice), token-only CSS;
+  Flag-OFF build keeps zero optional workspaces in metafile and zero optional
+  sentinel strings in `ui/dist/app.js`.
+- Added Stage 4 host unit/API/security tests, UI contract tests and
+  `e2e/test_enterprise_modules.py` (all 4 companies, settings, demo clerk
+  isolation, report layout audit, desktop/tablet/phone and zero console/CSP
+  errors). Optional sure-document report HTML now attaches the shared
+  report stylesheet so layout audits pass.
+- Gates: Flag-ON build + offline/optional unit+UI suite + enterprise E2E
+  PASS; Flag-OFF build + offline unit suite + optional isolation + existing
+  50 Playwright E2E + docs/skill/security/check-stack-reuse PASS; version
+  remains `0.1.0-rc.4` with no tag/publish or live service changes.

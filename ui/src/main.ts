@@ -63,6 +63,13 @@ import { bankScreen, budgetsScreen, scheduledScreen, fxScreen, aiScreen } from "
 import renderForm from "./generated/form.ts";
 import { icon } from "./icons.ts";
 import { getPresentation, initPresentation, setPreference, SKIN_OPTIONS, THEMES, toggleSidebar } from "./skins/presentation.ts";
+import {
+  optionalCanAccessScreen,
+  optionalNavGroups,
+  optionalQuickNewItems,
+  optionalScreen as buildOptionalScreen,
+  optionalScreenTitle,
+} from "./generated/optional-ui.ts";
 
 const renderLoginForm = renderForm;
 const renderRegisterForm = renderForm;
@@ -226,7 +233,7 @@ function canAccessScreen(data: SessionData, name: string): boolean {
     case "ai":
       return canSubledgers(data) && canAiRead(data);
     default:
-      return false;
+      return optionalCanAccessScreen(data, name);
   }
 }
 
@@ -339,6 +346,15 @@ function navSpec(data: SessionData): NavGroup[] {
     if (canSubledgers(data) && canAiRead(data)) extra.push(leaf("ai", "AI Assistant", "Optional AI review, Q&A & checklist"));
     if (extra.length > 0) reportItems.push({ divider: true }, ...extra);
     groups.push({ id: "reports", label: "Reports", icon: "reports", title: "Reports, WORM & AI", items: reportItems });
+  }
+  const optionalGroups = optionalNavGroups(data);
+  if (optionalGroups.length > 0) {
+    const portfolio = optionalGroups.filter((group: any) => group.id === "portfolio");
+    const rest = optionalGroups.filter((group: any) => group.id !== "portfolio");
+    const reportIndex = groups.findIndex((group) => group.id === "reports");
+    const insertAt = reportIndex >= 0 ? reportIndex : groups.length;
+    if (rest.length > 0) groups.splice(insertAt, 0, ...rest);
+    if (portfolio.length > 0) groups.splice(Math.min(1, groups.length), 0, ...portfolio);
   }
   return groups;
 }
@@ -542,6 +558,7 @@ function quickNewItems(data: SessionData): QuickNewItem[] {
   if (canSubledgers(data) && canAiRead(data) && canAiManage(data)) {
     items.push({ kind: "ai-ingest", screen: "ai", label: "Ingest Document (AI)", group: "Banking & AI" });
   }
+  items.push(...optionalQuickNewItems(data));
   return items;
 }
 
@@ -1105,7 +1122,7 @@ function installShellListeners(): void {
 }
 
 function screenTitle(name: string): string {
-  return SCREEN_TITLES[name] ?? name;
+  return SCREEN_TITLES[name] ?? optionalScreenTitle(name) ?? name;
 }
 
 function updateTitle(): void {
@@ -1233,8 +1250,13 @@ function renderAuth(): void {
   });
 }
 
+function shouldLoadCoreStores(data: SessionData): boolean {
+  return !data.authActive || canReportRead(data) || canJournalDraft(data);
+}
+
 async function reloadCoreStores(): Promise<void> {
   if (!stores) return;
+  if (session && !shouldLoadCoreStores(session)) return;
   const tasks: Array<Promise<unknown>> = [
     stores.accounts.fetch().catch(() => undefined),
     stores.transactions.fetch().catch(() => undefined),
@@ -1256,10 +1278,12 @@ async function enterApp(data: SessionData): Promise<void> {
   clearConflictBanner();
   pushBus.clearHandlers();
   stores = createStores(pushBus);
-  try {
-    await Promise.all([stores.accounts.fetch(), stores.transactions.fetch(), stores.periods.fetch()]);
-  } catch (error) {
-    if (seq === sessionSeq) notify("error", errorMessage(error));
+  if (shouldLoadCoreStores(data)) {
+    try {
+      await Promise.all([stores.accounts.fetch(), stores.transactions.fetch(), stores.periods.fetch()]);
+    } catch (error) {
+      if (seq === sessionSeq) notify("error", errorMessage(error));
+    }
   }
   if (seq !== sessionSeq) return;
   renderShell();
@@ -1339,7 +1363,7 @@ function buildScreen(name: string, ctx: ScreenContext): ScreenHandle {
     case "settings":
       return overviewScreen(ctx);
     default:
-      return overviewScreen(ctx);
+      return buildOptionalScreen(name, ctx) ?? overviewScreen(ctx);
   }
 }
 
@@ -1422,7 +1446,7 @@ function renderDemoBanner(): void {
           class: "sa-demo-strip__text",
           title: "All customers, vendors, tax IDs and transactions are fictional. Demo has no WORM actions.",
         },
-        "Example Company · Synthetic training data (no WORM)",
+        `${(activeCompany(session)?.name ?? "Demo company").replace(/\s*\(Demo & Training\)\s*$/i, "")} · Synthetic training data (no WORM)`,
       ),
       h(
         "span",

@@ -29,6 +29,7 @@ import {
 } from "./forms.ts";
 import { renderGnucashPanel } from "./gnucash-panel.ts";
 import { renderTryDemoCard } from "./demo-panel.ts";
+import { optionalRenderTryDemoCard } from "./generated/optional-ui.ts";
 import { closeActiveDetailDrawer, openConfirmDialog, openDetailDrawer, openFormDialog, updateDetailDrawer } from "./dialogs.ts";
 import {
   actionButton,
@@ -79,6 +80,18 @@ export interface SessionData {
   baseCurrency: string | null;
   baseCurrencyId: string | null;
   modules: Record<string, boolean>;
+  buildFlags?: {
+    inventory: boolean;
+    payroll: boolean;
+    projects: boolean;
+    enterpriseDemo: boolean;
+  };
+  companyModules?: {
+    inventory: boolean;
+    payroll: boolean;
+    projects: boolean;
+    selfEmployedTax: boolean;
+  };
   version: string;
 }
 
@@ -172,7 +185,7 @@ export function accountsScreen(ctx: ScreenContext): ScreenHandle {
   const updatePromoCard = (): void => {
     const noLedgerData = accounts().length === 0 && (ctx.stores.transactions.items as unknown[]).length === 0;
     if (noLedgerData) {
-      replaceChildren(demoHost, renderTryDemoCard(ctx));
+      replaceChildren(demoHost, optionalRenderTryDemoCard(ctx) ?? renderTryDemoCard(ctx));
     } else {
       replaceChildren(demoHost);
     }

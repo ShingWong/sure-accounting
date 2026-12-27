@@ -6,6 +6,7 @@
 
 import { createHash } from "node:crypto";
 import { DocumentError, renderDocument } from "@shing.wong/sure-document";
+import { attachReportStylesheet } from "@shing.wong/sure-accounting-reports";
 import type { StoreDriver } from "@shing.wong/sure-store";
 import { AccountingError } from "./errors.js";
 import {
@@ -1458,7 +1459,7 @@ export function renderPayrollReport(
       payload.banner,
       "Forms: Form 941 · LDR Form L-1 · LWC SUTA · FUTA",
       payload.aggregationBasis === "current_posted_runs"
-        ? "Basis: currently posted runs only (current posted basis; excludes draft, calculated, approved, cancelled and reversed runs; not a cross-period historical reversal cutoff)"
+        ? "Basis: currently posted runs only (excludes non-posted runs; not a historical reversal cutoff)"
         : `Basis: single-run inspection${payload.runId ? ` (${payload.runId})` : ""}`,
       `Tax year ${payload.taxYear}${payload.quarter ? ` · Q${payload.quarter}` : ""}${payload.runId ? ` · Run ${payload.runId}` : ""}`,
       `Employee withholding ${payload.totals.employeeTaxDisplay} · Employer tax ${payload.totals.employerTaxDisplay} · Total ${payload.totals.totalTaxDisplay}`,
@@ -1558,7 +1559,7 @@ export function renderPayrollReport(
   if (format === "html") {
     try {
       const rendered = renderDocument({ layout, data: { params, rows: displayRows } });
-      html = wrapHtml(payload.title, rendered.html);
+      html = attachReportStylesheet(rendered.html, payload.title);
       sheetCount = rendered.sheetCount;
     } catch (error) {
       if (error instanceof DocumentError) {

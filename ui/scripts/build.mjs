@@ -87,6 +87,7 @@ async function generateComponents() {
 
 async function main() {
   const flags = resolveBuildFlags();
+  const anyOptionalFlags = flags.inventory || flags.payroll || flags.projects || flags.enterpriseDemo;
   writeGeneratedArtifacts(flags);
   await rm(DIST, { recursive: true, force: true });
   await mkdir(join(DIST, "themes"), { recursive: true });
@@ -122,8 +123,38 @@ async function main() {
       throw new Error(`Flag-OFF UI build leaked optional modules into app.js: ${leaked.join(", ")}`);
     }
   }
+  if (!anyOptionalFlags) {
+    const appBundle = await readFile(join(DIST, "app.js"), "utf8");
+    const sentinels = [
+      "sa-inv-",
+      "sa-prop-",
+      "sa-comm-",
+      "sa-pay-",
+      "sa-se-",
+      "example-la-",
+      "sa-mod-inventory",
+      "sa-demo-clerk-notice",
+      "data-demo-open",
+      "inventory-items",
+      "inventory-movements",
+      "inventory-counts",
+      "project-te",
+      "payroll-runs",
+      "payroll-employees",
+      "payroll-settings",
+      "self-employed-tax",
+      "optional-forms",
+    ];
+    const leakedSentinels = sentinels.filter((sentinel) => appBundle.includes(sentinel));
+    if (leakedSentinels.length > 0) {
+      throw new Error(`Flag-OFF UI bundle leaked optional sentinel strings: ${leakedSentinels.join(", ")}`);
+    }
+  }
   await cp(join(UI_ROOT, "index.html"), join(DIST, "index.html"));
-  await cp(join(UI_ROOT, "src", "app.css"), join(DIST, "app.css"));
+  const optionalCssPath = join(UI_ROOT, "src", "optional", "optional.css");
+  const appCss = await readFile(join(UI_ROOT, "src", "app.css"), "utf8");
+  const optionalCss = anyOptionalFlags && existsSync(optionalCssPath) ? await readFile(optionalCssPath, "utf8") : "";
+  await writeFile(join(DIST, "app.css"), appCss + (optionalCss ? `\n${optionalCss}` : ""), "utf8");
   for (const theme of THEMES) {
     // Explicit non-mail component list unlocks sure-ui's opt-in shared
     // families (settings, tabs, num, tree-table) plus dialog/modal inside

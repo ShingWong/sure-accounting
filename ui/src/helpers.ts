@@ -86,9 +86,11 @@ export function isSystemAdminSession(session: any): boolean {
 export function canDemoRead(session: any): boolean {
   if (!session?.authActive) return true;
   if (isSystemAdminSession(session)) return true;
+  if (!hasAnyRole(session, ["company_owner", "controller", "bookkeeper", "ap_ar_clerk", "auditor"])) return false;
   const companies = Array.isArray(session.companies) ? session.companies : [];
-  const example = companies.find((company: any) => company.id === "example-company");
-  return Boolean(example && Array.isArray(example.roles) && example.roles.length > 0);
+  return companies.some(
+    (company: any) => company?.isDemo === true && Array.isArray(company.roles) && company.roles.length > 0,
+  );
 }
 
 export function canDemoAdmin(session: any): boolean {
@@ -159,6 +161,108 @@ export function canAiRead(session: any): boolean {
 export function canAiManage(session: any): boolean {
   if (!session?.modules?.ai) return false;
   return hasAnyRole(session, ["ap_ar_clerk", "bookkeeper", "controller", "company_owner"]);
+}
+
+function optionalModuleEnabled(session: any, key: "inventory" | "payroll" | "projects" | "selfEmployedTax"): boolean {
+  return session?.companyModules?.[key] === true;
+}
+
+/** Cross-company owner portfolio rollup (report:read roles; nav also checks >=2 companies). */
+export function canPortfolioRead(session: any): boolean {
+  return hasAnyRole(session, ["company_owner", "controller", "bookkeeper", "ap_ar_clerk", "auditor", "agent_scoped"]);
+}
+
+export function canInventoryRead(session: any): boolean {
+  return optionalModuleEnabled(session, "inventory") &&
+    hasAnyRole(session, ["company_owner", "controller", "bookkeeper", "ap_ar_clerk", "auditor", "agent_scoped"]);
+}
+
+export function canInventoryManage(session: any): boolean {
+  return optionalModuleEnabled(session, "inventory") &&
+    hasAnyRole(session, ["company_owner", "controller", "bookkeeper", "ap_ar_clerk"]);
+}
+
+export function canInventoryAdjust(session: any): boolean {
+  return optionalModuleEnabled(session, "inventory") &&
+    hasAnyRole(session, ["company_owner", "controller"]);
+}
+
+export function canProjectRead(session: any): boolean {
+  return optionalModuleEnabled(session, "projects") &&
+    hasAnyRole(session, ["company_owner", "controller", "bookkeeper", "ap_ar_clerk", "auditor", "agent_scoped"]);
+}
+
+export function canProjectManage(session: any): boolean {
+  return optionalModuleEnabled(session, "projects") &&
+    hasAnyRole(session, ["company_owner", "controller", "bookkeeper", "ap_ar_clerk"]);
+}
+
+export function canProjectApprove(session: any): boolean {
+  return optionalModuleEnabled(session, "projects") &&
+    hasAnyRole(session, ["company_owner", "controller"]);
+}
+
+export function canProjectBill(session: any): boolean {
+  return optionalModuleEnabled(session, "projects") &&
+    hasAnyRole(session, ["company_owner", "controller"]);
+}
+
+export function canCommissionRead(session: any): boolean {
+  return optionalModuleEnabled(session, "projects") &&
+    hasAnyRole(session, ["company_owner", "controller", "bookkeeper", "ap_ar_clerk", "auditor", "payroll_clerk", "payroll_approver"]);
+}
+
+export function canCommissionApprove(session: any): boolean {
+  return optionalModuleEnabled(session, "projects") &&
+    hasAnyRole(session, ["company_owner", "controller", "payroll_approver"]);
+}
+
+export function canPayrollRead(session: any): boolean {
+  return optionalModuleEnabled(session, "payroll") &&
+    hasAnyRole(session, [
+      "company_owner",
+      "controller",
+      "bookkeeper",
+      "ap_ar_clerk",
+      "auditor",
+      "agent_scoped",
+      "payroll_clerk",
+      "payroll_approver",
+    ]);
+}
+
+export function canPayrollPrepare(session: any): boolean {
+  return optionalModuleEnabled(session, "payroll") &&
+    hasAnyRole(session, ["company_owner", "payroll_clerk"]);
+}
+
+export function canPayrollApprove(session: any): boolean {
+  return optionalModuleEnabled(session, "payroll") &&
+    hasAnyRole(session, ["company_owner", "controller", "payroll_approver"]);
+}
+
+export function canPayrollPost(session: any): boolean {
+  return optionalModuleEnabled(session, "payroll") &&
+    hasAnyRole(session, ["company_owner", "controller", "payroll_approver"]);
+}
+
+export function canPayrollExport(session: any): boolean {
+  return optionalModuleEnabled(session, "payroll") &&
+    hasAnyRole(session, ["company_owner", "controller", "payroll_approver"]);
+}
+
+export function canSelfEmployedRead(session: any): boolean {
+  return optionalModuleEnabled(session, "selfEmployedTax") &&
+    hasAnyRole(session, [
+      "company_owner",
+      "controller",
+      "bookkeeper",
+      "ap_ar_clerk",
+      "auditor",
+      "agent_scoped",
+      "payroll_clerk",
+      "payroll_approver",
+    ]);
 }
 
 export function canAiApprove(session: any): boolean {

@@ -24,6 +24,7 @@ import {
   section,
 } from "./helpers.ts";
 import { renderTryDemoCard } from "./demo-panel.ts";
+import { optionalRenderTryDemoCard } from "./generated/optional-ui.ts";
 import { loadCurrencies, requestFormOpen } from "./workbench.ts";
 import { addRat, decimalsForFraction, formatRatFixed, ratFromWire, sumRats, type Rat } from "./rational.ts";
 import type { ScreenContext, ScreenHandle } from "./screens.ts";
@@ -88,7 +89,7 @@ export function overviewScreen(ctx: ScreenContext): ScreenHandle {
           "This book is empty. Apply a sample chart of accounts from Chart of Accounts, or try the optional synthetic Example Company below.",
         ),
         actionRow,
-        renderTryDemoCard(ctx),
+        optionalRenderTryDemoCard(ctx) ?? renderTryDemoCard(ctx),
       ),
     );
   };

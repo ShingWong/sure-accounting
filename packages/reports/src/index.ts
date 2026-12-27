@@ -34,6 +34,7 @@ export type {
 } from "./types.js";
 export { ReportError } from "./errors.js";
 export { REPORT_PARTS } from "./generated/index.js";
+export { REPORT_CSS, attachReportStylesheet } from "./format.js";
 export {
   buildAgingReportPayload,
   buildVendorTaxPayload,

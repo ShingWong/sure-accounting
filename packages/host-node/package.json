@@ -71,6 +71,10 @@
     "./demo": {
       "types": "./dist/demo-company.d.ts",
       "import": "./dist/demo-company.js"
+    },
+    "./demo-la-suite": {
+      "types": "./dist/demo-la-suite.d.ts",
+      "import": "./dist/demo-la-suite.js"
     }
   },
   "files": [

@@ -37,6 +37,11 @@ import {
   userCreateSpec,
 } from "./forms.ts";
 import { renderDemoPanel } from "./demo-panel.ts";
+import {
+  optionalRenderDemoPanel,
+  optionalRenderSettingsPanel,
+  optionalSettingsLabel,
+} from "./generated/optional-ui.ts";
 import { renderBrandingPanel } from "./branding-panel.ts";
 import { SKIN_OPTIONS, THEMES, getPresentation, setPreference } from "./skins/presentation.ts";
 import { openFormDialog } from "./dialogs.ts";
@@ -548,6 +553,7 @@ export function settingsScreen(ctx: ScreenContext, options: SettingsOptions = {}
   };
 
   // ── Modules & integrations ──
+  const optionalModulesHost = h("div", { id: "sa-optional-modules-host" });
   const modulesRows = Object.entries(ctx.session.modules).map(([name, enabled]) => ({
     id: name,
     module: name,
@@ -590,7 +596,7 @@ export function settingsScreen(ctx: ScreenContext, options: SettingsOptions = {}
     appearance: [appearancePanel],
     companies: [section("Companies", companyHost)],
     branding: [section("Invoice Branding", brandingHost)],
-    "example-company": [section("Example Company (Demo & Training)", demoHost)],
+    "example-company": [section(optionalSettingsLabel("example-company", "Example Company (Demo & Training)"), demoHost)],
     "security-mfa": [section("Security & MFA", mfaHost)],
     "users-roles": [section("Users & Roles", usersHost)],
     modules: [
@@ -598,6 +604,7 @@ export function settingsScreen(ctx: ScreenContext, options: SettingsOptions = {}
         "Modules & integrations",
         modulesHost,
         muted("WORM, Mail and AI adapters stay opt-in and lazy-loaded."),
+        optionalModulesHost,
       ),
     ],
   };
@@ -609,7 +616,7 @@ export function settingsScreen(ctx: ScreenContext, options: SettingsOptions = {}
         class: "sa-settings__panel",
         role: "tabpanel",
         "data-settings-panel": item.id,
-        "aria-label": item.label,
+        "aria-label": optionalSettingsLabel(item.id, item.label),
       },
       ...(panelContent[item.id] ?? []),
     );
@@ -625,10 +632,17 @@ export function settingsScreen(ctx: ScreenContext, options: SettingsOptions = {}
   let brandingBuilt = false;
   let mfaBuilt = false;
   let usersBuilt = false;
+  let optionalModulesBuilt = false;
   const ensurePanelData = (id: string): void => {
     if (id === "example-company" && !demoBuilt) {
       demoBuilt = true;
-      replaceChildren(demoHost, renderDemoPanel(ctx));
+      const optionalDemo = optionalRenderDemoPanel(ctx);
+      replaceChildren(demoHost, optionalDemo ?? renderDemoPanel(ctx));
+    } else if (id === "modules" && !optionalModulesBuilt) {
+      optionalModulesBuilt = true;
+      if (!optionalRenderSettingsPanel("modules", ctx, optionalModulesHost)) {
+        replaceChildren(optionalModulesHost);
+      }
     } else if (id === "branding" && !brandingBuilt) {
       brandingBuilt = true;
       replaceChildren(brandingHost, renderBrandingPanel(ctx));
@@ -669,6 +683,7 @@ export function settingsScreen(ctx: ScreenContext, options: SettingsOptions = {}
     );
   };
   for (const item of visibleSections) {
+    const label = optionalSettingsLabel(item.id, item.label);
     const button = h(
       "button",
       {
@@ -680,7 +695,7 @@ export function settingsScreen(ctx: ScreenContext, options: SettingsOptions = {}
         "aria-selected": "false",
         onclick: () => activateSection(item.id),
       },
-      item.label,
+      label,
     ) as HTMLButtonElement;
     navButtons.set(item.id, button);
     nav.appendChild(button);
