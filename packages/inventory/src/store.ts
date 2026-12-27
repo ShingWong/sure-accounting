@@ -904,12 +904,11 @@ function idempotencyBase(ctx: InventoryExecutionContext): string {
   return base;
 }
 
-async function existingMovementsForOperation(
+async function existingMovementsForPrefix(
   executor: Executor,
   scope: { companyId: string; bookId: string },
-  ctx: InventoryExecutionContext,
+  prefix: string,
 ): Promise<InventoryMovementRecord[]> {
-  const prefix = `${idempotencyBase(ctx)}:`;
   const rows = await executor.query(
     `SELECT * FROM inventory_movements WHERE company_id = ${ph(executor, 1)} AND book_id = ${ph(executor, 2)} ` +
       `AND idempotency_key IS NOT NULL AND substr(idempotency_key, 1, ${prefix.length}) = ${ph(executor, 3)} ` +
@@ -917,6 +916,16 @@ async function existingMovementsForOperation(
     [scope.companyId, scope.bookId, prefix],
   );
   return rows.map(mapMovement);
+}
+
+async function existingMovementsForOperation(
+  executor: Executor,
+  scope: { companyId: string; bookId: string },
+  ctx: InventoryExecutionContext,
+  stepPrefix: string,
+): Promise<InventoryMovementRecord[]> {
+  const prefix = `${idempotencyBase(ctx)}:${stepPrefix}:`;
+  return existingMovementsForPrefix(executor, scope, prefix);
 }
 
 interface ReplayExpectation {
@@ -1827,7 +1836,7 @@ export class InventoryStore implements InventoryPort {
     const unitCost = parseMoneyNonNegative(input.unitCost, "unitCost");
     const memo = optionalText(input.memo, "memo", 1000);
     const serialsInput = parseSerialList(input.serialNumbers, "serialNumbers");
-    const existingMovements = await existingMovementsForOperation(ctx.tx, scope, ctx);
+    const existingMovements = await existingMovementsForOperation(ctx.tx, scope, ctx, "receipt");
     if (item.trackSerials) {
       const integerQty = toIntegerBigInt(quantity, "quantity");
       if (integerQty <= 0n || integerQty > 100000n) {
@@ -2117,7 +2126,7 @@ export class InventoryStore implements InventoryPort {
     } else if (input.serialId || input.serialNumber) {
       throw new AccountingError("E_CLI_ARGS", "serialId/serialNumber supplied for a non-serialized item");
     }
-    const existingMovements = await existingMovementsForOperation(ctx.tx, scope, ctx);
+    const existingMovements = await existingMovementsForOperation(ctx.tx, scope, ctx, "transfer");
     if (existingMovements.length > 0) {
       const replay = orderReplayMovements(ctx, existingMovements, ["transfer:out", "transfer:in"]);
       assertReplayMovementMatches(replay[0]!, {
@@ -2288,7 +2297,7 @@ export class InventoryStore implements InventoryPort {
       ...(Array.isArray(input.serialIds) ? input.serialIds : []),
     ];
     const serialNumbers = parseSerialList(input.serialNumbers, "serialNumbers");
-    const existingMovements = await existingMovementsForOperation(ctx.tx, scope, ctx);
+    const existingMovements = await existingMovementsForOperation(ctx.tx, scope, ctx, stepPrefix);
     let serials: InventorySerialRecord[] = [];
     if (item.trackSerials) {
       if (serialInputs.length > 0 && serialNumbers.length > 0) {
@@ -2608,6 +2617,47 @@ export class InventoryStore implements InventoryPort {
       };
     });
     if (lines.length === 0) throw new AccountingError("E_CLI_ARGS", "at least one inventory issue line is required");
+    const umbrellaPrefix = `${idempotencyBase(ctx)}:stock-issue:`;
+    const existingUmbrella = await existingMovementsForPrefix(ctx.tx, scope, umbrellaPrefix);
+    if (existingUmbrella.length > 0) {
+      const indexes = new Set<number>();
+      for (const movement of existingUmbrella) {
+        const key = movement.idempotencyKey ?? "";
+        if (!key.startsWith(umbrellaPrefix)) {
+          throw new AccountingError(
+            "E_CONFLICT",
+            "partial idempotent inventory replay detected",
+            { idempotencyKey: key },
+          );
+        }
+        const match = /^(\d+):/.exec(key.slice(umbrellaPrefix.length));
+        if (!match) {
+          throw new AccountingError(
+            "E_CONFLICT",
+            "partial idempotent inventory replay detected",
+            { idempotencyKey: key },
+          );
+        }
+        const lineIndex = Number(match[1]);
+        if (!Number.isSafeInteger(lineIndex) || lineIndex < 0 || lineIndex >= lines.length) {
+          throw new AccountingError(
+            "E_CONFLICT",
+            "idempotency key was reused with a different number of inventory issue lines",
+            { lineIndex, lineCount: lines.length },
+          );
+        }
+        indexes.add(lineIndex);
+      }
+      for (let index = 0; index < lines.length; index += 1) {
+        if (!indexes.has(index)) {
+          throw new AccountingError(
+            "E_CONFLICT",
+            "partial idempotent inventory replay detected",
+            { missingLine: index, lineCount: lines.length },
+          );
+        }
+      }
+    }
     const allMovements: InventoryMovementRecord[] = [];
     const allSerials: InventorySerialRecord[] = [];
     let totalCost = ZERO;
@@ -2648,6 +2698,12 @@ export class InventoryStore implements InventoryPort {
       totalCost = add(totalCost, result.totalCost ?? ZERO, "aggregate issue cost");
       if (result.glTransaction) glTransactions.push(result.glTransaction);
       if (result.stock) lastStock = result.stock;
+    }
+    if (existingUmbrella.length > 0 && !replayed) {
+      throw new AccountingError(
+        "E_CONFLICT",
+        "partial idempotent inventory replay detected across inventory issue lines",
+      );
     }
     return {
       replayed,
@@ -2709,7 +2765,7 @@ export class InventoryStore implements InventoryPort {
     const expectedSteps = item.trackSerials
       ? serials.map((serial) => `reserve:${serial.serialNumber}`)
       : [`reserve:${quantity.num.toString()}/${quantity.denom.toString()}:0`];
-    const existingMovements = await existingMovementsForOperation(ctx.tx, scope, ctx);
+    const existingMovements = await existingMovementsForOperation(ctx.tx, scope, ctx, "reserve");
     if (existingMovements.length > 0) {
       if (integerQty !== null && BigInt(serials.length) !== integerQty) {
         throw new AccountingError(
@@ -2879,7 +2935,7 @@ export class InventoryStore implements InventoryPort {
         seen.add(serial.id);
       }
     }
-    const existingMovements = await existingMovementsForOperation(ctx.tx, scope, ctx);
+    const existingMovements = await existingMovementsForOperation(ctx.tx, scope, ctx, "release");
     if (existingMovements.length > 0) {
       let replay: InventoryMovementRecord[];
       if (item.trackSerials) {
@@ -3137,12 +3193,16 @@ export class InventoryStore implements InventoryPort {
     } else {
       throw new AccountingError("E_CLI_ARGS", "serialId or serialNumber is required");
     }
+    if (input.itemId) {
+      params.push(requiredText(input.itemId, "itemId", 128));
+      sql += ` AND item_id = ${ph(ctx.tx, params.length)}`;
+    }
     const rows = await ctx.tx.query(`${sql} LIMIT 1`, params as never[]);
     if (!rows[0]) throw new AccountingError("E_INVENTORY_NOT_FOUND", "inventory serial not found");
     const serial = mapSerial(rows[0]);
     const memo = optionalText(input.memo, "memo", 1000);
     const offsetIdInput = optionalText(input.offsetAccountId, "offsetAccountId", 128);
-    const existingMovements = await existingMovementsForOperation(ctx.tx, scope, ctx);
+    const existingMovements = await existingMovementsForOperation(ctx.tx, scope, ctx, "return");
     if (existingMovements.length > 0) {
       const expectedItemId = input.itemId
         ? requiredText(input.itemId, "itemId", 128)

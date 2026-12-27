@@ -1330,3 +1330,196 @@ test("REV-S1-005b: HTTP routes enforce inventory:adjust, MFA step-up, actor attr
   assert.equal(verifiedPost.status, 200, JSON.stringify(verifiedPost.body));
   assert.equal(verifiedPost.body.data.count.status, "posted");
 });
+
+test("REV-S1-006: multi-line issueForInvoiceOrProject replays all lines cleanly and rejects altered/fewer/more lines", async (t) => {
+  const dir = tempDir(t);
+  const driver = await openDriver({ engine: "sqlite", path: join(dir, "multiline-issue.db") });
+  t.after(() => driver.close());
+  const { scope, inventory, accounts } = await setup(driver, t);
+  const loc = await makeLocation(driver, scope, inventory, "ML-LOC");
+  const wacItem = await makeItem(driver, scope, inventory, accounts, { sku: "ML-WAC" });
+  const serialItem = await makeItem(driver, scope, inventory, accounts, {
+    sku: "ML-SERIAL",
+    itemType: "equipment",
+    costingMethod: "specific_id",
+    trackSerials: true,
+  });
+  await receive(
+    driver,
+    scope,
+    inventory,
+    accounts,
+    {
+      itemId: wacItem.id,
+      locationId: loc.id,
+      movementDate: "2026-12-01",
+      quantity: "10",
+      unitCost: "5",
+    },
+    { idempotencyKey: "ml-wac-receipt" },
+  );
+  await receive(
+    driver,
+    scope,
+    inventory,
+    accounts,
+    {
+      itemId: serialItem.id,
+      locationId: loc.id,
+      movementDate: "2026-12-01",
+      quantity: "2",
+      unitCost: "20",
+      serialNumbers: ["ML-SN-1", "ML-SN-2"],
+    },
+    { idempotencyKey: "ml-serial-receipt" },
+  );
+  const lines = [
+    { itemId: wacItem.id, quantity: "2", memo: "wac line" },
+    { itemId: serialItem.id, quantity: "1", serialNumbers: ["ML-SN-1"], memo: "serial line" },
+  ];
+  const issueInput = {
+    locationId: loc.id,
+    movementDate: "2026-12-10",
+    memo: "multi-line issue",
+    lines,
+  };
+  const runIssue = (input) =>
+    exec(
+      driver,
+      scope,
+      (ctx) => inventory.issueForInvoiceOrProject(ctx, input, { wormSchema: false }),
+      { idempotencyKey: "ml-multi-issue" },
+    );
+
+  const first = await runIssue(issueInput);
+  assert.equal(first.replayed, false);
+  assert.equal(first.movements.length, 2);
+  assert.equal(first.serials.length, 1);
+  assert.equal(first.serials[0].status, "issued");
+  assert.ok(wireEq(first.totalCost, "30"));
+  assert.ok(first.glTransaction?.id);
+  let wacStock = (await inventory.listStock({ ...scope, itemId: wacItem.id, locationId: loc.id }))[0];
+  let serialStock = (await inventory.listStock({ ...scope, itemId: serialItem.id, locationId: loc.id }))[0];
+  assert.ok(wireEq(wacStock.qtyOnHand, "8"));
+  assert.ok(wireEq(wacStock.totalCost, "40"));
+  assert.ok(wireEq(serialStock.qtyOnHand, "1"));
+  assert.ok(wireEq(serialStock.totalCost, "20"));
+  const txAfterFirst = await transactionCount(driver);
+  const movementCountAfterFirst = await movementCountForPrefix(inventory, scope, "ml-multi-issue:stock-issue");
+  assert.equal(movementCountAfterFirst, 2);
+
+  const replay = await runIssue(issueInput);
+  assert.equal(replay.replayed, true);
+  assert.equal(replay.movements.length, 2);
+  assert.equal(replay.serials.length, 1);
+  assert.equal(replay.serials[0].status, "issued");
+  assert.ok(wireEq(replay.totalCost, "30"));
+  assert.equal(replay.glTransaction?.id, first.glTransaction?.id);
+  assert.equal(await transactionCount(driver), txAfterFirst);
+  assert.equal(
+    await movementCountForPrefix(inventory, scope, "ml-multi-issue:stock-issue"),
+    movementCountAfterFirst,
+  );
+  wacStock = (await inventory.listStock({ ...scope, itemId: wacItem.id, locationId: loc.id }))[0];
+  serialStock = (await inventory.listStock({ ...scope, itemId: serialItem.id, locationId: loc.id }))[0];
+  assert.ok(wireEq(wacStock.qtyOnHand, "8"));
+  assert.ok(wireEq(wacStock.totalCost, "40"));
+  assert.ok(wireEq(serialStock.qtyOnHand, "1"));
+  assert.ok(wireEq(serialStock.totalCost, "20"));
+
+  const altered = [
+    { ...lines[0], quantity: "1" },
+    lines[1],
+  ];
+  await expectConflict(runIssue({ ...issueInput, lines: altered }));
+  await expectConflict(runIssue({ ...issueInput, lines: [lines[0]] }));
+  await expectConflict(
+    runIssue({
+      ...issueInput,
+      lines: [...lines, { itemId: wacItem.id, quantity: "1", memo: "extra line" }],
+    }),
+  );
+  await expectConflict(runIssue({ ...issueInput, lines: [lines[1], lines[0]] }));
+
+  assert.equal(await transactionCount(driver), txAfterFirst);
+  assert.equal(
+    await movementCountForPrefix(inventory, scope, "ml-multi-issue:stock-issue"),
+    movementCountAfterFirst,
+  );
+  wacStock = (await inventory.listStock({ ...scope, itemId: wacItem.id, locationId: loc.id }))[0];
+  serialStock = (await inventory.listStock({ ...scope, itemId: serialItem.id, locationId: loc.id }))[0];
+  assert.ok(wireEq(wacStock.qtyOnHand, "8"));
+  assert.ok(wireEq(wacStock.totalCost, "40"));
+  assert.ok(wireEq(serialStock.qtyOnHand, "1"));
+  assert.ok(wireEq(serialStock.totalCost, "20"));
+});
+
+test("REV-S1-006: returnStock filters by item_id when two items share a serial number", async (t) => {
+  const dir = tempDir(t);
+  const driver = await openDriver({ engine: "sqlite", path: join(dir, "shared-serial.db") });
+  t.after(() => driver.close());
+  const { scope, inventory, accounts } = await setup(driver, t);
+  const loc = await makeLocation(driver, scope, inventory, "SHARED-LOC");
+  const itemA = await makeItem(driver, scope, inventory, accounts, {
+    sku: "SHARED-A",
+    itemType: "equipment",
+    costingMethod: "specific_id",
+    trackSerials: true,
+  });
+  const itemB = await makeItem(driver, scope, inventory, accounts, {
+    sku: "SHARED-B",
+    itemType: "equipment",
+    costingMethod: "specific_id",
+    trackSerials: true,
+  });
+  await receive(driver, scope, inventory, accounts, {
+    itemId: itemA.id,
+    locationId: loc.id,
+    movementDate: "2026-12-01",
+    quantity: "1",
+    unitCost: "100",
+    serialNumbers: ["SHARED-SN"],
+  });
+  await receive(driver, scope, inventory, accounts, {
+    itemId: itemB.id,
+    locationId: loc.id,
+    movementDate: "2026-12-01",
+    quantity: "1",
+    unitCost: "200",
+    serialNumbers: ["SHARED-SN"],
+  });
+  const serialsBefore = await inventory.listSerials({ ...scope, serialNumber: "SHARED-SN" });
+  assert.equal(serialsBefore.length, 2);
+
+  const returned = await exec(
+    driver,
+    scope,
+    (ctx) =>
+      inventory.returnStock(
+        ctx,
+        {
+          serialNumber: "SHARED-SN",
+          itemId: itemB.id,
+          locationId: loc.id,
+          movementDate: "2026-12-02",
+          memo: "return item B serial",
+        },
+        { wormSchema: false },
+      ),
+    { idempotencyKey: "shared-serial-return-b" },
+  );
+  assert.equal(returned.serials?.[0]?.itemId, itemB.id);
+  assert.equal(returned.serials?.[0]?.status, "returned");
+  assert.ok(wireEq(returned.totalCost, "200"));
+
+  const stockA = (await inventory.listStock({ ...scope, itemId: itemA.id, locationId: loc.id }))[0];
+  const stockB = (await inventory.listStock({ ...scope, itemId: itemB.id, locationId: loc.id }))[0];
+  assert.ok(wireEq(stockA.qtyOnHand, "1"));
+  assert.ok(wireEq(stockA.totalCost, "100"));
+  assert.ok(wireEq(stockB.qtyOnHand, "0"));
+  assert.ok(wireEq(stockB.totalCost, "0"));
+  const serialsAfter = await inventory.listSerials({ ...scope, itemId: itemA.id });
+  assert.equal(serialsAfter[0].status, "in_stock");
+  const serialBAfter = await inventory.listSerials({ ...scope, itemId: itemB.id });
+  assert.equal(serialBAfter[0].status, "returned");
+});
