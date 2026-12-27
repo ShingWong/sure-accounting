@@ -14,7 +14,8 @@ targeted Phase 2 enhancements required.
 > rational consolidation, constructive-receipt tax-year guards and 2027
 > federal/Louisiana tax-table support on unchanged upstream ranges
 > (`sure-ui@^0.6.0`, `sure-factor@^0.8.4`, `sure-document@^0.4.0`,
-> `sure-worm@^0.1.3`). GitHub tag `v0.1.0-rc.6` pushed; npm publication pending.
+> `sure-worm@^0.1.3`). GitHub tag `v0.1.0-rc.6` pushed; six public scoped
+> packages published on npm at `0.1.0-rc.6` (`latest`).
 >
 > **Release Candidate 5 consumption note (2026-12-27):** root and all nine
 > workspace packages are versioned at `0.1.0-rc.5`, adding optional

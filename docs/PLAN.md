@@ -439,7 +439,8 @@ certificates using `@shing.wong/sure-document` (zero headless browser).
 > and 2027 tax-table support with official federal pins and provisional
 > Louisiana carryover — on top of RC5. Root and all nine workspace packages
 > are versioned at `0.1.0-rc.6`; annotated tag `v0.1.0-rc.6` is pushed to
-> GitHub and npm publication is pending.
+> GitHub and the six public scoped packages are published on npm at
+> `0.1.0-rc.6` (`latest`).
 >
 > **Release Candidate 5 (`0.1.0-rc.5`, 2026-12-27):** packages the optional
 > inventory, Louisiana payroll and projects/proposals/commissions modules,

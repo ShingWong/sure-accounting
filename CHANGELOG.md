@@ -8,8 +8,10 @@ follows semantic versioning for its scoped packages.
 
 Release Candidate 6 (`0.1.0-rc.6`) packages the post-RC5 review remediation
 below on top of RC5. Root and all nine workspace packages are versioned at
-`0.1.0-rc.6` with aligned lockfile/internal dependencies; no npm publication or
-live service change is part of this release/tag.
+`0.1.0-rc.6` with aligned lockfile/internal dependencies. The six public
+scoped packages were published on npm at `0.1.0-rc.6` (`latest`); optional
+workspace modules remain private, and no live service change or `v1.0.0`
+release is part of this release/tag.
 
 - **Canonical rational consolidation (`REV-RC5-001`):** consolidated exact
   BigInt parsing, rounding (`roundHalfEvenInteger`, `roundHalfEvenUnits`,

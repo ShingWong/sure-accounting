@@ -93,9 +93,9 @@ An agentic-friendly, multi-platform double-entry accounting system built on the
   hardening, and 37-flow Playwright coverage. See
   [`CHANGELOG.md`](CHANGELOG.md) and the
   [`docs/`](docs/index.md) index for details.
-- **Release Candidate 6 packages:** the six public scoped packages and three
-  optional workspace modules are versioned at `0.1.0-rc.6` (npm publication
-  follows verification):
+- **Release Candidate 6 packages:** the six public scoped packages are
+  published on npm at `0.1.0-rc.6` (`latest`), and the three optional
+  workspace modules are versioned at `0.1.0-rc.6` (private/unpublished):
   `@shing.wong/sure-accounting-model`,
   `@shing.wong/sure-accounting-core`,
   `@shing.wong/sure-accounting-reports`,
@@ -114,13 +114,13 @@ An agentic-friendly, multi-platform double-entry accounting system built on the
 
 ## Install and Quick Start
 
-### From npm (Release Candidate 3 latest; RC6 source/tag on GitHub)
+### From npm (Release Candidate 6 latest)
 
-The current published npm release is `0.1.0-rc.3` (source and annotated GitHub
-tag `v0.1.0-rc.6` are live; RC6 npm publication is pending):
+The current published npm release is `0.1.0-rc.6` (source, annotated GitHub tag
+`v0.1.0-rc.6`, and npm publication are live):
 
 ```sh
-npm install -g @shing.wong/sure-accounting-cli@0.1.0-rc.3
+npm install -g @shing.wong/sure-accounting-cli@0.1.0-rc.6
 sure-accounting --version
 sure-accounting --agent '{"command":"doctor"}'
 ```
@@ -128,8 +128,8 @@ sure-accounting --agent '{"command":"doctor"}'
 Or run without a global install:
 
 ```sh
-npx -p @shing.wong/sure-accounting-cli@0.1.0-rc.3 sure-accounting --version
-npx -p @shing.wong/sure-accounting-cli@0.1.0-rc.3 sure-accounting --agent '{"command":"doctor"}'
+npx -p @shing.wong/sure-accounting-cli@0.1.0-rc.6 sure-accounting --version
+npx -p @shing.wong/sure-accounting-cli@0.1.0-rc.6 sure-accounting --agent '{"command":"doctor"}'
 ```
 
 ### Run locally
