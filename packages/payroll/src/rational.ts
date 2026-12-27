@@ -235,6 +235,18 @@ function roundHalfEvenInteger(numerator: bigint, denominator: bigint): bigint {
  * Round a rational amount to cents using exact round-half-even. Used for WAC
  * partial-issue cost recognition and display formatting.
  */
+export function ceilCents(value: Rat): Rat {
+  const normalized = normalizeSafe(value, "ceilCents");
+  const scaled = normalized.num * 100n;
+  let cents: bigint;
+  if (scaled >= 0n) {
+    cents = (scaled + normalized.denom - 1n) / normalized.denom;
+  } else {
+    cents = -((-scaled) / normalized.denom);
+  }
+  return normalizeSafe(rational(cents, 100n), "ceilCents");
+}
+
 export function roundHalfEvenCents(value: Rat): Rat {
   const normalized = normalizeSafe(value, "roundHalfEvenCents");
   const negative = normalized.num < 0n;

@@ -228,6 +228,15 @@ test("NACHA PPD TEST/PREVIEW destination guard and bank field validation fail cl
     () =>
       buildNachaPpd(
         sampleInput({
+          entries: [{ ...sampleInput().entries[0], routingNumber: "000000000" }],
+        }),
+      ),
+    (error) => error.code === "E_PAYROLL_INVALID_BANK" && error.httpStatus === 422,
+  );
+  assert.throws(
+    () =>
+      buildNachaPpd(
+        sampleInput({
           entries: [{ ...sampleInput().entries[0], amount: "0" }],
         }),
       ),

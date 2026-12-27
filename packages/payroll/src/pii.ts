@@ -244,6 +244,26 @@ export async function listReferencedPiiKeyIds(
   return [...ids].sort();
 }
 
+export function assertPayrollTransactionScoped(tx: unknown): asserts tx is Executor {
+  if (!tx || typeof tx !== "object") {
+    throw new AccountingError("E_CLI_ARGS", "payroll mutation requires a transaction-bound context tx");
+  }
+  const handle = tx as Record<string, unknown>;
+  if (typeof handle.query !== "function" || typeof handle.execute !== "function") {
+    throw new AccountingError("E_CLI_ARGS", "payroll context tx must expose query() and execute()");
+  }
+  if (
+    typeof handle.withTransaction === "function" ||
+    typeof handle.schemaVersion === "function" ||
+    typeof handle.close === "function"
+  ) {
+    throw new AccountingError(
+      "E_CLI_ARGS",
+      "payroll mutation requires a transaction-bound handle, not the root StoreDriver",
+    );
+  }
+}
+
 export interface PiiRotationContext {
   readonly tx: Executor;
   readonly companyId: string;
@@ -265,9 +285,7 @@ export async function rotateEmployeePiiKeys(
   if (!ctx || typeof ctx !== "object" || !ctx.tx) {
     throw new AccountingError("E_CLI_ARGS", "rotateEmployeePiiKeys requires a transaction context");
   }
-  if (typeof ctx.tx.query !== "function" || typeof ctx.tx.execute !== "function") {
-    throw new AccountingError("E_CLI_ARGS", "rotateEmployeePiiKeys context tx is invalid");
-  }
+  assertPayrollTransactionScoped(ctx.tx);
   if (typeof ctx.companyId !== "string" || ctx.companyId.length === 0) {
     throw new AccountingError("E_CLI_ARGS", "rotateEmployeePiiKeys companyId is required");
   }
@@ -500,6 +518,7 @@ export function isValidAbaRoutingNumber(value: string): boolean {
   if (typeof value !== "string") return false;
   const digits = value.replace(/[-\s]/g, "");
   if (!/^\d{9}$/.test(digits)) return false;
+  if (digits === "000000000") return false;
   const nums = digits.split("").map((char) => Number(char));
   const checksum =
     3 * (nums[0]! + nums[3]! + nums[6]!) +

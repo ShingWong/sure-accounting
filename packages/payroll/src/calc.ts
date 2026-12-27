@@ -10,6 +10,7 @@ import {
   ONE,
   ZERO,
   add,
+  ceilCents,
   compare,
   div,
   equal,
@@ -25,6 +26,8 @@ import {
   type Rat,
 } from "./rational.js";
 import {
+  FEDERAL_INCOME_TAX_BRACKETS_2026,
+  FEDERAL_STANDARD_DEDUCTION_2026,
   FICA_2026,
   FLSA_2026,
   FUTA_2026,
@@ -390,6 +393,7 @@ export interface PayrollLineResult {
   readonly ficaTipCredit: Rat;
   readonly ficaTipCreditNote: string;
   readonly tippedOvertimeRate: Rat;
+  readonly tippedDoubleTimeRate: Rat;
   readonly bonus: Rat;
   readonly commission: Rat;
   readonly reimbursement: Rat;
@@ -826,6 +830,7 @@ function assertOrdinaryGarnishment(
 function planDesiredAmount(
   normalized: ReturnType<typeof normalizeDeductionInput> & object,
   grossWages: Rat,
+  ytdBase?: Rat,
 ): Rat {
   let desired: Rat;
   if (normalized.mode === "fixed") {
@@ -838,8 +843,9 @@ function planDesiredAmount(
     );
   }
   if (normalized.annualLimit !== null) {
+    const ytd = ytdBase ?? normalized.ytdContribution;
     const remaining = zeroFloor(
-      sub(normalized.annualLimit, normalized.ytdContribution, "deduction annual remaining"),
+      sub(normalized.annualLimit, ytd, "deduction annual remaining"),
     );
     desired = minRat(desired, remaining);
   }
@@ -945,19 +951,22 @@ function calculatePayrollLineInternal(
       : payType === "salary" && readLineField(input, "regularHours", "regular_hours") === undefined
         ? roundHalfEvenCents(rate)
         : roundHalfEvenCents(mul(regularHours, rate, "regular pay"));
+  const federalMinimumWage = parseRat(FLSA_2026.federalMinimumWage);
+  const regularBaseRate = maxRat(rate, federalMinimumWage);
   const tipCredit = minRat(
-    zeroFloor(sub(parseRat(FLSA_2026.federalMinimumWage), rate, "tip credit")),
+    zeroFloor(sub(federalMinimumWage, rate, "tip credit")),
     parseRat(FLSA_2026.fullTipCredit, "full tip credit"),
   );
   let overtimePay: Rat;
   let doubleTimePay: Rat;
   let tippedOvertimeRate = ZERO;
+  let tippedDoubleTimeRate = ZERO;
   if (payType === "tipped") {
-    const otFloor = roundHalfEvenCents(
+    const otFloor = ceilCents(
       zeroFloor(
         sub(
           mul(
-            parseRat(FLSA_2026.federalMinimumWage),
+            regularBaseRate,
             parseRat(FLSA_2026.overtimeMultiplier),
             "FLSA OT floor",
           ),
@@ -968,11 +977,11 @@ function calculatePayrollLineInternal(
     );
     tippedOvertimeRate = otFloor;
     overtimePay = roundHalfEvenCents(mul(otHours, otFloor, "tipped overtime pay"));
-    const dtFloor = roundHalfEvenCents(
+    const dtFloor = ceilCents(
       zeroFloor(
         sub(
           mul(
-            parseRat(FLSA_2026.federalMinimumWage),
+            regularBaseRate,
             parseRat(FLSA_2026.doubleTimeMultiplier),
             "FLSA DT floor",
           ),
@@ -981,6 +990,7 @@ function calculatePayrollLineInternal(
         ),
       ),
     );
+    tippedDoubleTimeRate = dtFloor;
     doubleTimePay = roundHalfEvenCents(mul(dtHours, dtFloor, "tipped double time pay"));
   } else {
     overtimePay = roundHalfEvenCents(
@@ -1092,8 +1102,17 @@ function calculatePayrollLineInternal(
     employerMatch: Rat;
     tier: number;
   }> = [];
+  let samePaycheckTrad401k = ZERO;
   for (const entry of preTaxPlans) {
-    const amount = planDesiredAmount(entry, gross);
+    let ytdBase: Rat | undefined;
+    if (entry.category === "401k_trad") {
+      const prior401k = maxRat(entry.ytdContribution, priorNorm.traditional401k);
+      ytdBase = add(prior401k, samePaycheckTrad401k, "401k YTD plus current paycheck");
+    }
+    const amount = planDesiredAmount(entry, gross, ytdBase);
+    if (entry.category === "401k_trad") {
+      samePaycheckTrad401k = add(samePaycheckTrad401k, amount, "current paycheck 401k");
+    }
     const match = employerMatchFor(entry, gross, amount);
     processed.push({ normalized: entry, amount, employerMatch: match, tier: deductionTier(entry.category) });
     if (entry.exemptFit) fitReduction = add(fitReduction, amount, "FIT pretax reduction");
@@ -1316,6 +1335,7 @@ function calculatePayrollLineInternal(
     ficaTipCreditNote:
       "Informational IRC §45B employer FICA tip credit estimate only; subject to Form 8846 eligibility and limitations.",
     tippedOvertimeRate,
+    tippedDoubleTimeRate,
     bonus,
     commission,
     reimbursement,
@@ -1335,6 +1355,36 @@ function calculatePayrollLineInternal(
     taxLines,
     withholdingOrder: orderEntries,
   };
+}
+
+export function calculateFederalIncomeTaxAnnual(input: {
+  readonly taxableIncome: unknown;
+  readonly filingStatus?: FilingStatus | string;
+}): Rat {
+  const filingStatus = parseFilingStatus(input.filingStatus ?? "single", "filingStatus");
+  const taxableIncome = parseNonNegativeRat(input.taxableIncome, "taxableIncome");
+  const scheduleStatus = filingStatus === "none" ? "single" : filingStatus;
+  const rows = FEDERAL_INCOME_TAX_BRACKETS_2026[scheduleStatus];
+  const bracket = selectPercentageRow(rows, taxableIncome, false, scheduleStatus);
+  const tax = add(
+    parseRat(bracket.base, "bracket base"),
+    mul(
+      parseRat(bracket.rate, "bracket rate"),
+      sub(taxableIncome, parseRat(bracket.exceeds, "bracket exceeds"), "bracket excess"),
+      "bracket tax",
+    ),
+    "annual federal income tax",
+  );
+  return roundHalfEvenCents(tax);
+}
+
+function ratFromCents(cents: bigint): Rat {
+  if (cents === 0n) return ZERO;
+  return mul(
+    parseNonNegativeRat(cents.toString(), "installment cents"),
+    parseNonNegativeRat("0.01", "cent"),
+    "installment amount",
+  );
 }
 
 export function calculatePayrollLine(input: PayrollLineInput): PayrollLineResult {
@@ -1516,6 +1566,13 @@ export interface SelfEmployedTaxInput {
   readonly taxYear?: number;
 }
 
+export interface SelfEmployedQuarterlyInstallment {
+  readonly quarter: "Q1" | "Q2" | "Q3" | "Q4";
+  readonly dueDate: string;
+  readonly dueDateLabel: string;
+  readonly amount: Rat;
+}
+
 export interface SelfEmployedTaxResult {
   readonly taxRuleVersion: string;
   readonly taxYear: number;
@@ -1524,7 +1581,22 @@ export interface SelfEmployedTaxResult {
   readonly standardDeduction: Rat;
   readonly netSelfEmploymentIncome: Rat;
   readonly taxableIncome: Rat;
+  /** Louisiana 3.00% flat estimator; retained for backwards compatibility. */
   readonly estimatedTax: Rat;
+  readonly louisianaIncomeTax: Rat;
+  readonly seBase: Rat;
+  readonly ssTax: Rat;
+  readonly medicareTax: Rat;
+  readonly additionalMedicareTax: Rat;
+  readonly seTaxTotal: Rat;
+  readonly halfSeDeduction: Rat;
+  readonly federalAgi: Rat;
+  readonly federalStandardDeduction: Rat;
+  readonly federalTaxableIncome: Rat;
+  readonly federalIncomeTax: Rat;
+  readonly totalEstimatedTax: Rat;
+  readonly quarterlyInstallments: readonly SelfEmployedQuarterlyInstallment[];
+  readonly disclaimer: "ESTIMATE ONLY — CONSULT CPA";
 }
 
 export function calculateSelfEmployedTax(input: SelfEmployedTaxInput): SelfEmployedTaxResult {
@@ -1559,7 +1631,100 @@ export function calculateSelfEmployedTax(input: SelfEmployedTaxInput): SelfEmplo
     sub(netSelfEmploymentIncome, standardDeduction, "SE taxable income"),
   );
   const rate = parseRat(LDR_R1306_2026.individualIncomeTaxRate, "LA individual rate");
-  const estimatedTax = roundHalfEvenCents(mul(taxableIncome, rate, "Solo SE LA tax"));
+  const louisianaIncomeTax = roundHalfEvenCents(mul(taxableIncome, rate, "Solo SE LA tax"));
+
+  const seBase = mul(
+    netSelfEmploymentIncome,
+    parseNonNegativeRat("0.9235", "SE earnings factor"),
+    "SE base",
+  );
+  const ssCap = parseNonNegativeRat(FICA_2026.socialSecurityWageCap, "SS wage cap");
+  const ssTax = roundHalfEvenCents(
+    mul(
+      minRat(seBase, ssCap),
+      mul(parseRat(FICA_2026.socialSecurityRate), parseRat("2"), "SE social security rate"),
+      "SE social security tax",
+    ),
+  );
+  const medicareTax = roundHalfEvenCents(
+    mul(
+      seBase,
+      mul(parseRat(FICA_2026.medicareRate), parseRat("2"), "SE Medicare combined rate"),
+      "SE Medicare tax",
+    ),
+  );
+  const additionalMedicareThreshold =
+    filingStatus === "married_joint"
+      ? parseNonNegativeRat("250000", "Additional Medicare MFJ threshold")
+      : parseNonNegativeRat("200000", "Additional Medicare threshold");
+  const additionalMedicareTax = roundHalfEvenCents(
+    mul(
+      zeroFloor(sub(seBase, additionalMedicareThreshold, "SE additional Medicare excess")),
+      parseRat(FICA_2026.additionalMedicareRate, "Additional Medicare rate"),
+      "SE additional Medicare tax",
+    ),
+  );
+  const seTaxTotal = add(
+    add(ssTax, medicareTax, "SE payroll taxes"),
+    additionalMedicareTax,
+    "SE tax total",
+  );
+  const halfSeDeduction = roundHalfEvenCents(
+    mul(
+      add(ssTax, medicareTax, "SE tax excluding additional Medicare"),
+      parseRat("0.5"),
+      "half SE deduction",
+    ),
+  );
+  const federalAgi = zeroFloor(
+    sub(netSelfEmploymentIncome, halfSeDeduction, "federal AGI"),
+  );
+  const federalStandardDeduction = parseNonNegativeRat(
+    FEDERAL_STANDARD_DEDUCTION_2026[filingStatus],
+    "federal standard deduction",
+  );
+  const federalTaxableIncome = zeroFloor(
+    sub(federalAgi, federalStandardDeduction, "federal taxable income"),
+  );
+  const federalIncomeTax = calculateFederalIncomeTaxAnnual({
+    taxableIncome: federalTaxableIncome,
+    filingStatus,
+  });
+  const totalEstimatedTax = add(
+    add(seTaxTotal, federalIncomeTax, "SE plus federal tax"),
+    louisianaIncomeTax,
+    "total estimated tax",
+  );
+  const totalCents = (totalEstimatedTax.num * 100n) / totalEstimatedTax.denom;
+  const baseCents = totalCents / 4n;
+  const remainderCents = totalCents % 4n;
+  const quarterAmounts = [baseCents, baseCents, baseCents, baseCents + remainderCents];
+  const quarterlyInstallments: SelfEmployedQuarterlyInstallment[] = [
+    {
+      quarter: "Q1",
+      dueDate: `${TAX_YEAR}-04-15`,
+      dueDateLabel: "Apr 15",
+      amount: ratFromCents(quarterAmounts[0]!),
+    },
+    {
+      quarter: "Q2",
+      dueDate: `${TAX_YEAR}-06-15`,
+      dueDateLabel: "Jun 15",
+      amount: ratFromCents(quarterAmounts[1]!),
+    },
+    {
+      quarter: "Q3",
+      dueDate: `${TAX_YEAR}-09-15`,
+      dueDateLabel: "Sep 15",
+      amount: ratFromCents(quarterAmounts[2]!),
+    },
+    {
+      quarter: "Q4",
+      dueDate: `${TAX_YEAR + 1}-01-15`,
+      dueDateLabel: "Jan 15",
+      amount: ratFromCents(quarterAmounts[3]!),
+    },
+  ];
   return {
     taxRuleVersion: TAX_RULE_VERSION,
     taxYear: TAX_YEAR,
@@ -1568,7 +1733,21 @@ export function calculateSelfEmployedTax(input: SelfEmployedTaxInput): SelfEmplo
     standardDeduction,
     netSelfEmploymentIncome,
     taxableIncome,
-    estimatedTax,
+    estimatedTax: louisianaIncomeTax,
+    louisianaIncomeTax,
+    seBase,
+    ssTax,
+    medicareTax,
+    additionalMedicareTax,
+    seTaxTotal,
+    halfSeDeduction,
+    federalAgi,
+    federalStandardDeduction,
+    federalTaxableIncome,
+    federalIncomeTax,
+    totalEstimatedTax,
+    quarterlyInstallments,
+    disclaimer: "ESTIMATE ONLY — CONSULT CPA",
   };
 }
 

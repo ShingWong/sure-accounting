@@ -107,12 +107,13 @@ function numericText(value: unknown, width: number, label: string, padStart = tr
   return padStart ? digits.padStart(width, "0") : digits.padEnd(width, " ");
 }
 
-function normalizeRouting9(value: unknown, label: string, allowZeros = true): string {
+function normalizeRouting9(value: unknown, label: string, allowZeros = false): string {
   const raw = assertAsciiText(value, label).replace(/\s/g, "");
   if (!/^\d{9}$/.test(raw)) {
     throw new AccountingError("E_PAYROLL_INVALID_BANK", `${label} must be a 9-digit ABA routing number`);
   }
-  if (!allowZeros && raw === NACHA_TEST_DESTINATION) {
+  if (raw === NACHA_TEST_DESTINATION) {
+    if (allowZeros) return raw;
     throw new AccountingError("E_PAYROLL_INVALID_BANK", `${label} is invalid`);
   }
   if (!isValidAbaRoutingNumber(raw)) {
@@ -213,6 +214,7 @@ export function buildNachaPpd(input: NachaPpdInput): NachaPpdResult {
   const destinationRouting = normalizeRouting9(
     input.immediateDestination ?? NACHA_TEST_DESTINATION,
     "immediateDestination",
+    true,
   );
   const destinationNameRaw = assertAsciiText(
     input.immediateDestinationName ?? input.destinationName ?? "TEST/PREVIEW PAYROLL",
@@ -222,10 +224,8 @@ export function buildNachaPpd(input: NachaPpdInput): NachaPpdResult {
   const originRouting = normalizeRouting9(
     input.originRouting ?? input.immediateOrigin ?? NACHA_TEST_DESTINATION,
     "immediateOrigin",
+    true,
   );
-  if (!isValidAbaRoutingNumber(originRouting)) {
-    throw new AccountingError("E_PAYROLL_INVALID_BANK", "origin routing failed ABA mod-10 validation");
-  }
   const creationDate = normalizeDateYYMMDD(
     input.fileCreationDate ?? input.effectiveEntryDate ?? "2026-01-01",
     "fileCreationDate",
@@ -318,7 +318,7 @@ export function buildNachaPpd(input: NachaPpdInput): NachaPpdResult {
         `entries[${index}].routingNumber is required`,
       );
     }
-    const routing = normalizeRouting9(routingRaw, `entries[${index}].routingNumber`);
+    const routing = normalizeRouting9(routingRaw, `entries[${index}].routingNumber`, false);
     validateAbaRoutingNumber(routing);
     const accountRaw =
       entry.accountNumber ?? entry.bankAccountNumber;

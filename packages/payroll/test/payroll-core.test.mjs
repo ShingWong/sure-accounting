@@ -316,6 +316,26 @@ test("Stage 2A tax_rule_version and tax params snapshot are immutable and pinned
   assert.equal(run.taxRuleVersion, "2026-us-la-v1");
   assert.equal(Object.isFrozen(run.taxParamsSnapshot), true);
   assert.equal(run.taxParamsSnapshot.taxRuleVersion, "2026-us-la-v1");
+  const sutaSnapshot = createTaxParamsSnapshot({
+    generatedAt: "2026-12-26T00:00:00.000Z",
+    sutaRateBps: 315,
+  });
+  assert.equal(sutaSnapshot.sutaRateBps, 315);
+  assert.equal(sutaSnapshot.suta.defaultRateBps, 315);
+  assert.equal(sutaSnapshot.suta.rateBps, 315);
+  assert.equal(Object.isFrozen(sutaSnapshot), true);
+  assert.equal(Object.isFrozen(sutaSnapshot.suta), true);
+  assert.throws(() => {
+    sutaSnapshot.suta.defaultRateBps = 100;
+  }, TypeError);
+  assert.throws(
+    () => createTaxParamsSnapshot({ sutaRateBps: -1 }),
+    (error) => error instanceof AccountingError && error.code === "E_CLI_ARGS",
+  );
+  assert.throws(
+    () => createTaxParamsSnapshot({ sutaRateBps: 10001 }),
+    (error) => error instanceof AccountingError && error.code === "E_CLI_ARGS",
+  );
 });
 
 test("Stage 2A deduction priority, 401k cap, CCPA garnishment cap and negative-net guard", () => {
@@ -523,9 +543,43 @@ test("Stage 2A FLSA tipped make-up, tipped OT $5.76 floor and separate IRC §45B
     periodsPerYear: 52,
   });
   assertRat(tippedOt.tippedOvertimeRate, "5.76");
+  assertRat(tippedOt.tippedDoubleTimeRate, "9.38");
   assertRat(tippedOt.overtimePay, "57.60");
   assertRat(tippedOt.gross, "442.80");
   assertRat(tippedOt.ficaTipCredit, "13.71");
+
+  // Dynamic FLSA tip credit tiers with ceiling-to-cents (never underpay).
+  const tier500 = calculatePayrollLine({
+    payType: "tipped",
+    rate: "5.00",
+    regularHours: "1",
+    otHours: "1",
+    dtHours: "1",
+    periodsPerYear: 52,
+  });
+  assertRat(tier500.tippedOvertimeRate, "8.63");
+  assertRat(tier500.tippedDoubleTimeRate, "12.25");
+  const tier725 = calculatePayrollLine({
+    payType: "tipped",
+    rate: "7.25",
+    regularHours: "1",
+    otHours: "1",
+    periodsPerYear: 52,
+  });
+  assertRat(tier725.tippedOvertimeRate, "10.88");
+  assertRat(tier725.tippedDoubleTimeRate, "14.50");
+  const tier1000 = calculatePayrollLine({
+    payType: "tipped",
+    rate: "10.00",
+    regularHours: "1",
+    otHours: "1",
+    dtHours: "1",
+    periodsPerYear: 52,
+  });
+  assertRat(tier1000.tippedOvertimeRate, "15.00");
+  assertRat(tier1000.tippedDoubleTimeRate, "20.00");
+  assertRat(tier1000.overtimePay, "15.00");
+  assertRat(tier1000.doubleTimePay, "20.00");
   assert.throws(
     () =>
       calculatePayrollLine({
@@ -602,4 +656,225 @@ test("Stage 2A calculation accepts snake_case persisted payroll row fields and d
   assertRat(result.deductions[0].amount, "25");
   assertRat(result.taxableFit, "775");
   assert.equal(result.taxRuleVersion, "2026-us-la-v1");
+});
+
+
+test("REV-S2A-002: 401k_trad cap uses max(enrollment YTD, priorYtd) and same-paycheck cumulative", () => {
+  const singlePaycheck = calculatePayrollLine({
+    payType: "hourly",
+    rate: "20",
+    regularHours: "40",
+    periodsPerYear: 26,
+    priorYtd: { traditional401k: "24400" },
+    deductions: [
+      {
+        code: "401K",
+        category: "401k_trad",
+        mode: "fixed",
+        value: "500",
+        exemptFit: true,
+      },
+    ],
+  });
+  assertRat(singlePaycheck.deductions[0].amount, "100");
+  assertRat(singlePaycheck.pretaxDed, "100");
+
+  const enrollmentHigher = calculatePayrollLine({
+    payType: "hourly",
+    rate: "20",
+    regularHours: "40",
+    periodsPerYear: 26,
+    priorYtd: { traditional401k: "10000" },
+    deductions: [
+      {
+        code: "401K",
+        category: "401k_trad",
+        mode: "fixed",
+        value: "1000",
+        exemptFit: true,
+        ytdContribution: "24450",
+      },
+    ],
+  });
+  assertRat(enrollmentHigher.deductions[0].amount, "50");
+
+  const samePaycheck = calculatePayrollLine({
+    payType: "hourly",
+    rate: "20",
+    regularHours: "40",
+    periodsPerYear: 26,
+    priorYtd: { traditional401k: "24000" },
+    deductions: [
+      {
+        code: "401K-A",
+        category: "401k_trad",
+        priorityOrder: 1,
+        mode: "fixed",
+        value: "300",
+        exemptFit: true,
+      },
+      {
+        code: "401K-B",
+        category: "401k_trad",
+        priorityOrder: 2,
+        mode: "fixed",
+        value: "300",
+        exemptFit: true,
+      },
+    ],
+  });
+  assertRat(samePaycheck.deductions[0].amount, "300");
+  assertRat(samePaycheck.deductions[1].amount, "200");
+
+  const run = calculatePayrollRun({
+    periodsPerYear: 26,
+    lines: [
+      {
+        employee: { id: "k401", payType: "hourly", rate: "20" },
+        regularHours: "40",
+        priorYtd: { traditional401k: "24000" },
+        deductions: [
+          { code: "401K", category: "401k_trad", mode: "fixed", value: "300", exemptFit: true },
+        ],
+      },
+      {
+        employee: { id: "k401", payType: "hourly", rate: "20" },
+        regularHours: "40",
+        deductions: [
+          { code: "401K", category: "401k_trad", mode: "fixed", value: "300", exemptFit: true },
+        ],
+      },
+      {
+        employee: { id: "k401", payType: "hourly", rate: "20" },
+        regularHours: "40",
+        deductions: [
+          { code: "401K", category: "401k_trad", mode: "fixed", value: "300", exemptFit: true },
+        ],
+      },
+    ],
+  });
+  assertRat(run.lines[0].deductions[0].amount, "300");
+  assertRat(run.lines[1].deductions[0].amount, "200");
+  assertRat(run.lines[2].deductions[0].amount, "0");
+});
+
+test("REV-S2A-003: Solo SE full 2026 federal SE + federal income + LA + quarterly estimator", () => {
+  const single = calculateSelfEmployedTax({
+    netSelfEmploymentIncome: "200000",
+    filingStatus: "single",
+  });
+  // Hand-verified 2026 Schedule SE / federal bracket / LA 3% figures.
+  assertRat(single.seBase, "184700");
+  assertRat(single.ssTax, "22878.00"); // 184,500 cap * 12.4%
+  assertRat(single.medicareTax, "5356.30"); // 184,700 * 2.9%
+  assertRat(single.additionalMedicareTax, "0");
+  assertRat(single.seTaxTotal, "28234.30");
+  assertRat(single.halfSeDeduction, "14117.15");
+  assertRat(single.federalAgi, "185882.85");
+  assertRat(single.federalStandardDeduction, "16100");
+  assertRat(single.federalTaxableIncome, "169782.85");
+  assertRat(single.federalIncomeTax, "33345.88");
+  assertRat(single.louisianaIncomeTax, "5613.75");
+  assertRat(single.estimatedTax, "5613.75");
+  assertRat(single.rate, "0.03");
+  assertRat(single.standardDeduction, "12875");
+  assertRat(single.taxableIncome, "187125");
+  assertRat(single.totalEstimatedTax, "67193.93");
+  assert.equal(single.disclaimer, "ESTIMATE ONLY — CONSULT CPA");
+  assert.equal(single.quarterlyInstallments.length, 4);
+  assert.deepEqual(
+    single.quarterlyInstallments.map((item) => [item.quarter, item.dueDate]),
+    [
+      ["Q1", "2026-04-15"],
+      ["Q2", "2026-06-15"],
+      ["Q3", "2026-09-15"],
+      ["Q4", "2027-01-15"],
+    ],
+  );
+  assert.deepEqual(
+    single.quarterlyInstallments.map((item) => item.dueDateLabel),
+    ["Apr 15", "Jun 15", "Sep 15", "Jan 15"],
+  );
+  assertRat(single.quarterlyInstallments[0].amount, "16798.48");
+  assertRat(single.quarterlyInstallments[1].amount, "16798.48");
+  assertRat(single.quarterlyInstallments[2].amount, "16798.48");
+  assertRat(single.quarterlyInstallments[3].amount, "16798.49");
+  const singleSum = single.quarterlyInstallments.reduce(
+    (acc, item) => {
+      const value = parseRat(item.amount);
+      return {
+        num: acc.num * value.denom + value.num * acc.denom,
+        denom: acc.denom * value.denom,
+      };
+    },
+    { num: 0n, denom: 1n },
+  );
+  assertRat(singleSum, "67193.93");
+  assertRat(singleSum, single.totalEstimatedTax);
+
+  const mfj = calculateSelfEmployedTax({
+    netSelfEmploymentIncome: "300000",
+    filingStatus: "married_joint",
+  });
+  assertRat(mfj.seBase, "277050");
+  assertRat(mfj.ssTax, "22878.00");
+  assertRat(mfj.medicareTax, "8034.45");
+  assertRat(mfj.additionalMedicareTax, "243.45");
+  assertRat(mfj.seTaxTotal, "31155.90");
+  assertRat(mfj.halfSeDeduction, "15456.22");
+  assertRat(mfj.federalAgi, "284543.78");
+  assertRat(mfj.federalStandardDeduction, "32200");
+  assertRat(mfj.federalTaxableIncome, "252343.78");
+  assertRat(mfj.federalIncomeTax, "45758.51");
+  assertRat(mfj.louisianaIncomeTax, "8227.50");
+  assertRat(mfj.totalEstimatedTax, "85141.91");
+  assertRat(mfj.quarterlyInstallments[0].amount, "21285.47");
+  assertRat(mfj.quarterlyInstallments[3].amount, "21285.50");
+  const mfjSum = mfj.quarterlyInstallments.reduce(
+    (acc, item) => {
+      const value = parseRat(item.amount);
+      return {
+        num: acc.num * value.denom + value.num * acc.denom,
+        denom: acc.denom * value.denom,
+      };
+    },
+    { num: 0n, denom: 1n },
+  );
+  assertRat(mfjSum, mfj.totalEstimatedTax);
+});
+
+test("REV-S2A-004b: CCPA lesser-of garnishment cap across all four frequencies and floor-binding low pay", () => {
+  const scenarios = [
+    // [periodsPerYear, grossPerPeriod, expectedCap, regime]
+    [52, "300", "50.28", "floor"],
+    [26, "500", "11.30", "floor"],
+    [24, "550", "19.67", "floor"],
+    [12, "1100", "39.36", "floor"],
+    [52, "800", "165.00", "25%"],
+    [26, "1600", "330.00", "25%"],
+    [24, "2400", "486.27", "25%"],
+    [12, "3000", "624.87", "25%"],
+  ];
+  for (const [periods, gross, expected, regime] of scenarios) {
+    const result = calculatePayrollLine({
+      payType: "salary",
+      rate: gross,
+      periodsPerYear: periods,
+      filingStatus: "single",
+      laFilingStatus: "none",
+      deductions: [
+        {
+          code: "GARN",
+          category: "garnishment",
+          mode: "fixed",
+          value: "10000",
+        },
+      ],
+    });
+    assertRat(
+      result.deductions[0].amount,
+      expected,
+      `${regime} cap at ${periods} periods (${gross})`,
+    );
+  }
 });

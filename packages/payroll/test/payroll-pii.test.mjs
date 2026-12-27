@@ -131,9 +131,14 @@ test("PII validators: SSN rules and ABA mod-10 routing checks", () => {
   assert.equal(isValidAbaRoutingNumber("011000015"), true);
   assert.equal(isValidAbaRoutingNumber("021000022"), false);
   assert.equal(isValidAbaRoutingNumber("12345678"), false);
+  assert.equal(isValidAbaRoutingNumber("000000000"), false);
   assert.equal(validateAbaRoutingNumber("021-000-021"), "021000021");
   assert.throws(
     () => validateAbaRoutingNumber("021000022"),
+    (error) => error instanceof AccountingError && error.code === "E_PAYROLL_INVALID_BANK" && error.httpStatus === 422,
+  );
+  assert.throws(
+    () => validateAbaRoutingNumber("000000000"),
     (error) => error instanceof AccountingError && error.code === "E_PAYROLL_INVALID_BANK" && error.httpStatus === 422,
   );
   assert.equal(bankAccountLast4("000123456"), "3456");
@@ -236,6 +241,18 @@ test("PII rotation re-encrypts old-key rows in tx and retirement guard blocks li
     (error) => error instanceof AccountingError && error.code === "E_PII_KEY_CONFIG",
   );
 
+  await assert.rejects(
+    () =>
+      rotateEmployeePiiKeys(
+        {
+          tx: driver,
+          companyId: "co-a",
+          bookId: init.bookId,
+        },
+        newRing,
+      ),
+    (error) => error instanceof AccountingError && error.code === "E_CLI_ARGS",
+  );
   const rotated = await driver.withTransaction((tx) =>
     rotateEmployeePiiKeys(
       {
