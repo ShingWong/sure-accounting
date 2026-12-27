@@ -37,6 +37,7 @@ import {
   handleOptionalApiRoute,
   isOptionalReportEnabled,
   loadEnterpriseDemoSuite,
+  loadInventoryPackage,
   renderOptionalReport,
 } from "./generated/optional-registry.js";
 import {
@@ -4717,6 +4718,23 @@ async function handleRequest(state: ServerState, req: IncomingMessage, res: Serv
 
     if (OPTIONAL_MODULE_NAMES.length > 0) {
       const effective = await effectiveCompanyModules(state, scope.companyId);
+      const subledgers = await import("./subledgers.js");
+      const subledgerPort = {
+        createJobInTransaction: subledgers.createJobInTransaction,
+        createInvoiceInTransaction: subledgers.createInvoiceInTransaction,
+      };
+      let inventoryPort: unknown = null;
+      if (effective.inventory) {
+        const inventoryPackage = await loadInventoryPackage();
+        const InventoryStore = (
+          inventoryPackage as unknown as {
+            InventoryStore?: new (options: Record<string, unknown>) => unknown;
+          } | null
+        )?.InventoryStore;
+        if (typeof InventoryStore === "function") {
+          inventoryPort = new InventoryStore({ driver: state.driver, accountingStore: state.store });
+        }
+      }
       const handled = await handleOptionalApiRoute({
         method,
         path,
@@ -4727,6 +4745,8 @@ async function handleRequest(state: ServerState, req: IncomingMessage, res: Serv
         response: res,
         state,
         context: ctx,
+        subledgerPort,
+        inventoryPort,
       });
       if (handled) return true;
     }

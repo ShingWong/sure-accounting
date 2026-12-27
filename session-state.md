@@ -3354,3 +3354,37 @@ unit/contract, host HTTP, isolated SEA smoke, and Playwright E2E regressions.
   PASS; Flag-OFF build + offline unit suite + optional isolation + existing
   50 Playwright E2E + docs/skill/security/check-stack-reuse PASS; version
   remains `0.1.0-rc.4` with no tag/publish or live service changes.
+
+## Stage 5 dual-build verification, SEA packaging & pre-deploy drill (2026-12-27)
+
+- Fixed Flag-ON SEA optional wiring by passing explicit host `subledgerPort`
+  and inventory `inventoryPort` into `ProjectsStore` from server route
+  dispatch and the LA demo suite; proposal convert-invoice, serialized
+  chiller issue and commission accrual now run inside the packaged SEA
+  without runtime workspace imports.
+- `package:sea` now persists `dist/sea.metafile.json` for both flag states and
+  enforces Flag-OFF binary sentinel proof (0/26 optional strings; 152 SEA
+  metafile inputs, 0 optional; UI 50 inputs, 0 optional, 18/18 UI sentinels
+  clean). Flag-ON SEA metafile has 181 inputs including optional packages and
+  `smoke:sea` passes the full optional endpoint/proposal/report/NACHA path.
+- Staged-copy drill (no live DB/service touch): live DB copy `PRAGMA
+  integrity_check` ok; Flag-ON SEA migration added `companies.enabled_modules_json`
+  and 9-role membership CHECK with identical row counts (2 companies, 40
+  accounts, 224 transactions, 534 splits, 3 users, 4 memberships), `default`
+  remained `enabled_modules_json=NULL`/all optional modules false, and no
+  inventory/payroll/projects tables were created or auto-populated. Previous
+  production SEA read the migrated staged copy with HTTP health 200 and no
+  schema-object count change. WORM v2 staged payroll snapshot restore,
+  historical old-key PII decrypt and NACHA byte-identical replay passed in host
+  tooling and packaged SEA (`SURE_ACCOUNTING_PII_OLD_KEYS`), including a
+  fail-closed negative control without the old key.
+- Rollback vs forward-recovery criteria documented in Stage 5 report: restore
+  pre-deploy DB/binary only during the no-write maintenance cutover window
+  before any post-deploy production writes; after any production write,
+  forward-fix or restore latest verified consistent backup plus WORM replay,
+  never auto-restore an older DB over newer writes.
+- Gates: Matrix A Flag-OFF `npm run ci` PASS (314 tests: 308 pass, 6 skipped
+  [5 Flag-ON-only Stage 4 tests + 1 LAN S3 env skip]; existing 50/50 Playwright
+  E2E PASS; SEA binary proof PASS); Matrix B Flag-ON build/unit PASS (399
+  tests: 397 pass, 2 legacy API skips), enterprise E2E 6/6 PASS, benchmarks
+  PASS, Flag-ON SEA smoke PASS; docs/skill/security/check-stack-reuse PASS.

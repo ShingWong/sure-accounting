@@ -4,6 +4,34 @@
 All notable changes to `sure-accounting` are documented here. This project
 follows semantic versioning for its scoped packages.
 
+## [Unreleased] — 2026-12-27 (Stage 5 dual-build verification, SEA packaging & pre-deploy drill)
+
+No version bump, tag, npm publication, GitHub release or live service change
+is part of this change.
+
+- **SEA port wiring:** `packages/host-node/src/server.ts` now supplies explicit
+  `subledgerPort` and `inventoryPort` implementations to optional route
+  dispatch, and `packages/projects/src/routes.ts` plus the Louisiana demo
+  seeder pass those ports into `ProjectsStore`. This removes runtime workspace
+  package resolution from Flag-ON SEA proposal win/quote/convert and inventory
+  reservation flows while preserving Flag-OFF zero-byte isolation.
+- **SEA packaging proofs:** `scripts/package-sea.mjs` writes the esbuild SEA
+  dependency metafile to `dist/sea.metafile.json` for both flag states and,
+  for Flag-OFF builds, scans the final packaged binary for 26 optional
+  workspace/sentinel strings (0 hits) in addition to enforcing 0 optional
+  modules in the metafile.
+- **Flag-ON smoke:** `scripts/smoke-sea.mjs` retains the isolated core SEA
+  checks and, when compiled with the enterprise demo flags, exercises health,
+  session `buildFlags`/`companyModules`, 4-company LA demo creation, inventory
+  locations/items/serials, payroll employees/runs, projects proposals/time/
+  commissions plus proposal quote and atomic convert-invoice, inventory/project
+  reports, owner portfolio and NACHA preview inside the packaged SEA executable.
+- **Readiness drill:** verified staged-copy SQLite backup integrity, Flag-ON
+  SEA additive migrations (`enabled_modules_json`, 9-role memberships),
+  previous production SEA read compatibility, and WORM v2 snapshot restore
+  with historical-key PII/NACHA decryption via `SURE_ACCOUNTING_PII_OLD_KEYS`
+  in host tooling and packaged SEA. No live database or service was modified.
+
 ## [Unreleased] — 2026-12-27 (Stage 4 4-company Louisiana demo suite & tree-shaken optional UI)
 
 No version bump, tag, npm publication or GitHub release is part of this change.

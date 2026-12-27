@@ -235,6 +235,11 @@ interface OptionalToolkit {
   readonly ProjectsStore: new (options: AnyRecord) => AnyRecord;
 }
 
+const hostSubledgerPort = {
+  createJobInTransaction: sub.createJobInTransaction,
+  createInvoiceInTransaction: sub.createInvoiceInTransaction,
+};
+
 let toolkitPromise: Promise<OptionalToolkit> | null = null;
 const suiteMutex = new Map<string, Promise<unknown>>();
 
@@ -1517,6 +1522,8 @@ async function seedRetailCompany(
   const projects = new toolkit.ProjectsStore({
     driver,
     accountingStore: store,
+    subledgerPort: hostSubledgerPort,
+    inventoryPort: inventory,
     companyModules: profile.enabledModules,
     inventoryEnabled: true,
     payrollEnabled: true,
@@ -1814,6 +1821,8 @@ async function seedMechanicalCompany(
   const projects = new toolkit.ProjectsStore({
     driver,
     accountingStore: store,
+    subledgerPort: hostSubledgerPort,
+    inventoryPort: inventory,
     companyModules: profile.enabledModules,
     inventoryEnabled: true,
     payrollEnabled: true,

@@ -4,6 +4,7 @@
 // accounts/GnuCash API/UI paths, and the packaged `coa` CLI work standalone.
 
 import { spawn, spawnSync } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
@@ -29,9 +30,11 @@ function isolatedEnv(work) {
     ...process.env,
     SURE_ACCOUNTING_DATA_DIR: data,
     SURE_ACCOUNTING_DB_ENGINE: "sqlite",
+    SURE_ACCOUNTING_PII_KEY: randomBytes(32).toString("hex"),
     XDG_CACHE_HOME: cache,
     ...(process.platform === "win32" ? { LOCALAPPDATA: cache } : {}),
   };
+  delete env.SURE_ACCOUNTING_PII_OLD_KEYS;
   delete env.SURE_ACCOUNTING_COA_DIR;
   delete env.SURE_STORE_CONTRACTS;
   delete env.SURE_APP_UI_DIR;
@@ -152,11 +155,48 @@ try {
     return response;
   }
 
+  const healthResponse = await call("/api/health");
+  if (!healthResponse.ok) throw new Error(`GET /api/health -> ${healthResponse.status}`);
+  const healthBody = await healthResponse.json();
+  if (healthBody.ok !== true || healthBody.service !== "sure-accounting") {
+    throw new Error("GET /api/health returned an invalid envelope");
+  }
+
   const sessionResponse = await call("/api/session");
   if (!sessionResponse.ok) throw new Error(`GET /api/session -> ${sessionResponse.status}`);
   const sessionBody = await sessionResponse.json();
   const csrf = sessionBody.data.csrfToken;
   if (!csrf) throw new Error("GET /api/session did not return a CSRF token");
+  const initialBuildFlags = sessionBody.data.buildFlags;
+  if (
+    !initialBuildFlags ||
+    typeof initialBuildFlags.inventory !== "boolean" ||
+    typeof initialBuildFlags.payroll !== "boolean" ||
+    typeof initialBuildFlags.projects !== "boolean" ||
+    typeof initialBuildFlags.enterpriseDemo !== "boolean"
+  ) {
+    throw new Error("GET /api/session did not expose boolean buildFlags");
+  }
+  const optionalEnterprise =
+    initialBuildFlags.inventory &&
+    initialBuildFlags.payroll &&
+    initialBuildFlags.projects &&
+    initialBuildFlags.enterpriseDemo;
+  if (optionalEnterprise) {
+    const initialModules = sessionBody.data.companyModules;
+    if (
+      !initialModules ||
+      initialModules.inventory !== false ||
+      initialModules.payroll !== false ||
+      initialModules.projects !== false ||
+      initialModules.selfEmployedTax !== false
+    ) {
+      throw new Error("production default company must start with all optional modules disabled");
+    }
+    if ((sessionBody.data.companies ?? []).some((company) => company.isDemo === true)) {
+      throw new Error("demo companies must not be auto-seeded on startup");
+    }
+  }
 
   const coaResponse = await call("/api/coa");
   if (!coaResponse.ok) throw new Error(`GET /api/coa -> ${coaResponse.status}`);
@@ -354,6 +394,188 @@ try {
     throw new Error("GnuCash import response leaked temporary path");
   }
 
+  if (optionalEnterprise) {
+    const mech = { "x-company-id": "example-la-mechanical" };
+    const jsonPost = (headers, body) => ({
+      method: "POST",
+      headers: { ...headers, "content-type": "application/json", "x-csrf-token": csrf },
+      body: JSON.stringify(body),
+    });
+
+    const demoCreate = await call("/api/demo/create", jsonPost({}, {}));
+    if (!demoCreate.ok) throw new Error(`POST /api/demo/create -> ${demoCreate.status}`);
+    const demoCreateBody = await demoCreate.json();
+    const suite = demoCreateBody.data;
+    if (
+      demoCreateBody.ok !== true ||
+      suite?.isDemo !== true ||
+      suite?.seeded !== true ||
+      suite?.status?.seeded !== true ||
+      (suite?.status?.companies?.length ?? 0) !== 4 ||
+      (suite?.companies?.length ?? 0) !== 4
+    ) {
+      throw new Error("POST /api/demo/create did not seed the 4-company LA suite");
+    }
+    if (suite.clerk && (typeof suite.clerk.password !== "string" || suite.clerk.password.length < 12)) {
+      throw new Error("POST /api/demo/create returned an invalid one-time clerk credential");
+    }
+    const demoStatusResponse = await call("/api/demo/status");
+    if (!demoStatusResponse.ok) throw new Error(`GET /api/demo/status -> ${demoStatusResponse.status}`);
+    const demoStatusBody = await demoStatusResponse.json();
+    if (
+      demoStatusBody.data?.status?.companyStatus !== "demo" ||
+      (demoStatusBody.data?.status?.companies?.length ?? 0) !== 4
+    ) {
+      throw new Error("GET /api/demo/status did not report the seeded 4-company suite");
+    }
+
+    const mechSessionResponse = await call("/api/session", { headers: mech });
+    if (!mechSessionResponse.ok) throw new Error(`GET /api/session (mechanical) -> ${mechSessionResponse.status}`);
+    const mechSession = await mechSessionResponse.json();
+    const mechModules = mechSession.data?.companyModules;
+    if (
+      mechSession.data?.buildFlags?.enterpriseDemo !== true ||
+      mechModules?.inventory !== true ||
+      mechModules?.payroll !== true ||
+      mechModules?.projects !== true ||
+      mechModules?.selfEmployedTax !== false
+    ) {
+      throw new Error("GET /api/session (mechanical) returned incorrect buildFlags/companyModules");
+    }
+
+    const itemsResponse = await call("/api/inventory/items", { headers: mech });
+    if (!itemsResponse.ok) throw new Error(`GET /api/inventory/items -> ${itemsResponse.status}`);
+    const itemsBody = await itemsResponse.json();
+    if ((itemsBody.data?.items?.length ?? 0) < 3) throw new Error("inventory items endpoint returned too few items");
+    const locationsResponse = await call("/api/inventory/locations", { headers: mech });
+    if (!locationsResponse.ok) throw new Error(`GET /api/inventory/locations -> ${locationsResponse.status}`);
+    const locationsBody = await locationsResponse.json();
+    if ((locationsBody.data?.locations?.length ?? 0) < 3) {
+      throw new Error("inventory locations endpoint returned too few locations");
+    }
+    const serialsResponse = await call("/api/inventory/serials", { headers: mech });
+    if (!serialsResponse.ok) throw new Error(`GET /api/inventory/serials -> ${serialsResponse.status}`);
+    const serialsBody = await serialsResponse.json();
+    if ((serialsBody.data?.serials?.length ?? 0) < 4) {
+      throw new Error("inventory serials endpoint returned too few serials");
+    }
+
+    const employeesResponse = await call("/api/payroll/employees", { headers: mech });
+    if (!employeesResponse.ok) throw new Error(`GET /api/payroll/employees -> ${employeesResponse.status}`);
+    const employeesBody = await employeesResponse.json();
+    if (employeesBody.data?.employees?.length !== 40) {
+      throw new Error("payroll employees endpoint did not return the 40 mechanical W-2 employees");
+    }
+    const runsResponse = await call("/api/payroll/runs", { headers: mech });
+    if (!runsResponse.ok) throw new Error(`GET /api/payroll/runs -> ${runsResponse.status}`);
+    const runsBody = await runsResponse.json();
+    const runs = runsBody.data?.runs ?? [];
+    const postedRun = runs.find((run) => run.accountingStatus === "posted");
+    if (runs.length !== 4 || !postedRun || !runs.some((run) => run.accountingStatus === "draft")) {
+      throw new Error("payroll runs endpoint did not return 3 posted + 1 draft run");
+    }
+
+    const proposalsResponse = await call("/api/projects/proposals", { headers: mech });
+    if (!proposalsResponse.ok) throw new Error(`GET /api/projects/proposals -> ${proposalsResponse.status}`);
+    const proposalsBody = await proposalsResponse.json();
+    const proposals = proposalsBody.data?.proposals ?? [];
+    const wonProposal = proposals.find((proposal) => proposal.proposalNumber === "GCM-P-2026-003");
+    if (proposals.length !== 4 || !wonProposal || wonProposal.status !== "won") {
+      throw new Error("projects proposals endpoint did not return the won GCM-P-2026-003 proposal");
+    }
+    const quoteResponse = await call(
+      `/api/projects/proposals/${encodeURIComponent(wonProposal.id)}/document?format=html`,
+      { headers: mech },
+    );
+    if (!quoteResponse.ok) throw new Error(`GET proposal quote document -> ${quoteResponse.status}`);
+    const quoteHtml = await quoteResponse.text();
+    if (
+      !/text\/html/.test(quoteResponse.headers.get("content-type") ?? "") ||
+      !quoteHtml.includes("Authorized signature") ||
+      !quoteHtml.includes("Gulf Coast Mechanical Systems LLC")
+    ) {
+      throw new Error("proposal quote document did not render branded quote HTML");
+    }
+    const convertResponse = await call(
+      `/api/projects/proposals/${encodeURIComponent(wonProposal.id)}/convert-invoice`,
+      jsonPost(mech, {
+        includeProposalLines: true,
+        includeUnbilledTime: true,
+        includeUnbilledExpenses: true,
+        issueInventory: true,
+        accrueCommissions: true,
+      }),
+    );
+    if (!convertResponse.ok) throw new Error(`POST proposal convert-invoice -> ${convertResponse.status}`);
+    const convertBody = await convertResponse.json();
+    const converted = convertBody.data;
+    if (
+      convertBody.ok !== true ||
+      converted?.proposal?.status !== "billed" ||
+      converted?.invoice?.status !== "draft" ||
+      !converted?.inventoryIssue ||
+      (converted?.commissions?.length ?? 0) < 2 ||
+      (converted?.timeEntriesBilled?.length ?? 0) < 2 ||
+      (converted?.expensesBilled?.length ?? 0) < 1
+    ) {
+      throw new Error("proposal convert-invoice did not atomically create draft invoice, issue, commissions and T&E billing");
+    }
+    const timeResponse = await call("/api/projects/time-entries", { headers: mech });
+    if (!timeResponse.ok) throw new Error(`GET /api/projects/time-entries -> ${timeResponse.status}`);
+    const timeBody = await timeResponse.json();
+    if ((timeBody.data?.timeEntries?.length ?? 0) < 2) {
+      throw new Error("projects time entries endpoint returned too few entries");
+    }
+    const commissionsResponse = await call("/api/projects/commissions", { headers: mech });
+    if (!commissionsResponse.ok) throw new Error(`GET /api/projects/commissions -> ${commissionsResponse.status}`);
+    const commissionsBody = await commissionsResponse.json();
+    if ((commissionsBody.data?.commissions?.length ?? 0) < 4) {
+      throw new Error("projects commissions endpoint returned too few commissions");
+    }
+
+    const invReportResponse = await call("/api/reports/inventory-valuation?format=json", { headers: mech });
+    if (!invReportResponse.ok) throw new Error(`GET inventory-valuation report -> ${invReportResponse.status}`);
+    const invReport = await invReportResponse.json();
+    if (invReport.data?.reportType !== "inventory-valuation") {
+      throw new Error("inventory-valuation report returned an invalid envelope");
+    }
+    const projectReportResponse = await call("/api/reports/project-profitability?format=json", { headers: mech });
+    if (!projectReportResponse.ok) throw new Error(`GET project-profitability report -> ${projectReportResponse.status}`);
+    const projectReport = await projectReportResponse.json();
+    if (projectReport.data?.reportType !== "project-profitability") {
+      throw new Error("project-profitability report returned an invalid envelope");
+    }
+    const portfolioResponse = await call("/api/portfolio");
+    if (!portfolioResponse.ok) throw new Error(`GET /api/portfolio -> ${portfolioResponse.status}`);
+    const portfolioBody = await portfolioResponse.json();
+    const demoPortfolio = (portfolioBody.data?.companies ?? []).filter((company) => company.isDemo === true);
+    const mechanicalPortfolio = demoPortfolio.find((company) => company.companyId === "example-la-mechanical");
+    if (
+      demoPortfolio.length !== 4 ||
+      !mechanicalPortfolio?.enabledModules?.inventory ||
+      !mechanicalPortfolio?.enabledModules?.payroll ||
+      !mechanicalPortfolio?.enabledModules?.projects ||
+      !mechanicalPortfolio?.summary
+    ) {
+      throw new Error("GET /api/portfolio did not aggregate all 4 demo companies with mechanical module summaries");
+    }
+
+    const nachaResponse = await call(`/api/payroll/runs/${encodeURIComponent(postedRun.id)}/nacha`, {
+      headers: mech,
+    });
+    if (!nachaResponse.ok) throw new Error(`GET payroll NACHA preview -> ${nachaResponse.status}`);
+    const nachaText = await nachaResponse.text();
+    if (
+      !/text\/plain/.test(nachaResponse.headers.get("content-type") ?? "") ||
+      !/no-store/.test(nachaResponse.headers.get("cache-control") ?? "") ||
+      !(nachaResponse.headers.get("x-sure-payroll-nacha-mode") ?? "") ||
+      !nachaText.includes("TEST/PREVIEW") ||
+      nachaText.split("\n").length < 5
+    ) {
+      throw new Error("payroll NACHA preview response failed preview/header validation");
+    }
+  }
+
   const cliHuman = spawnSync(binary, ["coa", "list"], { cwd: work, env, encoding: "utf8", timeout: 20000 });
   if (cliHuman.status !== 0 || !cliHuman.stdout.includes("7 COA templates")) {
     throw new Error(`packaged coa list failed: ${cliHuman.stderr}${cliHuman.stdout}`);
@@ -433,7 +655,10 @@ try {
   }
 
   console.log(
-    "smoke:sea PASS — isolated COA GET/apply, accounts, subledger customer/invoice/post/ar-aging, report HTTP API (JSON/HTML + CSP sandbox), UI assets + strict CSP + skins/themes assets, GnuCash export/import dry-run, packaged coa + report CLI (human + --agent, @page HTML/JSON)",
+    "smoke:sea PASS — isolated health, COA GET/apply, accounts, subledger customer/invoice/post/ar-aging, report HTTP API (JSON/HTML + CSP sandbox), UI assets + strict CSP + skins/themes assets, GnuCash export/import dry-run, packaged coa + report CLI (human + --agent, @page HTML/JSON)" +
+      (optionalEnterprise
+        ? ", Flag-ON LA demo suite + session buildFlags/companyModules + inventory/payroll/projects endpoints + proposal quote/convert + reports/portfolio + NACHA preview"
+        : ""),
   );
 } catch (error) {
   console.error(`smoke:sea FAILED — ${error instanceof Error ? error.message : String(error)}`);

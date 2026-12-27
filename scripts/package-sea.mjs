@@ -3,7 +3,7 @@
 // packager: bundled CLI/server + core.wasm + built UI assets. Linux x64 is the
 // hard-gated target; on Windows the same script produces sure-accounting.exe.
 
-import { existsSync, readdirSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createRequire } from "node:module";
@@ -62,30 +62,62 @@ const out =
 
 const SEA_EXTERNAL = ["pg", "@tursodatabase/database", "@tursodatabase/database/compat"];
 const flags = resolveBuildFlags();
-if (!flags.inventory && !flags.payroll && !flags.projects && !flags.enterpriseDemo) {
-  const analysis = await build({
-    absWorkingDir: ROOT,
-    entryPoints: [entry],
-    bundle: true,
-    write: false,
-    platform: "node",
-    format: "cjs",
-    target: "node22",
-    external: SEA_EXTERNAL,
-    metafile: true,
-    logLevel: "silent",
-    define: { "import.meta.url": "__seaImportMetaUrl" },
-  });
-  const forbidden = /(?:^|\/)(?:packages\/(?:inventory|payroll|projects)\/|ui\/src\/optional\/|node_modules\/@shing\.wong\/sure-accounting-(?:inventory|payroll|projects)\/)/;
-  const leaked = Object.keys(analysis.metafile.inputs)
-    .map((input) => input.replaceAll("\\", "/"))
-    .filter((input) => forbidden.test(input));
+const anyOptional = flags.inventory || flags.payroll || flags.projects || flags.enterpriseDemo;
+const analysis = await build({
+  absWorkingDir: ROOT,
+  entryPoints: [entry],
+  bundle: true,
+  write: false,
+  platform: "node",
+  format: "cjs",
+  target: "node22",
+  external: SEA_EXTERNAL,
+  metafile: true,
+  logLevel: "silent",
+  define: { "import.meta.url": "__seaImportMetaUrl" },
+});
+const seaMetafilePath = resolve(ROOT, "dist", "sea.metafile.json");
+writeFileSync(seaMetafilePath, `${JSON.stringify(analysis.metafile, null, 2)}\n`, "utf8");
+const seaInputs = Object.keys(analysis.metafile.inputs).map((input) => input.replaceAll("\\", "/"));
+const forbidden = /(?:^|\/)(?:packages\/(?:inventory|payroll|projects)\/|ui\/src\/optional\/|node_modules\/@shing\.wong\/sure-accounting-(?:inventory|payroll|projects)\/)/;
+if (!anyOptional) {
+  const leaked = seaInputs.filter((input) => forbidden.test(input));
   if (leaked.length > 0) {
     console.error(`package:sea Flag-OFF metafile proof FAILED — optional modules in bundle: ${leaked.join(", ")}`);
     process.exit(1);
   }
-  console.log(`package:sea metafile proof ok — ${Object.keys(analysis.metafile.inputs).length} inputs, 0 optional modules`);
+  console.log(`package:sea metafile proof ok — ${seaInputs.length} inputs, 0 optional modules (${seaMetafilePath})`);
+} else {
+  console.log(`package:sea metafile (Flag-ON) — ${seaInputs.length} inputs (${seaMetafilePath})`);
 }
+const SEA_OPTIONAL_SENTINELS = [
+  "@shing.wong/sure-accounting-inventory",
+  "@shing.wong/sure-accounting-payroll",
+  "@shing.wong/sure-accounting-projects",
+  "demo-la-suite",
+  "example-la-",
+  "sa-inv-",
+  "sa-prop-",
+  "sa-comm-",
+  "sa-pay-",
+  "sa-se-",
+  "sa-mod-inventory",
+  "sa-demo-clerk-notice",
+  "data-demo-open",
+  "inventory-items",
+  "inventory-movements",
+  "inventory-counts",
+  "project-te",
+  "payroll-runs",
+  "payroll-employees",
+  "payroll-settings",
+  "self-employed-tax",
+  "optional-forms",
+  "packages/inventory/",
+  "packages/payroll/",
+  "packages/projects/",
+  "ui/src/optional/",
+];
 
 try {
   const result = await packageApp({
@@ -104,6 +136,19 @@ try {
     log: (message) => console.log(message),
   });
   console.log(`package:sea ok ${result.out} (${(result.size / 1024 / 1024).toFixed(1)} MB, ui-${result.stamp})`);
+  if (!anyOptional) {
+    const binaryBytes = readFileSync(result.out);
+    const leakedSentinels = SEA_OPTIONAL_SENTINELS.filter((sentinel) =>
+      binaryBytes.includes(Buffer.from(sentinel, "utf8")),
+    );
+    if (leakedSentinels.length > 0) {
+      console.error(`package:sea Flag-OFF binary sentinel proof FAILED — leaked: ${leakedSentinels.join(", ")}`);
+      process.exit(1);
+    }
+    console.log(
+      `package:sea binary zero-byte proof ok — 0/${SEA_OPTIONAL_SENTINELS.length} optional sentinels in ${result.out}`,
+    );
+  }
 } catch (error) {
   console.error(error instanceof Error ? error.message : String(error));
   process.exit(1);

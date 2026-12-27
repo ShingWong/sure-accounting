@@ -19,7 +19,9 @@ import {
   runProjectsTransaction,
   type ProjectsAccountingStorePort,
   type ProjectsExecutionContext,
+  type ProjectsInventoryPort,
   type ProjectsMutationOptions,
+  type ProjectsSubledgerPort,
 } from "./store.js";
 
 interface RouteScope {
@@ -402,10 +404,14 @@ export async function handleOptionalApiRoute(context: Record<string, unknown>): 
   const res = responseOf(route);
   const scope = route.scope;
   const driver = route.state.driver;
+  const subledgerPort = route.subledgerPort as ProjectsSubledgerPort | null | undefined;
+  const inventoryPort = route.inventoryPort as ProjectsInventoryPort | null | undefined;
   const store = new ProjectsStore({
     driver,
     accountingStore: route.state.store,
     companyModules: route.companyModules,
+    ...(subledgerPort ? { subledgerPort } : {}),
+    ...(inventoryPort ? { inventoryPort } : {}),
   });
 
   if (pullMatch) {
