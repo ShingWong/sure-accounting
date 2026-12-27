@@ -226,6 +226,7 @@ export interface PayrollTaxSummaryPayload {
   readonly scope: PayrollReportScope;
   readonly parameters: Record<string, unknown>;
   readonly runId: string | null;
+  readonly aggregationBasis: "current_posted_runs" | "single_run";
   readonly taxYear: number;
   readonly quarter: number | null;
   readonly banner: "PREVIEW WORKSHEET — NOT FOR OFFICIAL FILING";
@@ -381,6 +382,15 @@ function toWireValue(value: unknown): unknown {
 }
 
 function parseWireRational(value: unknown, label: string): Rat {
+  if (value && typeof value === "object" && !Array.isArray(value)) {
+    const record = value as { readonly num?: unknown; readonly denom?: unknown };
+    const denom = record.denom;
+    if (denom === "1" || denom === 1 || denom === 1n) {
+      const num = record.num;
+      const text = typeof num === "bigint" ? num.toString() : typeof num === "string" ? num : "";
+      if (/^\d+$/.test(text)) return { num: BigInt(text), denom: 1n };
+    }
+  }
   return parseNonNegativeRat(value, label);
 }
 
@@ -388,6 +398,7 @@ function guardScale(values: readonly Rat[]): { scale: bigint; scaled: (value: Ra
   let scale = 1n;
   for (const value of values) {
     const denom = value.denom;
+    if (scale % denom === 0n) continue;
     let a = scale;
     let b = denom;
     while (b !== 0n) {
@@ -692,6 +703,19 @@ export async function buildPayrollRegisterPayload(
     net: wireRat(group.net),
     eeTax: wireRat(group.eeTax),
   }));
+  let pretaxDedTotal = ZERO;
+  let posttaxDedTotal = ZERO;
+  for (const row of rows) {
+    pretaxDedTotal = add(pretaxDedTotal, parseRat(row.pretaxDed, "pretaxDed"), "register pretaxDed");
+    posttaxDedTotal = add(posttaxDedTotal, parseRat(row.posttaxDed, "posttaxDed"), "register posttaxDed");
+  }
+  const runDeductions = rowRat(run, "deductions");
+  if (!equal(add(pretaxDedTotal, posttaxDedTotal, "register total deductions"), runDeductions)) {
+    throw new AccountingError(
+      "E_REPORT_GUARD",
+      "payroll register pretax + posttax deductions do not equal run deductions",
+    );
+  }
   return {
     schema: "sure-accounting-payroll-report/1",
     reportType: "payroll-register",
@@ -712,11 +736,11 @@ export async function buildPayrollRegisterPayload(
     totals: {
       gross: wireRat(rowRat(run, "gross")),
       tips: wireRat(rowRat(run, "tips")),
-      pretaxDed: wireRat(rowRat(run, "deductions")),
-      posttaxDed: wireRat(ZERO),
+      pretaxDed: wireRat(pretaxDedTotal),
+      posttaxDed: wireRat(posttaxDedTotal),
       eeTax: wireRat(rowRat(run, "ee_tax")),
       erTax: wireRat(rowRat(run, "er_tax")),
-      deductions: wireRat(rowRat(run, "deductions")),
+      deductions: wireRat(runDeductions),
       reimbursement: wireRat(rowRat(run, "reimbursements")),
       net: wireRat(rowRat(run, "net")),
       erBenefits: wireRat(rowRat(run, "er_benefits")),
@@ -725,6 +749,7 @@ export async function buildPayrollRegisterPayload(
       "sum(rows.gross) == run.gross",
       "sum(rows.net) == run.net",
       "sum(rows.eeTax) == run.eeTax",
+      "sum(pretaxDed) + sum(posttaxDed) == run.deductions",
     ],
     guardStatus: "passed",
   };
@@ -781,14 +806,16 @@ export async function buildPayrollTaxSummaryPayload(
   if (input.runId) {
     params.push(input.runId);
     sql += ` AND r.id = ${ph(driver, params.length)}`;
-  } else if (quarter !== null) {
-    sql += ` AND r.accounting_status IN ('calculated', 'approved', 'posted')`;
-    const startMonth = (quarter - 1) * 3 + 1;
-    const endMonth = quarter * 3;
-    const startDate = `${taxYear}-${String(startMonth).padStart(2, "0")}-01`;
-    const endDate = new Date(Date.UTC(taxYear, endMonth, 0)).toISOString().slice(0, 10);
-    params.push(startDate, endDate);
-    sql += ` AND r.pay_date >= ${ph(driver, params.length - 1)} AND r.pay_date <= ${ph(driver, params.length)}`;
+  } else {
+    sql += ` AND r.accounting_status = 'posted'`;
+    if (quarter !== null) {
+      const startMonth = (quarter - 1) * 3 + 1;
+      const endMonth = quarter * 3;
+      const startDate = `${taxYear}-${String(startMonth).padStart(2, "0")}-01`;
+      const endDate = new Date(Date.UTC(taxYear, endMonth, 0)).toISOString().slice(0, 10);
+      params.push(startDate, endDate);
+      sql += ` AND r.pay_date >= ${ph(driver, params.length - 1)} AND r.pay_date <= ${ph(driver, params.length)}`;
+    }
   }
   const taxRows = await driver.query(sql, params as never[]);
   const totalsByCode = new Map<string, { taxable: Rat; tax: Rat }>();
@@ -858,8 +885,10 @@ export async function buildPayrollTaxSummaryPayload(
       ...(input.runId ? { runId: input.runId } : {}),
       taxYear,
       ...(quarter !== null ? { quarter } : {}),
+      aggregationBasis: input.runId ? "single_run" : "current_posted_runs",
     },
     runId: input.runId ?? null,
+    aggregationBasis: input.runId ? "single_run" : "current_posted_runs",
     taxYear,
     quarter,
     banner: "PREVIEW WORKSHEET — NOT FOR OFFICIAL FILING",
@@ -1299,37 +1328,68 @@ export function renderPayrollReport(
     let sumGross = ZERO;
     let sumNet = ZERO;
     let sumEe = ZERO;
+    let sumPretax = ZERO;
+    let sumPosttax = ZERO;
     const parsedRows = payload.rows.map((row) => {
       const gross = parseWireRational(row.gross, "gross");
       const net = parseWireRational(row.net, "net");
       const eeTax = parseWireRational(row.eeTax, "eeTax");
-      return { row, gross, net, eeTax };
+      const pretaxDed = parseWireRational(row.pretaxDed, "pretaxDed");
+      const posttaxDed = parseWireRational(row.posttaxDed, "posttaxDed");
+      return { row, gross, net, eeTax, pretaxDed, posttaxDed };
     });
     for (const row of parsedRows) {
       sumGross = add(sumGross, row.gross, "register gross");
       sumNet = add(sumNet, row.net, "register net");
       sumEe = add(sumEe, row.eeTax, "register eeTax");
+      sumPretax = add(sumPretax, row.pretaxDed, "register pretaxDed");
+      sumPosttax = add(sumPosttax, row.posttaxDed, "register posttaxDed");
     }
     const totalGross = parseWireRational(payload.totals.gross, "run gross");
     const totalNet = parseWireRational(payload.totals.net, "run net");
     const totalEe = parseWireRational(payload.totals.eeTax, "run eeTax");
-    if (!equal(sumGross, totalGross) || !equal(sumNet, totalNet) || !equal(sumEe, totalEe)) {
+    const totalPretax = parseWireRational(payload.totals.pretaxDed, "run pretaxDed");
+    const totalPosttax = parseWireRational(payload.totals.posttaxDed, "run posttaxDed");
+    const totalDeductions = parseWireRational(payload.totals.deductions, "run deductions");
+    if (
+      !equal(sumGross, totalGross) ||
+      !equal(sumNet, totalNet) ||
+      !equal(sumEe, totalEe) ||
+      !equal(sumPretax, totalPretax) ||
+      !equal(sumPosttax, totalPosttax) ||
+      !equal(add(totalPretax, totalPosttax, "run deductions split"), totalDeductions)
+    ) {
       throw new AccountingError("E_REPORT_GUARD", "payroll register line sums do not equal run totals");
     }
-    const values: Rat[] = [totalGross, totalNet, totalEe];
-    for (const row of parsedRows) values.push(row.gross, row.net, row.eeTax);
+    const values: Rat[] = [totalGross, totalNet, totalEe, totalPretax, totalPosttax, totalDeductions];
+    for (const row of parsedRows) {
+      values.push(row.gross, row.net, row.eeTax, row.pretaxDed, row.posttaxDed);
+    }
     const scaler = guardScale(values);
     const grossGuard = scaler.scaled(totalGross);
     const netGuard = scaler.scaled(totalNet);
     const eeGuard = scaler.scaled(totalEe);
+    const pretaxGuard = scaler.scaled(totalPretax);
+    const posttaxGuard = scaler.scaled(totalPosttax);
+    const deductionsGuard = scaler.scaled(totalDeductions);
     params = {
       generated_at: payload.generatedAt,
-      totals: { grossGuard, netGuard, eeTaxGuard: eeGuard },
+      totals: {
+        grossGuard,
+        netGuard,
+        eeTaxGuard: eeGuard,
+        pretaxDedGuard: pretaxGuard,
+        posttaxDedGuard: posttaxGuard,
+        deductionsGuard,
+      },
     };
     layoutGuards = [
       "sum(rows.grossGuard) == totals.grossGuard",
       "sum(rows.netGuard) == totals.netGuard",
       "sum(rows.eeTaxGuard) == totals.eeTaxGuard",
+      "sum(rows.pretaxDedGuard) == totals.pretaxDedGuard",
+      "sum(rows.posttaxDedGuard) == totals.posttaxDedGuard",
+      "sum(rows.pretaxDedGuard) + sum(rows.posttaxDedGuard) == totals.deductionsGuard",
     ];
     summaryLines = [
       payload.banner,
@@ -1341,7 +1401,7 @@ export function renderPayrollReport(
           `Location ${rowString(group.locationCode) || "-"} — ${rowString(group.locationName) || "-"} · Employees ${group.rows.length} · Gross ${formatMoney(parseWireRational(group.gross, "group gross"))} · EE Tax ${formatMoney(parseWireRational(group.eeTax, "group eeTax"))} · Net ${formatMoney(parseWireRational(group.net, "group net"))}`,
       ),
     ];
-    displayRows = parsedRows.map(({ row, gross, net, eeTax }) => ({
+    displayRows = parsedRows.map(({ row, gross, net, eeTax, pretaxDed, posttaxDed }) => ({
       locationCode: row.locationCode,
       empNo: row.empNo,
       fullName: row.fullName,
@@ -1352,10 +1412,14 @@ export function renderPayrollReport(
       grossGuard: scaler.scaled(gross),
       netGuard: scaler.scaled(net),
       eeTaxGuard: scaler.scaled(eeTax),
+      pretaxDedGuard: scaler.scaled(pretaxDed),
+      posttaxDedGuard: scaler.scaled(posttaxDed),
     }));
     totalsDisplay = {
       gross: formatMoney(totalGross),
       tips: formatMoney(parseWireRational(payload.totals.tips, "tips")),
+      pretaxDed: formatMoney(totalPretax),
+      posttaxDed: formatMoney(totalPosttax),
       eeTax: formatMoney(totalEe),
       net: formatMoney(totalNet),
       ficaTipCredit: payload.tipCreditSummary.ficaTipCreditDisplay,
@@ -1363,8 +1427,10 @@ export function renderPayrollReport(
   } else if (payload.reportType === "payroll-tax-summary") {
     let sumEmployee = ZERO;
     let sumEmployer = ZERO;
+    const rowAmounts: Rat[] = [];
     for (const row of payload.rows) {
       const amount = parseWireRational(row.taxAmount, "taxAmount");
+      rowAmounts.push(amount);
       if (row.payer === "employee") sumEmployee = add(sumEmployee, amount, "employee tax");
       else sumEmployer = add(sumEmployer, amount, "employer tax");
     }
@@ -1374,7 +1440,7 @@ export function renderPayrollReport(
     if (!equal(sumEmployee, employeeTax) || !equal(sumEmployer, employerTax) || !equal(add(employeeTax, employerTax, "total tax"), totalTax)) {
       throw new AccountingError("E_REPORT_GUARD", "payroll tax summary payroll tax totals do not reconcile");
     }
-    const scaler = guardScale([employeeTax, employerTax, totalTax]);
+    const scaler = guardScale([employeeTax, employerTax, totalTax, ...rowAmounts]);
     params = {
       generated_at: payload.generatedAt,
       totals: {
@@ -1391,6 +1457,9 @@ export function renderPayrollReport(
     summaryLines = [
       payload.banner,
       "Forms: Form 941 · LDR Form L-1 · LWC SUTA · FUTA",
+      payload.aggregationBasis === "current_posted_runs"
+        ? "Basis: currently posted runs only (current posted basis; excludes draft, calculated, approved, cancelled and reversed runs; not a cross-period historical reversal cutoff)"
+        : `Basis: single-run inspection${payload.runId ? ` (${payload.runId})` : ""}`,
       `Tax year ${payload.taxYear}${payload.quarter ? ` · Q${payload.quarter}` : ""}${payload.runId ? ` · Run ${payload.runId}` : ""}`,
       `Employee withholding ${payload.totals.employeeTaxDisplay} · Employer tax ${payload.totals.employerTaxDisplay} · Total ${payload.totals.totalTaxDisplay}`,
     ];
@@ -1527,6 +1596,7 @@ export function renderPayrollReport(
         : payload.reportType === "payroll-tax-summary"
           ? {
               runId: payload.runId,
+              aggregationBasis: payload.aggregationBasis,
               taxYear: payload.taxYear,
               quarter: payload.quarter,
               forms: payload.forms,

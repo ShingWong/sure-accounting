@@ -2282,9 +2282,9 @@ export class PayrollStore {
     const deductionId = requiredText(id, "id", 128);
     const rows = await ctx.tx.query(
       `SELECT ed.id FROM payroll_employee_deductions ed JOIN payroll_deduction_plans p ON p.id = ed.plan_id ` +
-        `WHERE ed.id = ${ph(ctx.tx, 1)} AND ed.company_id = ${ph(ctx.tx, 2)} AND p.company_id = ${ph(ctx.tx, 2)} ` +
-        `AND p.book_id = ${ph(ctx.tx, 3)} LIMIT 1`,
-      [deductionId, ctx.companyId, ctx.bookId],
+        `WHERE ed.id = ${ph(ctx.tx, 1)} AND ed.company_id = ${ph(ctx.tx, 2)} AND p.company_id = ${ph(ctx.tx, 3)} ` +
+        `AND p.book_id = ${ph(ctx.tx, 4)} LIMIT 1`,
+      [deductionId, ctx.companyId, ctx.companyId, ctx.bookId],
     );
     if (!rows[0]) throw new AccountingError("E_PAYROLL_NOT_FOUND", `payroll employee deduction "${deductionId}" not found`);
     await ctx.tx.execute(
@@ -2298,10 +2298,10 @@ export class PayrollStore {
     input: PayrollScope & { readonly employeeId?: string },
   ): Promise<PayrollEmployeeDeductionRecord[]> {
     const scope = readScope(input);
-    const params: unknown[] = [scope.companyId, scope.bookId];
+    const params: unknown[] = [scope.companyId, scope.companyId, scope.bookId];
     let sql =
       `SELECT ed.* FROM payroll_employee_deductions ed JOIN payroll_deduction_plans p ON p.id = ed.plan_id ` +
-      `WHERE ed.company_id = ${ph(this.driver, 1)} AND p.company_id = ${ph(this.driver, 1)} AND p.book_id = ${ph(this.driver, 2)}`;
+      `WHERE ed.company_id = ${ph(this.driver, 1)} AND p.company_id = ${ph(this.driver, 2)} AND p.book_id = ${ph(this.driver, 3)}`;
     if (input.employeeId) {
       params.push(requiredText(input.employeeId, "employeeId", 128));
       sql += ` AND ed.employee_id = ${ph(this.driver, params.length)}`;
@@ -2523,6 +2523,8 @@ export class PayrollStore {
     }
     const taxRuleVersion = optionalText(input.taxRuleVersion, "taxRuleVersion", 120) ?? TAX_RULE_VERSION;
     const memo = optionalText(input.memo, "memo", 1000);
+    const requestedRunNumber =
+      input.runNumber !== undefined ? requiredText(input.runNumber, "runNumber", 80) : undefined;
     const runKey = ctx.idempotencyKey ? stepKey(ctx, "run") : undefined;
     if (runKey) {
       const existingRows = await ctx.tx.query(
@@ -2531,30 +2533,41 @@ export class PayrollStore {
       );
       if (existingRows[0]) {
         const existing = mapRun(existingRows[0] as Record<string, unknown>);
-        const matches =
+        const scalarMatches =
           existing.scheduleId === scheduleId &&
           existing.periodStart === periodStart &&
           existing.periodEnd === periodEnd &&
           existing.payDate === payDate &&
           existing.taxYear === taxYear &&
           existing.taxRuleVersion === taxRuleVersion &&
-          (existing.memo ?? null) === memo;
-        if (!matches) {
+          (existing.memo ?? null) === memo &&
+          (requestedRunNumber === undefined || existing.runNumber === requestedRunNumber);
+        if (!scalarMatches) {
           throw new AccountingError(
             "E_CONFLICT",
             `idempotency key "${runKey}" was reused with a different payroll run payload`,
             { idempotencyKey: runKey },
           );
         }
-        return loadRunWithDetails(ctx.tx, scope, existing.id);
+        const existingDetails = await loadRunWithDetails(ctx.tx, scope, existing.id);
+        const incomingLines = normalizeReplayRunLines(input.lines ?? []);
+        const existingLines = normalizedReplayLinesFromRecords(existingDetails.lines ?? []);
+        if (!replayRunLinesEqual(incomingLines, existingLines)) {
+          throw new AccountingError(
+            "E_CONFLICT",
+            `idempotency key "${runKey}" was reused with a different payroll run payload`,
+            { idempotencyKey: runKey },
+          );
+        }
+        return existingDetails;
       }
     }
     await requireBook(ctx.tx, scope);
     await loadSchedule(ctx.tx, scope, scheduleId);
     const id = input.id ? requiredText(input.id, "id", 128) : newId();
     let runNumber: string;
-    if (input.runNumber !== undefined) {
-      runNumber = requiredText(input.runNumber, "runNumber", 80);
+    if (requestedRunNumber !== undefined) {
+      runNumber = requestedRunNumber;
     } else {
       const countRows = await ctx.tx.query(
         `SELECT COUNT(*) AS n FROM payroll_runs WHERE company_id = ${ph(ctx.tx, 1)} AND book_id = ${ph(ctx.tx, 2)} AND tax_year = ${ph(ctx.tx, 3)}`,
@@ -3136,14 +3149,14 @@ export class PayrollStore {
     const erTaxDebit = run.erTax;
     const benefitsDebit = run.erBenefits;
     const taxCredit = neg(add(run.eeTax, run.erTax, "tax liability"));
-    const deductionsCredit = neg(run.deductions);
-    const clearingCredit = neg(add(run.net, run.erBenefits, "payroll clearing"));
+    const deductionsCredit = neg(add(run.deductions, run.erBenefits, "deductions and benefits liability"));
+    const clearingCredit = neg(run.net);
     const rawSplits: Array<{ accountId: string; value: Rat; memo?: string }> = [
       { accountId: schedule.wagesExpenseAccountId, value: wagesDebit, memo: "Payroll wages and reimbursements" },
       { accountId: schedule.employerTaxExpenseAccountId, value: erTaxDebit, memo: "Employer payroll taxes" },
       { accountId: schedule.benefitsExpenseAccountId, value: benefitsDebit, memo: "Employer benefits" },
       { accountId: schedule.taxLiabilityAccountId, value: taxCredit, memo: "Payroll tax liabilities" },
-      { accountId: schedule.deductionsLiabilityAccountId, value: deductionsCredit, memo: "Payroll deductions withheld" },
+      { accountId: schedule.deductionsLiabilityAccountId, value: deductionsCredit, memo: "Payroll deductions and benefits withheld" },
       { accountId: schedule.payrollClearingAccountId, value: clearingCredit, memo: "Payroll net clearing" },
     ];
     const splits = rawSplits.filter((split) => split.value.num !== 0n);
@@ -3770,6 +3783,92 @@ interface PreparedRunLine {
   readonly reimbursement: Rat;
 }
 
+interface NormalizedReplayLine {
+  readonly employeeId: string;
+  readonly regularHours: Rat;
+  readonly otHours: Rat;
+  readonly dtHours: Rat;
+  readonly cashTips: Rat;
+  readonly chargedTips: Rat;
+  readonly bonus: Rat;
+  readonly commission: Rat;
+  readonly reimbursement: Rat;
+}
+
+function normalizeReplayRunLines(
+  lines: readonly RunLineInput[],
+): NormalizedReplayLine[] {
+  const out: NormalizedReplayLine[] = [];
+  for (let index = 0; index < lines.length; index += 1) {
+    const raw = (lines[index] ?? {}) as unknown as Record<string, unknown>;
+    const ratField = (camel: string, snake: string): Rat =>
+      parseNonNegativeRat(
+        raw[camel] ?? raw[snake] ?? 0,
+        `lines[${index}].${camel}`,
+      );
+    out.push({
+      employeeId: requiredText(
+        raw.employeeId ?? raw.employee_id,
+        `lines[${index}].employeeId`,
+        128,
+      ),
+      regularHours: ratField("regularHours", "regular_hours"),
+      otHours: ratField("otHours", "ot_hours"),
+      dtHours: ratField("dtHours", "dt_hours"),
+      cashTips: ratField("cashTips", "cash_tips"),
+      chargedTips: ratField("chargedTips", "charged_tips"),
+      bonus: ratField("bonus", "bonus"),
+      commission: ratField("commission", "commission"),
+      reimbursement: ratField("reimbursement", "reimbursement"),
+    });
+  }
+  out.sort((left, right) => left.employeeId.localeCompare(right.employeeId));
+  return out;
+}
+
+function normalizedReplayLinesFromRecords(
+  lines: readonly PayrollRunLineRecord[],
+): NormalizedReplayLine[] {
+  const out = lines.map((line) => ({
+    employeeId: line.employeeId,
+    regularHours: line.regularHours,
+    otHours: line.otHours,
+    dtHours: line.dtHours,
+    cashTips: line.cashTips,
+    chargedTips: line.chargedTips,
+    bonus: line.bonus,
+    commission: line.commission,
+    reimbursement: line.reimbursement,
+  }));
+  out.sort((left, right) => left.employeeId.localeCompare(right.employeeId));
+  return out;
+}
+
+function replayRunLinesEqual(
+  incoming: readonly NormalizedReplayLine[],
+  existing: readonly NormalizedReplayLine[],
+): boolean {
+  if (incoming.length !== existing.length) return false;
+  for (let index = 0; index < incoming.length; index += 1) {
+    const left = incoming[index]!;
+    const right = existing[index]!;
+    if (left.employeeId !== right.employeeId) return false;
+    if (
+      !equal(left.regularHours, right.regularHours) ||
+      !equal(left.otHours, right.otHours) ||
+      !equal(left.dtHours, right.dtHours) ||
+      !equal(left.cashTips, right.cashTips) ||
+      !equal(left.chargedTips, right.chargedTips) ||
+      !equal(left.bonus, right.bonus) ||
+      !equal(left.commission, right.commission) ||
+      !equal(left.reimbursement, right.reimbursement)
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
 async function prepareRunLineRows(
   ctx: PayrollExecutionContext,
   scope: { companyId: string; bookId: string },
@@ -4002,25 +4101,43 @@ async function reversePayrollProjectIntegrations(
 ): Promise<"released_approved" | "recovery_pending" | "unchanged"> {
   const engine = engineOf(executor);
   const timestamp = now.toISOString();
-  if (!(await tableExists(executor, engine, "sales_commissions", "sales_commissions"))) {
-    return "unchanged";
+  let commissionsStatus: "released_approved" | "recovery_pending" | "unchanged" = "unchanged";
+  if (await tableExists(executor, engine, "sales_commissions", "sales_commissions")) {
+    if (postExport) {
+      const update = await executor.execute(
+        `UPDATE sales_commissions SET status = 'recovery_pending', updated_at = ${ph(executor, 1)}, version = version + 1 ` +
+          `WHERE company_id = ${ph(executor, 2)} AND book_id = ${ph(executor, 3)} AND payroll_run_id = ${ph(executor, 4)} ` +
+          `AND status = 'paid'`,
+        [timestamp, scope.companyId, scope.bookId, runId],
+      );
+      commissionsStatus = update.affectedRows > 0 ? "recovery_pending" : "unchanged";
+    } else {
+      const update = await executor.execute(
+        `UPDATE sales_commissions SET status = 'approved', payroll_run_id = NULL, updated_at = ${ph(executor, 1)}, version = version + 1 ` +
+          `WHERE company_id = ${ph(executor, 2)} AND book_id = ${ph(executor, 3)} AND payroll_run_id = ${ph(executor, 4)} ` +
+          `AND status IN ('paid', 'recovery_pending')`,
+        [timestamp, scope.companyId, scope.bookId, runId],
+      );
+      commissionsStatus = update.affectedRows > 0 ? "released_approved" : "unchanged";
+    }
   }
-  if (postExport) {
-    const update = await executor.execute(
-      `UPDATE sales_commissions SET status = 'recovery_pending', updated_at = ${ph(executor, 1)}, version = version + 1 ` +
-        `WHERE company_id = ${ph(executor, 2)} AND book_id = ${ph(executor, 3)} AND payroll_run_id = ${ph(executor, 4)} ` +
-        `AND status = 'paid'`,
-      [timestamp, scope.companyId, scope.bookId, runId],
-    );
-    return update.affectedRows > 0 ? "recovery_pending" : "unchanged";
+  if (!postExport) {
+    if (await tableExists(executor, engine, "project_time_entries", "project_time_entries")) {
+      await executor.execute(
+        `UPDATE project_time_entries SET payroll_run_id = NULL, updated_at = ${ph(executor, 1)}, version = version + 1 ` +
+          `WHERE company_id = ${ph(executor, 2)} AND book_id = ${ph(executor, 3)} AND payroll_run_id = ${ph(executor, 4)}`,
+        [timestamp, scope.companyId, scope.bookId, runId],
+      );
+    }
+    if (await tableExists(executor, engine, "project_expenses", "project_expenses")) {
+      await executor.execute(
+        `UPDATE project_expenses SET payroll_run_id = NULL, updated_at = ${ph(executor, 1)}, version = version + 1 ` +
+          `WHERE company_id = ${ph(executor, 2)} AND book_id = ${ph(executor, 3)} AND payroll_run_id = ${ph(executor, 4)}`,
+        [timestamp, scope.companyId, scope.bookId, runId],
+      );
+    }
   }
-  const update = await executor.execute(
-    `UPDATE sales_commissions SET status = 'approved', payroll_run_id = NULL, updated_at = ${ph(executor, 1)}, version = version + 1 ` +
-      `WHERE company_id = ${ph(executor, 2)} AND book_id = ${ph(executor, 3)} AND payroll_run_id = ${ph(executor, 4)} ` +
-      `AND status IN ('paid', 'recovery_pending')`,
-    [timestamp, scope.companyId, scope.bookId, runId],
-  );
-  return update.affectedRows > 0 ? "released_approved" : "unchanged";
+  return commissionsStatus;
 }
 
 export async function getSelfEmployedSummary(
@@ -4118,7 +4235,8 @@ export async function getPayrollPortfolioSummary(input: {
   let totalNet = ZERO;
   let lastPayDate: string | null = null;
   for (const row of runRows) {
-    if (rowString(row.accounting_status) === "posted") postedRunCount += 1;
+    if (rowString(row.accounting_status) !== "posted") continue;
+    postedRunCount += 1;
     totalGross = add(
       totalGross,
       parseRat(
