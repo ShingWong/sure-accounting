@@ -687,18 +687,6 @@ function mapCount(
   };
 }
 
-function canonical(value: unknown): string {
-  if (value === null || value === undefined) return "null";
-  if (typeof value === "bigint") return JSON.stringify({ $b: value.toString() });
-  if (typeof value !== "object") return JSON.stringify(value);
-  if (Array.isArray(value)) return `[${value.map(canonical).join(",")}]`;
-  const record = value as Record<string, unknown>;
-  return `{${Object.keys(record)
-    .sort()
-    .map((key) => `${JSON.stringify(key)}:${canonical(record[key])}`)
-    .join(",")}}`;
-}
-
 function parseSerialList(value: unknown, label: string): string[] {
   if (value === undefined || value === null) return [];
   let parts: unknown[];
@@ -910,75 +898,189 @@ interface MovementPlan {
   };
 }
 
-function movementPayload(fields: MovementPlan["fields"]): Record<string, unknown> {
-  return {
-    movementType: fields.movementType,
-    itemId: fields.itemId,
-    locationId: fields.locationId,
-    qtyDelta: wireRat(fields.qtyDelta),
-    unitCost: wireRat(fields.unitCost),
-    totalCost: wireRat(fields.totalCost),
-    sourceType: fields.sourceType,
-    sourceId: fields.sourceId,
-    jobId: fields.jobId,
-    costCenterId: fields.costCenterId,
-    memo: fields.memo,
-    movementDate: fields.movementDate,
-  };
+function idempotencyBase(ctx: InventoryExecutionContext): string {
+  const base = (ctx.idempotencyKey && ctx.idempotencyKey.trim()) || ctx.operationId;
+  if (!base) throw new AccountingError("E_CLI_ARGS", "inventory execution context has no idempotency base");
+  return base;
 }
 
-async function existingMovementByKey(
-  executor: Executor,
-  scope: { companyId: string; bookId: string },
-  key: string,
-): Promise<InventoryMovementRecord | null> {
-  const rows = await executor.query(
-    `SELECT * FROM inventory_movements WHERE book_id = ${ph(executor, 1)} AND idempotency_key = ${ph(executor, 2)} AND company_id = ${ph(executor, 3)} LIMIT 1`,
-    [scope.bookId, key, scope.companyId],
-  );
-  return rows[0] ? mapMovement(rows[0]) : null;
-}
-
-async function resolveReplayMovements(
+async function existingMovementsForOperation(
   executor: Executor,
   scope: { companyId: string; bookId: string },
   ctx: InventoryExecutionContext,
-  plans: readonly MovementPlan[],
-): Promise<InventoryMovementRecord[] | null> {
-  const existing: InventoryMovementRecord[] = [];
-  for (const plan of plans) {
-    const key = contextStepKey(ctx, plan.step);
-    const row = await existingMovementByKey(executor, scope, key);
+): Promise<InventoryMovementRecord[]> {
+  const prefix = `${idempotencyBase(ctx)}:`;
+  const rows = await executor.query(
+    `SELECT * FROM inventory_movements WHERE company_id = ${ph(executor, 1)} AND book_id = ${ph(executor, 2)} ` +
+      `AND idempotency_key IS NOT NULL AND substr(idempotency_key, 1, ${prefix.length}) = ${ph(executor, 3)} ` +
+      `ORDER BY idempotency_key, id LIMIT 1000`,
+    [scope.companyId, scope.bookId, prefix],
+  );
+  return rows.map(mapMovement);
+}
+
+interface ReplayExpectation {
+  readonly movementType: InventoryMovementRecord["movementType"];
+  readonly itemId: string;
+  readonly locationId: string;
+  readonly serialId?: string | null;
+  readonly qtyDelta?: Rat;
+  readonly unitCost?: Rat;
+  readonly totalCost?: Rat;
+  readonly sourceType?: string | null;
+  readonly sourceId?: string | null;
+  readonly jobId?: string | null;
+  readonly costCenterId?: string | null;
+  readonly memo?: string | null;
+  readonly movementDate?: string;
+}
+
+function replayMismatchField(
+  row: InventoryMovementRecord,
+  expected: ReplayExpectation,
+): string | null {
+  if (row.movementType !== expected.movementType) return "movementType";
+  if (row.itemId !== expected.itemId) return "itemId";
+  if (row.locationId !== expected.locationId) return "locationId";
+  if (
+    expected.serialId !== undefined &&
+    (row.serialId ?? null) !== (expected.serialId ?? null)
+  ) {
+    return "serialId";
+  }
+  if (expected.qtyDelta !== undefined && !equal(row.qtyDelta, expected.qtyDelta)) return "qtyDelta";
+  if (expected.unitCost !== undefined && !equal(row.unitCost, expected.unitCost)) return "unitCost";
+  if (expected.totalCost !== undefined && !equal(row.totalCost, expected.totalCost)) return "totalCost";
+  if (
+    expected.sourceType !== undefined &&
+    (row.sourceType ?? null) !== (expected.sourceType ?? null)
+  ) {
+    return "sourceType";
+  }
+  if (
+    expected.sourceId !== undefined &&
+    (row.sourceId ?? null) !== (expected.sourceId ?? null)
+  ) {
+    return "sourceId";
+  }
+  if (expected.jobId !== undefined && (row.jobId ?? null) !== (expected.jobId ?? null)) return "jobId";
+  if (
+    expected.costCenterId !== undefined &&
+    (row.costCenterId ?? null) !== (expected.costCenterId ?? null)
+  ) {
+    return "costCenterId";
+  }
+  if (expected.memo !== undefined && (row.memo ?? null) !== (expected.memo ?? null)) return "memo";
+  if (expected.movementDate !== undefined && row.movementDate !== expected.movementDate) {
+    return "movementDate";
+  }
+  return null;
+}
+
+function assertReplayMovementMatches(
+  row: InventoryMovementRecord,
+  expected: ReplayExpectation,
+): void {
+  const field = replayMismatchField(row, expected);
+  if (field) {
+    throw new AccountingError(
+      "E_CONFLICT",
+      `idempotency key "${row.idempotencyKey ?? ""}" was reused with a different inventory payload (${field})`,
+      { idempotencyKey: row.idempotencyKey, field },
+    );
+  }
+}
+
+function orderReplayMovements(
+  ctx: InventoryExecutionContext,
+  rows: readonly InventoryMovementRecord[],
+  expectedSteps: readonly string[],
+): InventoryMovementRecord[] {
+  const base = idempotencyBase(ctx);
+  const expectedKeys = expectedSteps.map((step) => deriveInventoryStepKey(base, step)!);
+  if (rows.length !== expectedKeys.length) {
+    throw new AccountingError(
+      "E_CONFLICT",
+      "partial idempotent inventory replay detected",
+      { expectedMovements: expectedKeys.length, existingMovements: rows.length },
+    );
+  }
+  const byKey = new Map(rows.map((row) => [row.idempotencyKey ?? "", row]));
+  const ordered: InventoryMovementRecord[] = [];
+  for (const key of expectedKeys) {
+    const row = byKey.get(key);
     if (!row) {
-      if (existing.length > 0) {
-        throw new AccountingError("E_CONFLICT", "partial idempotent inventory replay detected");
-      }
-      continue;
-    }
-    const existingPayload = {
-      movementType: row.movementType,
-      itemId: row.itemId,
-      locationId: row.locationId,
-      qtyDelta: wireRat(row.qtyDelta),
-      unitCost: wireRat(row.unitCost),
-      totalCost: wireRat(row.totalCost),
-      sourceType: row.sourceType,
-      sourceId: row.sourceId,
-      jobId: row.jobId,
-      costCenterId: row.costCenterId,
-      memo: row.memo,
-      movementDate: row.movementDate,
-    };
-    if (canonical(existingPayload) !== canonical(movementPayload(plan.fields))) {
       throw new AccountingError(
         "E_CONFLICT",
-        `idempotency key "${key}" was reused with a different inventory payload`,
+        "partial idempotent inventory replay detected",
         { idempotencyKey: key },
       );
     }
-    existing.push(row);
+    ordered.push(row);
   }
-  return existing.length > 0 ? existing : null;
+  return ordered;
+}
+
+async function assertReplayGlAccount(
+  executor: Executor,
+  scope: { companyId: string; bookId: string },
+  glTxId: string | null,
+  accountId: string,
+  field: string,
+): Promise<void> {
+  if (!glTxId) return;
+  const rows = await executor.query(
+    `SELECT s.account_id FROM splits s JOIN transactions t ON t.id = s.tx_id ` +
+      `WHERE s.tx_id = ${ph(executor, 1)} AND t.company_id = ${ph(executor, 2)} AND t.book_id = ${ph(executor, 3)}`,
+    [glTxId, scope.companyId, scope.bookId],
+  );
+  if (!rows.some((row) => rowString(row.account_id) === accountId)) {
+    throw new AccountingError(
+      "E_CONFLICT",
+      `idempotency replay was reused with a different inventory payload (${field})`,
+      { field },
+    );
+  }
+}
+
+function replayGlTransaction(
+  movements: readonly InventoryMovementRecord[],
+): InventoryGlResult | null {
+  const glTxId = movements.find((movement) => movement.glTxId)?.glTxId ?? null;
+  return glTxId ? { id: glTxId, status: "posted" } : null;
+}
+
+async function queryStockRow(
+  executor: Executor,
+  scope: { companyId: string; bookId: string },
+  itemId: string,
+  locationId: string,
+): Promise<InventoryStockRecord | null> {
+  const rows = await executor.query(
+    `SELECT * FROM inventory_stock WHERE item_id = ${ph(executor, 1)} AND location_id = ${ph(executor, 2)} ` +
+      `AND company_id = ${ph(executor, 3)} AND book_id = ${ph(executor, 4)} LIMIT 1`,
+    [itemId, locationId, scope.companyId, scope.bookId],
+  );
+  return rows[0] ? mapStock(rows[0]) : null;
+}
+
+async function loadReplaySerials(
+  executor: Executor,
+  scope: { companyId: string; bookId: string },
+  movements: readonly InventoryMovementRecord[],
+): Promise<InventorySerialRecord[]> {
+  const serials: InventorySerialRecord[] = [];
+  const seen = new Set<string>();
+  for (const movement of movements) {
+    if (!movement.serialId || seen.has(movement.serialId)) continue;
+    seen.add(movement.serialId);
+    const rows = await executor.query(
+      `SELECT * FROM inventory_serials WHERE id = ${ph(executor, 1)} AND company_id = ${ph(executor, 2)} AND book_id = ${ph(executor, 3)} LIMIT 1`,
+      [movement.serialId, scope.companyId, scope.bookId],
+    );
+    if (rows[0]) serials.push(mapSerial(rows[0]));
+  }
+  return serials;
 }
 
 async function insertMovement(
@@ -1030,6 +1132,19 @@ async function updateStockConditional(
   stock: InventoryStockRecord,
   next: { qtyOnHand: Rat; qtyReserved: Rat; totalCost: Rat },
 ): Promise<InventoryStockRecord> {
+  if (next.qtyOnHand.num < 0n || next.qtyReserved.num < 0n || compare(next.qtyReserved, next.qtyOnHand) > 0) {
+    throw new AccountingError(
+      "E_INVENTORY_INSUFFICIENT_STOCK",
+      `inventory stock for item "${stock.itemId}" would violate non-negative or reserved-quantity bounds`,
+      {
+        qtyOnHand: wireRat(next.qtyOnHand),
+        qtyReserved: wireRat(next.qtyReserved),
+      },
+    );
+  }
+  if (next.totalCost.num < 0n) {
+    throw new AccountingError("E_NUMERIC_OVERFLOW", "inventory stock total cost cannot be negative");
+  }
   const now = ctx.now.toISOString();
   const result = await executor.execute(
     `UPDATE inventory_stock SET qty_on_hand_num = ${ph(executor, 1)}, qty_on_hand_denom = ${ph(executor, 2)}, ` +
@@ -1487,6 +1602,49 @@ export class InventoryStore implements InventoryPort {
     const cogsAccountId = input.cogsAccountId !== undefined ? requiredText(input.cogsAccountId, "cogsAccountId", 128) : existing.cogsAccountId;
     const revenueAccountId = input.revenueAccountId !== undefined ? optionalText(input.revenueAccountId, "revenueAccountId", 128) : existing.revenueAccountId;
     const preferredVendorId = input.preferredVendorId !== undefined ? optionalText(input.preferredVendorId, "preferredVendorId", 128) : existing.preferredVendorId;
+    const protectedChanges: string[] = [];
+    if (assetAccountId !== existing.assetAccountId) protectedChanges.push("assetAccountId");
+    if (costingMethod !== existing.costingMethod) protectedChanges.push("costingMethod");
+    if (trackSerials !== existing.trackSerials) protectedChanges.push("trackSerials");
+    if (protectedChanges.length > 0) {
+      const movementRows = await ctx.tx.query(
+        `SELECT id FROM inventory_movements WHERE item_id = ${ph(ctx.tx, 1)} AND company_id = ${ph(ctx.tx, 2)} AND book_id = ${ph(ctx.tx, 3)} LIMIT 1`,
+        [existing.id, scope.companyId, scope.bookId],
+      );
+      if (movementRows[0]) {
+        throw new AccountingError(
+          "E_INVENTORY_IMMUTABLE",
+          `cannot change ${protectedChanges.join(", ")} on an inventory item with posted movements`,
+        );
+      }
+      const stockRows = await ctx.tx.query(
+        `SELECT qty_on_hand_num, qty_on_hand_denom, qty_reserved_num, qty_reserved_denom, total_cost_num, total_cost_denom ` +
+          `FROM inventory_stock WHERE item_id = ${ph(ctx.tx, 1)} AND company_id = ${ph(ctx.tx, 2)} AND book_id = ${ph(ctx.tx, 3)}`,
+        [existing.id, scope.companyId, scope.bookId],
+      );
+      for (const row of stockRows) {
+        if (
+          rowRat(row, "qty_on_hand").num !== 0n ||
+          rowRat(row, "qty_reserved").num !== 0n ||
+          rowRat(row, "total_cost").num !== 0n
+        ) {
+          throw new AccountingError(
+            "E_INVENTORY_IMMUTABLE",
+            `cannot change ${protectedChanges.join(", ")} on an inventory item with non-zero stock`,
+          );
+        }
+      }
+      const serialRows = await ctx.tx.query(
+        `SELECT id FROM inventory_serials WHERE item_id = ${ph(ctx.tx, 1)} AND company_id = ${ph(ctx.tx, 2)} AND book_id = ${ph(ctx.tx, 3)} LIMIT 1`,
+        [existing.id, scope.companyId, scope.bookId],
+      );
+      if (serialRows[0]) {
+        throw new AccountingError(
+          "E_INVENTORY_IMMUTABLE",
+          `cannot change ${protectedChanges.join(", ")} on an inventory item with serial records`,
+        );
+      }
+    }
     const assetAccount = await loadAccount(ctx.tx, scope, assetAccountId, "assetAccountId");
     assertAccountType(assetAccountId, assetAccount, ["ASSET"], "assetAccountId");
     const cogsAccount = await loadAccount(ctx.tx, scope, cogsAccountId, "cogsAccountId");
@@ -1669,29 +1827,99 @@ export class InventoryStore implements InventoryPort {
     const unitCost = parseMoneyNonNegative(input.unitCost, "unitCost");
     const memo = optionalText(input.memo, "memo", 1000);
     const serialsInput = parseSerialList(input.serialNumbers, "serialNumbers");
+    const existingMovements = await existingMovementsForOperation(ctx.tx, scope, ctx);
     if (item.trackSerials) {
       const integerQty = toIntegerBigInt(quantity, "quantity");
       if (integerQty <= 0n || integerQty > 100000n) {
         throw new AccountingError("E_CLI_ARGS", "serialized receipt quantity must be a positive integer");
       }
       if (BigInt(serialsInput.length) !== integerQty) {
+        if (existingMovements.length > 0) {
+          throw new AccountingError(
+            "E_CONFLICT",
+            "idempotency key was reused with a different inventory payload (serialNumbers)",
+            { field: "serialNumbers" },
+          );
+        }
         throw new AccountingError(
           "E_CLI_ARGS",
           `serial-tracked receipt requires exactly ${integerQty.toString()} serial numbers (got ${serialsInput.length})`,
         );
       }
     } else if (serialsInput.length > 0) {
+      if (existingMovements.length > 0) {
+        throw new AccountingError(
+          "E_CONFLICT",
+          "idempotency key was reused with a different inventory payload (serialNumbers)",
+          { field: "serialNumbers" },
+        );
+      }
       throw new AccountingError("E_CLI_ARGS", "serialNumbers supplied for an item that does not track serials");
     }
     const offsetAccountId = optionalText(input.offsetAccountId, "offsetAccountId", 128);
+    const totalCost = mul(quantity, unitCost, "receipt total cost");
+    const expectedSteps = item.trackSerials
+      ? serialsInput.map((serialNumber) => `receipt:${serialNumber}`)
+      : ["receipt:0"];
+    if (existingMovements.length > 0) {
+      const replay = orderReplayMovements(ctx, existingMovements, expectedSteps);
+      for (let index = 0; index < replay.length; index += 1) {
+        const movement = replay[index]!;
+        assertReplayMovementMatches(movement, {
+          movementType: "receipt",
+          itemId: item.id,
+          locationId: location.id,
+          ...(item.trackSerials ? {} : { serialId: null }),
+          qtyDelta: item.trackSerials ? ONE : quantity,
+          unitCost,
+          totalCost: item.trackSerials ? unitCost : totalCost,
+          sourceType: null,
+          sourceId: null,
+          jobId: null,
+          memo,
+          movementDate,
+        });
+        if (item.trackSerials && !movement.serialId) {
+          throw new AccountingError(
+            "E_CONFLICT",
+            `idempotency key "${movement.idempotencyKey ?? ""}" was reused with a different inventory payload (serialId)`,
+            { idempotencyKey: movement.idempotencyKey, field: "serialId" },
+          );
+        }
+      }
+      if (offsetAccountId) {
+        await assertReplayGlAccount(
+          ctx.tx,
+          scope,
+          replay[0]!.glTxId,
+          offsetAccountId,
+          "offsetAccountId",
+        );
+      }
+      const replayTotal = replay.reduce(
+        (sum, movement) => add(sum, movement.totalCost, "replay receipt total cost"),
+        ZERO,
+      );
+      return {
+        replayed: true,
+        movement: replay[0]!,
+        movements: replay,
+        stock: await queryStockRow(ctx.tx, scope, item.id, location.id),
+        serials: await loadReplaySerials(ctx.tx, scope, replay),
+        totalCost: replayTotal,
+        glTransaction: replayGlTransaction(replay),
+      };
+    }
+
     let offsetRow: Record<string, unknown>;
     if (offsetAccountId) {
       offsetRow = await loadAccount(ctx.tx, scope, offsetAccountId, "offsetAccountId");
     } else {
       const rows = await ctx.tx.query(
         `SELECT * FROM accounts WHERE company_id = ${ph(ctx.tx, 1)} AND book_id = ${ph(ctx.tx, 2)} AND account_type IN ('LIABILITY', 'PAYABLE', 'EQUITY') ` +
+          `AND archived = ${ph(ctx.tx, 3)} AND placeholder = ${ph(ctx.tx, 4)} ` +
           `AND (lower(name) LIKE '%inventory clearing%' OR lower(name) LIKE '%accrued purchases%') ORDER BY code, id LIMIT 1`,
-        [scope.companyId, scope.bookId],
+        [scope.companyId, scope.bookId, boolParam(ctx.tx, false), boolParam(ctx.tx, false)],
       );
       if (!rows[0]) {
         throw new AccountingError(
@@ -1704,7 +1932,6 @@ export class InventoryStore implements InventoryPort {
     assertAccountType(String(offsetRow.id), offsetRow, ["LIABILITY", "PAYABLE", "EQUITY"], "offsetAccountId");
     const assetRow = await loadAccount(ctx.tx, scope, item.assetAccountId, "assetAccountId");
     assertAccountType(item.assetAccountId, assetRow, ["ASSET"], "assetAccountId");
-    const totalCost = mul(quantity, unitCost, "receipt total cost");
 
     interface SerialPlan {
       readonly id: string;
@@ -1766,22 +1993,6 @@ export class InventoryStore implements InventoryPort {
             },
           },
         ];
-    const replay = await resolveReplayMovements(ctx.tx, scope, ctx, movementPlans);
-    if (replay) {
-      const stockRows = await ctx.tx.query(
-        `SELECT * FROM inventory_stock WHERE item_id = ${ph(ctx.tx, 1)} AND location_id = ${ph(ctx.tx, 2)} AND company_id = ${ph(ctx.tx, 3)} AND book_id = ${ph(ctx.tx, 4)} LIMIT 1`,
-        [item.id, location.id, scope.companyId, scope.bookId],
-      );
-      return {
-        replayed: true,
-        movements: replay,
-        stock: stockRows[0] ? mapStock(stockRows[0]) : null,
-        serials: [],
-        totalCost,
-        glTransaction: null,
-      };
-    }
-
     const glTransaction = await this.postGl(ctx, scope, options, {
       step: "receipt:gl",
       postDate: movementDate,
@@ -1886,15 +2097,6 @@ export class InventoryStore implements InventoryPort {
     const movementDate = assertIsoDate(input.movementDate, "movementDate");
     const quantity = parseQuantity(input.quantity, "quantity");
     const memo = optionalText(input.memo, "memo", 1000);
-    const fromStock = await getOrCreateStock(ctx.tx, ctx, scope, item.id, fromLocation.id);
-    if (compare(quantity, fromStock.available) > 0) {
-      throw new AccountingError(
-        "E_INVENTORY_INSUFFICIENT_STOCK",
-        `insufficient available stock for item "${item.sku}" at "${fromLocation.code}"`,
-        { available: wireRat(fromStock.available), requested: wireRat(quantity) },
-      );
-    }
-    let transferCost: Rat;
     let serial: InventorySerialRecord | null = null;
     if (item.trackSerials) {
       const serialKey = input.serialId ?? input.serialNumber;
@@ -1912,6 +2114,57 @@ export class InventoryStore implements InventoryPort {
       );
       if (!rows[0]) throw new AccountingError("E_INVENTORY_NOT_FOUND", "inventory serial not found");
       serial = mapSerial(rows[0]);
+    } else if (input.serialId || input.serialNumber) {
+      throw new AccountingError("E_CLI_ARGS", "serialId/serialNumber supplied for a non-serialized item");
+    }
+    const existingMovements = await existingMovementsForOperation(ctx.tx, scope, ctx);
+    if (existingMovements.length > 0) {
+      const replay = orderReplayMovements(ctx, existingMovements, ["transfer:out", "transfer:in"]);
+      assertReplayMovementMatches(replay[0]!, {
+        movementType: "transfer_out",
+        itemId: item.id,
+        locationId: fromLocation.id,
+        serialId: serial?.id ?? null,
+        qtyDelta: neg(quantity),
+        sourceType: "transfer",
+        sourceId: toLocation.id,
+        jobId: null,
+        memo,
+        movementDate,
+      });
+      assertReplayMovementMatches(replay[1]!, {
+        movementType: "transfer_in",
+        itemId: item.id,
+        locationId: toLocation.id,
+        serialId: serial?.id ?? null,
+        qtyDelta: quantity,
+        sourceType: "transfer",
+        sourceId: fromLocation.id,
+        jobId: null,
+        memo,
+        movementDate,
+      });
+      const incoming = replay.find((movement) => movement.movementType === "transfer_in")!;
+      return {
+        replayed: true,
+        movements: replay,
+        stock: await queryStockRow(ctx.tx, scope, item.id, fromLocation.id),
+        toStock: await queryStockRow(ctx.tx, scope, item.id, toLocation.id),
+        serials: await loadReplaySerials(ctx.tx, scope, replay),
+        totalCost: incoming.totalCost,
+        glTransaction: replayGlTransaction(replay),
+      };
+    }
+    const fromStock = await getOrCreateStock(ctx.tx, ctx, scope, item.id, fromLocation.id);
+    if (compare(quantity, fromStock.available) > 0) {
+      throw new AccountingError(
+        "E_INVENTORY_INSUFFICIENT_STOCK",
+        `insufficient available stock for item "${item.sku}" at "${fromLocation.code}"`,
+        { available: wireRat(fromStock.available), requested: wireRat(quantity) },
+      );
+    }
+    let transferCost: Rat;
+    if (serial) {
       if (serial.itemId !== item.id || serial.locationId !== fromLocation.id || serial.status !== "in_stock") {
         throw new AccountingError(
           "E_INVENTORY_SERIAL_CONFLICT",
@@ -1920,9 +2173,6 @@ export class InventoryStore implements InventoryPort {
       }
       transferCost = serial.unitCost;
     } else {
-      if (input.serialId || input.serialNumber) {
-        throw new AccountingError("E_CLI_ARGS", "serialId/serialNumber supplied for a non-serialized item");
-      }
       transferCost = compare(quantity, fromStock.qtyOnHand) === 0
         ? fromStock.totalCost
         : mul(fromStock.totalCost, div(quantity, fromStock.qtyOnHand, "transfer ratio"), "transfer cost");
@@ -1966,26 +2216,6 @@ export class InventoryStore implements InventoryPort {
         },
       },
     ];
-    const replay = await resolveReplayMovements(ctx.tx, scope, ctx, movementPlans);
-    if (replay) {
-      const fromRows = await ctx.tx.query(
-        `SELECT * FROM inventory_stock WHERE item_id = ${ph(ctx.tx, 1)} AND location_id = ${ph(ctx.tx, 2)} AND company_id = ${ph(ctx.tx, 3)} AND book_id = ${ph(ctx.tx, 4)} LIMIT 1`,
-        [item.id, fromLocation.id, scope.companyId, scope.bookId],
-      );
-      const toRows = await ctx.tx.query(
-        `SELECT * FROM inventory_stock WHERE item_id = ${ph(ctx.tx, 1)} AND location_id = ${ph(ctx.tx, 2)} AND company_id = ${ph(ctx.tx, 3)} AND book_id = ${ph(ctx.tx, 4)} LIMIT 1`,
-        [item.id, toLocation.id, scope.companyId, scope.bookId],
-      );
-      return {
-        replayed: true,
-        movements: replay,
-        stock: fromRows[0] ? mapStock(fromRows[0]) : null,
-        toStock: toRows[0] ? mapStock(toRows[0]) : null,
-        serials: [],
-        totalCost: transferCost,
-        glTransaction: null,
-      };
-    }
     if (serial) {
       const result = await ctx.tx.execute(
         `UPDATE inventory_serials SET location_id = ${ph(ctx.tx, 1)}, updated_at = ${ph(ctx.tx, 2)}, version = version + 1 ` +
@@ -2053,24 +2283,34 @@ export class InventoryStore implements InventoryPort {
     const costCenterId = optionalText(input.costCenterId, "costCenterId", 128) ?? location.costCenterId;
     const sourceType = optionalText(input.sourceType, "sourceType", 64) ?? (input.invoiceId ? "invoice" : input.proposalId ? "project_proposal" : null);
     const sourceId = optionalText(input.sourceId, "sourceId", 128) ?? input.invoiceId ?? input.proposalId ?? null;
-    if (jobId) await validateOptionalReference(ctx.tx, engineOf(ctx.tx), scope, "jobs", jobId, "jobId");
-    if (costCenterId) {
-      await validateOptionalReference(ctx.tx, engineOf(ctx.tx), scope, "cost_centers", costCenterId, "costCenterId");
-    }
-    const stock = await getOrCreateStock(ctx.tx, ctx, scope, item.id, location.id);
     const serialInputs = [
       ...(input.serialId ? [input.serialId] : []),
       ...(Array.isArray(input.serialIds) ? input.serialIds : []),
     ];
     const serialNumbers = parseSerialList(input.serialNumbers, "serialNumbers");
+    const existingMovements = await existingMovementsForOperation(ctx.tx, scope, ctx);
     let serials: InventorySerialRecord[] = [];
     if (item.trackSerials) {
       if (serialInputs.length > 0 && serialNumbers.length > 0) {
+        if (existingMovements.length > 0) {
+          throw new AccountingError(
+            "E_CONFLICT",
+            "idempotency key was reused with a different inventory payload (serial references)",
+            { field: "serial references" },
+          );
+        }
         throw new AccountingError("E_CLI_ARGS", "provide serialIds or serialNumbers, not both");
       }
       const count = serialInputs.length > 0 ? serialInputs.length : serialNumbers.length;
       const integerQty = toIntegerBigInt(quantity, "quantity");
       if (integerQty <= 0n || BigInt(count) !== integerQty) {
+        if (existingMovements.length > 0) {
+          throw new AccountingError(
+            "E_CONFLICT",
+            "idempotency key was reused with a different inventory payload (quantity)",
+            { field: "quantity" },
+          );
+        }
         throw new AccountingError(
           "E_CLI_ARGS",
           `serialized issue requires exactly ${integerQty.toString()} serial references (got ${count})`,
@@ -2096,15 +2336,72 @@ export class InventoryStore implements InventoryPort {
       for (const serial of serials) {
         if (seen.has(serial.id)) throw new AccountingError("E_INVENTORY_SERIAL_CONFLICT", "duplicate serial reference in issue");
         seen.add(serial.id);
+      }
+    } else if (serialInputs.length > 0 || serialNumbers.length > 0) {
+      if (existingMovements.length > 0) {
+        throw new AccountingError(
+          "E_CONFLICT",
+          "idempotency key was reused with a different inventory payload (serial references)",
+          { field: "serial references" },
+        );
+      }
+      throw new AccountingError("E_CLI_ARGS", "serial references supplied for a non-serialized item");
+    }
+    const expectedSteps = item.trackSerials
+      ? serials.map((serial) => `${stepPrefix}:${serial.serialNumber}`)
+      : [`${stepPrefix}:0`];
+    if (existingMovements.length > 0) {
+      const replay = orderReplayMovements(ctx, existingMovements, expectedSteps);
+      for (let index = 0; index < replay.length; index += 1) {
+        const movement = replay[index]!;
+        assertReplayMovementMatches(movement, {
+          movementType: "issue",
+          itemId: item.id,
+          locationId: location.id,
+          serialId: item.trackSerials ? serials[index]!.id : null,
+          qtyDelta: item.trackSerials ? neg(ONE) : neg(quantity),
+          sourceType,
+          sourceId,
+          jobId,
+          costCenterId,
+          memo,
+          movementDate,
+        });
+      }
+      const replayTotal = replay.reduce(
+        (sum, movement) => add(sum, abs(movement.totalCost), "replay issue total cost"),
+        ZERO,
+      );
+      return {
+        replayed: true,
+        movement: replay[0]!,
+        movements: replay,
+        stock: await queryStockRow(ctx.tx, scope, item.id, location.id),
+        serials: await loadReplaySerials(ctx.tx, scope, replay),
+        totalCost: replayTotal,
+        glTransaction: replayGlTransaction(replay),
+      };
+    }
+    if (jobId) await validateOptionalReference(ctx.tx, engineOf(ctx.tx), scope, "jobs", jobId, "jobId");
+    if (costCenterId) {
+      await validateOptionalReference(ctx.tx, engineOf(ctx.tx), scope, "cost_centers", costCenterId, "costCenterId");
+    }
+    const stock = await getOrCreateStock(ctx.tx, ctx, scope, item.id, location.id);
+    if (item.trackSerials) {
+      for (const serial of serials) {
         if (serial.itemId !== item.id || serial.locationId !== location.id) {
           throw new AccountingError(
             "E_INVENTORY_SERIAL_CONFLICT",
             `serial "${serial.serialNumber}" is not for this item/location`,
           );
         }
+        const ownsReservation =
+          serial.reservedProposalId === null ||
+          (!!input.proposalId && serial.reservedProposalId === input.proposalId);
         const reservedAllowed =
           serial.status === "reserved" &&
-          (allowReserved || (input.proposalId && serial.reservedProposalId === input.proposalId));
+          ownsReservation &&
+          (allowReserved || (!!input.proposalId && serial.reservedProposalId === input.proposalId));
         if (serial.status !== "in_stock" && !reservedAllowed) {
           throw new AccountingError(
             "E_INVENTORY_SERIAL_CONFLICT",
@@ -2112,11 +2409,14 @@ export class InventoryStore implements InventoryPort {
           );
         }
       }
-    } else if (serialInputs.length > 0 || serialNumbers.length > 0) {
-      throw new AccountingError("E_CLI_ARGS", "serial references supplied for a non-serialized item");
     }
-    const reservedConsumed =
-      input.proposalId && stock.qtyReserved.num > 0n
+    const reservedConsumed = item.trackSerials
+      ? serials.reduce(
+          (sum, serial) =>
+            serial.status === "reserved" ? add(sum, ONE, "issue reserved serial count") : sum,
+          ZERO,
+        )
+      : input.proposalId && stock.qtyReserved.num > 0n
         ? minRat(quantity, stock.qtyReserved)
         : ZERO;
     const availableRequest = add(stock.available, reservedConsumed, "available plus reserved");
@@ -2188,22 +2488,6 @@ export class InventoryStore implements InventoryPort {
             },
           },
         ];
-    const replay = await resolveReplayMovements(ctx.tx, scope, ctx, movementPlans);
-    if (replay) {
-      const stockRows = await ctx.tx.query(
-        `SELECT * FROM inventory_stock WHERE id = ${ph(ctx.tx, 1)} AND company_id = ${ph(ctx.tx, 2)} AND book_id = ${ph(ctx.tx, 3)} LIMIT 1`,
-        [stock.id, scope.companyId, scope.bookId],
-      );
-      return {
-        replayed: true,
-        movement: replay[0]!,
-        movements: replay,
-        stock: stockRows[0] ? mapStock(stockRows[0]) : null,
-        serials: [],
-        totalCost: issueCost,
-        glTransaction: null,
-      };
-    }
     const glTransaction = await this.postGl(ctx, scope, options, {
       step: `${stepPrefix}:gl`,
       postDate: movementDate,
@@ -2392,14 +2676,6 @@ export class InventoryStore implements InventoryPort {
     const jobId = optionalText(input.jobId, "jobId", 128);
     const memo = optionalText(input.memo, "memo", 1000);
     const movementDate = ctx.now.toISOString().slice(0, 10);
-    const stock = await getOrCreateStock(ctx.tx, ctx, scope, item.id, location.id);
-    if (compare(quantity, stock.available) > 0) {
-      throw new AccountingError(
-        "E_INVENTORY_INSUFFICIENT_STOCK",
-        `insufficient available stock to reserve for item "${item.sku}"`,
-        { available: wireRat(stock.available), requested: wireRat(quantity) },
-      );
-    }
     const serialInputs = [
       ...(input.serialId ? [input.serialId] : []),
       ...(Array.isArray(input.serialIds) ? input.serialIds : []),
@@ -2407,11 +2683,6 @@ export class InventoryStore implements InventoryPort {
     const serialNumbers = parseSerialList(input.serialNumbers, "serialNumbers");
     let serials: InventorySerialRecord[] = [];
     if (item.trackSerials) {
-      const count = serialInputs.length > 0 ? serialInputs.length : serialNumbers.length;
-      const integerQty = toIntegerBigInt(quantity, "quantity");
-      if (integerQty <= 0n || BigInt(count) !== integerQty) {
-        throw new AccountingError("E_CLI_ARGS", `reservation requires exactly ${integerQty.toString()} serial references`);
-      }
       for (const serialId of serialInputs) {
         const rows = await ctx.tx.query(
           `SELECT * FROM inventory_serials WHERE id = ${ph(ctx.tx, 1)} AND company_id = ${ph(ctx.tx, 2)} AND book_id = ${ph(ctx.tx, 3)} LIMIT 1`,
@@ -2428,6 +2699,65 @@ export class InventoryStore implements InventoryPort {
         if (!rows[0]) throw new AccountingError("E_INVENTORY_NOT_FOUND", `inventory serial "${serialNumber}" not found`);
         serials.push(mapSerial(rows[0]));
       }
+      const seen = new Set<string>();
+      for (const serial of serials) {
+        if (seen.has(serial.id)) throw new AccountingError("E_INVENTORY_SERIAL_CONFLICT", "duplicate serial reference in reservation");
+        seen.add(serial.id);
+      }
+    }
+    const integerQty = item.trackSerials ? toIntegerBigInt(quantity, "quantity") : null;
+    const expectedSteps = item.trackSerials
+      ? serials.map((serial) => `reserve:${serial.serialNumber}`)
+      : [`reserve:${quantity.num.toString()}/${quantity.denom.toString()}:0`];
+    const existingMovements = await existingMovementsForOperation(ctx.tx, scope, ctx);
+    if (existingMovements.length > 0) {
+      if (integerQty !== null && BigInt(serials.length) !== integerQty) {
+        throw new AccountingError(
+          "E_CONFLICT",
+          "idempotency key was reused with a different inventory payload (quantity)",
+          { field: "quantity" },
+        );
+      }
+      const replay = orderReplayMovements(ctx, existingMovements, expectedSteps);
+      for (let index = 0; index < replay.length; index += 1) {
+        assertReplayMovementMatches(replay[index]!, {
+          movementType: "reservation",
+          itemId: item.id,
+          locationId: location.id,
+          serialId: item.trackSerials ? serials[index]!.id : null,
+          qtyDelta: ZERO,
+          sourceType: "project_proposal",
+          sourceId: proposalId,
+          jobId,
+          memo,
+        });
+      }
+      return {
+        replayed: true,
+        movements: replay,
+        stock: await queryStockRow(ctx.tx, scope, item.id, location.id),
+        serials: await loadReplaySerials(ctx.tx, scope, replay),
+        totalCost: ZERO,
+        glTransaction: replayGlTransaction(replay),
+      };
+    }
+    if (item.trackSerials) {
+      if (integerQty === null || integerQty <= 0n || BigInt(serials.length) !== integerQty) {
+        throw new AccountingError(
+          "E_CLI_ARGS",
+          `reservation requires exactly ${integerQty?.toString() ?? formatQuantity(quantity)} serial references`,
+        );
+      }
+    }
+    const stock = await getOrCreateStock(ctx.tx, ctx, scope, item.id, location.id);
+    if (compare(quantity, stock.available) > 0) {
+      throw new AccountingError(
+        "E_INVENTORY_INSUFFICIENT_STOCK",
+        `insufficient available stock to reserve for item "${item.sku}"`,
+        { available: wireRat(stock.available), requested: wireRat(quantity) },
+      );
+    }
+    if (item.trackSerials) {
       for (const serial of serials) {
         if (serial.itemId !== item.id || serial.locationId !== location.id || serial.status !== "in_stock") {
           throw new AccountingError(
@@ -2458,7 +2788,7 @@ export class InventoryStore implements InventoryPort {
         }))
       : [
           {
-            step: "reserve:0",
+            step: `reserve:${quantity.num.toString()}/${quantity.denom.toString()}:0`,
             fields: {
               movementType: "reservation",
               itemId: item.id,
@@ -2476,10 +2806,6 @@ export class InventoryStore implements InventoryPort {
             },
           },
         ];
-    const replay = await resolveReplayMovements(ctx.tx, scope, ctx, movementPlans);
-    if (replay) {
-      return { replayed: true, movements: replay, stock, serials: [], glTransaction: null };
-    }
     const updatedSerials: InventorySerialRecord[] = [];
     if (item.trackSerials) {
       const now = ctx.now.toISOString();
@@ -2523,35 +2849,125 @@ export class InventoryStore implements InventoryPort {
     const proposalId = optionalText(input.proposalId, "proposalId", 128);
     const memo = optionalText(input.memo, "memo", 1000);
     const movementDate = ctx.now.toISOString().slice(0, 10);
-    const stock = await getOrCreateStock(ctx.tx, ctx, scope, item.id, location.id);
-    if (compare(quantity, stock.qtyReserved) > 0) {
-      throw new AccountingError("E_INVENTORY_INSUFFICIENT_STOCK", "cannot release more stock than is reserved");
-    }
     const serialInputs = [
       ...(input.serialId ? [input.serialId] : []),
       ...(Array.isArray(input.serialIds) ? input.serialIds : []),
     ];
     const serialNumbers = parseSerialList(input.serialNumbers, "serialNumbers");
+    const explicitSerialRefs = serialInputs.length > 0 || serialNumbers.length > 0;
     let serials: InventorySerialRecord[] = [];
-    if (item.trackSerials) {
-      if (serialInputs.length > 0 || serialNumbers.length > 0) {
-        for (const serialId of serialInputs) {
-          const rows = await ctx.tx.query(
-            `SELECT * FROM inventory_serials WHERE id = ${ph(ctx.tx, 1)} AND company_id = ${ph(ctx.tx, 2)} AND book_id = ${ph(ctx.tx, 3)} LIMIT 1`,
-            [serialId, scope.companyId, scope.bookId],
+    if (item.trackSerials && explicitSerialRefs) {
+      for (const serialId of serialInputs) {
+        const rows = await ctx.tx.query(
+          `SELECT * FROM inventory_serials WHERE id = ${ph(ctx.tx, 1)} AND company_id = ${ph(ctx.tx, 2)} AND book_id = ${ph(ctx.tx, 3)} LIMIT 1`,
+          [serialId, scope.companyId, scope.bookId],
+        );
+        if (!rows[0]) throw new AccountingError("E_INVENTORY_NOT_FOUND", `inventory serial "${serialId}" not found`);
+        serials.push(mapSerial(rows[0]));
+      }
+      for (const serialNumber of serialNumbers) {
+        const rows = await ctx.tx.query(
+          `SELECT * FROM inventory_serials WHERE item_id = ${ph(ctx.tx, 1)} AND serial_number = ${ph(ctx.tx, 2)} AND company_id = ${ph(ctx.tx, 3)} AND book_id = ${ph(ctx.tx, 4)} LIMIT 1`,
+          [item.id, serialNumber, scope.companyId, scope.bookId],
+        );
+        if (!rows[0]) throw new AccountingError("E_INVENTORY_NOT_FOUND", `inventory serial "${serialNumber}" not found`);
+        serials.push(mapSerial(rows[0]));
+      }
+      const seen = new Set<string>();
+      for (const serial of serials) {
+        if (seen.has(serial.id)) throw new AccountingError("E_INVENTORY_SERIAL_CONFLICT", "duplicate serial reference in release");
+        seen.add(serial.id);
+      }
+    }
+    const existingMovements = await existingMovementsForOperation(ctx.tx, scope, ctx);
+    if (existingMovements.length > 0) {
+      let replay: InventoryMovementRecord[];
+      if (item.trackSerials) {
+        const integerQty = toIntegerBigInt(quantity, "quantity");
+        if (explicitSerialRefs) {
+          if (BigInt(serials.length) !== integerQty) {
+            throw new AccountingError(
+              "E_CONFLICT",
+              "idempotency key was reused with a different inventory payload (quantity)",
+              { field: "quantity" },
+            );
+          }
+          replay = orderReplayMovements(
+            ctx,
+            existingMovements,
+            serials.map((serial) => `release:${serial.serialNumber}`),
           );
-          if (!rows[0]) throw new AccountingError("E_INVENTORY_NOT_FOUND", `inventory serial "${serialId}" not found`);
-          serials.push(mapSerial(rows[0]));
-        }
-        for (const serialNumber of serialNumbers) {
-          const rows = await ctx.tx.query(
-            `SELECT * FROM inventory_serials WHERE item_id = ${ph(ctx.tx, 1)} AND serial_number = ${ph(ctx.tx, 2)} AND company_id = ${ph(ctx.tx, 3)} AND book_id = ${ph(ctx.tx, 4)} LIMIT 1`,
-            [item.id, serialNumber, scope.companyId, scope.bookId],
-          );
-          if (!rows[0]) throw new AccountingError("E_INVENTORY_NOT_FOUND", `inventory serial "${serialNumber}" not found`);
-          serials.push(mapSerial(rows[0]));
+          for (let index = 0; index < replay.length; index += 1) {
+            assertReplayMovementMatches(replay[index]!, {
+              movementType: "release",
+              itemId: item.id,
+              locationId: location.id,
+              serialId: serials[index]!.id,
+              qtyDelta: ZERO,
+              sourceType: "project_proposal",
+              sourceId: proposalId,
+              memo,
+            });
+          }
+        } else {
+          if (BigInt(existingMovements.length) !== integerQty) {
+            throw new AccountingError(
+              "E_CONFLICT",
+              "idempotency key was reused with a different inventory payload (quantity)",
+              { field: "quantity" },
+            );
+          }
+          replay = existingMovements;
+          for (const row of replay) {
+            if (!row.serialId) {
+              throw new AccountingError(
+                "E_CONFLICT",
+                `idempotency key "${row.idempotencyKey ?? ""}" was reused with a different inventory payload (serialId)`,
+                { idempotencyKey: row.idempotencyKey, field: "serialId" },
+              );
+            }
+            assertReplayMovementMatches(row, {
+              movementType: "release",
+              itemId: item.id,
+              locationId: location.id,
+              qtyDelta: ZERO,
+              sourceType: "project_proposal",
+              sourceId: proposalId,
+              memo,
+            });
+          }
         }
       } else {
+        replay = orderReplayMovements(ctx, existingMovements, [
+          `release:${quantity.num.toString()}/${quantity.denom.toString()}:0`,
+        ]);
+        assertReplayMovementMatches(replay[0]!, {
+          movementType: "release",
+          itemId: item.id,
+          locationId: location.id,
+          serialId: null,
+          qtyDelta: ZERO,
+          sourceType: "project_proposal",
+          sourceId: proposalId,
+          memo,
+        });
+      }
+      return {
+        replayed: true,
+        movements: replay,
+        stock: await queryStockRow(ctx.tx, scope, item.id, location.id),
+        serials: await loadReplaySerials(ctx.tx, scope, replay),
+        totalCost: ZERO,
+        glTransaction: replayGlTransaction(replay),
+      };
+    }
+
+    const stock = await getOrCreateStock(ctx.tx, ctx, scope, item.id, location.id);
+    if (compare(quantity, stock.qtyReserved) > 0) {
+      throw new AccountingError("E_INVENTORY_INSUFFICIENT_STOCK", "cannot release more stock than is reserved");
+    }
+    if (item.trackSerials) {
+      if (!explicitSerialRefs) {
         const integerQty = toIntegerBigInt(quantity, "quantity");
         const rows = await ctx.tx.query(
           `SELECT * FROM inventory_serials WHERE item_id = ${ph(ctx.tx, 1)} AND location_id = ${ph(ctx.tx, 2)} AND company_id = ${ph(ctx.tx, 3)} AND book_id = ${ph(ctx.tx, 4)} AND status = 'reserved'` +
@@ -2601,7 +3017,7 @@ export class InventoryStore implements InventoryPort {
         }))
       : [
           {
-            step: "release:0",
+            step: `release:${quantity.num.toString()}/${quantity.denom.toString()}:0`,
             fields: {
               movementType: "release",
               itemId: item.id,
@@ -2619,8 +3035,6 @@ export class InventoryStore implements InventoryPort {
             },
           },
         ];
-    const replay = await resolveReplayMovements(ctx.tx, scope, ctx, movementPlans);
-    if (replay) return { replayed: true, movements: replay, stock, serials: [], glTransaction: null };
     const updatedSerials: InventorySerialRecord[] = [];
     if (item.trackSerials) {
       const now = ctx.now.toISOString();
@@ -2648,18 +3062,43 @@ export class InventoryStore implements InventoryPort {
   }
 
   async getAvailableStock(inputOrCtx: unknown, maybeInput?: unknown): Promise<Rat> {
-    const input = (
-      maybeInput !== undefined
-        ? maybeInput
-        : inputOrCtx && typeof inputOrCtx === "object" && "tx" in inputOrCtx
-          ? { companyId: (inputOrCtx as InventoryExecutionContext).companyId, bookId: (inputOrCtx as InventoryExecutionContext).bookId }
-          : inputOrCtx
-    ) as { companyId?: string; bookId: string; itemId: string; locationId: string };
-    const scope = readScope(input);
-    const itemId = requiredText(input.itemId, "itemId", 128);
-    const locationId = requiredText(input.locationId, "locationId", 128);
-    const rows = await this.driver.query(
-      `SELECT * FROM inventory_stock WHERE item_id = ${ph(this.driver, 1)} AND location_id = ${ph(this.driver, 2)} AND company_id = ${ph(this.driver, 3)} AND book_id = ${ph(this.driver, 4)} LIMIT 1`,
+    let executor: Executor;
+    let scope: { companyId: string; bookId: string };
+    let itemId: string;
+    let locationId: string;
+    if (maybeInput !== undefined) {
+      assertContext(inputOrCtx);
+      const ctx = inputOrCtx;
+      if (!maybeInput || typeof maybeInput !== "object" || Array.isArray(maybeInput)) {
+        throw new AccountingError("E_CLI_ARGS", "getAvailableStock input must be an object");
+      }
+      const raw = maybeInput as {
+        readonly companyId?: string;
+        readonly bookId?: string;
+        readonly itemId?: unknown;
+        readonly locationId?: unknown;
+      };
+      scope = scopeFromInput(ctx, raw);
+      executor = ctx.tx;
+      itemId = requiredText(raw.itemId, "itemId", 128);
+      locationId = requiredText(raw.locationId, "locationId", 128);
+    } else {
+      if (!inputOrCtx || typeof inputOrCtx !== "object" || Array.isArray(inputOrCtx)) {
+        throw new AccountingError("E_CLI_ARGS", "getAvailableStock input must be an object");
+      }
+      const raw = inputOrCtx as {
+        readonly companyId?: string;
+        readonly bookId: string;
+        readonly itemId: string;
+        readonly locationId: string;
+      };
+      scope = readScope(raw);
+      executor = this.driver;
+      itemId = requiredText(raw.itemId, "itemId", 128);
+      locationId = requiredText(raw.locationId, "locationId", 128);
+    }
+    const rows = await executor.query(
+      `SELECT * FROM inventory_stock WHERE item_id = ${ph(executor, 1)} AND location_id = ${ph(executor, 2)} AND company_id = ${ph(executor, 3)} AND book_id = ${ph(executor, 4)} LIMIT 1`,
       [itemId, locationId, scope.companyId, scope.bookId],
     );
     if (!rows[0]) return ZERO;
@@ -2683,9 +3122,10 @@ export class InventoryStore implements InventoryPort {
   ): Promise<InventoryOperationResult> {
     assertContext(ctx);
     const scope = scopeFromInput(ctx, input);
-    const movementDate = input.movementDate
+    const movementDateInput = input.movementDate
       ? assertIsoDate(input.movementDate, "movementDate")
-      : ctx.now.toISOString().slice(0, 10);
+      : null;
+    const movementDate = movementDateInput ?? ctx.now.toISOString().slice(0, 10);
     const params: unknown[] = [scope.companyId, scope.bookId];
     let sql = `SELECT * FROM inventory_serials WHERE company_id = ${ph(ctx.tx, 1)} AND book_id = ${ph(ctx.tx, 2)}`;
     if (input.serialId) {
@@ -2697,17 +3137,57 @@ export class InventoryStore implements InventoryPort {
     } else {
       throw new AccountingError("E_CLI_ARGS", "serialId or serialNumber is required");
     }
-    if (input.itemId) {
-      params.push(requiredText(input.itemId, "itemId", 128));
-      sql += ` AND item_id = ${ph(ctx.tx, params.length)}`;
-    }
-    if (input.locationId) {
-      params.push(requiredText(input.locationId, "locationId", 128));
-      sql += ` AND location_id = ${ph(ctx.tx, params.length)}`;
-    }
     const rows = await ctx.tx.query(`${sql} LIMIT 1`, params as never[]);
     if (!rows[0]) throw new AccountingError("E_INVENTORY_NOT_FOUND", "inventory serial not found");
     const serial = mapSerial(rows[0]);
+    const memo = optionalText(input.memo, "memo", 1000);
+    const offsetIdInput = optionalText(input.offsetAccountId, "offsetAccountId", 128);
+    const existingMovements = await existingMovementsForOperation(ctx.tx, scope, ctx);
+    if (existingMovements.length > 0) {
+      const expectedItemId = input.itemId
+        ? requiredText(input.itemId, "itemId", 128)
+        : serial.itemId;
+      const expectedLocationId = input.locationId
+        ? requiredText(input.locationId, "locationId", 128)
+        : serial.locationId;
+      const replay = orderReplayMovements(ctx, existingMovements, [`return:${serial.serialNumber}`]);
+      assertReplayMovementMatches(replay[0]!, {
+        movementType: "adjustment",
+        itemId: expectedItemId,
+        locationId: expectedLocationId,
+        serialId: serial.id,
+        qtyDelta: neg(ONE),
+        sourceType: "serial_return",
+        sourceId: serial.id,
+        jobId: null,
+        memo,
+        ...(movementDateInput ? { movementDate: movementDateInput } : {}),
+      });
+      if (offsetIdInput) {
+        await assertReplayGlAccount(
+          ctx.tx,
+          scope,
+          replay[0]!.glTxId,
+          offsetIdInput,
+          "offsetAccountId",
+        );
+      }
+      return {
+        replayed: true,
+        movement: replay[0]!,
+        movements: replay,
+        stock: await queryStockRow(ctx.tx, scope, serial.itemId, serial.locationId),
+        serials: await loadReplaySerials(ctx.tx, scope, replay),
+        totalCost: abs(replay[0]!.totalCost),
+        glTransaction: replayGlTransaction(replay),
+      };
+    }
+    if (input.itemId && requiredText(input.itemId, "itemId", 128) !== serial.itemId) {
+      throw new AccountingError("E_INVENTORY_NOT_FOUND", "inventory serial not found");
+    }
+    if (input.locationId && requiredText(input.locationId, "locationId", 128) !== serial.locationId) {
+      throw new AccountingError("E_INVENTORY_NOT_FOUND", "inventory serial not found");
+    }
     if (serial.status !== "in_stock" && serial.status !== "reserved") {
       throw new AccountingError(
         "E_INVENTORY_SERIAL_CONFLICT",
@@ -2716,7 +3196,7 @@ export class InventoryStore implements InventoryPort {
     }
     const item = await loadItem(ctx.tx, scope, serial.itemId);
     const location = await loadLocation(ctx.tx, scope, serial.locationId);
-    const offsetId = optionalText(input.offsetAccountId, "offsetAccountId", 128) ?? item.cogsAccountId;
+    const offsetId = offsetIdInput ?? item.cogsAccountId;
     const offsetRow = await loadAccount(ctx.tx, scope, offsetId, "offsetAccountId");
     assertAccountType(offsetId, offsetRow, ["EXPENSE", "LIABILITY", "PAYABLE", "EQUITY"], "offsetAccountId");
     const cost = serial.unitCost;
@@ -2725,7 +3205,6 @@ export class InventoryStore implements InventoryPort {
     if (stock.qtyOnHand.num <= 0n || compare(stock.qtyReserved, reservedReduction) < 0) {
       throw new AccountingError("E_INVENTORY_INSUFFICIENT_STOCK", "cannot return a serial with no stock on hand");
     }
-    const memo = optionalText(input.memo, "memo", 1000);
     const plan: MovementPlan = {
       step: `return:${serial.serialNumber}`,
       fields: {
@@ -2744,10 +3223,6 @@ export class InventoryStore implements InventoryPort {
         movementDate,
       },
     };
-    const replay = await resolveReplayMovements(ctx.tx, scope, ctx, [plan]);
-    if (replay) {
-      return { replayed: true, movement: replay[0]!, movements: replay, stock, serials: [], totalCost: cost, glTransaction: null };
-    }
     const glTransaction = await this.postGl(ctx, scope, options, {
       step: `return:${serial.id}:gl`,
       postDate: movementDate,
@@ -2813,6 +3288,12 @@ export class InventoryStore implements InventoryPort {
         : stock?.qtyOnHand ?? ZERO;
     const countedQty = input.countedQty !== undefined ? parseNonNegativeRat(input.countedQty, "countedQty") : expectedQty;
     const varianceQty = sub(countedQty, expectedQty, "count variance");
+    if (item.trackSerials && varianceQty.num !== 0n) {
+      throw new AccountingError(
+        "E_INVENTORY_IMMUTABLE",
+        `serialized item "${item.sku}" cannot have a non-zero inventory count variance`,
+      );
+    }
     let varianceCost = ZERO;
     if (varianceQty.num !== 0n) {
       if (expectedQty.num > 0n && stock && compare(stock.qtyOnHand, expectedQty) === 0 && countedQty.num === 0n) {
@@ -3119,6 +3600,12 @@ export class InventoryStore implements InventoryPort {
     const prepared: PreparedCountLine[] = [];
     for (const line of lines) {
       const item = await loadItem(ctx.tx, scope, line.itemId);
+      if (item.trackSerials && line.varianceQty.num !== 0n) {
+        throw new AccountingError(
+          "E_INVENTORY_IMMUTABLE",
+          `serialized item "${item.sku}" cannot have a non-zero inventory count variance`,
+        );
+      }
       const stock = await getOrCreateStock(ctx.tx, ctx, scope, item.id, existing.locationId);
       if (!equal(stock.qtyOnHand, line.expectedQty)) {
         throw new AccountingError(
@@ -3129,6 +3616,13 @@ export class InventoryStore implements InventoryPort {
       }
       const newQty = add(stock.qtyOnHand, line.varianceQty, "count new qty");
       if (newQty.num < 0n) throw new AccountingError("E_INVENTORY_INSUFFICIENT_STOCK", "count variance would make stock negative");
+      if (compare(newQty, stock.qtyReserved) < 0) {
+        throw new AccountingError(
+          "E_INVENTORY_INSUFFICIENT_STOCK",
+          `count variance for item "${item.sku}" would reduce stock below reserved quantity`,
+          { newQty: wireRat(newQty), qtyReserved: wireRat(stock.qtyReserved) },
+        );
+      }
       let varianceCost = line.varianceCost;
       if (line.varianceQty.num !== 0n) {
         if (newQty.num === 0n && stock.qtyOnHand.num > 0n) {

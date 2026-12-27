@@ -199,6 +199,11 @@ function bodyValue(body: Record<string, unknown>, ...keys: string[]): unknown {
   return undefined;
 }
 
+function withoutScopeFields(body: Record<string, unknown>): Record<string, unknown> {
+  const { companyId: _companyId, bookId: _bookId, ...rest } = body;
+  return rest;
+}
+
 function requireIdempotencyKey(context: InventoryRouteContext, body: Record<string, unknown>): string | undefined {
   const fromBody = bodyString(body, "idempotencyKey", "idempotency_key");
   if (fromBody) return fromBody;
@@ -415,7 +420,7 @@ async function handleInventoryRoute(context: InventoryRouteContext): Promise<boo
       const body = await readJsonBody(context.request);
       const location = await runMutation(context, store, "inventory:manage", body, (ctx) =>
         store.updateLocation(ctx, {
-          ...(body as Record<string, unknown>),
+          ...withoutScopeFields(body),
           id,
         } as never),
       );
@@ -481,7 +486,7 @@ async function handleInventoryRoute(context: InventoryRouteContext): Promise<boo
       const body = await readJsonBody(context.request);
       const item = await runMutation(context, store, "inventory:manage", body, (ctx) =>
         store.updateItem(ctx, {
-          ...(body as Record<string, unknown>),
+          ...withoutScopeFields(body),
           id,
         } as never),
       );
@@ -580,7 +585,9 @@ async function handleInventoryRoute(context: InventoryRouteContext): Promise<boo
               : {}),
           ...(body.serialNumbers !== undefined ? { serialNumbers: body.serialNumbers as never } : {}),
           ...(body.memo !== undefined ? { memo: body.memo as string | null } : {}),
-          ...(body.createdBy !== undefined ? { createdBy: body.createdBy as string | null } : {}),
+          ...(body.createdBy !== undefined && !context.state.authActive
+            ? { createdBy: body.createdBy as string | null }
+            : {}),
         },
         options,
       ),
@@ -709,7 +716,9 @@ async function handleInventoryRoute(context: InventoryRouteContext): Promise<boo
             reason: body.reason as string,
             expenseAccountId: body.expenseAccountId as string,
             ...(body.memo !== undefined ? { memo: body.memo as string | null } : {}),
-            ...(body.createdBy !== undefined ? { createdBy: body.createdBy as string | null } : {}),
+            ...(body.createdBy !== undefined && !context.state.authActive
+              ? { createdBy: body.createdBy as string | null }
+              : {}),
             ...(Array.isArray(body.lines) ? { lines: body.lines as never } : {}),
           }),
         );
@@ -728,7 +737,7 @@ async function handleInventoryRoute(context: InventoryRouteContext): Promise<boo
       if (method === "PATCH") {
         const body = await readJsonBody(context.request);
         const count = await runMutation(context, store, "inventory:manage", body, (ctx) =>
-          store.updateCount(ctx, { ...(body as Record<string, unknown>), id } as never),
+          store.updateCount(ctx, { ...withoutScopeFields(body), id } as never),
         );
         sendJson(res, 200, { count });
         return true;
@@ -740,7 +749,9 @@ async function handleInventoryRoute(context: InventoryRouteContext): Promise<boo
       const count = await runMutation(context, store, "inventory:manage", body, (ctx) =>
         store.approveCount(ctx, id, {
           ...(body.expectedVersion !== undefined ? { expectedVersion: Number(body.expectedVersion) } : {}),
-          ...(body.approvedBy !== undefined ? { approvedBy: body.approvedBy as string | null } : {}),
+          ...(body.approvedBy !== undefined && !context.state.authActive
+            ? { approvedBy: body.approvedBy as string | null }
+            : {}),
         }),
       );
       sendJson(res, 200, { count });

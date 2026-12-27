@@ -718,19 +718,12 @@ export async function buildInventorySerialsPayload(
   }
   sql += " ORDER BY i.sku, s.serial_number, s.id";
   const serialRows = await driver.query(sql, params as never[]);
-  const activeCostByKey = new Map<string, Rat>();
-  let activeSerialCost = ZERO;
   const rows: InventorySerialRow[] = [];
   for (const row of serialRows) {
     const status = String(row.status) as InventorySerialRow["status"];
     const unitCost = rowRat(row, "unit_cost");
     const itemId = String(row.item_id);
     const locationId = String(row.location_id);
-    if (status === "in_stock" || status === "reserved") {
-      const key = `${itemId}\u0000${locationId}`;
-      activeCostByKey.set(key, add(activeCostByKey.get(key) ?? ZERO, unitCost, "active serial cost"));
-      activeSerialCost = add(activeSerialCost, unitCost, "active serial total");
-    }
     rows.push({
       serialId: String(row.id),
       itemId,
@@ -749,13 +742,47 @@ export async function buildInventorySerialsPayload(
     });
   }
   // Serialized invariant: active serials' unit cost equals stock total cost per
-  // item/location; returned/issued serials are out of stock and excluded.
-  const stockRows = await driver.query(
+  // item/location across the requested item/location scope, independent of any
+  // display-only status filter. Returned/issued serials are out of stock.
+  const activeParams: unknown[] = [input.companyId, input.bookId, boolParam(driver, true)];
+  let activeSql =
+    `SELECT s.item_id, s.location_id, s.unit_cost_num, s.unit_cost_denom FROM inventory_serials s ` +
+    `JOIN inventory_items i ON i.id = s.item_id WHERE s.company_id = ${ph(driver, 1)} AND s.book_id = ${ph(driver, 2)} ` +
+    `AND i.track_serials = ${ph(driver, 3)} AND s.status IN ('in_stock', 'reserved')`;
+  if (input.itemId) {
+    activeParams.push(input.itemId);
+    activeSql += ` AND s.item_id = ${ph(driver, activeParams.length)}`;
+  }
+  if (input.locationId) {
+    activeParams.push(input.locationId);
+    activeSql += ` AND s.location_id = ${ph(driver, activeParams.length)}`;
+  }
+  activeSql += " ORDER BY s.item_id, s.location_id, s.id";
+  const activeRows = await driver.query(activeSql, activeParams as never[]);
+  const activeCostByKey = new Map<string, Rat>();
+  let activeSerialCost = ZERO;
+  let activeSerialCount = 0;
+  for (const row of activeRows) {
+    const key = `${String(row.item_id)}\u0000${String(row.location_id)}`;
+    const unitCost = rowRat(row, "unit_cost");
+    activeCostByKey.set(key, add(activeCostByKey.get(key) ?? ZERO, unitCost, "active serial cost"));
+    activeSerialCost = add(activeSerialCost, unitCost, "active serial total");
+    activeSerialCount += 1;
+  }
+  const stockParams: unknown[] = [input.companyId, input.bookId, boolParam(driver, true)];
+  let stockSql =
     `SELECT s.item_id, s.location_id, s.total_cost_num, s.total_cost_denom FROM inventory_stock s ` +
-      `JOIN inventory_items i ON i.id = s.item_id WHERE s.company_id = ${ph(driver, 1)} AND s.book_id = ${ph(driver, 2)} ` +
-      `AND i.track_serials = ${ph(driver, 3)}`,
-    [input.companyId, input.bookId, boolParam(driver, true)],
-  );
+    `JOIN inventory_items i ON i.id = s.item_id WHERE s.company_id = ${ph(driver, 1)} AND s.book_id = ${ph(driver, 2)} ` +
+    `AND i.track_serials = ${ph(driver, 3)}`;
+  if (input.itemId) {
+    stockParams.push(input.itemId);
+    stockSql += ` AND s.item_id = ${ph(driver, stockParams.length)}`;
+  }
+  if (input.locationId) {
+    stockParams.push(input.locationId);
+    stockSql += ` AND s.location_id = ${ph(driver, stockParams.length)}`;
+  }
+  const stockRows = await driver.query(stockSql, stockParams as never[]);
   const stockCostByKey = new Map<string, Rat>();
   let stockCost = ZERO;
   for (const row of stockRows) {
@@ -776,7 +803,6 @@ export async function buildInventorySerialsPayload(
       );
     }
   }
-  const activeCount = rows.filter((row) => row.status === "in_stock" || row.status === "reserved").length;
   return {
     schema: "sure-accounting-inventory-report/1",
     reportType: "inventory-serials",
@@ -791,7 +817,7 @@ export async function buildInventorySerialsPayload(
     rows,
     totals: {
       serialCount: rows.length,
-      activeSerialCount: activeCount,
+      activeSerialCount,
       activeSerialCost: wireRat(activeSerialCost),
       activeSerialCostDisplay: formatMoney(activeSerialCost),
       stockCost: wireRat(stockCost),
