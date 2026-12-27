@@ -490,6 +490,8 @@ test("Stage 3 projects: convertToInvoice is draft SoD-preserving, issues invento
   );
   assert.equal(replay.replayed, true);
   assert.equal(replay.invoice.id, converted.invoice.id);
+  assert.deepEqual(replay.timeEntriesBilled, converted.timeEntriesBilled);
+  assert.deepEqual(replay.expensesBilled, converted.expensesBilled);
   assert.equal(await count(driver, "sales_commissions"), 2);
   assert.equal(await count(driver, "inventory_movements", "movement_type = 'issue'"), 1);
   await assert.rejects(
@@ -565,8 +567,21 @@ test("Stage 3 projects: draft conversion compensation restores inventory/COGS, v
     }),
   );
   assertRat(await glBalance(driver, env.accounts["5010"], env.scope.companyId, env.scope.bookId), "1200");
+  await assert.rejects(
+    () =>
+      env.projRun("controller-1", (ctx) =>
+        env.projects.compensateConvertedInvoice(ctx, proposal.id, {
+          expectedVersion: converted.proposal.version + 1,
+          postDate: "2026-12-13",
+        }),
+      ),
+    (error) => conflict(error) && error.code === "E_CONFLICT",
+  );
   const compensated = await env.projRun("controller-1", (ctx) =>
-    env.projects.compensateConvertedInvoice(ctx, proposal.id, { postDate: "2026-12-13" }),
+    env.projects.compensateConvertedInvoice(ctx, proposal.id, {
+      expectedVersion: converted.proposal.version,
+      postDate: "2026-12-13",
+    }),
   );
   assert.equal(compensated.proposal.status, "won");
   assert.equal(compensated.proposal.convertedInvoiceId, null);
@@ -650,16 +665,12 @@ test("Stage 3 projects: concurrent conversion and commission payout races yield 
     salesEmployeeId: payroll.employee.id,
     proposalNumber: "RACE-1",
   });
+  const convertOptions = { issueDate: "2026-12-12", dueDate: "2027-01-12" };
   const attemptConvert = (key) =>
     env.projRun(
       "converter",
-      (ctx) =>
-        env.projects.convertToInvoice(ctx, proposal.id, {
-          issueDate: "2026-12-12",
-          dueDate: "2027-01-12",
-          invoiceNumber: `RACE-INV-${key}`,
-        }),
-      { idempotencyKey: key },
+      (ctx) => env.projects.convertToInvoice(ctx, proposal.id, convertOptions),
+      key ? { idempotencyKey: key } : {},
     );
   const settled = await Promise.allSettled([attemptConvert("race-a"), attemptConvert("race-b")]);
   const fulfilled = settled.filter((entry) => entry.status === "fulfilled");
@@ -668,9 +679,37 @@ test("Stage 3 projects: concurrent conversion and commission payout races yield 
   assert.equal(rejected.length, 1);
   assert.equal(rejected[0].reason instanceof AccountingError, true);
   assert.equal(rejected[0].reason.httpStatus, 409);
-  assert.ok(["E_PROJECT_ALREADY_BILLED", "E_CONFLICT"].includes(rejected[0].reason.code));
+  assert.equal(rejected[0].reason.code, "E_PROJECT_ALREADY_BILLED");
   assert.equal(await count(driver, "invoices"), 1);
   assert.equal(await count(driver, "sales_commissions"), 2);
+
+  // Missing idempotency keys with identical options: same 1-winner/409 outcome.
+  const secondProposal = await createWonProposal(driver, env, {
+    salesEmployeeId: payroll.employee.id,
+    proposalNumber: "RACE-MISSING-KEYS",
+    lines: [
+      {
+        lineType: "service",
+        description: "No-key race service",
+        accountId: env.accounts["4020"],
+        quantity: "1",
+        unitPrice: "100",
+        commissionable: false,
+      },
+    ],
+  });
+  const attemptNoKey = () =>
+    env.projRun("converter", (ctx) =>
+      env.projects.convertToInvoice(ctx, secondProposal.proposal.id, convertOptions),
+    );
+  const settledNoKey = await Promise.allSettled([attemptNoKey(), attemptNoKey()]);
+  const fulfilledNoKey = settledNoKey.filter((entry) => entry.status === "fulfilled");
+  const rejectedNoKey = settledNoKey.filter((entry) => entry.status === "rejected");
+  assert.equal(fulfilledNoKey.length, 1, "expected exactly one missing-key conversion winner");
+  assert.equal(rejectedNoKey.length, 1);
+  assert.equal(rejectedNoKey[0].reason instanceof AccountingError, true);
+  assert.equal(rejectedNoKey[0].reason.httpStatus, 409);
+  assert.equal(rejectedNoKey[0].reason.code, "E_PROJECT_ALREADY_BILLED");
 
   // Commission payout race: both attempt to pay the same commission; one 409.
   const [c1, c2] = await env.projects.listCommissions({
@@ -1328,4 +1367,196 @@ test("Stage 3 projects: standalone T&E billing and manual/retail commission flow
   assert.equal(statement.rows.length, 1);
   assert.equal(statement.rows[0].commissionType, "retail");
   assertRat(statement.totals.amount, "10");
+});
+
+
+test("REV-S3-003: standalone projects-without-inventory compensation succeeds", async (t) => {
+  ensurePiiEnv();
+  const dir = tempDir(t);
+  const driver = await openDriver({ engine: "sqlite", path: join(dir, "standalone-comp.db") });
+  t.after(() => driver.close());
+  const env = await setupProjects(driver, {
+    companyId: "solo-co",
+    modules: ["multi-company", "subledgers", "advanced-gl", "projects"],
+    noPayroll: true,
+    noInventory: true,
+    skipPayrollAccounts: true,
+    companyModules: { inventory: false, payroll: false, projects: true },
+    payrollEnabled: false,
+    inventoryEnabled: false,
+  });
+  const proposal = await createSentProposal(driver, env, {
+    proposalNumber: "SOLO-COMP-1",
+    tax: "0",
+    lines: [
+      {
+        lineType: "service",
+        description: "Standalone service",
+        accountId: env.accounts["4020"],
+        quantity: "1",
+        unitPrice: "500",
+        commissionable: false,
+      },
+    ],
+  });
+  const won = await env.projRun("approver", (ctx) =>
+    env.projects.winProposal(ctx, proposal.id, {
+      jobCode: "SOLO-COMP-JOB",
+      jobName: "Standalone Comp Job",
+      reserveInventory: false,
+    }),
+  );
+  const te = await env.projRun("clerk", (ctx) =>
+    env.projects.createTimeEntry(ctx, {
+      jobId: won.job.id,
+      employeeId: "staff-code-9",
+      workDate: "2026-12-11",
+      hours: "1",
+      costRate: "40",
+      billRate: "100",
+      billable: true,
+      status: "approved",
+      description: "Standalone labor",
+    }),
+  );
+  const converted = await env.projRun("converter", (ctx) =>
+    env.projects.convertToInvoice(ctx, proposal.id, {
+      issueDate: "2026-12-12",
+      dueDate: "2027-01-12",
+    }),
+  );
+  assert.equal(converted.invoice.status, "draft");
+  assert.equal(converted.inventoryIssue, null);
+  assert.deepEqual(converted.timeEntriesBilled, [te.id]);
+  const compensated = await env.projRun("controller", (ctx) =>
+    env.projects.compensateConvertedInvoice(ctx, proposal.id, {
+      expectedVersion: converted.proposal.version,
+    }),
+  );
+  assert.equal(compensated.proposal.status, "won");
+  assert.equal(compensated.invoice.status, "voided");
+  assert.equal(compensated.glTransaction, null);
+  assertRat(compensated.reversedInventoryCost, "0");
+  assert.deepEqual(compensated.unlinkedTimeEntries, [te.id]);
+  const teRow = (await driver.query("SELECT status, invoice_id FROM project_time_entries WHERE id = ?", [te.id]))[0];
+  assert.equal(teRow.status, "approved");
+  assert.equal(teRow.invoice_id, null);
+});
+
+test("REV-S3-004: serialId must match proposal itemId and locationId", async (t) => {
+  ensurePiiEnv();
+  const dir = tempDir(t);
+  const driver = await openDriver({ engine: "sqlite", path: join(dir, "serial-consistency.db") });
+  t.after(() => driver.close());
+  const env = await setupProjects(driver, { companyId: "proj-co" });
+  const chiller = await seedInventoryChiller(driver, env);
+  const otherLocation = await env.invRun("clerk", (ctx) =>
+    env.inventory.createLocation(ctx, {
+      code: "WH-OTHER",
+      name: "Other Warehouse",
+      locationType: "warehouse",
+    }),
+  );
+  const otherItem = await env.invRun("clerk", (ctx) =>
+    env.inventory.createItem(ctx, {
+      sku: "OTHER-ITEM",
+      name: "Other Item",
+      itemType: "equipment",
+      costingMethod: "specific_id",
+      trackSerials: true,
+      defaultCost: "100",
+      unitPrice: "200",
+      assetAccountId: env.accounts["1200"],
+      cogsAccountId: env.accounts["5010"],
+    }),
+  );
+  const base = makeProposalInput(env, { chiller, proposalNumber: "SERIAL-BAD-LOC" });
+  await assert.rejects(
+    () =>
+      env.projRun("clerk", (ctx) =>
+        env.projects.createProposal(ctx, {
+          ...base,
+          lines: [
+            {
+              ...base.lines[0],
+              itemId: chiller.item.id,
+              locationId: otherLocation.id,
+              serialId: chiller.serial.id,
+            },
+          ],
+        }),
+      ),
+    (error) =>
+      error instanceof AccountingError &&
+      error.code === "E_INVENTORY_SERIAL_CONFLICT" &&
+      error.httpStatus === 409,
+  );
+  const baseItem = makeProposalInput(env, { chiller, proposalNumber: "SERIAL-BAD-ITEM" });
+  await assert.rejects(
+    () =>
+      env.projRun("clerk", (ctx) =>
+        env.projects.createProposal(ctx, {
+          ...baseItem,
+          lines: [
+            {
+              ...baseItem.lines[0],
+              itemId: otherItem.id,
+              locationId: chiller.location.id,
+              serialId: chiller.serial.id,
+            },
+          ],
+        }),
+      ),
+    (error) =>
+      error instanceof AccountingError &&
+      error.code === "E_INVENTORY_SERIAL_CONFLICT" &&
+      error.httpStatus === 409,
+  );
+  assert.equal(await count(driver, "project_proposals"), 0);
+});
+
+test("REV-S3-004: transaction-bound module lookup works without deadlock using stored company modules", async (t) => {
+  ensurePiiEnv();
+  const dir = tempDir(t);
+  const driver = await openDriver({ engine: "sqlite", path: join(dir, "tx-module-lookup.db") });
+  t.after(() => driver.close());
+  const env = await setupProjects(driver, { companyId: "proj-co" });
+  const chiller = await seedInventoryChiller(driver, env);
+  const payroll = await seedPayrollEmployee(driver, env);
+  await driver.execute(
+    "UPDATE companies SET enabled_modules_json = ? WHERE id = ?",
+    [JSON.stringify({ inventory: true, payroll: true, projects: true, selfEmployedTax: false }), env.scope.companyId],
+  );
+  const unconfigured = new ProjectsStore({ driver, accountingStore: env.accountingStore });
+  const proposal = await env.projRun(
+    "clerk",
+    (ctx) =>
+      unconfigured.createProposal(
+        ctx,
+        makeProposalInput(env, {
+          chiller,
+          salesEmployeeId: payroll.employee.id,
+          proposalNumber: "TX-MOD-1",
+        }),
+      ),
+    { idempotencyKey: "tx-mod-proposal" },
+  );
+  const sent = await env.projRun("clerk", (ctx) => unconfigured.sendProposal(ctx, proposal.id));
+  assert.equal(sent.status, "sent");
+  const won = await env.projRun("approver", (ctx) =>
+    unconfigured.winProposal(ctx, proposal.id, {
+      jobCode: "TX-MOD-JOB",
+      jobName: "Tx Module Job",
+    }),
+  );
+  assert.equal(won.proposal.status, "won");
+  assert.equal(won.reservations[0].serials[0].status, "reserved");
+  const converted = await env.projRun("converter", (ctx) =>
+    unconfigured.convertToInvoice(ctx, proposal.id, {
+      issueDate: "2026-12-12",
+      dueDate: "2027-01-12",
+    }),
+  );
+  assert.equal(converted.invoice.status, "draft");
+  assert.equal(converted.inventoryIssue.totalCost.num, 1200n);
 });

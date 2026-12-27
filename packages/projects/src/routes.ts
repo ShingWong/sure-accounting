@@ -415,7 +415,7 @@ export async function handleOptionalApiRoute(context: Record<string, unknown>): 
     const result = await runMutation(
       route,
       store,
-      ["payroll:prepare", "project:manage", "payroll:approve", "payroll:post"],
+      ["payroll:prepare", "payroll:approve", "payroll:post"],
       body,
       (ctx) =>
         store.pullApprovedForPayroll(ctx, runId, {
@@ -629,7 +629,9 @@ export async function handleOptionalApiRoute(context: Record<string, unknown>): 
       }
       if (method === "POST") {
         const body = await readJsonBody(route.request);
-        const entry = await runMutation(route, store, "project:manage", body, (ctx) =>
+        const actions =
+          body.status === "approved" ? ["project:manage", "project:approve"] : "project:manage";
+        const entry = await runMutation(route, store, actions, body, (ctx) =>
           store.createTimeEntry(ctx, cleanBody(body) as never),
         );
         sendJson(res, 200, { timeEntry: entry });
@@ -646,7 +648,9 @@ export async function handleOptionalApiRoute(context: Record<string, unknown>): 
       }
       if (method === "PATCH") {
         const body = await readJsonBody(route.request);
-        const entry = await runMutation(route, store, "project:manage", body, (ctx, options) =>
+        const actions =
+          body.status === "approved" ? ["project:manage", "project:approve"] : "project:manage";
+        const entry = await runMutation(route, store, actions, body, (ctx, options) =>
           store.updateTimeEntry(ctx, { ...cleanBody(body), id } as never, options),
         );
         sendJson(res, 200, { timeEntry: entry });
@@ -698,7 +702,9 @@ export async function handleOptionalApiRoute(context: Record<string, unknown>): 
       }
       if (method === "POST") {
         const body = await readJsonBody(route.request);
-        const expense = await runMutation(route, store, "project:manage", body, (ctx) =>
+        const actions =
+          body.status === "approved" ? ["project:manage", "project:approve"] : "project:manage";
+        const expense = await runMutation(route, store, actions, body, (ctx) =>
           store.createExpense(ctx, cleanBody(body) as never),
         );
         sendJson(res, 200, { expense });
@@ -715,7 +721,9 @@ export async function handleOptionalApiRoute(context: Record<string, unknown>): 
       }
       if (method === "PATCH") {
         const body = await readJsonBody(route.request);
-        const expense = await runMutation(route, store, "project:manage", body, (ctx, options) =>
+        const actions =
+          body.status === "approved" ? ["project:manage", "project:approve"] : "project:manage";
+        const expense = await runMutation(route, store, actions, body, (ctx, options) =>
           store.updateExpense(ctx, { ...cleanBody(body), id } as never, options),
         );
         sendJson(res, 200, { expense });

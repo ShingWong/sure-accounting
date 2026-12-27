@@ -117,6 +117,7 @@ test("Stage 3 projects routes: module gating, RBAC, quote doc, reports, portfoli
   for (const [key, email, role] of [
     ["owner", "proj-owner@example.test", "company_owner"],
     ["clerk", "proj-clerk@example.test", "bookkeeper"],
+    ["apclerk", "proj-apclerk@example.test", "ap_ar_clerk"],
     ["controller", "proj-controller@example.test", "controller"],
     ["auditor", "proj-auditor@example.test", "auditor"],
   ]) {
@@ -155,6 +156,8 @@ test("Stage 3 projects routes: module gating, RBAC, quote doc, reports, portfoli
   assert.equal((await auditor.login(users.auditor.email, password)).status, 200);
   const clerk = client(base);
   assert.equal((await clerk.login(users.clerk.email, password)).status, 200);
+  const apclerk = client(base);
+  assert.equal((await apclerk.login(users.apclerk.email, password)).status, 200);
   const controller = client(base);
   assert.equal((await controller.login(users.controller.email, password)).status, 200);
 
@@ -231,7 +234,42 @@ test("Stage 3 projects routes: module gating, RBAC, quote doc, reports, portfoli
   assert.equal(won.status, 200, won.text);
   const jobId = won.body.data.job.id;
 
-  // T&E create/approve as clerk; convert invoice as controller.
+  // T&E approval bypass guard: bookkeeper/ap_ar_clerk cannot set status approved
+  // via POST/PATCH; approval must use the /approve route by project:approve.
+  for (const c of [clerk, apclerk]) {
+    const deniedTimeApproved = await c.request("/api/projects/time", {
+      method: "POST",
+      body: {
+        jobId,
+        employeeId: payrollSeed.employee.id,
+        workDate: "2026-12-11",
+        hours: "1",
+        costRate: "40",
+        billRate: "100",
+        billable: true,
+        status: "approved",
+        description: "Denied approved on create",
+      },
+    });
+    assert.equal(deniedTimeApproved.status, 403, deniedTimeApproved.text);
+    assert.equal(deniedTimeApproved.body.code, "E_AUTH_DENIED");
+    const deniedExpenseApproved = await c.request("/api/projects/expenses", {
+      method: "POST",
+      body: {
+        jobId,
+        employeeId: payrollSeed.employee.id,
+        expenseDate: "2026-12-11",
+        category: "material",
+        cost: "50",
+        billable: true,
+        status: "approved",
+        description: "Denied approved expense on create",
+      },
+    });
+    assert.equal(deniedExpenseApproved.status, 403, deniedExpenseApproved.text);
+    assert.equal(deniedExpenseApproved.body.code, "E_AUTH_DENIED");
+  }
+  // Clerk creates draft T&E and controller approves via explicit /approve route.
   const te = await clerk.request("/api/projects/time", {
     method: "POST",
     body: {
@@ -242,13 +280,63 @@ test("Stage 3 projects routes: module gating, RBAC, quote doc, reports, portfoli
       costRate: "40",
       billRate: "100",
       billable: true,
-      status: "approved",
       description: "Route labor",
       createdBy: "spoofed",
     },
   });
   assert.equal(te.status, 200, te.text);
   assert.equal(te.body.data.timeEntry.createdBy, users.clerk.id);
+  assert.equal(te.body.data.timeEntry.status, "draft");
+  const timeId = te.body.data.timeEntry.id;
+  for (const c of [clerk, apclerk]) {
+    const deniedPatchTime = await c.request(`/api/projects/time/${timeId}`, {
+      method: "PATCH",
+      body: { status: "approved" },
+    });
+    assert.equal(deniedPatchTime.status, 403, deniedPatchTime.text);
+    assert.equal(deniedPatchTime.body.code, "E_AUTH_DENIED");
+  }
+  const approvedTime = await controller.request(`/api/projects/time/${timeId}/approve`, {
+    method: "POST",
+    body: {},
+  });
+  assert.equal(approvedTime.status, 200, approvedTime.text);
+  assert.equal(approvedTime.body.data.timeEntry.status, "approved");
+  assert.equal(approvedTime.body.data.timeEntry.approvedBy, users.controller.id);
+
+  const draftExpense = await clerk.request("/api/projects/expenses", {
+    method: "POST",
+    body: {
+      jobId,
+      employeeId: payrollSeed.employee.id,
+      expenseDate: "2026-12-11",
+      category: "material",
+      cost: "100",
+      markupBps: 2000,
+      billable: true,
+      reimbursable: true,
+      description: "Route material",
+    },
+  });
+  assert.equal(draftExpense.status, 200, draftExpense.text);
+  const expenseId = draftExpense.body.data.expense.id;
+  assert.equal(draftExpense.body.data.expense.status, "draft");
+  for (const c of [clerk, apclerk]) {
+    const deniedPatchExpense = await c.request(`/api/projects/expenses/${expenseId}`, {
+      method: "PATCH",
+      body: { status: "approved" },
+    });
+    assert.equal(deniedPatchExpense.status, 403, deniedPatchExpense.text);
+    assert.equal(deniedPatchExpense.body.code, "E_AUTH_DENIED");
+  }
+  const approvedExpense = await controller.request(`/api/projects/expenses/${expenseId}/approve`, {
+    method: "POST",
+    body: {},
+  });
+  assert.equal(approvedExpense.status, 200, approvedExpense.text);
+  assert.equal(approvedExpense.body.data.expense.status, "approved");
+  assert.equal(approvedExpense.body.data.expense.approvedBy, users.controller.id);
+
   const converted = await controller.request(
     `/api/projects/proposals/${proposal.id}/convert-invoice`,
     {
@@ -312,6 +400,15 @@ test("Stage 3 projects routes: module gating, RBAC, quote doc, reports, portfoli
   assert.equal(pco.summary.projects.proposalCount, 1);
   assert.equal(pco.summary.projects.billedProposalCount, 1);
 
+  // pull-projects requires payroll approval/post/prepare permissions; bookkeeper/ap_ar_clerk denied.
+  for (const c of [clerk, apclerk]) {
+    const deniedPull = await c.request(`/api/payroll/runs/${run.id}/pull-projects`, {
+      method: "POST",
+      body: { commissionIds: [commission.id] },
+    });
+    assert.equal(deniedPull.status, 403, deniedPull.text);
+    assert.equal(deniedPull.body.code, "E_AUTH_DENIED");
+  }
   // pull-projects integration hook links approved commission into payroll run.
   const pull = await owner.request(`/api/payroll/runs/${run.id}/pull-projects`, {
     method: "POST",
@@ -360,4 +457,94 @@ test("Stage 3 projects route MFA step-up check fails closed for commission appro
       }),
     (error) => error instanceof AccountingError && error.code === "E_MFA_REQUIRED",
   );
+});
+
+
+test("Stage 3 projects route MFA step-up blocks unverified project:approve time approval", async () => {
+  const response = {
+    headersSent: false,
+    writeHead() {},
+    end() {},
+  };
+  await assert.rejects(
+    () =>
+      handleOptionalApiRoute({
+        method: "POST",
+        path: "/api/projects/time/t1/approve",
+        url: new URL("http://localhost/api/projects/time/t1/approve"),
+        scope: { companyId: "c", bookId: "b", roles: ["controller"] },
+        companyModules: { inventory: true, payroll: true, projects: true, selfEmployedTax: false },
+        request: { async *[Symbol.asyncIterator]() {} },
+        response,
+        state: {
+          driver: {},
+          store: {},
+          authActive: true,
+          auth: {
+            authorize: async () => {},
+            isMfaEnabled: () => true,
+            mfaRequirement: async () => ({ required: false }),
+          },
+        },
+        context: {
+          authActive: true,
+          session: {
+            identity: { id: "controller-user", roles: ["controller"] },
+            mfaVerified: undefined,
+          },
+        },
+      }),
+    (error) => error instanceof AccountingError && error.code === "E_MFA_REQUIRED",
+  );
+});
+
+
+async function assertStatusApprovedRequiresMfa(method, path) {
+  const body = JSON.stringify({ status: "approved" });
+  const response = {
+    headersSent: false,
+    writeHead() {},
+    end() {},
+  };
+  await assert.rejects(
+    () =>
+      handleOptionalApiRoute({
+        method,
+        path,
+        url: new URL(`http://localhost${path}`),
+        scope: { companyId: "c", bookId: "b", roles: ["controller"] },
+        companyModules: { inventory: true, payroll: true, projects: true, selfEmployedTax: false },
+        request: {
+          async *[Symbol.asyncIterator]() {
+            yield Buffer.from(body, "utf8");
+          },
+        },
+        response,
+        state: {
+          driver: {},
+          store: {},
+          authActive: true,
+          auth: {
+            authorize: async () => {},
+            isMfaEnabled: () => true,
+            mfaRequirement: async () => ({ required: false }),
+          },
+        },
+        context: {
+          authActive: true,
+          session: {
+            identity: { id: "controller-user", roles: ["controller"] },
+            mfaVerified: false,
+          },
+        },
+      }),
+    (error) => error instanceof AccountingError && error.code === "E_MFA_REQUIRED",
+  );
+}
+
+test("Stage 3 projects route MFA step-up blocks status-approved T&E POST/PATCH bypass", async () => {
+  await assertStatusApprovedRequiresMfa("POST", "/api/projects/time");
+  await assertStatusApprovedRequiresMfa("PATCH", "/api/projects/time/t1");
+  await assertStatusApprovedRequiresMfa("POST", "/api/projects/expenses");
+  await assertStatusApprovedRequiresMfa("PATCH", "/api/projects/expenses/e1");
 });

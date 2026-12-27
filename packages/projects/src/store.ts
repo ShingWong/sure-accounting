@@ -1026,7 +1026,26 @@ async function prepareProposalLines(
     const serialId = optionalText(raw.serialId ?? raw.serial_id, `lines[${index}].serialId`, 128);
     if (itemId) await validateInventoryRef(executor, scope, "inventory_items", itemId, "itemId");
     if (locationId) await validateInventoryRef(executor, scope, "inventory_locations", locationId, "locationId");
-    if (serialId) await validateInventoryRef(executor, scope, "inventory_serials", serialId, "serialId");
+    if (serialId) {
+      await validateInventoryRef(executor, scope, "inventory_serials", serialId, "serialId");
+      const serialRows = await executor.query(
+        `SELECT item_id, location_id FROM inventory_serials WHERE id = ${ph(executor, 1)} AND company_id = ${ph(executor, 2)} AND book_id = ${ph(executor, 3)} LIMIT 1`,
+        [serialId, scope.companyId, scope.bookId],
+      );
+      if (!serialRows[0]) throw new AccountingError("E_PROJECT_NOT_FOUND", `serial "${serialId}" not found`);
+      if (itemId && rowString(serialRows[0].item_id) !== itemId) {
+        throw new AccountingError(
+          "E_INVENTORY_SERIAL_CONFLICT",
+          `serial "${serialId}" does not belong to item "${itemId}"`,
+        );
+      }
+      if (locationId && rowString(serialRows[0].location_id) !== locationId) {
+        throw new AccountingError(
+          "E_INVENTORY_SERIAL_CONFLICT",
+          `serial "${serialId}" does not belong to location "${locationId}"`,
+        );
+      }
+    }
     const quantity = raw.quantity !== undefined ? parsePositiveRat(raw.quantity, `lines[${index}].quantity`) : parseRat("1");
     let unitPrice = raw.unitPrice !== undefined || raw.unit_price !== undefined
       ? parseNonNegativeRat(raw.unitPrice ?? raw.unit_price, `lines[${index}].unitPrice`)
@@ -1306,10 +1325,14 @@ export class ProjectsStore {
     return this.subledgerCache;
   }
 
-  private async companyModuleSetting(companyId: string, key: "payroll" | "inventory"): Promise<boolean | null> {
-    if (!(await tableExists(this.driver, engineOf(this.driver), "companies", "companies"))) return null;
-    const rows = await this.driver.query(
-      `SELECT enabled_modules_json FROM companies WHERE id = ${ph(this.driver, 1)} LIMIT 1`,
+  private async companyModuleSetting(
+    executor: Executor,
+    companyId: string,
+    key: "payroll" | "inventory",
+  ): Promise<boolean | null> {
+    if (!(await tableExists(executor, engineOf(executor), "companies", "companies"))) return null;
+    const rows = await executor.query(
+      `SELECT enabled_modules_json FROM companies WHERE id = ${ph(executor, 1)} LIMIT 1`,
       [companyId],
     );
     if (!rows[0]) return null;
@@ -1327,28 +1350,35 @@ export class ProjectsStore {
     return null;
   }
 
-  private async payrollMode(companyId: string): Promise<boolean | null> {
+  private async payrollMode(
+    executor: Executor,
+    companyId: string,
+  ): Promise<boolean | null> {
     if (this.explicitPayrollEnabled !== undefined) return this.explicitPayrollEnabled;
     if (this.companyModules?.payroll !== undefined) return this.companyModules.payroll === true;
-    const stored = await this.companyModuleSetting(companyId, "payroll");
+    const stored = await this.companyModuleSetting(executor, companyId, "payroll");
     return stored;
   }
 
-  private async inventoryEnabled(companyId: string): Promise<boolean> {
+  private async inventoryEnabled(
+    executor: Executor,
+    companyId: string,
+  ): Promise<boolean> {
     if (this.explicitInventoryEnabled !== undefined) return this.explicitInventoryEnabled;
     if (this.companyModules?.inventory !== undefined) return this.companyModules.inventory === true;
     if (this.explicitInventoryPort) return true;
-    const stored = await this.companyModuleSetting(companyId, "inventory");
+    const stored = await this.companyModuleSetting(executor, companyId, "inventory");
     // Direct store usage without configured modules still permits the lazy
     // inventory integration; explicit false / stored false disables it.
     return stored !== false;
   }
 
   private async inventoryPortFor(
+    executor: Executor,
     scope: { companyId: string },
     wormSchema = false,
   ): Promise<ProjectsInventoryPort> {
-    if (!(await this.inventoryEnabled(scope.companyId))) {
+    if (!(await this.inventoryEnabled(executor, scope.companyId))) {
       throw new AccountingError("E_MODULE_DISABLED", "inventory module is not enabled for this company");
     }
     if (this.explicitInventoryPort) return this.explicitInventoryPort;
@@ -1383,7 +1413,7 @@ export class ProjectsStore {
     label = "employeeId",
   ): Promise<string> {
     const employeeId = requiredText(employeeIdInput, label, 128);
-    const payrollMode = await this.payrollMode(scope.companyId);
+    const payrollMode = await this.payrollMode(executor, scope.companyId);
     const hasPayrollEmployees = await tableExists(executor, engineOf(executor), "payroll_employees", "payroll_employees");
     if (payrollMode === true) {
       if (!hasPayrollEmployees) {
@@ -1817,7 +1847,7 @@ export class ProjectsStore {
       const equipmentLines = (existing.lines ?? []).filter((line) => line.itemId !== null);
       if (equipmentLines.length > 0) {
         const wormSchema = await this.wormSchema(options, ctx.tx);
-        const inv = await this.inventoryPortFor(scope, wormSchema);
+        const inv = await this.inventoryPortFor(ctx.tx, scope, wormSchema);
         const invOpts = { wormSchema };
         for (const line of equipmentLines) {
           if (!line.locationId) {
@@ -2647,6 +2677,7 @@ export class ProjectsStore {
     const base = contextBaseKey(ctx);
     const invoiceKey = deriveProjectsStepKey(base, "invoice");
     const request = this.normalizeConvertRequest(proposalId, options);
+    const incomingIdempotencyKey = ctx.idempotencyKey?.trim() || null;
     const existingRequest = await loadMetaJson(
       ctx.tx,
       scope,
@@ -2654,35 +2685,52 @@ export class ProjectsStore {
       proposalId,
       "project.convert_request",
     );
-    if (existingRequest !== null) {
-      const same = JSON.stringify(existingRequest) === JSON.stringify(request);
-      if (!same) {
-        throw new AccountingError("E_CONFLICT", "idempotency key was reused with a different proposal conversion payload", {
-          idempotencyKey: invoiceKey,
-        });
+    if (existingRequest !== null && typeof existingRequest === "object" && !Array.isArray(existingRequest)) {
+      const storedEnvelope = existingRequest as Record<string, unknown>;
+      const storedKey =
+        typeof storedEnvelope.idempotencyKey === "string" && storedEnvelope.idempotencyKey.trim()
+          ? storedEnvelope.idempotencyKey.trim()
+          : null;
+      if (incomingIdempotencyKey !== null && storedKey === incomingIdempotencyKey) {
+        const same = JSON.stringify(storedEnvelope.request) === JSON.stringify(request);
+        if (!same) {
+          throw new AccountingError(
+            "E_CONFLICT",
+            "idempotency key was reused with a different proposal conversion payload",
+            { idempotencyKey: invoiceKey },
+          );
+        }
+        const proposal = await loadProposalWithLines(ctx.tx, scope, proposalId);
+        if (proposal.status !== "billed" || !proposal.convertedInvoiceId) {
+          throw new AccountingError("E_CONFLICT", "stored conversion replay metadata does not match proposal state");
+        }
+        const invoiceRows = await ctx.tx.query(
+          `SELECT * FROM invoices WHERE id = ${ph(ctx.tx, 1)} AND company_id = ${ph(ctx.tx, 2)} AND book_id = ${ph(ctx.tx, 3)} LIMIT 1`,
+          [proposal.convertedInvoiceId, scope.companyId, scope.bookId],
+        );
+        if (!invoiceRows[0]) throw new AccountingError("E_CONFLICT", "converted invoice for replay is missing");
+        const commissionRows = await ctx.tx.query(
+          `SELECT * FROM sales_commissions WHERE company_id = ${ph(ctx.tx, 1)} AND book_id = ${ph(ctx.tx, 2)} AND invoice_id = ${ph(ctx.tx, 3)} ORDER BY id`,
+          [scope.companyId, scope.bookId, proposal.convertedInvoiceId],
+        );
+        const timeRows = await ctx.tx.query(
+          `SELECT id FROM project_time_entries WHERE company_id = ${ph(ctx.tx, 1)} AND book_id = ${ph(ctx.tx, 2)} AND invoice_id = ${ph(ctx.tx, 3)} ORDER BY id`,
+          [scope.companyId, scope.bookId, proposal.convertedInvoiceId],
+        );
+        const expenseRows = await ctx.tx.query(
+          `SELECT id FROM project_expenses WHERE company_id = ${ph(ctx.tx, 1)} AND book_id = ${ph(ctx.tx, 2)} AND invoice_id = ${ph(ctx.tx, 3)} ORDER BY id`,
+          [scope.companyId, scope.bookId, proposal.convertedInvoiceId],
+        );
+        return {
+          proposal,
+          invoice: mapInvoiceLite(invoiceRows[0]),
+          inventoryIssue: null,
+          commissions: commissionRows.map(mapCommission),
+          timeEntriesBilled: timeRows.map((row) => rowString(row.id)),
+          expensesBilled: expenseRows.map((row) => rowString(row.id)),
+          replayed: true,
+        };
       }
-      const proposal = await loadProposalWithLines(ctx.tx, scope, proposalId);
-      if (proposal.status !== "billed" || !proposal.convertedInvoiceId) {
-        throw new AccountingError("E_CONFLICT", "stored conversion replay metadata does not match proposal state");
-      }
-      const invoiceRows = await ctx.tx.query(
-        `SELECT * FROM invoices WHERE id = ${ph(ctx.tx, 1)} AND company_id = ${ph(ctx.tx, 2)} AND book_id = ${ph(ctx.tx, 3)} LIMIT 1`,
-        [proposal.convertedInvoiceId, scope.companyId, scope.bookId],
-      );
-      if (!invoiceRows[0]) throw new AccountingError("E_CONFLICT", "converted invoice for replay is missing");
-      const commissionRows = await ctx.tx.query(
-        `SELECT * FROM sales_commissions WHERE company_id = ${ph(ctx.tx, 1)} AND book_id = ${ph(ctx.tx, 2)} AND invoice_id = ${ph(ctx.tx, 3)} ORDER BY id`,
-        [scope.companyId, scope.bookId, proposal.convertedInvoiceId],
-      );
-      return {
-        proposal,
-        invoice: mapInvoiceLite(invoiceRows[0]),
-        inventoryIssue: null,
-        commissions: commissionRows.map(mapCommission),
-        timeEntriesBilled: [],
-        expensesBilled: [],
-        replayed: true,
-      };
     }
     const proposal = await loadProposalWithLines(ctx.tx, scope, proposalId);
     if (proposal.status === "billed" || proposal.convertedInvoiceId) {
@@ -2697,6 +2745,19 @@ export class ProjectsStore {
     if (!proposal.jobId) throw new AccountingError("E_PROJECT_INVALID_STATE", "won proposal is missing job_id");
     const expectedVersion = options.expectedVersion ?? proposal.version;
     if (expectedVersion !== proposal.version) throw new AccountingError("E_CONFLICT", "project proposal version mismatch");
+    const claim = await ctx.tx.execute(
+      `UPDATE project_proposals SET updated_at = updated_at WHERE id = ${ph(ctx.tx, 1)} ` +
+        `AND company_id = ${ph(ctx.tx, 2)} AND book_id = ${ph(ctx.tx, 3)} AND status = 'won' ` +
+        `AND converted_invoice_id IS NULL AND version = ${ph(ctx.tx, 4)}`,
+      [proposal.id, scope.companyId, scope.bookId, proposal.version],
+    );
+    if (claim.affectedRows !== 1) {
+      const current = await loadProposalWithLines(ctx.tx, scope, proposal.id);
+      if (current.status === "billed" || current.convertedInvoiceId) {
+        throw new AccountingError("E_PROJECT_ALREADY_BILLED", `proposal "${proposal.proposalNumber}" is already billed`);
+      }
+      throw new AccountingError("E_CONFLICT", "project proposal changed concurrently before conversion");
+    }
     const built = await this.buildBillingLines(ctx.tx, scope, proposal, options);
     const issueDate = options.issueDate !== undefined ? assertIsoDate(options.issueDate, "issueDate") : proposal.issueDate;
     const dueDate = options.dueDate !== undefined ? assertIsoDate(options.dueDate, "dueDate") : issueDate;
@@ -2742,7 +2803,7 @@ export class ProjectsStore {
     const equipmentLines = (proposal.lines ?? []).filter((line) => line.itemId !== null);
     if (options.issueInventory !== false && equipmentLines.length > 0) {
       const issueWormSchema = await this.wormSchema(options, ctx.tx);
-      const inv = await this.inventoryPortFor(scope, issueWormSchema);
+      const inv = await this.inventoryPortFor(ctx.tx, scope, issueWormSchema);
       const invCtx = withStepKey(ctx, deriveProjectsStepKey(base, "inventory-issue"));
       const invLines = equipmentLines.map((line) => ({
         itemId: line.itemId!,
@@ -2818,6 +2879,10 @@ export class ProjectsStore {
       [invoice.id, now, proposal.id, scope.companyId, scope.bookId, proposal.version],
     );
     if (proposalUpdate.affectedRows !== 1) {
+      const current = await loadProposalWithLines(ctx.tx, scope, proposal.id);
+      if (current.status === "billed" || current.convertedInvoiceId) {
+        throw new AccountingError("E_PROJECT_ALREADY_BILLED", `proposal "${proposal.proposalNumber}" is already billed`);
+      }
       throw new AccountingError("E_CONFLICT", "project proposal changed concurrently while converting to invoice");
     }
     const timeEntriesBilled: string[] = [];
@@ -2844,7 +2909,10 @@ export class ProjectsStore {
       }
       expensesBilled.push(expense.id);
     }
-    await upsertMetaJson(ctx.tx, scope, "project_proposal", proposal.id, "project.convert_request", request);
+    await upsertMetaJson(ctx.tx, scope, "project_proposal", proposal.id, "project.convert_request", {
+      idempotencyKey: incomingIdempotencyKey,
+      request,
+    });
     return {
       proposal: await loadProposalWithLines(ctx.tx, scope, proposal.id),
       invoice: mapInvoiceLite(invoice),
@@ -2865,6 +2933,9 @@ export class ProjectsStore {
     const scope = { companyId: ctx.companyId, bookId: ctx.bookId };
     const proposalId = requiredText(proposalIdInput, "proposalId", 128);
     const proposal = await loadProposalWithLines(ctx.tx, scope, proposalId);
+    if (options.expectedVersion !== undefined && options.expectedVersion !== proposal.version) {
+      throw new AccountingError("E_CONFLICT", "project proposal version mismatch");
+    }
     if (proposal.status !== "billed" || !proposal.convertedInvoiceId) {
       throw new AccountingError("E_PROJECT_INVALID_STATE", "proposal is not currently billed to a converted invoice");
     }
@@ -2890,11 +2961,18 @@ export class ProjectsStore {
         );
       }
     }
-    const movementRows = await ctx.tx.query(
-      `SELECT * FROM inventory_movements WHERE company_id = ${ph(ctx.tx, 1)} AND book_id = ${ph(ctx.tx, 2)} ` +
-        `AND source_type = 'invoice' AND source_id = ${ph(ctx.tx, 3)} AND movement_type = 'issue' ORDER BY id`,
-      [scope.companyId, scope.bookId, invoiceId],
-    );
+    const movementRows = (await tableExists(
+      ctx.tx,
+      engineOf(ctx.tx),
+      "inventory_movements",
+      "inventory_movements",
+    ))
+      ? await ctx.tx.query(
+          `SELECT * FROM inventory_movements WHERE company_id = ${ph(ctx.tx, 1)} AND book_id = ${ph(ctx.tx, 2)} ` +
+            `AND source_type = 'invoice' AND source_id = ${ph(ctx.tx, 3)} AND movement_type = 'issue' ORDER BY id`,
+          [scope.companyId, scope.bookId, invoiceId],
+        )
+      : [];
     let reversedInventoryCost = ZERO;
     let reversalGl: { id: string; status: string } | null = null;
     const restoredMovements: Array<Record<string, unknown>> = [];
