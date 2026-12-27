@@ -108,6 +108,19 @@ opt-in feature modules** (applied only when enabled):
   `tax_rule_version = '2026-us-la-v1'`, `tax_params_snapshot_json`, NACHA hash/
   export metadata and exact BigInt rational pay/tax/deduction columns.
 
+### 3.1c Optional Projects Module (`projects`, 5 tables, build flag OFF by default)
+- **`project_proposals`**, **`project_proposal_lines`**, **`project_time_entries`**,
+  **`project_expenses`**, **`sales_commissions`** are created only when the
+  optional projects package is compiled in and enabled for a company.
+  Proposals carry workflow status (`draft`/`sent`/`won`/`lost`/`billed`),
+  commission basis points, exact rational subtotal/tax/total/estimated cost,
+  converted invoice links and a partial unique `(book_id, idempotency_key)`
+  index. Time and expense rows preserve job/employee links, billable and
+  reimbursement flags, billed invoice links and payroll run links; commissions
+  are authoritative here (`equipment`/`service`/`retail`/`manual`) with
+  `accrued`/`approved`/`paid`/`recovery_pending`/`voided` lifecycle and payroll
+  run linkage.
+
 ### 3.2 Commodities & Prices
 - **`commodities`**: `id`, `company_id`, `namespace` (`CURRENCY`, `STOCK`,
   `CRYPTO`, etc.), `mnemonic` (`USD`, `EUR`, …), `fullname`, `cusip`,

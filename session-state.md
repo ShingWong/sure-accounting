@@ -3302,3 +3302,25 @@ unit/contract, host HTTP, isolated SEA smoke, and Playwright E2E regressions.
 - Gates: Flag-ON build + payroll/Stage 0 tests PASS; Flag-OFF build + full
   offline test suite + docs/skill/security/check-stack-reuse PASS; version
   remains `0.1.0-rc.4` with no tag/publish or live service changes.
+
+
+## Stage 3 optional projects, proposals, T&E and commissions (2026-12-26)
+
+- Added `packages/projects` Stage 3 deliverables: 5 tables, transactional
+  ProjectsStore using `ExecutionContext`, proposal CRUD/send/win (host
+  `createJobInTransaction`, job creation, serialized inventory reservation),
+  atomic draft `convertToInvoice` (host `createInvoiceInTransaction`, inventory
+  issue/COGS, accrued proposal commissions, T&E billed marking, idempotency
+  payload checks), draft-conversion compensation/reversal, standalone vs
+  payroll employee identity validation, T&E approval/billing, manual/retail
+  commissions, payroll pull/mark-paid hooks, profitability and portfolio
+  summaries, plus 3 pure `sure-document` reports and conditional
+  `/api/projects/*` / pull-projects routes.
+- Stage 3 tests cover SQLite/Turso/PostgreSQL parity, failure injection at
+  every convert/payroll integration boundary, SoD draft invoice posting,
+  concurrent conversion and commission payout 409 races, cross-company
+  rejection, standalone projects identity, Mechanical Contractor end-to-end
+  and report render benchmarks.
+- Gates: Flag-ON projects/inventory/payroll/Stage 0 suite PASS; Flag-OFF
+  build/offline tests/docs/skill/security/check-stack-reuse PASS; version
+  remains `0.1.0-rc.4` with no tag/publish or live service changes.

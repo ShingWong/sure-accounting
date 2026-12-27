@@ -4,6 +4,34 @@
 All notable changes to `sure-accounting` are documented here. This project
 follows semantic versioning for its scoped packages.
 
+## [Unreleased] — 2026-12-26 (Stage 3 optional projects, proposals, T&E and commissions)
+
+No version bump, tag, npm publication or GitHub release is part of this change.
+
+- **`packages/projects`:** added the 5-table schema (`project_proposals`,
+  `project_proposal_lines`, `project_time_entries`, `project_expenses`,
+  `sales_commissions`) with exact columns/checks/indexes and partial unique
+  proposal idempotency, transactional `ProjectsStore` on the shared
+  `ExecutionContext`, proposal CRUD/send/win with host `createJobInTransaction`
+  job creation and inventory reservations, atomic SoD-preserving
+  `convertToInvoice` using host `createInvoiceInTransaction` draft invoices plus
+  serialized/WAC inventory issue/COGS, proposal commissions and T&E billing,
+  draft-conversion compensation/reversal, standalone employee identity
+  validation, manual/retail commissions, payroll pull/paid linkage,
+  profitability and portfolio summaries.
+- **Reports & API:** added `sure-document@0.4.0` pure reports
+  (`proposal-quote` with subtotal + tax === total guard and signature block,
+  `project-profitability`, `commission-statement`), entity quote endpoint,
+  `/api/projects/*` module/RBAC/MFA-aware routes including T&E bill,
+  commissions and report dispatch, plus `POST
+  /api/payroll/runs/:id/pull-projects` and optional host report/portfolio
+  wiring.
+- **Verification:** Flag-ON build + projects/inventory/payroll/Stage 0 suite
+  PASS (SQLite/Turso/PostgreSQL parity, races, failure injection, SoD, cross-
+  company, standalone identity and Mechanical Contractor end-to-end); Flag-OFF
+  build/offline suite/docs/skill/security/`check-stack-reuse.mjs` gates PASS;
+  no version bump/tag/publish or live service changes.
+
 ## [Unreleased] — 2026-12-26 (Stage 2B payroll store, reports and API)
 
 No version bump, tag, npm publication or GitHub release is part of this change.

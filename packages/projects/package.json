@@ -3,7 +3,7 @@
   "name": "@shing.wong/sure-accounting-projects",
   "version": "0.1.0-rc.4",
   "private": true,
-  "description": "Optional projects, proposals and commissions module (Stage 0 scaffold; implemented in Stage 3)",
+  "description": "Optional projects, proposals, job T&E and sales commissions module",
   "type": "module",
   "license": "MIT",
   "engines": {
@@ -27,6 +27,8 @@
     "test": "node --test test/*.test.mjs"
   },
   "dependencies": {
-    "@shing.wong/sure-accounting-model": "0.1.0-rc.4"
+    "@shing.wong/sure-accounting-model": "0.1.0-rc.4",
+    "@shing.wong/sure-document": "^0.4.0",
+    "@shing.wong/sure-store": "^0.6.1"
   }
 }
