@@ -437,7 +437,8 @@ certificates using `@shing.wong/sure-document` (zero headless browser).
 > inventory, Louisiana payroll and projects/proposals/commissions modules,
 > the 4-company Louisiana demo suite, tree-shaken optional UI and hardened SEA
 > packaging/verification on top of RC4. Root and all nine workspace packages
-> are versioned at `0.1.0-rc.5`; npm publication/tag verification is pending.
+> are versioned at `0.1.0-rc.5`; annotated tag `v0.1.0-rc.5` is pushed to
+> GitHub and npm publication is pending.
 >
 > **Release Candidate 4 (`0.1.0-rc.4`, 2026-12-18):** packages QuickBooks-grade
 > UX Stages 3 & 4 (query bars, money bars, full-canvas `.sure-sheet`

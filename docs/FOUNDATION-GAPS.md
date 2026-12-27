@@ -13,13 +13,14 @@ targeted Phase 2 enhancements required.
 > workspace packages are versioned at `0.1.0-rc.5`, adding optional
 > inventory/payroll/projects modules and the tree-shaken optional UI on
 > unchanged upstream ranges (`sure-ui@^0.6.0`, `sure-factor@^0.8.4`,
-> `sure-document@^0.4.0`, `sure-worm@^0.1.3`). npm publication/tag pending.
+> `sure-document@^0.4.0`, `sure-worm@^0.1.3`). GitHub tag `v0.1.0-rc.5` pushed;
+> npm publication pending.
 >
 > **Release Candidate 4 consumption note (2026-12-18):** root and all six
 > `@shing.wong/sure-accounting-*` packages are versioned at `0.1.0-rc.4`,
 > packaging QuickBooks-grade UX Stages 3 & 4, review fixes and UI polish on
 > unchanged upstream ranges (`sure-ui@^0.6.0`, `sure-factor@^0.8.4`,
-> `sure-document@^0.4.0`, `sure-worm@^0.1.3`). npm publication/tag pending.
+> `sure-document@^0.4.0`, `sure-worm@^0.1.3`). Superseded by RC5 (`v0.1.0-rc.5`).
 >
 > **Release Candidate 3 consumption note (2026-12-17):** all six
 > `@shing.wong/sure-accounting-*` packages are published at `0.1.0-rc.3`,

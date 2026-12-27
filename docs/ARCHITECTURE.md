@@ -722,7 +722,7 @@ spec-driven UI/documents** pattern established by `sure-mail`,
   menu panels with regression tests.
 - Upstream consumption: `@shing.wong/sure-ui@^0.6.0`,
   `@shing.wong/sure-factor@^0.8.4`, `@shing.wong/sure-document@^0.4.0`.
-  Version is `0.1.0-rc.4`; `v1.0.0` stable and independent audit remain ahead.
+  RC4 version was `0.1.0-rc.4`; see §12 for `0.1.0-rc.5`.
 
 ## 12. Release Candidate 5 Implementation Notes (2026-12-27)
 

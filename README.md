@@ -111,13 +111,13 @@ An agentic-friendly, multi-platform double-entry accounting system built on the
 
 ## Install and Quick Start
 
-### From npm (Release Candidate 5)
+### From npm (Release Candidate 3 latest; RC5 source/tag on GitHub)
 
-The CLI package depends on the matching `0.1.0-rc.5` workspace packages and
-resolves the UI and bundled COA catalog from them.
+The current published npm release is `0.1.0-rc.3` (source and annotated GitHub
+tag `v0.1.0-rc.5` are live; RC5 npm publication is pending):
 
 ```sh
-npm install -g @shing.wong/sure-accounting-cli@0.1.0-rc.5
+npm install -g @shing.wong/sure-accounting-cli@0.1.0-rc.3
 sure-accounting --version
 sure-accounting --agent '{"command":"doctor"}'
 ```
@@ -125,8 +125,8 @@ sure-accounting --agent '{"command":"doctor"}'
 Or run without a global install:
 
 ```sh
-npx -p @shing.wong/sure-accounting-cli@0.1.0-rc.5 sure-accounting --version
-npx -p @shing.wong/sure-accounting-cli@0.1.0-rc.5 sure-accounting --agent '{"command":"doctor"}'
+npx -p @shing.wong/sure-accounting-cli@0.1.0-rc.3 sure-accounting --version
+npx -p @shing.wong/sure-accounting-cli@0.1.0-rc.3 sure-accounting --agent '{"command":"doctor"}'
 ```
 
 ### Run locally
@@ -202,6 +202,8 @@ packages below are public (`publishConfig.access=public`) and depend on matching
 | `@shing.wong/sure-accounting-cli` | `packages/cli` | Dual human + `--agent` CLI (116 documented commands), bundled `SKILL.md`, `doctor`, `init`, `db`, GL/COA/GnuCash/report/WORM/subledger/AI/company/demo/branding verbs and `serve`. |
 | `@shing.wong/sure-accounting-ui` | `ui` | Zero-hydration server-hosted UI generated from `sure-factor@0.8.4` and styled by `sure-ui@0.6.0` across 7 themes, with server-first stores/WS sync, grouped GL/AR/AP/treasury data-entry workbenches, Demo & Training/banner, Invoice branding and Reports screens. |
 
+Three additional private build-flag-gated workspace modules (`0.1.0-rc.5`, tree-shaken out of Flag-OFF builds) live under `packages/inventory` (`@shing.wong/sure-accounting-inventory`), `packages/payroll` (`@shing.wong/sure-accounting-payroll`), and `packages/projects` (`@shing.wong/sure-accounting-projects`).
+
 ## Key Design Goals
 
 - **Double-entry precision:** clean-room MIT schema inspired by GnuCash's
@@ -248,7 +250,7 @@ packages below are public (`publishConfig.access=public`) and depend on matching
 
 See [`docs/index.md`](docs/index.md) for the complete documentation index:
 
-- [`CHANGELOG.md`](CHANGELOG.md) — Release Candidate 5 (`0.1.0-rc.5`) QuickBooks-grade UX Stages 3/4 and UI polish, upstream versions and deferred items (plus historical RC3/RC2/RC1 notes)
+- [`CHANGELOG.md`](CHANGELOG.md) — Release Candidate 5 (`0.1.0-rc.5`) optional inventory/Louisiana payroll/projects modules, 4-company LA demo suite, optional UI and hardened SEA packaging (plus historical RC4/RC3/RC2/RC1 notes)
 - [`docs/STACK-STRENGTHS.md`](docs/STACK-STRENGTHS.md) — Stack package strengths, Positronic episodic memory and strategic positioning
 - [`docs/PLAN.md`](docs/PLAN.md) — Multi-phase roadmap (Phase 1 through Phase 6B+)
 - [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — System architecture and ports
