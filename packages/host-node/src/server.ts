@@ -54,6 +54,7 @@ import {
   DEFAULT_COMPANY_OPTIONAL_MODULES,
   assertModuleDisableAllowed,
   buildFlagForModule,
+  parseCompanyOptionalModules,
   readStoredCompanyModules,
   resolveEffectiveModules,
   validateCompanyModulePatch,
@@ -1399,17 +1400,25 @@ async function sessionPayload(
   const portalOnly = Boolean(
     state.authActive && state.auth && activeRoles.length > 0 && state.auth.isPortalOnly(activeRoles),
   );
-  let verticalScopes: Record<string, Record<string, string>> = {};
+  let verticalScopes: Record<string, Record<string, string[]>> = {};
   if (state.authActive && state.auth && ctx.session && activeCompanyId) {
     try {
       const scopeRows = await state.driver.query(
-        `SELECT vertical_id, scope_key, scope_value FROM user_role_scopes WHERE company_id = ${placeholderFor(state.driver, 1)} AND user_id = ${placeholderFor(state.driver, 2)} ORDER BY vertical_id, scope_key`,
-        [activeCompanyId, ctx.session.identity.id],
+        `SELECT urs.vertical_id, urs.scope_key, urs.scope_value ` +
+          `FROM user_role_scopes urs JOIN company_memberships cm ON cm.id = urs.membership_id ` +
+          `WHERE urs.company_id = ${placeholderFor(state.driver, 1)} AND urs.user_id = ${placeholderFor(state.driver, 2)} ` +
+          `AND cm.company_id = ${placeholderFor(state.driver, 3)} AND cm.user_id = ${placeholderFor(state.driver, 4)} ` +
+          `AND cm.revoked_at IS NULL ORDER BY urs.vertical_id, urs.scope_key, urs.scope_value, urs.membership_id`,
+        [activeCompanyId, ctx.session.identity.id, activeCompanyId, ctx.session.identity.id],
       );
       for (const row of scopeRows) {
         const verticalId = String(row.vertical_id);
         const map = verticalScopes[verticalId] ?? {};
-        map[String(row.scope_key)] = String(row.scope_value);
+        const key = String(row.scope_key);
+        const values = map[key] ?? [];
+        const value = String(row.scope_value);
+        if (!values.includes(value)) values.push(value);
+        map[key] = values;
         verticalScopes[verticalId] = map;
       }
     } catch {
@@ -1967,15 +1976,16 @@ async function handleRequest(state: ServerState, req: IncomingMessage, res: Serv
       for (const [verticalId, enabled] of Object.entries(patch.verticals ?? {})) {
         nextVerticals[verticalId] = enabled;
       }
+      const storedNext = parseCompanyOptionalModules({
+        inventory: patch.inventory ?? current.inventory,
+        payroll: patch.payroll ?? current.payroll,
+        projects: patch.projects ?? current.projects,
+        selfEmployedTax: patch.selfEmployedTax ?? current.selfEmployedTax,
+        verticals: nextVerticals,
+      });
       const next: CompanyOptionalModules = resolveEffectiveModules({
         buildFlags: { ...BUILD_FLAGS, verticals: registeredIds },
-        companyModules: {
-          inventory: patch.inventory ?? current.inventory,
-          payroll: patch.payroll ?? current.payroll,
-          projects: patch.projects ?? current.projects,
-          selfEmployedTax: patch.selfEmployedTax ?? current.selfEmployedTax,
-          verticals: nextVerticals,
-        },
+        companyModules: storedNext,
         installedModules: state.modules,
         registeredVerticalIds: registeredIds,
       });
@@ -2035,7 +2045,7 @@ async function handleRequest(state: ServerState, req: IncomingMessage, res: Serv
           await applyOptionalSchema(state.driver, [key]);
         }
       }
-      await writeStoredCompanyModules(state.driver, targetId, next);
+      await writeStoredCompanyModules(state.driver, targetId, storedNext);
       await recordAuditEvent(state, ctx, targetId, "company.modules_updated", "company", targetId, {
         companyId: targetId,
         previous: current,
@@ -2049,7 +2059,7 @@ async function handleRequest(state: ServerState, req: IncomingMessage, res: Serv
         data: {
           companyId: targetId,
           companyModules: wireCompanyModules(effective),
-          stored: wireCompanyModules(next),
+          stored: wireCompanyModules(storedNext),
           buildFlags: buildFlagsPayload(),
         },
       });
@@ -3023,16 +3033,10 @@ async function handleRequest(state: ServerState, req: IncomingMessage, res: Serv
             `vertical "${verticalReport.manifest.id}" is not enabled for this company`,
           );
         }
-        const verticalAssignments =
-          state.authActive && state.auth && ctx.session
-            ? await state.auth.activeMembershipsForUser(ctx.session.identity.id, scope.companyId)
-            : [];
-        const hasVerticalRole = verticalAssignments.some(
-          (entry) =>
-            entry.verticalId === verticalReport.manifest.id &&
-            state.auth!.roleAudience(entry.role) !== undefined,
-        );
-        if (hasVerticalRole && state.auth && ctx.session) {
+        if (state.authActive) {
+          if (!state.auth || !ctx.session) {
+            throw new AccountingError("E_AUTH_UNAUTHENTICATED", "login is required");
+          }
           const action =
             verticalReport.manifest.rbac.actions.find((candidate) =>
               candidate.endsWith(":report:read"),

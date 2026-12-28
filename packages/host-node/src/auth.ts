@@ -115,7 +115,14 @@ export interface VerticalAuthorizationInput {
     readonly membershipId?: string;
     readonly vertical_id?: string | null;
     readonly revoked_at?: string | null;
-    readonly scopes?: Readonly<Record<string, string>> | readonly { readonly scopeKey?: string; readonly scope_key?: string; readonly scopeValue?: string; readonly scope_value?: string }[];
+    readonly scopes?:
+      | Readonly<Record<string, string | readonly string[] | ReadonlySet<string>>>
+      | readonly {
+          readonly scopeKey?: string;
+          readonly scope_key?: string;
+          readonly scopeValue?: string;
+          readonly scope_value?: string;
+        }[];
   })[];
   readonly verticalId: string;
   readonly verticalEnabled?: boolean;
@@ -535,7 +542,11 @@ export async function createAccountingAuth(options: AccountingAuthOptions): Prom
   const mfaFailureCounts = new Map<string, number>();
   const verticalPolicies = new Map<
     string,
-    { readonly actions: Set<string>; readonly roles: Map<string, VerticalRolePolicy> }
+    {
+      readonly actions: Set<string>;
+      readonly roles: Map<string, VerticalRolePolicy>;
+      readonly requiredScopeKeys: ReadonlySet<string>;
+    }
   >();
   const verticalRoleOwners = new Map<string, { readonly verticalId: string; readonly role: VerticalRolePolicy }>();
 
@@ -1281,7 +1292,7 @@ export async function createAccountingAuth(options: AccountingAuthOptions): Prom
         assertNoPortalPrivilegeMix([...activeOtherRoles, role]);
         const target = existing.find((row) => String(row.role) === role);
         if (target) {
-          resultId = input.id ?? String(target.id);
+          resultId = String(target.id);
           const wasRevoked = target.revoked_at !== null && target.revoked_at !== undefined;
           await exec.execute(
             `UPDATE company_memberships SET vertical_id = ${p(1)}, assigned_by = ${p(2)}, revoked_at = NULL, revoked_by = NULL, policy_json = ${p(3)}, version = version + 1 WHERE id = ${p(4)}`,
@@ -1289,7 +1300,7 @@ export async function createAccountingAuth(options: AccountingAuthOptions): Prom
               verticalId,
               actorId,
               input.policy === undefined ? null : JSON.stringify(input.policy),
-              resultId,
+              String(target.id),
             ] as never[],
           );
           await appendRoleAuditEvent(exec, {
@@ -1564,7 +1575,17 @@ export async function createAccountingAuth(options: AccountingAuthOptions): Prom
           ...(role.mfaStepUpActions ? { mfaStepUpActions: Object.freeze([...role.mfaStepUpActions]) } : {}),
         });
       }
-      verticalPolicies.set(verticalId, { actions, roles: roleMap });
+      const requiredScopeKeys = new Set<string>();
+      for (const field of rbac.userScopeFields ?? []) {
+        if (field && typeof field.key === "string" && field.required === true) {
+          requiredScopeKeys.add(field.key);
+        }
+      }
+      verticalPolicies.set(verticalId, {
+        actions,
+        roles: roleMap,
+        requiredScopeKeys: Object.freeze(new Set([...requiredScopeKeys])),
+      });
       for (const role of roleMap.values()) {
         verticalRoleOwners.set(role.id, { verticalId, role });
       }
@@ -1587,23 +1608,43 @@ export async function createAccountingAuth(options: AccountingAuthOptions): Prom
         });
       }
       if (verticalEnabled === undefined) {
+        let queryable = false;
         try {
           const rows = await options.driver.query(
             `SELECT enabled_modules_json FROM companies WHERE id = ${ph(1)} LIMIT 1`,
             [input.companyId],
           );
-          if (rows[0]?.enabled_modules_json) {
-            const parsed = typeof rows[0].enabled_modules_json === "string"
-              ? JSON.parse(rows[0].enabled_modules_json)
-              : rows[0].enabled_modules_json;
-            const map = parsed && typeof parsed === "object" ? parsed.verticals : undefined;
-            if (map && typeof map === "object" && Object.prototype.hasOwnProperty.call(map, input.verticalId)) {
-              verticalEnabled = map[input.verticalId] === true;
+          queryable = true;
+          if (!rows[0]) {
+            verticalEnabled = false;
+          } else {
+            let parsed: unknown = rows[0].enabled_modules_json;
+            if (typeof parsed === "string") {
+              try {
+                parsed = parsed.trim() === "" ? {} : JSON.parse(parsed);
+              } catch {
+                parsed = {};
+              }
             }
+            const map =
+              parsed && typeof parsed === "object" && !Array.isArray(parsed)
+                ? (parsed as Record<string, unknown>).verticals
+                : undefined;
+            verticalEnabled =
+              Boolean(map && typeof map === "object" && !Array.isArray(map)) &&
+              (map as Record<string, unknown>)[input.verticalId] === true;
           }
-        } catch {
-          // auth-only schemas may not have companies; keep explicit/module-checked caller semantics
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
+          if (/no such table|does not exist|undefined table/i.test(message)) {
+            // auth-only schemas without a companies table keep caller/module semantics
+            queryable = false;
+          } else {
+            // Fail closed on any unexpected database error while checking enablement.
+            verticalEnabled = false;
+          }
         }
+        if (!queryable) verticalEnabled = undefined;
       }
       if (verticalEnabled === false) {
         throw new AccountingError("E_AUTH_DENIED", "vertical is not enabled for this company", {
@@ -1615,7 +1656,14 @@ export async function createAccountingAuth(options: AccountingAuthOptions): Prom
         role: string;
         verticalId: string | null;
         revokedAt: string | null;
-        scopes?: Readonly<Record<string, string>> | readonly { scopeKey?: string; scope_key?: string; scopeValue?: string; scope_value?: string }[];
+        scopes?:
+          | Readonly<Record<string, string | readonly string[] | ReadonlySet<string>>>
+          | readonly {
+              scopeKey?: string;
+              scope_key?: string;
+              scopeValue?: string;
+              scope_value?: string;
+            }[];
       }> = [];
       if (input.activeMemberships) {
         for (const entry of input.activeMemberships) {
@@ -1647,7 +1695,7 @@ export async function createAccountingAuth(options: AccountingAuthOptions): Prom
           });
         }
       }
-      const dbScopes = new Map<string, Map<string, string>>();
+      const dbScopes = new Map<string, Map<string, Set<string>>>();
       try {
         const rows = await options.driver.query(
           `SELECT membership_id, scope_key, scope_value FROM user_role_scopes WHERE company_id = ${ph(1)} AND user_id = ${ph(2)} AND vertical_id = ${ph(3)}`,
@@ -1655,8 +1703,12 @@ export async function createAccountingAuth(options: AccountingAuthOptions): Prom
         );
         for (const row of rows) {
           const membershipId = String(row.membership_id);
-          const map = dbScopes.get(membershipId) ?? new Map<string, string>();
-          map.set(String(row.scope_key), String(row.scope_value));
+          const key = String(row.scope_key);
+          const value = String(row.scope_value);
+          const map = dbScopes.get(membershipId) ?? new Map<string, Set<string>>();
+          const set = map.get(key) ?? new Set<string>();
+          set.add(value);
+          map.set(key, set);
           dbScopes.set(membershipId, map);
         }
       } catch {
@@ -1667,11 +1719,27 @@ export async function createAccountingAuth(options: AccountingAuthOptions): Prom
         input.mfaState?.mfaVerified === true ||
         input.mfaState?.mfaAuthenticated === true;
       const activeRoleNames = memberships.map((entry) => entry.role);
+      const requestedByKey = new Map<string, string[]>();
+      for (const [key, raw] of Object.entries(input.resourceScope ?? {})) {
+        if (raw === undefined || raw === null) continue;
+        const values: string[] = [];
+        if (Array.isArray(raw)) {
+          for (const item of raw) {
+            if (item !== undefined && item !== null) values.push(String(item));
+          }
+        } else if (raw instanceof Set) {
+          for (const item of raw) {
+            if (item !== undefined && item !== null) values.push(String(item));
+          }
+        } else {
+          values.push(String(raw));
+        }
+        if (values.length > 0) requestedByKey.set(key, [...new Set(values)]);
+      }
       for (const membership of memberships) {
         if (membership.verticalId !== input.verticalId) continue;
         const role = verticalPolicy.roles.get(membership.role);
         if (!role || !role.actions.includes(input.action)) continue;
-        // SoD pair check across active roles in the company.
         const sodConflict = (role.sodPairs ?? []).some(([left, right]) => {
           const peer = left === membership.role ? right : right === membership.role ? left : null;
           return peer !== null && activeRoleNames.includes(peer);
@@ -1684,26 +1752,56 @@ export async function createAccountingAuth(options: AccountingAuthOptions): Prom
           );
         }
         if (!role.unscopedInternal) {
-          const scopes = dbScopes.get(membership.id) ?? new Map<string, string>();
+          const scopes = new Map<string, Set<string>>();
+          for (const [key, set] of dbScopes.get(membership.id) ?? []) {
+            scopes.set(key, new Set(set));
+          }
           if (membership.scopes && !(membership.scopes instanceof Array)) {
-            for (const [key, value] of Object.entries(membership.scopes)) {
-              if (!scopes.has(key)) scopes.set(key, String(value));
+            for (const [key, raw] of Object.entries(membership.scopes)) {
+              const set = scopes.get(key) ?? new Set<string>();
+              if (typeof raw === "string") set.add(raw);
+              else if (Array.isArray(raw) || raw instanceof Set) {
+                for (const item of raw as Iterable<unknown>) {
+                  if (item !== undefined && item !== null) set.add(String(item));
+                }
+              } else if (raw !== undefined && raw !== null) set.add(String(raw));
+              scopes.set(key, set);
             }
           } else if (Array.isArray(membership.scopes)) {
             for (const entry of membership.scopes) {
               const key = entry.scopeKey ?? entry.scope_key;
               const value = entry.scopeValue ?? entry.scope_value;
-              if (key !== undefined && value !== undefined && !scopes.has(String(key))) {
-                scopes.set(String(key), String(value));
+              if (key !== undefined && value !== undefined) {
+                const set = scopes.get(String(key)) ?? new Set<string>();
+                set.add(String(value));
+                scopes.set(String(key), set);
               }
             }
           }
-          const requested = input.resourceScope ?? {};
-          const entries = Object.entries(requested).filter(([, value]) => value !== undefined && value !== null);
-          if (entries.length === 0) continue;
-          const scopeMatches = entries.every(
-            ([key, value]) => scopes.get(key) !== undefined && scopes.get(key) === String(value),
-          );
+          // All declared required scope keys must be present in resourceScope
+          // and held by this exact authorizing membership.
+          let missingRequired = false;
+          for (const requiredKey of verticalPolicy.requiredScopeKeys) {
+            const requestedValues = requestedByKey.get(requiredKey);
+            if (!requestedValues || requestedValues.length === 0) {
+              missingRequired = true;
+              break;
+            }
+            const allowedValues = scopes.get(requiredKey);
+            if (!allowedValues || requestedValues.some((value) => !allowedValues.has(value))) {
+              missingRequired = true;
+              break;
+            }
+          }
+          if (missingRequired) continue;
+          let scopeMatches = true;
+          for (const [key, requestedValues] of requestedByKey) {
+            const allowedValues = scopes.get(key);
+            if (!allowedValues || requestedValues.some((value) => !allowedValues.has(value))) {
+              scopeMatches = false;
+              break;
+            }
+          }
           if (!scopeMatches) continue;
         }
         return;

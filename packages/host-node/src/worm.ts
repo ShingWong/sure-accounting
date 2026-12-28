@@ -1941,7 +1941,19 @@ export async function snapshotDatabase(
   const verticalSchemaVersions: Record<string, number> = {};
   for (const manifest of verticalRegistry.manifests) {
     if (manifest.tables.some((table) => existingTables.has(table.name))) {
-      verticalSchemaVersions[manifest.id] = manifest.schemaVersion;
+      let recordedVersion = manifest.schemaVersion;
+      try {
+        const ph = placeholderFor(driver, 1);
+        const rows = await driver.query(
+          `SELECT MAX(schema_version) AS version FROM vertical_schema_migrations WHERE vertical_id = ${ph}`,
+          [manifest.id],
+        );
+        const maxVersion = Number(rows[0]?.version ?? 0);
+        if (Number.isFinite(maxVersion) && maxVersion >= 1) recordedVersion = maxVersion;
+      } catch {
+        // Pre-P0a databases may not have the vertical migration registry table.
+      }
+      verticalSchemaVersions[manifest.id] = recordedVersion;
     }
   }
   const snapshot: DatabaseSnapshotV2 = {
@@ -2304,6 +2316,16 @@ export async function restoreDatabaseSnapshot(
       }
     }
   });
+  if (snapshotVerticalVersions && Object.keys(snapshotVerticalVersions).length > 0) {
+    const upgrades = verticalRegistry.manifests.filter((manifest) => {
+      const expectedVersion = snapshotVerticalVersions[manifest.id];
+      return expectedVersion !== undefined && expectedVersion < manifest.schemaVersion;
+    });
+    if (upgrades.length > 0) {
+      const { applyVerticalMigrations } = await import("./vertical-migrations.js");
+      await applyVerticalMigrations(driver, upgrades);
+    }
+  }
   const rows = ordered.reduce((sum, table) => sum + table.rows.length, 0);
   const restoredModules: SnapshotModuleName[] = [
     ...ALL_MODULES.filter((module) => effectiveModelModules.includes(module)),

@@ -148,6 +148,42 @@ const RESERVED_MODULE_IDS = new Set([
   "selfEmployedTax",
 ]);
 
+const RESERVED_TABLE_PREFIXES = new Set([
+  "payroll_",
+  "inventory_",
+  "project_",
+  "company_",
+  "user_",
+  "vertical_",
+  "sure_",
+  "worm_",
+  "audit_",
+  "invoice_",
+  "bill_",
+  "vendor_",
+  "customer_",
+  "sales_",
+  "accounting_",
+  "metadata_",
+  "scheduled_",
+  "ai_",
+  "cost_",
+  "payment_",
+  "tax_",
+]);
+
+const CORE_ACCOUNTING_ROLES = new Set([
+  "system_admin",
+  "company_owner",
+  "controller",
+  "bookkeeper",
+  "ap_ar_clerk",
+  "auditor",
+  "agent_scoped",
+  "payroll_clerk",
+  "payroll_approver",
+]);
+
 const ID_RE = /^[a-z][a-z0-9-]{1,31}$/;
 const PACKAGE_RE = /^(?:@[a-z0-9-~][a-z0-9-._~]*\/)?[a-z0-9-~][a-z0-9-._~]*$/;
 const TABLE_PREFIX_RE = /^[a-z][a-z0-9]{1,11}_$/;
@@ -274,6 +310,9 @@ export function validateVerticalManifest(manifest: unknown): SureVerticalManifes
   }
   const tablePrefix = validateString(manifest.tablePrefix, "tablePrefix", 16);
   if (!TABLE_PREFIX_RE.test(tablePrefix)) fail(`tablePrefix "${tablePrefix}" must match ${TABLE_PREFIX_RE}`);
+  if (RESERVED_TABLE_PREFIXES.has(tablePrefix)) {
+    fail(`tablePrefix "${tablePrefix}" is reserved for core/optional tables`);
+  }
   if (!Array.isArray(manifest.requiredCoreModules)) fail("requiredCoreModules must be an array");
   const requiredCoreModules: Array<"subledgers" | "advanced-gl" | "auth"> = [];
   for (const moduleName of manifest.requiredCoreModules) {
@@ -307,9 +346,38 @@ export function validateVerticalManifest(manifest: unknown): SureVerticalManifes
       : fail("migrations must be an array");
   if (migrations && migrations.length > 0) {
     let previous = 0;
-    for (const step of migrations) {
+    const migrationTableNames = new Set<string>();
+    for (const step of migrations as readonly VerticalSchemaMigrationStep[]) {
       if (step.version <= previous) fail("migrations must be in strictly increasing version order");
       previous = step.version;
+      if (step.tables !== undefined) {
+        if (!Array.isArray(step.tables)) fail(`migrations[${step.version}].tables must be an array`);
+        for (const rawTable of step.tables) {
+          const migrationTable = validateTableSpec(
+            rawTable,
+            `migrations[${step.version}].tables[].name`,
+          );
+          if (!migrationTable.name.startsWith(tablePrefix)) {
+            fail(
+              `migration table "${migrationTable.name}" must start with tablePrefix "${tablePrefix}"`,
+            );
+          }
+          if (migrationTableNames.has(migrationTable.name)) {
+            fail(`duplicate migration table "${migrationTable.name}"`);
+          }
+          migrationTableNames.add(migrationTable.name);
+        }
+      }
+      if (step.addColumns !== undefined) {
+        if (!Array.isArray(step.addColumns)) fail(`migrations[${step.version}].addColumns must be an array`);
+        for (const addition of step.addColumns) {
+          if (!addition || typeof addition.table !== "string" || !addition.table.startsWith(tablePrefix)) {
+            fail(
+              `migration addColumns table "${String(addition?.table)}" must start with tablePrefix "${tablePrefix}"`,
+            );
+          }
+        }
+      }
     }
   }
 
@@ -333,6 +401,9 @@ export function validateVerticalManifest(manifest: unknown): SureVerticalManifes
     const roleId = validateString(rawRole.id, "rbac.roles[].id", 64);
     if (!rolePrefixRe.test(roleId) || !ROLE_RE.test(roleId)) {
       fail(`role "${roleId}" must start with "${tablePrefix}" and match ${ROLE_RE}`);
+    }
+    if (CORE_ACCOUNTING_ROLES.has(roleId)) {
+      fail(`role "${roleId}" collides with a core accounting role`);
     }
     if (RESERVED_MODULE_IDS.has(roleId)) fail(`role "${roleId}" collides with a reserved role`);
     if (roleIds.has(roleId)) fail(`duplicate role "${roleId}"`);

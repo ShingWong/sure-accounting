@@ -30,6 +30,8 @@ export interface ApplyVerticalMigrationsOptions {
   /** Test/ops hook for Turso fenced lease expiration checks. */
   readonly leaseTtlMs?: number;
   readonly preCommitHook?: () => void | Promise<void>;
+  /** Test hook invoked after the Turso lease is committed and before migration starts. */
+  readonly afterLeaseAcquire?: () => void | Promise<void>;
 }
 
 export interface VerticalMigrationResult {
@@ -150,8 +152,8 @@ async function tableExists(tx: StoreTransaction, engine: string, table: string):
   }
 }
 
-async function ensureLease(
-  tx: StoreTransaction,
+async function acquireLease(
+  driver: StoreDriver,
   engine: string,
   ownerId: string,
   token: string,
@@ -159,56 +161,58 @@ async function ensureLease(
   ttlMs: number,
 ): Promise<void> {
   if (engine !== "turso") return;
-  const ph = (index: number) => placeholderFor(tx as never, index);
-  await tx.execute(`DELETE FROM "${LEASE_TABLE}" WHERE "expires_at" <= ${ph(1)}`, [nowMs] as never[]);
-  const rows = await tx.query(`SELECT "owner_id", "fence_token", "expires_at" FROM "${LEASE_TABLE}" WHERE "lock_key" = ${ph(1)} LIMIT 1`, [
-    "vertical-migrations",
-  ] as never[]);
-  if (rows[0]) {
-    const existingExpires = Number(rows[0].expires_at ?? 0);
-    if (existingExpires > nowMs && String(rows[0].fence_token) !== token) {
-      throw new AccountingError("E_SCHEMA_MIGRATION_CONFLICT", "vertical migration lease is held by another runner", {
-        ownerId: String(rows[0].owner_id ?? ""),
-      });
-    }
-  }
-  try {
-    await tx.execute(
-      `INSERT INTO "${LEASE_TABLE}" ("lock_key", "owner_id", "fence_token", "expires_at") VALUES (${ph(1)}, ${ph(2)}, ${ph(3)}, ${ph(4)})`,
-      ["vertical-migrations", ownerId, token, nowMs + ttlMs] as never[],
+  const ph = (index: number) => placeholderFor(driver, index);
+  const result = await driver.execute(
+    `INSERT INTO "${LEASE_TABLE}" ("lock_key", "owner_id", "fence_token", "expires_at") VALUES (${ph(1)}, ${ph(2)}, ${ph(3)}, ${ph(4)}) ` +
+      `ON CONFLICT("lock_key") DO UPDATE SET "owner_id" = excluded."owner_id", "fence_token" = excluded."fence_token", "expires_at" = excluded."expires_at" ` +
+      `WHERE "vertical_migration_leases"."expires_at" <= ${ph(5)}`,
+    ["vertical-migrations", ownerId, token, nowMs + ttlMs, nowMs] as never[],
+  );
+  if (result.affectedRows !== 1) {
+    const rows = await driver.query(
+      `SELECT "owner_id", "expires_at" FROM "${LEASE_TABLE}" WHERE "lock_key" = ${ph(1)} LIMIT 1`,
+      ["vertical-migrations"] as never[],
     );
-  } catch (error) {
     throw new AccountingError(
       "E_SCHEMA_MIGRATION_CONFLICT",
-      "vertical migration lease contention",
-      { ownerId },
-      { cause: error },
+      "vertical migration lease is held by another runner",
+      {
+        ownerId: rows[0] ? String(rows[0].owner_id ?? "") : "",
+        expiresAt: rows[0] ? Number(rows[0].expires_at ?? 0) : 0,
+      },
     );
   }
 }
 
-async function assertLeaseValid(
+async function fenceAndRefreshLease(
   tx: StoreTransaction,
   engine: string,
   token: string,
   nowMs: number,
+  ttlMs: number,
 ): Promise<void> {
   if (engine !== "turso") return;
   const ph = (index: number) => placeholderFor(tx as never, index);
-  const rows = await tx.query(
-    `SELECT "fence_token", "expires_at" FROM "${LEASE_TABLE}" WHERE "lock_key" = ${ph(1)} LIMIT 1`,
-    ["vertical-migrations"] as never[],
+  const result = await tx.execute(
+    `UPDATE "${LEASE_TABLE}" SET "expires_at" = ${ph(1)} ` +
+      `WHERE "lock_key" = ${ph(2)} AND "fence_token" = ${ph(3)} AND "expires_at" > ${ph(4)}`,
+    [nowMs + ttlMs, "vertical-migrations", token, nowMs] as never[],
   );
-  if (
-    !rows[0] ||
-    String(rows[0].fence_token) !== token ||
-    Number(rows[0].expires_at ?? 0) <= nowMs
-  ) {
+  if (result.affectedRows !== 1) {
     throw new AccountingError(
       "E_SCHEMA_MIGRATION_CONFLICT",
       "vertical migration lease expired or was fenced before final commit",
     );
   }
+}
+
+async function releaseLease(driver: StoreDriver, engine: string, token: string): Promise<void> {
+  if (engine !== "turso") return;
+  const ph = (index: number) => placeholderFor(driver, index);
+  await driver.execute(
+    `DELETE FROM "${LEASE_TABLE}" WHERE "lock_key" = ${ph(1)} AND "fence_token" = ${ph(2)}`,
+    ["vertical-migrations", token] as never[],
+  );
 }
 
 async function applyStep(
@@ -217,17 +221,12 @@ async function applyStep(
   step: VerticalSchemaMigrationStep,
   manifestId: string,
   options: ApplyVerticalMigrationsOptions,
-  token: string,
-  nowMs: number,
-  ttlMs: number,
 ): Promise<void> {
-  const checkLease = async () => {
-    const leaseNow = options.now ? options.now().getTime() : Date.now();
-    await assertLeaseValid(tx, engine, token, leaseNow);
+  const checkStep = async () => {
     await options.faultInjection?.(`${manifestId}:step-${step.version}:before-write`);
   };
   for (const addition of step.addColumns ?? []) {
-    await checkLease();
+    await checkStep();
     const exists = await tableExists(tx, engine, addition.table);
     if (!exists) {
       throw new AccountingError(
@@ -255,18 +254,14 @@ async function applyStep(
     }
   }
   for (const table of step.tables ?? []) {
-    await checkLease();
+    await checkStep();
     await tx.execute(renderCreateTable(engine, table));
     for (const index of table.indexes ?? []) {
-      if (engine === "turso") {
-        const leaseNow = options.now ? options.now().getTime() : Date.now();
-        await assertLeaseValid(tx, engine, token, leaseNow);
-      }
       await tx.execute(renderIndex(engine, table, index));
     }
   }
   for (const statement of engineStatements(step, engine)) {
-    await checkLease();
+    await checkStep();
     await tx.execute(statement);
   }
 }
@@ -275,22 +270,12 @@ async function applyManifestTables(
   tx: StoreTransaction,
   engine: "sqlite" | "turso" | "postgres",
   manifest: SureVerticalManifest,
-  token: string,
-  nowMs: number,
   options: ApplyVerticalMigrationsOptions,
 ): Promise<void> {
   for (const table of manifest.tables) {
-    if (engine === "turso") {
-      const leaseNow = options.now ? options.now().getTime() : Date.now();
-      await assertLeaseValid(tx, engine, token, leaseNow);
-    }
     await options.faultInjection?.(`${manifest.id}:table:${table.name}`);
     await tx.execute(renderCreateTable(engine, table));
     for (const index of table.indexes ?? []) {
-      if (engine === "turso") {
-        const leaseNow = options.now ? options.now().getTime() : Date.now();
-        await assertLeaseValid(tx, engine, token, leaseNow);
-      }
       await tx.execute(renderIndex(engine, table, index));
     }
   }
@@ -310,87 +295,90 @@ async function applyForManifest(
   const checksum = canonicalVerticalSchemaChecksum(manifest);
   const token = randomBytes(16).toString("hex");
   const ttlMs = Math.max(1, options.leaseTtlMs ?? 30_000);
-  const ph = (index: number) => placeholderFor(driver, index);
 
+  await acquireLease(driver, engine, `runner-${process.pid}`, token, nowMs, ttlMs);
   let result: VerticalMigrationResult | undefined;
-  await driver.withTransaction(async (tx) => {
-    if (engine === "postgres") {
-      await tx.execute("SELECT pg_advisory_xact_lock(782413458)");
-    }
+  let primaryError: unknown;
+  try {
     if (engine === "turso") {
-      await ensureLease(tx, engine, `runner-${process.pid}`, token, nowMs, ttlMs);
+      await options.afterLeaseAcquire?.();
     }
-    const rows = await tx.query(
-      `SELECT schema_version, checksum_sha256 FROM vertical_schema_migrations WHERE vertical_id = ${placeholderFor(tx as never, 1)} ORDER BY schema_version DESC LIMIT 1`,
-      [manifest.id] as never[],
-    );
-    const currentVersion = rows[0] ? Number(rows[0].schema_version ?? 0) : 0;
-    const currentChecksum = rows[0] ? String(rows[0].checksum_sha256 ?? "") : "";
-    if (currentVersion > manifest.schemaVersion) {
-      throw new AccountingError(
-        "E_SCHEMA_INCOMPATIBLE",
-        `database schema version ${currentVersion} for vertical "${manifest.id}" is newer than the installed manifest ${manifest.schemaVersion}`,
-        { verticalId: manifest.id, databaseVersion: currentVersion, manifestVersion: manifest.schemaVersion },
+    await driver.withTransaction(async (tx) => {
+      if (engine === "postgres") {
+        await tx.execute("SELECT pg_advisory_xact_lock(782413458)");
+      }
+      const rows = await tx.query(
+        `SELECT schema_version, checksum_sha256 FROM vertical_schema_migrations WHERE vertical_id = ${placeholderFor(tx as never, 1)} ORDER BY schema_version DESC LIMIT 1`,
+        [manifest.id] as never[],
       );
-    }
-    if (currentVersion === manifest.schemaVersion) {
-      if (currentChecksum !== checksum) {
+      const currentVersion = rows[0] ? Number(rows[0].schema_version ?? 0) : 0;
+      const currentChecksum = rows[0] ? String(rows[0].checksum_sha256 ?? "") : "";
+      if (currentVersion > manifest.schemaVersion) {
         throw new AccountingError(
-          "E_SCHEMA_MIGRATION_CONFLICT",
-          `schema checksum drift for vertical "${manifest.id}" at version ${currentVersion}`,
-          { verticalId: manifest.id, expected: currentChecksum, actual: checksum },
+          "E_SCHEMA_INCOMPATIBLE",
+          `database schema version ${currentVersion} for vertical "${manifest.id}" is newer than the installed manifest ${manifest.schemaVersion}`,
+          { verticalId: manifest.id, databaseVersion: currentVersion, manifestVersion: manifest.schemaVersion },
         );
       }
-      await applyManifestTables(tx as StoreTransaction, engine, manifest, token, nowMs, options);
-      result = { verticalId: manifest.id, fromVersion: currentVersion, toVersion: currentVersion, applied: false, checksumSha256: checksum };
-      return;
-    }
-    // Fresh install: create the latest declared tables and stamp latest version.
-    if (currentVersion === 0) {
-      await applyManifestTables(tx as StoreTransaction, engine, manifest, token, nowMs, options);
-    } else {
-      const steps = (manifest.migrations ?? [])
-        .filter((step) => step.version > currentVersion && step.version <= manifest.schemaVersion)
-        .sort((left, right) => left.version - right.version);
-      for (const step of steps) {
-        await applyStep(tx as StoreTransaction, engine, step, manifest.id, options, token, nowMs, ttlMs);
+      if (currentVersion === manifest.schemaVersion) {
+        if (currentChecksum !== checksum) {
+          throw new AccountingError(
+            "E_SCHEMA_MIGRATION_CONFLICT",
+            `schema checksum drift for vertical "${manifest.id}" at version ${currentVersion}`,
+            { verticalId: manifest.id, expected: currentChecksum, actual: checksum },
+          );
+        }
+        await applyManifestTables(tx as StoreTransaction, engine, manifest, options);
+        result = { verticalId: manifest.id, fromVersion: currentVersion, toVersion: currentVersion, applied: false, checksumSha256: checksum };
+        return;
       }
-      await applyManifestTables(tx as StoreTransaction, engine, manifest, token, nowMs, options);
-    }
-    if (engine === "turso") {
+      // Fresh install: create the latest declared tables and stamp latest version.
+      if (currentVersion === 0) {
+        await applyManifestTables(tx as StoreTransaction, engine, manifest, options);
+      } else {
+        const steps = (manifest.migrations ?? [])
+          .filter((step) => step.version > currentVersion && step.version <= manifest.schemaVersion)
+          .sort((left, right) => left.version - right.version);
+        for (const step of steps) {
+          await applyStep(tx as StoreTransaction, engine, step, manifest.id, options);
+        }
+        await applyManifestTables(tx as StoreTransaction, engine, manifest, options);
+      }
       await options.preCommitHook?.();
-      const leaseNow = options.now ? options.now().getTime() : Date.now();
-      await assertLeaseValid(tx as StoreTransaction, engine, token, leaseNow);
-    } else {
-      await options.preCommitHook?.();
-    }
-    await options.faultInjection?.(`${manifest.id}:before-registry`);
-    const p = (index: number) => placeholderFor(tx as never, index);
-    await tx.execute(
-      `DELETE FROM vertical_schema_migrations WHERE vertical_id = ${p(1)} AND schema_version = ${p(2)}`,
-      [manifest.id, manifest.schemaVersion] as never[],
-    );
-    await tx.execute(
-      `INSERT INTO vertical_schema_migrations (vertical_id, schema_version, checksum_sha256, applied_at, app_version) VALUES (${p(1)}, ${p(2)}, ${p(3)}, ${p(4)}, ${p(5)})`,
-      [manifest.id, manifest.schemaVersion, checksum, timestamp, appVersion] as never[],
-    );
-    if (engine === "turso") {
-      const leaseNow = options.now ? options.now().getTime() : Date.now();
-      await assertLeaseValid(tx as StoreTransaction, engine, token, leaseNow);
+      if (engine === "turso") {
+        const leaseNow = options.now ? options.now().getTime() : Date.now();
+        // Re-verify and fence the committed lease token inside the migration
+        // transaction immediately before recording the migration registry row.
+        await fenceAndRefreshLease(tx as StoreTransaction, engine, token, leaseNow, ttlMs);
+      }
+      await options.faultInjection?.(`${manifest.id}:before-registry`);
+      const p = (index: number) => placeholderFor(tx as never, index);
       await tx.execute(
-        `DELETE FROM "${LEASE_TABLE}" WHERE "lock_key" = ${p(6)} AND "fence_token" = ${p(7)}`,
-        ["vertical-migrations", token] as never[],
+        `DELETE FROM vertical_schema_migrations WHERE vertical_id = ${p(1)} AND schema_version = ${p(2)}`,
+        [manifest.id, manifest.schemaVersion] as never[],
       );
+      await tx.execute(
+        `INSERT INTO vertical_schema_migrations (vertical_id, schema_version, checksum_sha256, applied_at, app_version) VALUES (${p(1)}, ${p(2)}, ${p(3)}, ${p(4)}, ${p(5)})`,
+        [manifest.id, manifest.schemaVersion, checksum, timestamp, appVersion] as never[],
+      );
+      result = {
+        verticalId: manifest.id,
+        fromVersion: currentVersion,
+        toVersion: manifest.schemaVersion,
+        applied: true,
+        checksumSha256: checksum,
+      };
+    });
+  } catch (error) {
+    primaryError = error;
+    throw error;
+  } finally {
+    try {
+      await releaseLease(driver, engine, token);
+    } catch (error) {
+      if (primaryError === undefined) throw error;
     }
-    result = {
-      verticalId: manifest.id,
-      fromVersion: currentVersion,
-      toVersion: manifest.schemaVersion,
-      applied: true,
-      checksumSha256: checksum,
-    };
-  });
-  void ph;
+  }
   if (!result) {
     throw new AccountingError("E_CLI_FAILED", `vertical migration did not produce a result for "${manifest.id}"`);
   }

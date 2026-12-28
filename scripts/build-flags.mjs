@@ -15,6 +15,7 @@ import {
 } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { buildSync } from "esbuild";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 export const REPO_ROOT = resolve(HERE, "..");
@@ -118,6 +119,23 @@ function splitList(value) {
     .filter(Boolean);
 }
 
+export function assertContainedInTrustedRoots(resolvedPath, trustedRoots, specifier) {
+  let real;
+  try {
+    real = realpathSync(resolvedPath);
+  } catch {
+    throw new Error(`E_VERTICAL_UNTRUSTED_PATH: path does not exist for ${specifier}`);
+  }
+  const contained = trustedRoots.some((trusted) => {
+    const rootPath = trusted.endsWith(sep) ? trusted : trusted + sep;
+    return real === trusted || real.startsWith(rootPath);
+  });
+  if (!contained) {
+    throw new Error(`E_VERTICAL_UNTRUSTED_PATH: ${specifier} resolves outside trusted vertical roots`);
+  }
+  return real;
+}
+
 function resolveVerticalBuildConfig(options = {}) {
   const root = options.root ?? REPO_ROOT;
   let pick = options.pick;
@@ -172,7 +190,38 @@ function resolveVerticalBuildConfig(options = {}) {
           `vertical package "${specifier}" is not installed; provision it outside package.json/package-lock.json before a Flag-ON build`,
         );
       }
+      const nodeModulesRoot = resolve(root, "node_modules");
+      const trimmedPkgPath = assertContainedInTrustedRoots(pkgPath, [nodeModulesRoot], specifier);
+      assertContainedInTrustedRoots(pkgPath, trustedRoots, specifier);
       const pkg = JSON.parse(readFileSync(pkgPath, "utf8"));
+      const pkgRoot = assertContainedInTrustedRoots(dirname(trimmedPkgPath), [nodeModulesRoot], specifier);
+      const exportTarget = (value) =>
+        typeof value === "string"
+          ? value
+          : value && typeof value === "object" && !Array.isArray(value)
+            ? value.import ?? value.default ?? value.types ?? undefined
+            : undefined;
+      const pkgExports =
+        pkg.exports && typeof pkg.exports === "object" && !Array.isArray(pkg.exports)
+          ? pkg.exports
+          : undefined;
+      const pkgExportPath =
+        exportTarget(pkgExports?.["./plugin"]) ??
+        (typeof pkg.exports === "string" ? pkg.exports : exportTarget(pkgExports?.["."]));
+      const pkgEntryCandidates = [
+        pkgExportPath ? resolve(pkgRoot, pkgExportPath) : null,
+        pkg.module ? resolve(pkgRoot, pkg.module) : null,
+        pkg.main ? resolve(pkgRoot, pkg.main) : null,
+        join(pkgRoot, "index.js"),
+        join(pkgRoot, "index.mjs"),
+        join(pkgRoot, "index.ts"),
+      ].filter(Boolean);
+      const pkgEntry = pkgEntryCandidates.find((item) => existsSync(item));
+      if (pkgEntry) {
+        assertContainedInTrustedRoots(pkgEntry, [nodeModulesRoot], specifier);
+        assertContainedInTrustedRoots(pkgEntry, [pkgRoot], specifier);
+        assertContainedInTrustedRoots(pkgEntry, trustedRoots, specifier);
+      }
       return Object.freeze({
         specifier,
         kind: "package",
@@ -183,18 +232,7 @@ function resolveVerticalBuildConfig(options = {}) {
       });
     }
     const candidate = isAbsolute(specifier) ? resolve(specifier) : resolve(root, specifier);
-    let realPath;
-    try {
-      realPath = realpathSync(candidate);
-    } catch {
-      throw new Error(`E_VERTICAL_UNTRUSTED_PATH: vertical path does not exist: ${specifier}`);
-    }
-    const contained = trustedRoots.some(
-      (trusted) => realPath === trusted || realPath.startsWith(trusted.endsWith(sep) ? trusted : trusted + sep),
-    );
-    if (!contained) {
-      throw new Error(`E_VERTICAL_UNTRUSTED_PATH: ${specifier} escapes trusted vertical roots`);
-    }
+    const realPath = assertContainedInTrustedRoots(candidate, trustedRoots, specifier);
     let entryPath = realPath;
     let pkg = {};
     if (statSync(realPath).isDirectory()) {
@@ -217,7 +255,7 @@ function resolveVerticalBuildConfig(options = {}) {
       ].filter(Boolean);
       const found = candidates.find((item) => existsSync(item));
       if (!found) throw new Error(`E_VERTICAL_UNTRUSTED_PATH: no vertical entry module found in ${specifier}`);
-      entryPath = realpathSync(found);
+      entryPath = assertContainedInTrustedRoots(found, trustedRoots, specifier);
     }
     const relativeToRoot = relative(root, entryPath).replaceAll("\\", "/");
     return Object.freeze({
@@ -356,14 +394,31 @@ function verticalSlug(id) {
 }
 
 function copiedVerticalSource(entryPath, headerNote = "") {
-  let text = readFileSync(entryPath, "utf8");
-  if (!text.includes("SPDX-License-Identifier:")) {
-    text = `// SPDX-License-Identifier: MIT\n// Generated wrapper for trusted external vertical entry.\n${text}`;
+  let result;
+  try {
+    result = buildSync({
+      entryPoints: [entryPath],
+      bundle: true,
+      write: false,
+      format: "esm",
+      platform: "node",
+      target: "node22",
+      external: ["@shing.wong/sure-accounting-*"],
+      logLevel: "silent",
+    });
+  } catch (error) {
+    throw new Error(
+      `failed to bundle local vertical ${entryPath}: ${error instanceof Error ? error.message : String(error)}`,
+    );
   }
-  if (entryPath.endsWith(".js") || entryPath.endsWith(".mjs")) {
-    text = `// @ts-nocheck\n${text}`;
-  }
-  return `${headerNote}${text}`;
+  const output = result.outputFiles?.[0]?.text;
+  if (!output) throw new Error(`failed to bundle local vertical ${entryPath}: empty output`);
+  const prefix = `// @ts-nocheck\n// SPDX-License-Identifier: MIT\n// Bundled trusted external vertical entry.\n${headerNote}`;
+  return `${prefix}${output}`;
+}
+
+export function bundleVerticalSourceForTests(entryPath, headerNote = "") {
+  return copiedVerticalSource(entryPath, headerNote);
 }
 
 function verticalRegistrySource(entries, copies) {
