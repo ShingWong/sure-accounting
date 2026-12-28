@@ -71,6 +71,42 @@
       "label": "Internal filesystem path",
       "match": "/users/",
       "reason": "REST endpoint template literal /api/users/... misclassified as a Windows Users path by the case-insensitive scanner."
+    },
+    {
+      "file": "packages/host-node/test/p0a-vertical-kernel.test.mjs",
+      "label": "Hardcoded password",
+      "match": "StrongPass1A",
+      "reason": "Synthetic test-only password for isolated HTTP auth tests in existing P0a kernel suite."
+    },
+    {
+      "file": "packages/host-node/test/p0b-vertical-ports-outbox.test.mjs",
+      "label": "Hardcoded password",
+      "match": "StrongPass1A",
+      "reason": "Synthetic test-only password for isolated HTTP auth tests in existing P0b outbox suite."
+    },
+    {
+      "file": "packages/host-node/test/p0b-vertical-ports-outbox.test.mjs",
+      "label": "Internal filesystem path",
+      "match": "/users/",
+      "reason": "REST endpoint path /api/users/... misclassified as a Windows Users path by the case-insensitive scanner."
+    },
+    {
+      "file": "packages/host-node/test/p0c-standalone-sso-public.test.mjs",
+      "label": "Hardcoded password",
+      "match": "StrongPass1A",
+      "reason": "Synthetic test-only password for isolated HTTP auth tests in existing P0c SSO suite."
+    },
+    {
+      "file": "packages/host-node/test/p0c-standalone-sso-public.test.mjs",
+      "label": "Card number",
+      "match": "4111 1111 1111 1111",
+      "reason": "Synthetic test PAN fixture used to prove redaction; not a real card number."
+    },
+    {
+      "file": "packages/host-node/test/p0c-standalone-sso-public.test.mjs",
+      "label": "Card number",
+      "match": "4111111111111111",
+      "reason": "Synthetic test PAN fixture used to prove redaction; not a real card number."
     }
   ]
 }
