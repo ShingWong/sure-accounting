@@ -61,7 +61,7 @@ test("pure --agent GL flow: COA, accounts, journal lifecycle, reversal, periods,
 
   const catalog = agent({ command: "coa.list" });
   assert.equal(catalog.result.code, 0);
-  assert.equal(catalog.body.data.count, 7);
+  assert.equal(catalog.body.data.count, 8);
   assert.ok(catalog.body.data.templates.some((item) => item.id === "us-small-business-gaap"));
 
   const applied = agent({

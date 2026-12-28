@@ -53,6 +53,24 @@
       "label": "Email address",
       "match": "dialog@example.invalid",
       "reason": "Reserved .invalid synthetic test email; not a real address."
+    },
+    {
+      "file": "docs/DEMO-COMPANY.md",
+      "label": "Email address",
+      "match": "la-demo-payroll-clerk@example.invalid",
+      "reason": "Reserved .invalid synthetic demo account address; not a real mailbox."
+    },
+    {
+      "file": "docs/VERTICAL-PLUGINS.md",
+      "label": "Internal filesystem path",
+      "match": "/users/",
+      "reason": "REST endpoint path /api/users/... misclassified as a Windows Users path by the case-insensitive scanner."
+    },
+    {
+      "file": "ui/src/settings-screen.ts",
+      "label": "Internal filesystem path",
+      "match": "/users/",
+      "reason": "REST endpoint template literal /api/users/... misclassified as a Windows Users path by the case-insensitive scanner."
     }
   ]
 }
