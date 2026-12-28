@@ -64,6 +64,10 @@ In `--agent` mode, stdout emits `{ "ok": false, "code": "E_...", "error": "...",
 | `E_SVG` | `host` | `422` | `1` | Inline SVG logo rejected by `@shing.wong/sure-document` `sanitizeInlineSvg` (`E_SVG`): malformed XML, non-allowlisted element/attribute, script/event handler/`foreignObject`/nested `<svg>`/CSS `url()`/`@import`/external `href`, invalid options/alt, or over 32 KiB / 512 elements / depth 32; supply safe inline SVG vector markup (`E_ASYNC` for non-empty image `src` remains rejected by the document layer). |
 | `E_MODULE_DISABLED` | `host` | `503` | `1` | Optional module operation requested while the build flag is OFF, the module is disabled for the active company, or a required prerequisite module is not installed. |
 | `E_MODULE_DEPENDENCY_BLOCKED` | `host` | `409` | `1` | Module disable refused because in-flight mutable documents, active reservations, or a dependent optional module require it; finish or settle the work before disabling. |
+| `E_SERVICE_AUTH_FAILED` | `host` | `401` | `3` | Service-principal bearer token is missing, unknown, revoked, expired, or invalid. |
+| `E_OUTBOX_DEAD_LETTER` | `host` | `409` | `1` | Vertical outbox entry reached permanent dead-letter state. |
+| `E_CAPABILITY_DENIED` | `host` | `403` | `3` | A vertical requested an undeclared or unavailable capability port. |
+| `E_NOT_FOUND` | `host` | `404` | `1` | Requested service-journal, outbox, or scope resource was not found. |
 | `E_INVENTORY_NOT_FOUND` | `host` | `404` | `1` | Referenced inventory location, item, stock, serial, movement, count or count line does not exist in the active company/book scope. |
 | `E_INVENTORY_INSUFFICIENT_STOCK` | `host` | `409` | `1` | Requested inventory issue/reservation exceeds available stock (`qty_on_hand - qty_reserved`) or violates non-negative stock invariants. |
 | `E_INVENTORY_SERIAL_CONFLICT` | `host` | `409` | `1` | Serial number already exists for the item or its transition (reserved/issued/returned) is invalid for the requested inventory operation. |

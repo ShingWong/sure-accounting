@@ -61,7 +61,7 @@ opt-in feature modules** (applied only when enabled):
 |---|---|---|
 | **Core GL (`core`)** | **Enabled** | `books`, `commodities`, `accounts`, `transactions`, `splits`, `accounting_periods`, `metadata_slots` |
 | **Multi-Company (`multi-company`)** | Opt-in (`false`) | `companies` (in simple mode, `company_id = 'default'` implicitly without tenant setup) |
-| **Multi-User Auth, MFA & Locks (`auth`)** | Opt-in (`false`) | `users`, `user_mfa`, `company_memberships`, `sure_state_sessions`, `sure_state_leases`, `audit_events` |
+| **Multi-User Auth, MFA & Locks (`auth`)** | Opt-in (`false`) | `users`, `user_mfa`, `company_memberships`, `user_role_scopes`, `vertical_schema_migrations`, `vertical_public_rate_limits`, `vertical_public_nonces`, `service_principals`, `service_journal_postings`, `vertical_accounting_outbox`, `sure_state_sessions`, `sure_state_leases`, `audit_events` |
 | **WORM & Epoch Backups (`worm`)** | Opt-in (`false`) | `worm_archives`, `worm_backup_epochs`, `worm_backup_manifests`, `attachments` |
 | **Prices, Lots & Recurrences (`advanced-gl`)** | Opt-in (`false`) | `prices`, `lots`, `scheduled_transactions`, `recurrences` |
 | **AI Workflows (`ai`)** | Opt-in (`false`) | `ai_proposals` |
@@ -343,9 +343,12 @@ DDL and `SchemaInfo`:
 - **Minimal Core GL default (7 tables):** `books`, `commodities`, `accounts`,
   `accounting_periods`, `transactions`, `splits`, `metadata_slots` — applied by
   `sure-accounting init` on embedded SQLite with zero ceremony.
-- **Opt-in modules (43 tables total with core; 7 modules):** `multi-company`
+- **Opt-in modules (46 tables total with core; 7 modules):** `multi-company`
   (1 table), `auth` (`users`, `user_mfa`, `company_memberships`,
-  `sure_state_sessions`, `sure_state_leases`, `audit_events`), `worm`
+  `user_role_scopes`, `vertical_schema_migrations`, `vertical_public_rate_limits`,
+  `vertical_public_nonces`, `service_principals`, `service_journal_postings`,
+  `vertical_accounting_outbox`, `sure_state_sessions`, `sure_state_leases`,
+  `audit_events`), `worm`
   (`worm_archives`, `worm_backup_epochs`, `worm_backup_manifests`,
   `attachments`), `advanced-gl` (`prices`, `lots`, `scheduled_transactions`,
   `recurrences`), `ai` (`ai_proposals`), and Phase 6B `subledgers` (16 tables

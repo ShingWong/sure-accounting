@@ -114,8 +114,14 @@ async function main() {
     },
   });
   await writeFile(join(DIST, "app.metafile.json"), JSON.stringify(buildResult.metafile, null, 2), "utf8");
-  if (!flags.inventory && !flags.payroll && !flags.projects && !flags.enterpriseDemo) {
-    const forbidden = /(?:^|\/)(?:packages\/(?:inventory|payroll|projects)\/|ui\/src\/optional\/|node_modules\/@shing\.wong\/sure-accounting-(?:inventory|payroll|projects)\/)/;
+  if (
+    !flags.inventory &&
+    !flags.payroll &&
+    !flags.projects &&
+    !flags.enterpriseDemo &&
+    (flags.verticalConfig?.verticals?.length ?? 0) === 0
+  ) {
+    const forbidden = /(?:^|\/)(?:packages\/(?:inventory|payroll|projects)\/|ui\/src\/optional\/|ui\/src\/generated\/vertical-modules\/|node_modules\/@shing\.wong\/sure-accounting-(?:inventory|payroll|projects)\/|node_modules\/@example\/dummy-vertical\/)/;
     const leaked = Object.keys(buildResult.metafile.inputs)
       .map((input) => input.replaceAll("\\", "/"))
       .filter((input) => forbidden.test(input) || forbidden.test(relative(REPO_ROOT, resolve(REPO_ROOT, input)).replaceAll("\\", "/")));
@@ -144,6 +150,10 @@ async function main() {
       "payroll-settings",
       "self-employed-tax",
       "optional-forms",
+      "dummy-vertical",
+      "Dummy Vertical",
+      "vertical-modules",
+      "@example/dummy-vertical",
     ];
     const leakedSentinels = sentinels.filter((sentinel) => appBundle.includes(sentinel));
     if (leakedSentinels.length > 0) {

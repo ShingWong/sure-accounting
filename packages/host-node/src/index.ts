@@ -18,6 +18,14 @@ export * from "./tx-context.js";
 export * from "./modules-policy.js";
 export * from "./portfolio.js";
 export * from "./vertical-migrations.js";
+export * from "./service-journals.js";
+export * from "./vertical-outbox.js";
+export {
+  createVerticalHostPorts,
+  requireCapability,
+  type VerticalHostPortsOptions,
+  type VerticalWormOptions,
+} from "./vertical-ports.js";
 export {
   HOST_LICENSE,
   HOST_PACKAGE_VERSION,

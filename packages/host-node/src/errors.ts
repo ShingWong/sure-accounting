@@ -47,6 +47,10 @@ export type AccountingErrorCode =
   | "E_SVG"
   | "E_MODULE_DISABLED"
   | "E_MODULE_DEPENDENCY_BLOCKED"
+  | "E_SERVICE_AUTH_FAILED"
+  | "E_OUTBOX_DEAD_LETTER"
+  | "E_CAPABILITY_DENIED"
+  | "E_NOT_FOUND"
   | "E_INVENTORY_NOT_FOUND"
   | "E_INVENTORY_INSUFFICIENT_STOCK"
   | "E_INVENTORY_SERIAL_CONFLICT"
@@ -118,6 +122,10 @@ const ERROR_META: Record<AccountingErrorCode, ErrorMeta> = {
   E_SVG: { httpStatus: 422, exitCode: 1 },
   E_MODULE_DISABLED: { httpStatus: 503, exitCode: 1 },
   E_MODULE_DEPENDENCY_BLOCKED: { httpStatus: 409, exitCode: 1 },
+  E_SERVICE_AUTH_FAILED: { httpStatus: 401, exitCode: 3 },
+  E_OUTBOX_DEAD_LETTER: { httpStatus: 409, exitCode: 1 },
+  E_CAPABILITY_DENIED: { httpStatus: 403, exitCode: 3 },
+  E_NOT_FOUND: { httpStatus: 404, exitCode: 1 },
   E_INVENTORY_NOT_FOUND: { httpStatus: 404, exitCode: 1 },
   E_INVENTORY_INSUFFICIENT_STOCK: { httpStatus: 409, exitCode: 1 },
   E_INVENTORY_SERIAL_CONFLICT: { httpStatus: 409, exitCode: 1 },

@@ -34,14 +34,15 @@ export const dummyManifestV1: SureVerticalManifest = {
     manifestVersion: 1,
     minHostApiVersion: "1.0.0",
     maxHostApiVersion: "1.9.9",
-    requiredCapabilities: ["ledger.read", "audit.append"],
-    optionalCapabilities: ["documents.render"],
+    requiredCapabilities: ["ledger.post", "ledger.read", "audit.append"],
+    optionalCapabilities: ["inventory.port"],
   },
   id: "dummy",
   packageName: "@example/dummy-vertical",
   version: "1.2.3",
   commitSha: "deadbeef",
   sourceUrl: "https://example.invalid/dummy-vertical",
+  uiEntry: "./ui.ts",
   license: "AGPL-3.0-or-later OR LicenseRef-Commercial",
   schemaVersion: 1,
   displayName: "Dummy Vertical",
@@ -82,6 +83,7 @@ export const dummyManifestV1: SureVerticalManifest = {
   ],
   coaTemplates: [],
   demoContributor: { id: "dummy-demo", reservedCompanyIds: ["example-dummy"] },
+  createRoutes: (ports: any) => createDummyRoutes(ports),
   checkDisableBlockers: async (driver: unknown, scope: { companyId: string; bookId: string }) => {
     const db = driver as { query(sql: string, params?: unknown[]): Promise<Record<string, unknown>[]>; engineName?: string };
     const result = await db.query("SELECT company_id FROM dummy_widgets");
@@ -102,6 +104,115 @@ const dummyManifestV2: SureVerticalManifest = {
     },
   ],
 };
+
+function placeholder(tx: any, index: number): string {
+  return tx?.bindingName === "pg" ? `$${index}` : "?";
+}
+
+function createDummyRoutes(ports: any): Record<string, (req: any) => Promise<any>> {
+  async function authorize(req: any, action: string, resourceScope: Record<string, unknown>) {
+    if (ports && typeof ports.authorize === "function") {
+      await ports.authorize(req, { action, resourceScope });
+    }
+  }
+
+  return {
+    "POST /widgets": async (req: any) => {
+      const body = req.body ?? {};
+      const branchId = String(body.branch_id ?? body.branchId ?? "B1").trim() || "B1";
+      await authorize(req, "dummy:widget:write", { branch_id: branchId });
+      const tx = req.tx ?? req.executionContext?.tx;
+      if (!tx) throw new Error("dummy route requires transaction-scoped execution context");
+      const id = String(body.id ?? "").trim() || `dw_${Date.now()}_${Math.random().toString(16).slice(2, 10)}`;
+      const label = String(body.label ?? body.name ?? "Dummy widget").trim() || "Dummy widget";
+      const notes = body.notes === undefined || body.notes === null ? null : String(body.notes);
+      const ph = (index: number) => placeholder(tx, index);
+      await tx.execute(
+        `INSERT INTO dummy_widgets (id, company_id, branch_id, label, notes, version) VALUES (${ph(1)}, ${ph(2)}, ${ph(3)}, ${ph(4)}, ${ph(5)}, ${ph(6)})`,
+        [id, req.companyId, branchId, label, notes, 1],
+      );
+
+      let debitCode = String(body.debitAccountCode ?? body.debitAccount ?? "").trim();
+      let creditCode = String(body.creditAccountCode ?? body.creditAccount ?? "").trim();
+      if (!debitCode || !creditCode) {
+        const rows = await tx.query(
+          `SELECT code FROM accounts WHERE company_id = ${ph(1)} AND book_id = ${ph(2)} AND code IS NOT NULL ORDER BY code`,
+          [req.companyId, req.bookId],
+        );
+        const codes = rows.map((row: any) => String(row.code)).filter(Boolean);
+        if (!debitCode) debitCode = codes[0] ?? "";
+        if (!creditCode) creditCode = codes.find((code: string) => code !== debitCode) ?? "";
+      }
+      if (!debitCode || !creditCode) {
+        throw new Error("dummy route requires two account codes for the GL posting");
+      }
+      const sourceEventId = String(body.sourceEventId ?? body.source_event_id ?? `dummy-widget:${id}`).trim();
+      const idempotencyKey = String(body.idempotencyKey ?? body.idempotency_key ?? `dummy-widget:${sourceEventId}`).trim();
+      const entryDate = String(body.entryDate ?? body.postDate ?? body.date ?? new Date().toISOString().slice(0, 10)).trim();
+      const currency = String(body.currency ?? "USD").trim().toUpperCase();
+      const amount = body.amount ?? "1";
+      const description = String(body.description ?? label);
+      const receipt = await ports.ledgerPost.postJournalInTransaction(req.executionContext ?? { tx, companyId: req.companyId, bookId: req.bookId, actorId: req.actorId ?? null, now: new Date(), operationId: "dummy-route" }, {
+        companyId: req.companyId,
+        bookId: req.bookId,
+        verticalId: "dummy",
+        sourceEventId,
+        idempotencyKey,
+        entryDate,
+        currency,
+        description,
+        splits: [
+          { accountCode: debitCode, direction: "debit", amount, memo: label },
+          { accountCode: creditCode, direction: "credit", amount, memo: label },
+        ],
+      });
+      if (
+        body.faultAfterPost === true ||
+        body.simulateFaultAfterPost === true ||
+        body.fault === "after-post" ||
+        req.query?.fault === "after-post"
+      ) {
+        throw new Error("injected dummy Mode A fault after GL post");
+      }
+      return {
+        status: 201,
+        data: {
+          widget: { id, companyId: req.companyId, branchId, label, notes, version: 1 },
+          receipt,
+        },
+      };
+    },
+    "GET /widgets": async (req: any) => {
+      const branchId = String(req.query?.branch_id ?? req.query?.branchId ?? "").trim();
+      await authorize(req, "dummy:widget:read", branchId ? { branch_id: branchId } : {});
+      const tx = req.tx ?? req.executionContext?.tx;
+      if (!tx) throw new Error("dummy route requires transaction-scoped execution context");
+      const ph = (index: number) => placeholder(tx, index);
+      const rows = branchId
+        ? await tx.query(
+            `SELECT id, company_id, branch_id, label, notes, version FROM dummy_widgets WHERE company_id = ${ph(1)} AND branch_id = ${ph(2)} ORDER BY id`,
+            [req.companyId, branchId],
+          )
+        : await tx.query(
+            `SELECT id, company_id, branch_id, label, notes, version FROM dummy_widgets WHERE company_id = ${ph(1)} ORDER BY id`,
+            [req.companyId],
+          );
+      return {
+        status: 200,
+        data: {
+          widgets: rows.map((row: any) => ({
+            id: String(row.id),
+            companyId: String(row.company_id),
+            branchId: String(row.branch_id),
+            label: String(row.label),
+            notes: row.notes == null ? null : String(row.notes),
+            version: Number(row.version ?? 1),
+          })),
+        },
+      };
+    },
+  };
+}
 
 export default dummyManifestV2;
 export const manifest = dummyManifestV2;

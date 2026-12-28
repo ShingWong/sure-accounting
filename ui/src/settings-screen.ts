@@ -92,6 +92,8 @@ export function settingsScreen(ctx: ScreenContext, options: SettingsOptions = {}
   const mfaHost = h("div");
   const usersHost = h("div");
   const modulesHost = h("div", { class: "sa-table-wrap" });
+  const verticalModulesHost = h("div", { id: "sa-compiled-verticals" });
+  const verticalDemoHost = h("div", { id: "sa-vertical-demo-contributors" });
   const mfaResult = h("pre", { class: "sa-pre", role: "status" });
   let selectedUserId: string | null = null;
   let users: Rec[] = [];
@@ -462,6 +464,28 @@ export function settingsScreen(ctx: ScreenContext, options: SettingsOptions = {}
         }) as HTMLInputElement;
         return { role, input };
       });
+      const compiledVerticalRoles: Array<{ role: string; verticalId: string; label: string }> = [];
+      for (const vertical of Array.isArray(ctx.session.verticals) ? ctx.session.verticals : []) {
+        for (const roleDef of Array.isArray(vertical.roles) ? vertical.roles : []) {
+          const role = String(roleDef?.id ?? "");
+          if (!role || compiledVerticalRoles.some((entry) => entry.role === role)) continue;
+          compiledVerticalRoles.push({
+            role,
+            verticalId: vertical.id,
+            label: `${vertical.displayName} · ${role} (${String(roleDef?.audience ?? "internal")})`,
+          });
+        }
+      }
+      for (const entry of compiledVerticalRoles) {
+        const id = `sa-user-role-${entry.role}`;
+        const input = h("input", {
+          id,
+          type: "checkbox",
+          value: entry.role,
+          checked: selectedRoles.has(entry.role),
+        }) as HTMLInputElement;
+        roleCheckboxes.push({ role: entry.role, input });
+      }
       const roleOptions = h(
         "div",
         { class: "sa-role-options", role: "group", "aria-label": "Company roles" },
@@ -526,6 +550,117 @@ export function settingsScreen(ctx: ScreenContext, options: SettingsOptions = {}
         },
       });
     }
+    const scopesHost = h("div", { id: "sa-user-scopes" });
+    const renderScopes = async (): Promise<void> => {
+      if (!selected || dialogClosed) return;
+      const userId = String(selected.id);
+      if (!ctx.session.authActive) {
+        replaceChildren(scopesHost, muted("Assignment-level scopes require the opt-in auth module."));
+        return;
+      }
+      try {
+        const data = await api<{ memberships: Rec[] }>(
+          `/api/users/${encodeURIComponent(userId)}/memberships`,
+        );
+        if (dialogClosed || selectedUserId !== userId) return;
+        const memberships = (Array.isArray(data.memberships) ? data.memberships : []).filter(
+          (membership) => membership.revokedAt == null && membership.verticalId,
+        );
+        if (memberships.length === 0) {
+          replaceChildren(
+            scopesHost,
+            h("h3", null, "Assignment-level vertical scopes"),
+            muted("Select a user with a vertical role membership to manage membership-bound scopes."),
+          );
+          return;
+        }
+        const children: Node[] = [h("h3", null, "Assignment-level vertical scopes")];
+        for (const membership of memberships) {
+          const membershipId = String(membership.id);
+          const scopeList = h("div", { class: "sa-scope-list", "data-membership-id": membershipId });
+          const scopes = Array.isArray(membership.scopes) ? membership.scopes : [];
+          if (scopes.length === 0) {
+            scopeList.appendChild(muted("No scopes on this membership."));
+          }
+          for (const scope of scopes) {
+            const scopeId = String(scope.id);
+            scopeList.appendChild(
+              h(
+                "div",
+                { class: "sa-scope-row", "data-scope-id": scopeId },
+                h("code", null, `${String(scope.scopeKey)}=${String(scope.scopeValue)}`),
+                actionButton(
+                  `sa-scope-delete-${scopeId}`,
+                  "Remove",
+                  async () => {
+                    try {
+                      await api(
+                        `/api/users/${encodeURIComponent(userId)}/memberships/${encodeURIComponent(membershipId)}/scopes/${encodeURIComponent(scopeId)}`,
+                        { method: "DELETE" },
+                      );
+                      notify("success", "Scope assignment removed.");
+                      await renderScopes();
+                    } catch (error) {
+                      notify("error", errorWithCode(error));
+                    }
+                  },
+                ),
+              ),
+            );
+          }
+          const keyInput = h("input", {
+            type: "text",
+            class: "sure-input",
+            placeholder: "scope key (e.g. branch_id)",
+            "aria-label": "Scope key",
+          }) as HTMLInputElement;
+          const valueInput = h("input", {
+            type: "text",
+            class: "sure-input",
+            placeholder: "scope value",
+            "aria-label": "Scope value",
+          }) as HTMLInputElement;
+          scopeList.appendChild(
+            h(
+              "div",
+              { class: "sa-scope-add" },
+              keyInput,
+              valueInput,
+              actionButton(
+                `sa-scope-add-${membershipId}`,
+                "Add scope",
+                async () => {
+                  const scopeKey = keyInput.value.trim();
+                  const scopeValue = valueInput.value.trim();
+                  if (!scopeKey || !scopeValue) {
+                    notify("error", "Scope key and value are required.");
+                    return;
+                  }
+                  try {
+                    await api(
+                      `/api/users/${encodeURIComponent(userId)}/memberships/${encodeURIComponent(membershipId)}/scopes`,
+                      { method: "POST", body: { scopeKey, scopeValue } },
+                    );
+                    notify("success", "Scope assignment added.");
+                    await renderScopes();
+                  } catch (error) {
+                    notify("error", errorWithCode(error));
+                  }
+                },
+              ),
+            ),
+          );
+          children.push(
+            muted(`${String(membership.role)} · vertical ${String(membership.verticalId)} · membership ${membershipId}`),
+            scopeList,
+          );
+        }
+        replaceChildren(scopesHost, ...children);
+      } catch (error) {
+        if (dialogClosed) return;
+        replaceChildren(scopesHost, muted(errorWithCode(error)));
+      }
+    };
     replaceChildren(
       usersHost,
       h("div", { class: "sa-table-wrap" }, table),
@@ -533,7 +668,9 @@ export function settingsScreen(ctx: ScreenContext, options: SettingsOptions = {}
       createHost,
       selected ? roleHost : null,
       selected ? statusHost : null,
+      selected ? scopesHost : null,
     );
+    if (selected) void renderScopes();
   };
 
   const loadUsers = async (): Promise<void> => {
@@ -570,10 +707,107 @@ export function settingsScreen(ctx: ScreenContext, options: SettingsOptions = {}
       idKey: "id",
     }) as HTMLElement,
   );
+  const renderVerticalModuleToggles = (): void => {
+    const verticals = Array.isArray(ctx.session.verticals) ? ctx.session.verticals : [];
+    verticalModulesHost.hidden = verticals.length === 0;
+    if (verticals.length === 0) {
+      replaceChildren(verticalModulesHost);
+      return;
+    }
+    const canManageModules = isSystemAdminSession(ctx.session) || canCompanyManage(ctx.session);
+    const status = h("p", { class: "sa-muted", role: "status" });
+    const error = h("p", { class: "sure-form__error", role: "alert" });
+    error.hidden = true;
+    const list = h("div", { class: "sa-vertical-module-list" });
+    for (const vertical of verticals) {
+      const id = `sa-vertical-module-${vertical.id}`;
+      const input = h("input", {
+        id,
+        type: "checkbox",
+        role: "switch",
+        name: `vertical-${vertical.id}`,
+        checked: vertical.enabled === true,
+        disabled: !canManageModules,
+      }) as HTMLInputElement;
+      input.addEventListener("change", async () => {
+        if (!canManageModules) return;
+        const next = input.checked;
+        input.disabled = true;
+        error.hidden = true;
+        try {
+          await api(`/api/companies/${encodeURIComponent(String(ctx.session.activeCompanyId ?? "default"))}/modules`, {
+            method: "PATCH",
+            body: { verticals: { [vertical.id]: next } },
+          });
+          clearConflictBanner();
+          status.textContent = `${vertical.displayName} ${next ? "enabled" : "disabled"}.`;
+          notify("success", `${vertical.displayName} ${next ? "enabled" : "disabled"}.`);
+          await ctx.refreshSession();
+        } catch (caught) {
+          input.checked = !next;
+          input.disabled = false;
+          const message = errorWithCode(caught);
+          const friendly = message.includes("E_MODULE_DEPENDENCY_BLOCKED")
+            ? `E_MODULE_DEPENDENCY_BLOCKED: ${message.replace(/^E_MODULE_DEPENDENCY_BLOCKED:\s*/, "")}`
+            : message;
+          error.textContent = friendly;
+          error.hidden = false;
+          notify("error", friendly);
+        }
+      });
+      list.appendChild(
+        h(
+          "label",
+          { class: "sa-check sa-vertical-module-toggle", for: id, "data-vertical-module": vertical.id },
+          input,
+          h("span", null, vertical.displayName),
+          h("span", { class: "sa-muted" }, ` (${vertical.id})`),
+        ),
+      );
+    }
+    replaceChildren(
+      verticalModulesHost,
+      h("h3", null, "Vertical modules"),
+      muted("Enable or disable compiled verticals for the active company. Disable is blocked while vertical data exists."),
+      list,
+      status,
+      error,
+    );
+  };
+  renderVerticalModuleToggles();
+  const renderVerticalDemoContributors = (): void => {
+    const contributors = (Array.isArray(ctx.session.verticals) ? ctx.session.verticals : []).filter(
+      (vertical) => Boolean(vertical.demoContributor),
+    );
+    verticalDemoHost.hidden = contributors.length === 0;
+    if (contributors.length === 0) {
+      replaceChildren(verticalDemoHost);
+      return;
+    }
+    replaceChildren(
+      verticalDemoHost,
+      h("h3", null, "Vertical example-company contributors"),
+      ...contributors.map((vertical) =>
+        h(
+          "div",
+          { class: "sa-vertical-demo-contributor", "data-vertical-demo-contributor": vertical.id },
+          h("strong", null, vertical.displayName),
+          h("span", { class: "sa-muted" }, ` · ${vertical.demoContributor?.id ?? vertical.id}`),
+          h(
+            "p",
+            { class: "sa-muted" },
+            `Reserved example companies: ${(vertical.demoContributor?.reservedCompanyIds ?? []).join(", ")}`,
+          ),
+        ),
+      ),
+    );
+  };
+  renderVerticalDemoContributors();
 
   // ── Panels keyed by section id; visible tabs are RBAC/module filtered and
   // panel data loads lazily on tab activation (no eager admin/demo fetches).
   const visibleSections = SETTINGS_SECTIONS.filter((item) => {
+    if (ctx.session.portalOnly) return item.id === "security-mfa";
     switch (item.id) {
       case "appearance":
       case "companies":
@@ -596,13 +830,16 @@ export function settingsScreen(ctx: ScreenContext, options: SettingsOptions = {}
     appearance: [appearancePanel],
     companies: [section("Companies", companyHost)],
     branding: [section("Invoice Branding", brandingHost)],
-    "example-company": [section(optionalSettingsLabel("example-company", "Example Company (Demo & Training)"), demoHost)],
+    "example-company": [
+      section(optionalSettingsLabel("example-company", "Example Company (Demo & Training)"), demoHost, verticalDemoHost),
+    ],
     "security-mfa": [section("Security & MFA", mfaHost)],
     "users-roles": [section("Users & Roles", usersHost)],
     modules: [
       section(
         "Modules & integrations",
         modulesHost,
+        verticalModulesHost,
         muted("WORM, Mail and AI adapters stay opt-in and lazy-loaded."),
         optionalModulesHost,
       ),

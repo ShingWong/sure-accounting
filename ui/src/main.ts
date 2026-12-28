@@ -70,6 +70,15 @@ import {
   optionalScreen as buildOptionalScreen,
   optionalScreenTitle,
 } from "./generated/optional-ui.ts";
+import {
+  isCompiledVerticalScreen,
+  isVerticalPortalScreen,
+  portalHomeScreen,
+  verticalNavGroups,
+  verticalPortalNavItems,
+  verticalScreenHandle,
+  verticalScreenTitle,
+} from "./vertical-ui-runtime.ts";
 
 const renderLoginForm = renderForm;
 const renderRegisterForm = renderForm;
@@ -106,6 +115,7 @@ let presentationHandler: (() => void) | null = null;
 let themeMenuSync: (() => void) | null = null;
 let sessionSeq = 0;
 let currentPrintHandler: (() => boolean) | null = null;
+let portalHashHandler: (() => void) | null = null;
 const shellSubscriptions: Array<() => void> = [];
 
 const SCREEN_TITLES: Record<string, string> = {
@@ -200,6 +210,8 @@ function isAdvancedGlEnabled(data: SessionData): boolean {
 }
 
 function canAccessScreen(data: SessionData, name: string): boolean {
+  if (data.portalOnly) return isVerticalPortalScreen(data as any, name);
+  if (isCompiledVerticalScreen(name)) return true;
   switch (name) {
     case "overview":
     case "accounts":
@@ -266,6 +278,17 @@ function navSpec(data: SessionData): NavGroup[] {
     title,
     ...(report ? { report } : {}),
   });
+  if (data.portalOnly) {
+    const items = verticalPortalNavItems(data as any);
+    return items.map((item, index) => ({
+      id: `vertical-portal-${index}`,
+      label: item.label,
+      icon: "ledger",
+      title: item.title ?? item.label,
+      direct: true,
+      screen: item.screen,
+    }));
+  }
   const subledgers = canSubledgers(data) && canReportRead(data);
   const reportRead = canReportRead(data);
   const ledgerItems: Array<NavLeaf | NavDivider> = [
@@ -355,6 +378,12 @@ function navSpec(data: SessionData): NavGroup[] {
     const insertAt = reportIndex >= 0 ? reportIndex : groups.length;
     if (rest.length > 0) groups.splice(insertAt, 0, ...rest);
     if (portfolio.length > 0) groups.splice(Math.min(1, groups.length), 0, ...portfolio);
+  }
+  const verticalGroups = verticalNavGroups(data as any);
+  if (verticalGroups.length > 0) {
+    const insertAt = groups.findIndex((group) => group.id === "reports");
+    if (insertAt >= 0) groups.splice(insertAt, 0, ...(verticalGroups as unknown as NavGroup[]));
+    else groups.push(...(verticalGroups as unknown as NavGroup[]));
   }
   return groups;
 }
@@ -514,6 +543,7 @@ interface QuickNewItem {
 
 function quickNewItems(data: SessionData): QuickNewItem[] {
   const items: QuickNewItem[] = [];
+  if (data.portalOnly) return items;
   const subledgers = canSubledgers(data) && canReportRead(data);
   // Sales / AR
   if (subledgers && canInvoiceManage(data)) {
@@ -684,6 +714,7 @@ function setBadge(el: HTMLElement | null, count: number): void {
 async function refreshBadges(): Promise<void> {
   if (!session) return;
   const active = session;
+  if (active.portalOnly) return;
   if (canSubledgers(active) && canAiRead(active) && (aiBadgeEl || bottomAiBadgeEl)) {
     try {
       const data = await api<{ proposals?: Array<Record<string, any>> }>("/api/ai/proposals");
@@ -828,6 +859,40 @@ function renderToolbar(): void {
   if (!toolbarHost || !session) return;
   const data = session;
   const children: HTMLElement[] = [];
+  if (data.portalOnly) {
+    children.push(
+      h(
+        "button",
+        {
+          id: "sa-portal-security",
+          type: "button",
+          class: "sa-tool-btn",
+          title: "Account security",
+          "aria-label": "Account security",
+          onclick: () => openSettingsModal("security-mfa"),
+        },
+        icon("gear"),
+      ),
+    );
+    if (data.authActive) {
+      children.push(
+        h(
+          "button",
+          {
+            id: "sa-portal-logout",
+            type: "button",
+            class: "sa-tool-btn",
+            title: "Sign out",
+            "aria-label": "Sign out",
+            onclick: () => void logout(),
+          },
+          icon("logout"),
+        ),
+      );
+    }
+    replaceChildren(toolbarHost, ...children);
+    return;
+  }
   const items = quickNewItems(data);
 
   const newTrigger = h(
@@ -953,6 +1018,12 @@ function renderToolbar(): void {
 function renderBottomBar(): void {
   if (!bottomBarHost || !session) return;
   const data = session;
+  if (data.portalOnly) {
+    bottomBarHost.hidden = true;
+    replaceChildren(bottomBarHost);
+    return;
+  }
+  bottomBarHost.hidden = false;
   const children: HTMLElement[] = [];
   const bottomButton = (
     id: string,
@@ -996,9 +1067,11 @@ function disposeShellListeners(): void {
   if (docClickHandler) document.removeEventListener("click", docClickHandler, true);
   if (docKeyHandler) document.removeEventListener("keydown", docKeyHandler);
   if (presentationHandler) window.removeEventListener("sa:presentation", presentationHandler);
+  if (portalHashHandler) window.removeEventListener("hashchange", portalHashHandler);
   docClickHandler = null;
   docKeyHandler = null;
   presentationHandler = null;
+  portalHashHandler = null;
   themeMenuSync = null;
   while (shellSubscriptions.length > 0) {
     const unsub = shellSubscriptions.pop();
@@ -1013,6 +1086,28 @@ function disposeShellListeners(): void {
 }
 
 function installShellListeners(): void {
+  portalHashHandler = () => {
+    if (!session?.portalOnly) return;
+    const raw = window.location.hash.replace(/^#\/?/, "");
+    let requested = "";
+    try {
+      requested = decodeURIComponent(raw);
+    } catch {
+      requested = "";
+    }
+    const home = portalHomeScreen(session as any);
+    if (!requested || !isVerticalPortalScreen(session as any, requested)) {
+      try {
+        if (home) window.history.replaceState(null, "", `#${home}`);
+      } catch {
+        // ignore history failures
+      }
+      if (home) navigate(home);
+      return;
+    }
+    navigate(requested);
+  };
+  window.addEventListener("hashchange", portalHashHandler);
   docClickHandler = (event: MouseEvent) => {
     const target = event.target instanceof Element ? event.target : null;
     if (!target) return;
@@ -1122,7 +1217,7 @@ function installShellListeners(): void {
 }
 
 function screenTitle(name: string): string {
-  return SCREEN_TITLES[name] ?? optionalScreenTitle(name) ?? name;
+  return SCREEN_TITLES[name] ?? optionalScreenTitle(name) ?? verticalScreenTitle(name) ?? name;
 }
 
 function updateTitle(): void {
@@ -1251,11 +1346,13 @@ function renderAuth(): void {
 }
 
 function shouldLoadCoreStores(data: SessionData): boolean {
+  if (data.portalOnly) return false;
   return !data.authActive || canReportRead(data) || canJournalDraft(data);
 }
 
 async function reloadCoreStores(): Promise<void> {
   if (!stores) return;
+  if (session?.portalOnly) return;
   if (session && !shouldLoadCoreStores(session)) return;
   const tasks: Array<Promise<unknown>> = [
     stores.accounts.fetch().catch(() => undefined),
@@ -1271,7 +1368,7 @@ async function enterApp(data: SessionData): Promise<void> {
   session = data;
   rememberProductionCompany(data);
   rememberActiveCompany(data);
-  currentScreen = "overview";
+  currentScreen = data.portalOnly ? (portalHomeScreen(data as any) ?? "overview") : "overview";
   clearWorkbenchCaches();
   setActiveScope(data.activeCompanyId, data.activeBookId);
   setCsrfToken(data.csrfToken);
@@ -1362,21 +1459,51 @@ function buildScreen(name: string, ctx: ScreenContext): ScreenHandle {
       return aiScreen(ctx);
     case "settings":
       return overviewScreen(ctx);
-    default:
+    default: {
+      const vertical = verticalScreenHandle(name, ctx);
+      if (vertical) return vertical;
       return buildOptionalScreen(name, ctx) ?? overviewScreen(ctx);
+    }
   }
 }
 
 function navigate(name: string): void {
   if (!session || !stores || !mainHost) return;
   if (name === "settings") {
+    if (session.portalOnly) {
+      openSettingsModal("security-mfa");
+      return;
+    }
     navigate("overview");
     openSettingsModal();
     return;
   }
-  if (!canAccessScreen(session, name)) name = "overview";
+  if (session.portalOnly) {
+    if (!isVerticalPortalScreen(session as any, name)) {
+      const home = portalHomeScreen(session as any);
+      if (!home) {
+        disposeScreen();
+        replaceChildren(mainHost, h("p", { class: "sa-muted" }, "No vertical portal screens are available."));
+        closeDrawer();
+        renderNav();
+        updateTitle();
+        return;
+      }
+      name = home;
+    }
+  } else if (!canAccessScreen(session, name)) {
+    name = "overview";
+  }
   disposeScreen();
   currentScreen = name;
+  if (session.portalOnly) {
+    try {
+      const desired = `#${name}`;
+      if (window.location.hash !== desired) window.history.replaceState(null, "", desired);
+    } catch {
+      // history may be unavailable in non-browser tests
+    }
+  }
   const ctx = createContext();
   const handle = buildScreen(name, ctx);
   currentPrintHandler = handle.print ?? null;
@@ -1404,6 +1531,10 @@ function disposeScreen(): void {
 // ─────────────────────────────────────────────────── Demo banner / meta
 function renderDemoBanner(): void {
   if (!demoBannerHost || !session) return;
+  if (session.portalOnly) {
+    replaceChildren(demoBannerHost);
+    return;
+  }
   if (!isDemoSession(session)) {
     replaceChildren(demoBannerHost);
     return;
@@ -1460,6 +1591,19 @@ function renderDemoBanner(): void {
 
 function updateMeta(): void {
   if (!metaHost || !session) return;
+  if (session.portalOnly) {
+    const activePortal = activeCompany(session);
+    replaceChildren(
+      metaHost,
+      h(
+        "span",
+        { id: "sa-portal-company", class: "sa-company-chip__name" },
+        activePortal?.name ?? session.activeCompanyName ?? "Company",
+      ),
+      h("span", { class: "sa-user-email sa-muted" }, session.user?.email ?? ""),
+    );
+    return;
+  }
   const active = activeCompany(session);
   const companyLabel = active?.name ?? session.activeCompanyName ?? "Default";
   const menu = h("div", { class: "sa-company-menu", role: "menu", hidden: true });
@@ -1578,6 +1722,47 @@ function updateMeta(): void {
   );
 }
 
+function portalSanitizedLogo(source: string): Element | null {
+  try {
+    const parsed = new DOMParser().parseFromString(source, "image/svg+xml");
+    const root = parsed.documentElement;
+    if (!root || root.tagName.toLowerCase() !== "svg") return null;
+    for (const bad of Array.from(root.querySelectorAll("script, foreignObject, style, image, use"))) bad.remove();
+    for (const node of [root, ...Array.from(root.querySelectorAll("*"))]) {
+      for (const attr of Array.from(node.attributes)) {
+        if (/^on/i.test(attr.name) || /javascript:|data:|vbscript:/i.test(attr.value)) {
+          node.removeAttribute(attr.name);
+        }
+      }
+    }
+    root.setAttribute("role", "img");
+    root.setAttribute("aria-label", "Company logo");
+    return document.importNode(root, true);
+  } catch {
+    return null;
+  }
+}
+
+async function hydratePortalBranding(brand: HTMLElement): Promise<void> {
+  try {
+    const data = await api<{ branding?: Record<string, any> }>("/api/branding");
+    const branding = data.branding ?? {};
+    const label = String(branding.displayName ?? branding.wordmark ?? "").trim();
+    if (label) brand.textContent = label;
+    if (branding.wordmark) brand.setAttribute("data-wordmark", String(branding.wordmark));
+    if (branding.accentColor) brand.setAttribute("data-accent-color", String(branding.accentColor));
+    if (typeof branding.logoSvg === "string" && branding.logoSvg.trim().length > 0) {
+      const logo = portalSanitizedLogo(branding.logoSvg);
+      if (logo) {
+        const logoHost = h("span", { class: "sa-portal-logo" }, logo);
+        brand.appendChild(logoHost);
+      }
+    }
+  } catch {
+    // branding is optional
+  }
+}
+
 function renderShell(): void {
   if (!session || !stores) return;
   disposeScreen();
@@ -1634,7 +1819,15 @@ function renderShell(): void {
     icon("menu"),
   ) as HTMLButtonElement;
 
-  const brand = h("h1", { class: "sa-brand" }, "sure-accounting");
+  const portalMode = Boolean(session.portalOnly);
+  const brand = h(
+    "h1",
+    { class: "sa-brand", ...(portalMode ? { id: "sa-portal-brand" } : {}) },
+    portalMode
+      ? (activeCompany(session)?.name ?? session.activeCompanyName ?? "Vertical Portal")
+      : "sure-accounting",
+  );
+  if (portalMode) void hydratePortalBranding(brand);
   currentTitleEl = h("span", { id: "sa-current-title", class: "sa-current-title sa-muted" });
   navHost = h("nav", { id: "sa-nav", class: "sa-nav", "aria-label": "Primary navigation" }) as HTMLElement;
   const headerBrand = h(
@@ -1666,12 +1859,21 @@ function renderShell(): void {
     "aria-label": "Quick actions",
   }) as HTMLElement;
   const backdrop = h("div", { class: "sa-nav-backdrop", "aria-hidden": "true", onclick: closeDrawer });
+  const licenseFooter =
+    portalMode && session.licenses?.hasCopyleft === true
+      ? h(
+          "footer",
+          { id: "sa-portal-license-footer", class: "sa-license-footer" },
+          h("a", { href: "/legal/license" }, "License & Source"),
+        )
+      : null;
   const shell = h(
     "div",
     { class: "sa-shell" },
     header,
     bannerStack,
     mainHost,
+    licenseFooter,
     bottomBarHost,
     backdrop,
   );
@@ -1714,7 +1916,13 @@ async function applySession(
   session = data;
   rememberProductionCompany(data);
   rememberActiveCompany(data);
-  if (!canAccessScreen(session, currentScreen)) currentScreen = "overview";
+  if (session.portalOnly) {
+    if (!isVerticalPortalScreen(session as any, currentScreen)) {
+      currentScreen = portalHomeScreen(session as any) ?? currentScreen;
+    }
+  } else if (!canAccessScreen(session, currentScreen)) {
+    currentScreen = "overview";
+  }
   if (changedCompany) {
     pushBus.clearHandlers();
     stores = createStores(pushBus);

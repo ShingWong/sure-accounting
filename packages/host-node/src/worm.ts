@@ -167,7 +167,7 @@ const WORM_EVENT_TYPES = new Set([
   "ai.decision_sealed",
 ]);
 
-const EVENT_TYPE_PREFIXES = ["period.", "subledger.", "payroll."];
+const EVENT_TYPE_PREFIXES = ["period.", "subledger.", "payroll.", "service_journal."];
 
 let wormLibPromise: Promise<SureWormLib> | undefined;
 let simulatorLibPromise: Promise<SimulatorLib> | undefined;

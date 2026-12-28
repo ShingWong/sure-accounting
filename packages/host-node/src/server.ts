@@ -37,6 +37,14 @@ import {
   type CompanySummary,
 } from "./schema.js";
 import { createAccountingStore, type AccountRecord, type PeriodRecord, type TransactionRecord, type SplitRecordInput } from "./store.js";
+import { createVerticalHostPorts } from "./vertical-ports.js";
+import {
+  findServiceJournalByKey,
+  postServiceJournalInTransaction,
+  normalizeServiceJournalRequest,
+} from "./service-journals.js";
+import { runInExecutionContext } from "./tx-context.js";
+import { appendAuditEventInTransaction } from "./audit-chain.js";
 import { openDriver, type OpenDriverOptions } from "./driver.js";
 import { listCoaTemplates, applyCoaTemplate } from "./coa.js";
 import {
@@ -97,6 +105,10 @@ export interface AccountingServerOptions extends OpenDriverOptions {
   adminEmail?: string;
   adminPassword?: string;
   worm?: WormStoreOptions;
+  wormAppendHook?: (info: any) => Promise<unknown> | unknown;
+  serviceJournal?: {
+    readonly wormAppendHook?: (info: any) => Promise<unknown> | unknown;
+  };
   log?: (message: string) => void;
 }
 
@@ -159,6 +171,7 @@ interface ServerState {
   remoteBootstrapSecret?: string;
   wsClients: Set<WsClient>;
   rateLimits: Map<string, RateEntry>;
+  wormAppendHook?: (info: any) => Promise<unknown> | unknown;
   log: (message: string) => void;
 }
 
@@ -1433,6 +1446,16 @@ async function sessionPayload(
     license: manifest.license,
     sourceUrl: manifest.sourceUrl,
     enabled: companyModules.verticals[manifest.id] === true,
+    roles: manifest.rbac.roles.map((role) => ({ id: role.id, audience: role.audience })),
+    actions: [...manifest.rbac.actions],
+    ...(manifest.demoContributor
+      ? {
+          demoContributor: {
+            id: manifest.demoContributor.id,
+            reservedCompanyIds: [...manifest.demoContributor.reservedCompanyIds],
+          },
+        }
+      : {}),
   }));
   const publicCompanies = portalOnly
     ? available.map((company) => ({
@@ -1528,6 +1551,380 @@ function sendInvoiceArtifact(
   });
 }
 
+async function requireMfaStepUp(state: ServerState, ctx: RequestContext): Promise<void> {
+  if (!state.authActive) return;
+  if (!state.auth || !ctx.session) {
+    throw new AccountingError("E_AUTH_UNAUTHENTICATED", "login is required");
+  }
+  if (ctx.session.mfaVerified === false || ctx.session.mfaAuthenticated !== true) {
+    throw new AccountingError("E_MFA_REQUIRED", "MFA step-up verification is required for this action");
+  }
+}
+
+function requireOwnerOrSystemAdmin(roles: readonly string[], action: string): void {
+  if (!roles.some((role) => role === "company_owner" || role === "system_admin")) {
+    throw new AccountingError("E_AUTH_DENIED", `${action} requires company_owner or system_admin`);
+  }
+}
+
+function mapServicePrincipalRow(row: Record<string, unknown>): Record<string, unknown> {
+  return {
+    id: String(row.id),
+    companyId: String(row.company_id),
+    name: String(row.name),
+    keyId: String(row.key_id),
+    allowedVerticalIds: (() => {
+      try {
+        const parsed = JSON.parse(String(row.allowed_vertical_ids_json ?? "[]"));
+        return Array.isArray(parsed) ? parsed.filter((item): item is string => typeof item === "string") : [];
+      } catch {
+        return [];
+      }
+    })(),
+    status: String(row.status),
+    rotatedFromId: row.rotated_from_id == null ? null : String(row.rotated_from_id),
+    expiresAt: row.expires_at == null ? null : String(row.expires_at),
+    createdBy: row.created_by == null ? null : String(row.created_by),
+    createdAt: String(row.created_at),
+    revokedAt: row.revoked_at == null ? null : String(row.revoked_at),
+    revokedBy: row.revoked_by == null ? null : String(row.revoked_by),
+  };
+}
+
+function mapScopeRow(row: Record<string, unknown>): Record<string, unknown> {
+  return {
+    id: String(row.id),
+    membershipId: String(row.membership_id),
+    companyId: String(row.company_id),
+    userId: String(row.user_id),
+    verticalId: String(row.vertical_id),
+    scopeKey: String(row.scope_key),
+    scopeValue: String(row.scope_value),
+    createdBy: row.created_by == null ? null : String(row.created_by),
+    createdAt: String(row.created_at),
+  };
+}
+
+type VerticalRouteHandler = (reqCtx: Record<string, unknown>, ports: Record<string, unknown>) => unknown;
+
+function resolveVerticalRoute(table: unknown, method: string, subPath: string): VerticalRouteHandler | null {
+  if (!table) return null;
+  if (typeof table === "function") {
+    return table as VerticalRouteHandler;
+  }
+  if (Array.isArray(table)) {
+    for (const entry of table) {
+      if (!entry || typeof entry !== "object") continue;
+      const record = entry as Record<string, unknown>;
+      if (String(record.method ?? "").toUpperCase() !== method) continue;
+      const routePath = String(record.path ?? record.subPath ?? "");
+      if (routePath === subPath || routePath === `/api/v/${record.verticalId ?? ""}${subPath}`) {
+        const handler = record.handler ?? record.run;
+        if (typeof handler === "function") return handler as VerticalRouteHandler;
+      }
+    }
+    return null;
+  }
+  if (typeof table !== "object") return null;
+  const record = table as Record<string, unknown>;
+  const directKeys = [
+    `${method} ${subPath}`,
+    `${method} ${subPath.replace(/\/$/, "") || "/"}`,
+  ];
+  for (const key of directKeys) {
+    const handler = record[key];
+    if (typeof handler === "function") return handler as VerticalRouteHandler;
+  }
+  if (Array.isArray(record.routes)) {
+    const found = resolveVerticalRoute(record.routes, method, subPath);
+    if (found) return found;
+  }
+  const methodMap = record[method] ?? record[method.toLowerCase()];
+  if (methodMap && typeof methodMap === "object" && !Array.isArray(methodMap)) {
+    const handler = (methodMap as Record<string, unknown>)[subPath] ??
+      (methodMap as Record<string, unknown>)[subPath.replace(/\/$/, "") || "/"];
+    if (typeof handler === "function") return handler as VerticalRouteHandler;
+  }
+  const generic = record.handle;
+  if (typeof generic === "function") {
+    return ((reqCtx: Record<string, unknown>, ports: Record<string, unknown>) =>
+      (generic as (...args: unknown[]) => unknown)(method, subPath, reqCtx, ports)) as VerticalRouteHandler;
+  }
+  return null;
+}
+
+async function handleServiceJournalApi(
+  state: ServerState,
+  ctx: RequestContext,
+  req: IncomingMessage,
+  res: ServerResponse,
+  method: string,
+  path: string,
+  url: URL,
+): Promise<boolean> {
+  try {
+    const cookieHeader = req.headers.cookie;
+    if ((typeof cookieHeader === "string" && cookieHeader.includes(`${SESSION_COOKIE}=`)) || ctx.session) {
+      throw new AccountingError(
+        "E_AUTH_DENIED",
+        "interactive human sessions cannot access service-principal endpoints",
+      );
+    }
+    const authHeaderRaw = req.headers.authorization;
+    const authHeader = Array.isArray(authHeaderRaw) ? authHeaderRaw[0] : authHeaderRaw;
+    if (!authHeader || !/^Bearer\s+\S+/i.test(authHeader)) {
+      throw new AccountingError("E_SERVICE_AUTH_FAILED", "service principal bearer token is required");
+    }
+    if (!state.auth || !state.authActive) {
+      throw new AccountingError("E_SERVICE_AUTH_FAILED", "service principals require the auth schema module");
+    }
+    const principal = await state.auth.authenticateServicePrincipal(authHeader);
+
+    if (method === "POST" && path === "/api/v1/service-journals") {
+      const body = await readJsonBody(req);
+      if (
+        typeof body.companyId !== "string" ||
+        body.companyId !== principal.companyId ||
+        typeof body.verticalId !== "string" ||
+        !principal.allowedVerticalIds.includes(body.verticalId)
+      ) {
+        throw new AccountingError(
+          "E_AUTH_DENIED",
+          "service principal is not authorized for the requested company or vertical",
+        );
+      }
+      const requestedVerticalId = body.verticalId;
+      const bookId = typeof body.bookId === "string" ? body.bookId.trim() : "";
+      if (!bookId) throw new AccountingError("E_CLI_ARGS", "bookId is required");
+      const book = await state.store.getBook(bookId, principal.companyId);
+      if (!book) {
+        throw new AccountingError(
+          "E_AUTH_DENIED",
+          `book "${bookId}" does not belong to company "${principal.companyId}"`,
+        );
+      }
+      const normalized = normalizeServiceJournalRequest(
+        { ...body, companyId: principal.companyId, bookId, verticalId: requestedVerticalId },
+        { companyId: principal.companyId, bookId, verticalId: requestedVerticalId },
+      );
+      const receipt = await runInExecutionContext(
+        state.driver,
+        {
+          companyId: principal.companyId,
+          bookId,
+          actorId: principal.id,
+          idempotencyKey: normalized.idempotencyKey,
+          now: new Date(),
+        },
+        async (execCtx) =>
+          postServiceJournalInTransaction(
+            execCtx,
+            { ...body, companyId: principal.companyId, bookId, verticalId: requestedVerticalId },
+            {
+              store: state.store,
+              servicePrincipalId: principal.id,
+              expectedCompanyId: principal.companyId,
+              expectedBookId: bookId,
+              expectedVerticalId: requestedVerticalId,
+              wormSchema: Boolean(state.modules.worm),
+              ...(state.wormAppendHook ? { wormAppendHook: state.wormAppendHook } : {}),
+            },
+          ),
+      );
+      if (!receipt.replayed) {
+        await broadcast(state, {
+          entityType: "transaction",
+          type: "created",
+          companyId: principal.companyId,
+          bookId,
+        });
+      }
+      sendJson(res, receipt.replayed ? 200 : 201, { ok: true, data: receipt });
+      return true;
+    }
+
+    const getMatch = /^\/api\/v1\/service-journals\/([^/]+)$/.exec(path);
+    if (method === "GET" && getMatch) {
+      const idempotencyKey = decodePathParam(getMatch[1]!);
+      const queryVertical = url.searchParams.get("verticalId") ?? undefined;
+      if (queryVertical !== undefined && !principal.allowedVerticalIds.includes(queryVertical)) {
+        throw new AccountingError("E_NOT_FOUND", "service journal posting not found");
+      }
+      const queryBook = url.searchParams.get("bookId") ?? undefined;
+      const posting = await findServiceJournalByKey(state.driver, {
+        companyId: principal.companyId,
+        ...(queryBook ? { bookId: queryBook } : {}),
+        idempotencyKey,
+        verticalIds: queryVertical ? [queryVertical] : principal.allowedVerticalIds,
+      });
+      if (!posting) throw new AccountingError("E_NOT_FOUND", "service journal posting not found");
+      sendJson(res, 200, {
+        ok: true,
+        data: {
+          transactionId: posting.transactionId,
+          status: posting.status,
+          companyId: posting.companyId,
+          bookId: posting.bookId,
+          verticalId: posting.verticalId,
+          sourceEventId: posting.sourceEventId,
+          idempotencyKey: posting.idempotencyKey,
+          payloadSha256: posting.payloadSha256,
+          wormEntryHash: posting.wormEntryHash,
+          createdAt: posting.createdAt,
+        },
+      });
+      return true;
+    }
+    throw new AccountingError("E_NOT_FOUND", `unknown service journal route ${method} ${path}`);
+  } catch (error) {
+    if (error instanceof AccountingError && error.code === "E_CLI_ARGS") {
+      sendJson(res, 422, {
+        ok: false,
+        code: error.code,
+        error: error.message,
+        ...(error.details !== undefined ? { details: error.details } : {}),
+      });
+      return true;
+    }
+    throw error;
+  }
+}
+
+async function handleModeAVerticalApi(
+  state: ServerState,
+  ctx: RequestContext,
+  req: IncomingMessage,
+  res: ServerResponse,
+  scope: { companyId: string; bookId: string; roles: string[] },
+  method: string,
+  path: string,
+  url: URL,
+  match: NonNullable<ReturnType<typeof getVerticalByApiPath>>,
+  portalOnly: boolean,
+  mutating: boolean,
+): Promise<boolean> {
+  const manifest = match.manifest;
+  if (typeof manifest.createRoutes !== "function") {
+    sendJson(res, 404, {
+      ok: false,
+      code: "E_NOT_FOUND",
+      error: `vertical "${manifest.id}" does not mount Mode A routes`,
+    });
+    return true;
+  }
+  const createRoutes = manifest.createRoutes.bind(manifest);
+  const effective = await effectiveCompanyModules(state, scope.companyId);
+  if (effective.verticals[manifest.id] !== true) {
+    sendJson(res, 403, {
+      ok: false,
+      code: "E_MODULE_DISABLED",
+      error: `vertical "${manifest.id}" is not enabled for this company`,
+    });
+    return true;
+  }
+  const body = mutating ? await readJsonBody(req) : {};
+  const actorId = state.authActive && ctx.session ? ctx.session.identity.id : null;
+  const mfaState = {
+    verified: state.authActive
+      ? ctx.session?.mfaAuthenticated === true && ctx.session?.mfaVerified !== false
+      : true,
+    mfaVerified: state.authActive ? ctx.session?.mfaVerified !== false : true,
+    mfaAuthenticated: state.authActive ? ctx.session?.mfaAuthenticated === true : true,
+    verifiedAt: null,
+  };
+  let routeFound = true;
+  const result = await runInExecutionContext(
+    state.driver,
+    {
+      companyId: scope.companyId,
+      bookId: scope.bookId,
+      actorId,
+      now: new Date(),
+    },
+    async (execCtx) => {
+      const ports = createVerticalHostPorts({
+        manifest,
+        driver: state.driver,
+        store: state.store,
+        auth: state.auth,
+        worm: {
+          schema: Boolean(state.modules.worm),
+          ...(state.wormAppendHook ? { appendHook: state.wormAppendHook } : {}),
+        },
+        effectiveModules: effective,
+        companyId: scope.companyId,
+        bookId: scope.bookId,
+        actorId,
+        roles: scope.roles,
+        mfaState,
+        portalOnly,
+        executor: execCtx.tx,
+      });
+      const routeTable = createRoutes(ports);
+      const handler = resolveVerticalRoute(routeTable, method, match.subPath);
+      if (!handler) {
+        routeFound = false;
+        return undefined;
+      }
+      const reqCtx: Record<string, unknown> = {
+        req,
+        res,
+        url,
+        method,
+        path,
+        subPath: match.subPath,
+        query: Object.fromEntries(url.searchParams.entries()),
+        body,
+        companyId: scope.companyId,
+        bookId: scope.bookId,
+        roles: [...scope.roles],
+        actorId,
+        userId: actorId,
+        session: ctx.session
+          ? {
+              userId: ctx.session.identity.id,
+              mfaVerified: ctx.session.mfaVerified,
+              mfaAuthenticated: ctx.session.mfaAuthenticated === true,
+              mfaMethod: ctx.session.mfaMethod ?? null,
+            }
+          : null,
+        mfaState,
+        executionContext: execCtx,
+        tx: execCtx.tx,
+        verticalId: manifest.id,
+      };
+      return await handler(reqCtx, ports);
+    },
+  );
+  if (!routeFound) {
+    sendJson(res, 404, {
+      ok: false,
+      code: "E_NOT_FOUND",
+      error: `unknown vertical route ${method} ${match.subPath}`,
+    });
+    return true;
+  }
+  if (res.headersSent) return true;
+  if (result === undefined || result === null || result === false) {
+    sendJson(res, 200, { ok: true, data: {} });
+    return true;
+  }
+  if (typeof result === "object" && !Array.isArray(result)) {
+    const record = result as Record<string, unknown>;
+    const status = typeof record.status === "number" ? record.status : 200;
+    if (record.body !== undefined) {
+      sendJson(res, status, record.body);
+      return true;
+    }
+    if (record.data !== undefined) {
+      sendJson(res, status, { ok: true, data: record.data });
+      return true;
+    }
+  }
+  sendJson(res, 200, { ok: true, data: result });
+  return true;
+}
+
 async function handleRequest(state: ServerState, req: IncomingMessage, res: ServerResponse): Promise<boolean> {
   const hostCheck = validateHostHeader(req, state.loopbackBind);
   if (!hostCheck.ok) {
@@ -1570,15 +1967,26 @@ async function handleRequest(state: ServerState, req: IncomingMessage, res: Serv
 
   const method = req.method ?? "GET";
   const mutating = method === "POST" || method === "PATCH" || method === "PUT" || method === "DELETE";
+  const serviceJournalEndpoint =
+    url.pathname === "/api/v1/service-journals" || url.pathname.startsWith("/api/v1/service-journals/");
   if (mutating) {
-    const headerToken = req.headers["x-csrf-token"];
-    const supplied = Array.isArray(headerToken) ? headerToken[0] : headerToken;
-    if (!supplied || !safeEqualText(supplied, csrfToken)) {
-      sendJson(res, 403, { ok: false, code: "E_AUTH_DENIED", error: "missing or invalid CSRF token" });
-      return true;
+    if (!serviceJournalEndpoint) {
+      const headerToken = req.headers["x-csrf-token"];
+      const supplied = Array.isArray(headerToken) ? headerToken[0] : headerToken;
+      if (!supplied || !safeEqualText(supplied, csrfToken)) {
+        sendJson(res, 403, { ok: false, code: "E_AUTH_DENIED", error: "missing or invalid CSRF token" });
+        return true;
+      }
     }
     const contentType = req.headers["content-type"] ?? "";
-    if (url.pathname !== "/api/gnucash/import" && !contentType.toLowerCase().startsWith("application/json")) {
+    const hasDeleteBody =
+      method === "DELETE" &&
+      (Number(req.headers["content-length"] ?? "0") > 0 || req.headers["transfer-encoding"] !== undefined);
+    if (
+      url.pathname !== "/api/gnucash/import" &&
+      (!contentType.toLowerCase().startsWith("application/json")) &&
+      !(method === "DELETE" && !hasDeleteBody)
+    ) {
       sendJson(res, 415, { ok: false, code: "E_CLI_ARGS", error: "Content-Type must be application/json" });
       return true;
     }
@@ -1781,6 +2189,10 @@ async function handleRequest(state: ServerState, req: IncomingMessage, res: Serv
       return true;
     }
 
+    if (path === "/api/v1/service-journals" || path.startsWith("/api/v1/service-journals/")) {
+      return await handleServiceJournalApi(state, ctx, req, res, method, path, url);
+    }
+
     // Everything below requires an authenticated session in auth mode.
     if (state.authActive) {
       if (!ctx.session) throw new AccountingError("E_AUTH_UNAUTHENTICATED", "login is required");
@@ -1822,7 +2234,7 @@ async function handleRequest(state: ServerState, req: IncomingMessage, res: Serv
         path.startsWith("/api/auth/mfa/") ||
         (method === "GET" && (path === "/api/license" || path === "/api/branding" || path === "/api/companies"));
       let allowVertical = false;
-      if (method === "GET" && path.startsWith("/api/v/")) {
+      if (path.startsWith("/api/v/")) {
         const match = getVerticalByApiPath(state.verticalRegistry, path);
         if (match) {
           const effective = await effectiveCompanyModules(state, scope.companyId);
@@ -1861,6 +2273,232 @@ async function handleRequest(state: ServerState, req: IncomingMessage, res: Serv
       if (!allowSelfService && !allowVertical && !allowReport) {
         throw new AccountingError("E_AUTH_DENIED", "portal role cannot access core accounting routes");
       }
+    }
+
+    if (path.startsWith("/api/v/")) {
+      const match = getVerticalByApiPath(state.verticalRegistry, path);
+      if (match) {
+        return await handleModeAVerticalApi(
+          state,
+          ctx,
+          req,
+          res,
+          scope,
+          method,
+          path,
+          url,
+          match,
+          portalOnly,
+          mutating,
+        );
+      }
+    }
+
+    if (path === "/api/service-principals" || /^\/api\/service-principals\/[^/]+\/(rotate|revoke)$/.test(path)) {
+      if (!state.auth || !state.authActive) {
+        throw new AccountingError("E_AUTH_DENIED", "service principals require the auth schema module");
+      }
+      await requireAuthorized(state, ctx, "user:manage", scope.companyId);
+      requireOwnerOrSystemAdmin(scope.roles, "service principal management");
+      await requireMfaStepUp(state, ctx);
+      const actorId = ctx.session?.identity.id ?? null;
+      if (path === "/api/service-principals") {
+        if (method === "GET") {
+          const principals = await state.auth.listServicePrincipals(scope.companyId);
+          sendJson(res, 200, {
+            ok: true,
+            data: { servicePrincipals: principals, principals },
+          });
+          return true;
+        }
+        if (method === "POST") {
+          const body = await readJsonBody(req);
+          const name = asString(body.name, "name")!;
+          if (!Array.isArray(body.allowedVerticalIds)) {
+            throw new AccountingError("E_CLI_ARGS", "allowedVerticalIds must be a non-empty array");
+          }
+          const expiresAtRaw = body.expiresAt;
+          if (expiresAtRaw !== undefined && expiresAtRaw !== null && typeof expiresAtRaw !== "string") {
+            throw new AccountingError("E_CLI_ARGS", "expiresAt must be an ISO timestamp string");
+          }
+          const created = await state.auth.createServicePrincipal({
+            companyId: scope.companyId,
+            name,
+            allowedVerticalIds: body.allowedVerticalIds as string[],
+            ...(typeof expiresAtRaw === "string" ? { expiresAt: expiresAtRaw } : {}),
+            actorId,
+          });
+          sendJson(res, 201, {
+            ok: true,
+            data: { servicePrincipal: created, ...created },
+          });
+          return true;
+        }
+      }
+      const spAction = /^\/api\/service-principals\/([^/]+)\/(rotate|revoke)$/.exec(path);
+      if (method === "POST" && spAction) {
+        const id = decodePathParam(spAction[1]!);
+        if (spAction[2] === "rotate") {
+          const body = await readJsonBody(req);
+          if (body.expiresAt !== undefined && body.expiresAt !== null && typeof body.expiresAt !== "string") {
+            throw new AccountingError("E_CLI_ARGS", "expiresAt must be an ISO timestamp string");
+          }
+          const rotated = await state.auth.rotateServicePrincipalSecret({
+            id,
+            companyId: scope.companyId,
+            actorId,
+            ...(typeof body.expiresAt === "string" ? { expiresAt: body.expiresAt } : {}),
+          });
+          sendJson(res, 200, {
+            ok: true,
+            data: { servicePrincipal: rotated, ...rotated },
+          });
+          return true;
+        }
+        await state.auth.revokeServicePrincipal({ id, companyId: scope.companyId, actorId });
+        sendJson(res, 200, { ok: true, data: { id, status: "revoked" } });
+        return true;
+      }
+    }
+
+    const userMembershipsMatch = /^\/api\/users\/([^/]+)\/memberships$/.exec(path);
+    if (method === "GET" && userMembershipsMatch) {
+      if (!state.auth || !state.authActive) {
+        throw new AccountingError("E_AUTH_DENIED", "auth is not enabled");
+      }
+      await requireAuthorized(state, ctx, "user:manage", scope.companyId);
+      requireOwnerOrSystemAdmin(scope.roles, "viewing assignment-level scopes");
+      await requireMfaStepUp(state, ctx);
+      const userId = decodePathParam(userMembershipsMatch[1]!);
+      const memberships = await state.driver.query(
+        `SELECT id, company_id, user_id, role, vertical_id, revoked_at, created_at FROM company_memberships WHERE company_id = ${placeholderFor(state.driver, 1)} AND user_id = ${placeholderFor(state.driver, 2)} ORDER BY created_at`,
+        [scope.companyId, userId],
+      );
+      const result: Array<Record<string, unknown>> = [];
+      for (const membership of memberships) {
+        const scopes = await state.driver.query(
+          `SELECT * FROM user_role_scopes WHERE company_id = ${placeholderFor(state.driver, 1)} AND membership_id = ${placeholderFor(state.driver, 2)} ORDER BY created_at, id`,
+          [scope.companyId, String(membership.id)],
+        );
+        result.push({
+          id: String(membership.id),
+          companyId: String(membership.company_id),
+          userId: String(membership.user_id),
+          role: String(membership.role),
+          verticalId: membership.vertical_id == null ? null : String(membership.vertical_id),
+          revokedAt: membership.revoked_at == null ? null : String(membership.revoked_at),
+          scopes: scopes.map(mapScopeRow),
+        });
+      }
+      sendJson(res, 200, { ok: true, data: { memberships: result } });
+      return true;
+    }
+
+    const scopeRouteMatch = /^\/api\/users\/([^/]+)\/memberships\/([^/]+)\/scopes(?:\/([^/]+))?$/.exec(path);
+    if (scopeRouteMatch) {
+      if (!state.auth || !state.authActive) {
+        throw new AccountingError("E_AUTH_DENIED", "auth is not enabled");
+      }
+      await requireAuthorized(state, ctx, "user:manage", scope.companyId);
+      requireOwnerOrSystemAdmin(scope.roles, "assignment-level scope administration");
+      await requireMfaStepUp(state, ctx);
+      const userId = decodePathParam(scopeRouteMatch[1]!);
+      const membershipId = decodePathParam(scopeRouteMatch[2]!);
+      const scopeId = scopeRouteMatch[3] ? decodePathParam(scopeRouteMatch[3]) : null;
+      const membershipRows = await state.driver.query(
+        `SELECT id, company_id, user_id, role, vertical_id, revoked_at FROM company_memberships WHERE id = ${placeholderFor(state.driver, 1)} AND user_id = ${placeholderFor(state.driver, 2)} AND company_id = ${placeholderFor(state.driver, 3)} LIMIT 1`,
+        [membershipId, userId, scope.companyId],
+      );
+      const membership = membershipRows[0];
+      if (!membership) throw new AccountingError("E_NOT_FOUND", "membership not found");
+      const actorId = ctx.session?.identity.id ?? null;
+      if (method === "GET" && !scopeId) {
+        const rows = await state.driver.query(
+          `SELECT * FROM user_role_scopes WHERE membership_id = ${placeholderFor(state.driver, 1)} AND company_id = ${placeholderFor(state.driver, 2)} ORDER BY created_at, id`,
+          [membershipId, scope.companyId],
+        );
+        sendJson(res, 200, { ok: true, data: { scopes: rows.map(mapScopeRow) } });
+        return true;
+      }
+      if (method === "POST" && !scopeId) {
+        const body = await readJsonBody(req);
+        const scopeKey = asString(body.scopeKey ?? body.key, "scopeKey")!;
+        const scopeValue = asString(body.scopeValue ?? body.value, "scopeValue")!;
+        const verticalId = membership.vertical_id == null ? null : String(membership.vertical_id);
+        if (!verticalId) {
+          throw new AccountingError("E_CLI_ARGS", "assignment-level scopes require a vertical role membership");
+        }
+        const id = randomBytes(16).toString("hex");
+        const nowIso = new Date().toISOString();
+        try {
+          await state.driver.withTransaction(async (tx) => {
+            const p = (index: number) => placeholderFor(tx as never, index);
+            const values = [id, membershipId, scope.companyId, userId, verticalId, scopeKey, scopeValue, actorId, nowIso];
+            const marks = values.map((_, index) => p(index + 1)).join(", ");
+            await tx.execute(
+              `INSERT INTO user_role_scopes (id, membership_id, company_id, user_id, vertical_id, scope_key, scope_value, created_by, created_at) VALUES (${marks})`,
+              values as never[],
+            );
+            await appendAuditEventInTransaction(tx, {
+              companyId: scope.companyId,
+              actorUserId: actorId,
+              actorRole: scope.roles[0] ?? "company_owner",
+              eventType: "user.scope_added",
+              objType: "user_role_scope",
+              objId: id,
+              summary: { id, userId, membershipId, verticalId, scopeKey, scopeValue },
+              occurredAt: nowIso,
+            });
+          });
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
+          if (/unique constraint|duplicate key/i.test(message)) {
+            throw new AccountingError("E_CONFLICT", "scope assignment already exists");
+          }
+          throw error;
+        }
+        const rows = await state.driver.query(
+          `SELECT * FROM user_role_scopes WHERE id = ${placeholderFor(state.driver, 1)}`,
+          [id],
+        );
+        sendJson(res, 201, { ok: true, data: { scope: rows[0] ? mapScopeRow(rows[0]) : null } });
+        return true;
+      }
+      if (method === "DELETE" && scopeId) {
+        const rows = await state.driver.query(
+          `SELECT * FROM user_role_scopes WHERE id = ${placeholderFor(state.driver, 1)} AND membership_id = ${placeholderFor(state.driver, 2)} AND company_id = ${placeholderFor(state.driver, 3)} LIMIT 1`,
+          [scopeId, membershipId, scope.companyId],
+        );
+        if (!rows[0]) throw new AccountingError("E_NOT_FOUND", "scope assignment not found");
+        const deleted = rows[0];
+        const nowIso = new Date().toISOString();
+        await state.driver.withTransaction(async (tx) => {
+          const p = (index: number) => placeholderFor(tx as never, index);
+          await tx.execute(
+            `DELETE FROM user_role_scopes WHERE id = ${p(1)} AND membership_id = ${p(2)} AND company_id = ${p(3)}`,
+            [scopeId, membershipId, scope.companyId] as never[],
+          );
+          await appendAuditEventInTransaction(tx, {
+            companyId: scope.companyId,
+            actorUserId: actorId,
+            actorRole: scope.roles[0] ?? "company_owner",
+            eventType: "user.scope_removed",
+            objType: "user_role_scope",
+            objId: scopeId,
+            summary: {
+              id: scopeId,
+              userId,
+              membershipId,
+              scopeKey: String(deleted.scope_key),
+              scopeValue: String(deleted.scope_value),
+            },
+            occurredAt: nowIso,
+          });
+        });
+        sendJson(res, 200, { ok: true, data: { id: scopeId, deleted: true } });
+        return true;
+      }
+      throw new AccountingError("E_CLI_UNSUPPORTED", `unsupported scope operation ${method} ${path}`);
     }
 
     if (method === "GET" && path === "/api/companies") {
@@ -5231,6 +5869,7 @@ export async function startAccountingServer(options: AccountingServerOptions): P
       gnucash: true,
       reports: true,
     };
+    const wormAppendHook = options.wormAppendHook ?? options.serviceJournal?.wormAppendHook;
     const state: ServerState = {
       driver,
       store,
@@ -5250,6 +5889,7 @@ export async function startAccountingServer(options: AccountingServerOptions): P
         : {}),
       wsClients: new Set(),
       rateLimits: new Map(),
+      ...(wormAppendHook ? { wormAppendHook } : {}),
       log,
     };
     const helper = await import("@shing.wong/sure-wasm-helper/loopback-host");

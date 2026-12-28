@@ -13,7 +13,7 @@ import {
   timingSafeEqual,
 } from "node:crypto";
 import { promisify } from "node:util";
-import type { StoreDriver } from "@shing.wong/sure-store";
+import type { StoreDriver, StoreExecutor } from "@shing.wong/sure-store";
 import { AccountingError } from "./errors.js";
 import { placeholderFor, placeholderStyleFor, sqlExecutorFor } from "./driver.js";
 import { boolParam, newId, readBool } from "./schema.js";
@@ -81,6 +81,30 @@ export interface MfaRequirement {
   reason?: string;
 }
 
+export interface ServicePrincipalContext {
+  readonly id: string;
+  readonly companyId: string;
+  readonly name: string;
+  readonly keyId: string;
+  readonly allowedVerticalIds: readonly string[];
+  readonly expiresAt?: string;
+}
+
+export interface ServicePrincipalSummary {
+  readonly id: string;
+  readonly companyId: string;
+  readonly name: string;
+  readonly keyId: string;
+  readonly allowedVerticalIds: readonly string[];
+  readonly status: "active" | "revoked";
+  readonly rotatedFromId: string | null;
+  readonly expiresAt: string | null;
+  readonly createdAt: string;
+  readonly createdBy: string | null;
+  readonly revokedAt: string | null;
+  readonly revokedBy: string | null;
+}
+
 export type VerticalRoleAudience = "internal" | "portal";
 
 export interface VerticalRolePolicy {
@@ -135,6 +159,8 @@ export interface VerticalAuthorizationInput {
     readonly verifiedAt?: number | null;
     readonly now?: number;
   } | null;
+  /** Optional transaction-bound executor for Mode A route authorization. */
+  readonly executor?: StoreExecutor;
 }
 
 export interface AccountingAuth {
@@ -189,6 +215,22 @@ export interface AccountingAuth {
   setUserStatus(userId: string, status: "active" | "locked" | "disabled"): Promise<void>;
   setUserSystemAdmin(userId: string, isSystemAdmin: boolean): Promise<void>;
   revokeUserSessions(userId: string, exceptToken?: string): Promise<void>;
+  createServicePrincipal(input: {
+    companyId: string;
+    name: string;
+    allowedVerticalIds: readonly string[];
+    expiresAt?: string | Date;
+    actorId?: string | null;
+  }): Promise<{ id: string; keyId: string; secret: string; allowedVerticalIds: string[]; companyId: string }>;
+  rotateServicePrincipalSecret(input: {
+    id: string;
+    companyId: string;
+    actorId?: string | null;
+    expiresAt?: string | Date;
+  }): Promise<{ id: string; keyId: string; secret: string }>;
+  revokeServicePrincipal(input: { id: string; companyId: string; actorId?: string | null }): Promise<void>;
+  authenticateServicePrincipal(bearerToken: string): Promise<ServicePrincipalContext>;
+  listServicePrincipals(companyId: string): Promise<ServicePrincipalSummary[]>;
 }
 
 function buildAccountingPolicy(state: {
@@ -379,6 +421,65 @@ async function verifyPassword(password: string, stored: string): Promise<boolean
   const expectedBuf = Buffer.from(expected);
   if (actualBuf.length !== expectedBuf.length) return false;
   return timingSafeEqual(actualBuf, expectedBuf);
+}
+
+const SERVICE_SECRET_PREFIX = "sa_sp_";
+const SERVICE_KEY_ID_RE = /^[A-Za-z0-9_-]{8,64}$/;
+const SERVICE_SECRET_RE = /^[A-Za-z0-9_-]{16,256}$/;
+const DUMMY_SERVICE_SECRET_HASH = `${"0".repeat(32)}:${"0".repeat(128)}`;
+
+async function hashServiceSecret(secret: string): Promise<string> {
+  const salt = randomBytes(16).toString("hex");
+  const hash = (await scryptAsync(secret, salt, 64)).toString("hex");
+  return `scrypt$${salt}$${hash}`;
+}
+
+async function verifyServiceSecret(secret: string, stored: string): Promise<boolean> {
+  const parts = stored.split("$");
+  if (parts.length !== 3 || parts[0] !== "scrypt") return false;
+  const salt = parts[1]!;
+  const expected = parts[2]!;
+  if (!/^[0-9a-f]+$/i.test(salt) || !/^[0-9a-f]+$/i.test(expected)) return false;
+  const actual = (await scryptAsync(secret, salt, 64)).toString("hex");
+  const actualBuf = Buffer.from(actual, "utf8");
+  const expectedBuf = Buffer.from(expected, "utf8");
+  if (actualBuf.length !== expectedBuf.length) return false;
+  return timingSafeEqual(actualBuf, expectedBuf);
+}
+
+function validateServiceVerticalIds(value: unknown): string[] {
+  if (!Array.isArray(value) || value.length === 0) {
+    throw new AccountingError("E_CLI_ARGS", "allowedVerticalIds must be a non-empty array");
+  }
+  const out: string[] = [];
+  for (const item of value) {
+    if (typeof item !== "string" || !/^[a-z][a-z0-9-]{1,31}$/.test(item)) {
+      throw new AccountingError("E_CLI_ARGS", `invalid allowed vertical id "${String(item)}"`);
+    }
+    if (!out.includes(item)) out.push(item);
+  }
+  return out;
+}
+
+function serviceExpiry(value: string | Date | undefined | null): string | null {
+  if (value === undefined || value === null) return null;
+  const date = value instanceof Date ? value : new Date(value);
+  if (Number.isNaN(date.getTime())) {
+    throw new AccountingError("E_CLI_ARGS", "expiresAt must be a valid ISO date or timestamp");
+  }
+  return date.toISOString();
+}
+
+function parseAllowedVerticalIds(raw: unknown): string[] {
+  let parsed: unknown = raw;
+  if (typeof raw === "string") {
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      return [];
+    }
+  }
+  return Array.isArray(parsed) ? parsed.filter((item): item is string => typeof item === "string") : [];
 }
 
 function validatePassword(password: string): void {
@@ -596,7 +697,8 @@ export async function createAccountingAuth(options: AccountingAuthOptions): Prom
     input: {
       readonly companyId: string;
       readonly actorId: string | null;
-      readonly eventType: "role.assigned" | "role.revoked" | "role.reactivated";
+      readonly eventType: string;
+      readonly objType?: string;
       readonly objId: string;
       readonly summary: Record<string, unknown>;
     },
@@ -621,7 +723,7 @@ export async function createAccountingAuth(options: AccountingAuthOptions): Prom
       input.actorId,
       "system",
       input.eventType,
-      "company_membership",
+      input.objType ?? "company_membership",
       input.objId,
       JSON.stringify(input.summary),
       prev || null,
@@ -861,18 +963,20 @@ export async function createAccountingAuth(options: AccountingAuthOptions): Prom
     return rows.map((row) => String(row.role));
   }
 
-  async function activeMembershipsForUser(
+  async function activeMembershipsForUserWith(
+    executor: StoreExecutor,
     userId: string,
     companyId?: string,
   ): Promise<ActiveMembershipAssignment[]> {
+    const p = (index: number) => placeholderFor(executor as never, index);
     const params: unknown[] = [userId];
-    let sql = `SELECT id, company_id, user_id, role, vertical_id, revoked_at FROM company_memberships WHERE user_id = ${ph(1)} AND revoked_at IS NULL`;
+    let sql = `SELECT id, company_id, user_id, role, vertical_id, revoked_at FROM company_memberships WHERE user_id = ${p(1)} AND revoked_at IS NULL`;
     if (companyId !== undefined) {
       params.push(companyId);
-      sql += ` AND company_id = ${ph(2)}`;
+      sql += ` AND company_id = ${p(2)}`;
     }
     sql += " ORDER BY company_id, role, id";
-    const rows = await options.driver.query(sql, params as never[]);
+    const rows = await executor.query(sql, params as never[]);
     return rows.map((row) => ({
       id: String(row.id),
       companyId: String(row.company_id),
@@ -881,6 +985,13 @@ export async function createAccountingAuth(options: AccountingAuthOptions): Prom
       verticalId: row.vertical_id === null || row.vertical_id === undefined ? null : String(row.vertical_id),
       revokedAt: row.revoked_at === null || row.revoked_at === undefined ? null : String(row.revoked_at),
     }));
+  }
+
+  async function activeMembershipsForUser(
+    userId: string,
+    companyId?: string,
+  ): Promise<ActiveMembershipAssignment[]> {
+    return activeMembershipsForUserWith(options.driver, userId, companyId);
   }
 
   async function membershipsForUser(
@@ -1607,9 +1718,10 @@ export async function createAccountingAuth(options: AccountingAuthOptions): Prom
           verticalId: input.verticalId,
         });
       }
+      const authExecutor: StoreExecutor = input.executor ?? options.driver;
       if (verticalEnabled === undefined) {
         try {
-          const rows = await options.driver.query(
+          const rows = await authExecutor.query(
             `SELECT enabled_modules_json FROM companies WHERE id = ${ph(1)} LIMIT 1`,
             [input.companyId],
           );
@@ -1682,7 +1794,9 @@ export async function createAccountingAuth(options: AccountingAuthOptions): Prom
           });
         }
       } else {
-        const rows = await activeMembershipsForUser(userId, input.companyId);
+        const rows = input.executor
+          ? await activeMembershipsForUserWith(input.executor, userId, input.companyId)
+          : await activeMembershipsForUser(userId, input.companyId);
         for (const row of rows) {
           memberships.push({
             id: row.id,
@@ -1694,7 +1808,7 @@ export async function createAccountingAuth(options: AccountingAuthOptions): Prom
       }
       const dbScopes = new Map<string, Map<string, Set<string>>>();
       try {
-        const rows = await options.driver.query(
+        const rows = await authExecutor.query(
           `SELECT membership_id, scope_key, scope_value FROM user_role_scopes WHERE company_id = ${ph(1)} AND user_id = ${ph(2)} AND vertical_id = ${ph(3)}`,
           [input.companyId, userId, input.verticalId],
         );
@@ -1827,6 +1941,12 @@ export async function createAccountingAuth(options: AccountingAuthOptions): Prom
     },
     async evaluate(identity, action, context) {
       const resolved = await identityWithRoles(identity, context);
+      if (action === "gl:service_post" || action === "gl:service_read" || action.startsWith("gl:service_")) {
+        return {
+          allowed: false,
+          reason: `action "${action}" is reserved for authenticated service principals`,
+        };
+      }
       const colon = action.indexOf(":");
       if (colon > 0) {
         const verticalId = action.slice(0, colon);
@@ -2125,6 +2245,182 @@ export async function createAccountingAuth(options: AccountingAuthOptions): Prom
     },
     async revokeUserSessions(userId, exceptToken) {
       await revokeSessions(userId, exceptToken);
+    },
+    async createServicePrincipal(input) {
+      const companyId = String(input.companyId ?? "").trim();
+      if (!companyId) throw new AccountingError("E_CLI_ARGS", "companyId is required");
+      const name = String(input.name ?? "").trim();
+      if (!name || name.length > 200) {
+        throw new AccountingError("E_CLI_ARGS", "name is required (max 200 characters)");
+      }
+      const allowedVerticalIds = validateServiceVerticalIds(input.allowedVerticalIds);
+      const expiresAt = serviceExpiry(input.expiresAt);
+      const actorId = input.actorId ?? null;
+      const id = newId();
+      const keyId = randomBytes(12).toString("hex");
+      const secret = randomBytes(32).toString("base64url");
+      const secretHash = await hashServiceSecret(secret);
+      const timestamp = new Date(now()).toISOString();
+      await options.driver.withTransaction(async (tx) => {
+        const exec = tx as unknown as ExecutorLike;
+        const p = phFor(exec);
+        const values = [
+          id,
+          companyId,
+          name,
+          keyId,
+          secretHash,
+          JSON.stringify(allowedVerticalIds),
+          "active",
+          null,
+          expiresAt,
+          actorId,
+          timestamp,
+          null,
+          null,
+        ];
+        const marks = values.map((_, index) => p(index + 1)).join(", ");
+        await exec.execute(
+          `INSERT INTO service_principals (id, company_id, name, key_id, secret_hash, allowed_vertical_ids_json, status, rotated_from_id, expires_at, created_by, created_at, revoked_at, revoked_by) VALUES (${marks})`,
+          values as never[],
+        );
+        await appendRoleAuditEvent(exec, {
+          companyId,
+          actorId,
+          eventType: "service_principal.created",
+          objType: "service_principal",
+          objId: id,
+          summary: { id, keyId, allowedVerticalIds, expiresAt },
+        });
+      });
+      return { id, keyId, secret, allowedVerticalIds, companyId };
+    },
+    async rotateServicePrincipalSecret(input) {
+      const companyId = String(input.companyId ?? "").trim();
+      const id = String(input.id ?? "").trim();
+      const actorId = input.actorId ?? null;
+      const timestamp = new Date(now()).toISOString();
+      const keyId = randomBytes(12).toString("hex");
+      const secret = randomBytes(32).toString("base64url");
+      const secretHash = await hashServiceSecret(secret);
+      let oldKeyId: string | null = null;
+      await options.driver.withTransaction(async (tx) => {
+        const exec = tx as unknown as ExecutorLike;
+        const p = phFor(exec);
+        const rows = await exec.query(
+          `SELECT id, key_id, status, expires_at FROM service_principals WHERE id = ${p(1)} AND company_id = ${p(2)} LIMIT 1`,
+          [id, companyId] as never[],
+        );
+        const row = rows[0];
+        if (!row) throw new AccountingError("E_NOT_FOUND", "service principal not found");
+        if (String(row.status) === "revoked") {
+          throw new AccountingError("E_CONFLICT", "cannot rotate a revoked service principal");
+        }
+        oldKeyId = String(row.key_id);
+        const nextExpiry = input.expiresAt !== undefined ? serviceExpiry(input.expiresAt) : row.expires_at == null ? null : String(row.expires_at);
+        await exec.execute(
+          `UPDATE service_principals SET key_id = ${p(1)}, secret_hash = ${p(2)}, rotated_from_id = ${p(3)}, expires_at = ${p(4)} WHERE id = ${p(5)} AND company_id = ${p(6)}`,
+          [keyId, secretHash, oldKeyId, nextExpiry, id, companyId] as never[],
+        );
+        await appendRoleAuditEvent(exec, {
+          companyId,
+          actorId,
+          eventType: "service_principal.rotated",
+          objType: "service_principal",
+          objId: id,
+          summary: { id, keyId, previousKeyId: oldKeyId, expiresAt: nextExpiry },
+        });
+      });
+      return { id, keyId, secret };
+    },
+    async revokeServicePrincipal(input) {
+      const companyId = String(input.companyId ?? "").trim();
+      const id = String(input.id ?? "").trim();
+      const actorId = input.actorId ?? null;
+      const timestamp = new Date(now()).toISOString();
+      await options.driver.withTransaction(async (tx) => {
+        const exec = tx as unknown as ExecutorLike;
+        const p = phFor(exec);
+        const rows = await exec.query(
+          `SELECT id, status, key_id FROM service_principals WHERE id = ${p(1)} AND company_id = ${p(2)} LIMIT 1`,
+          [id, companyId] as never[],
+        );
+        const row = rows[0];
+        if (!row) throw new AccountingError("E_NOT_FOUND", "service principal not found");
+        if (String(row.status) === "revoked") return;
+        await exec.execute(
+          `UPDATE service_principals SET status = 'revoked', revoked_at = ${p(1)}, revoked_by = ${p(2)} WHERE id = ${p(3)} AND company_id = ${p(4)} AND status = 'active'`,
+          [timestamp, actorId, id, companyId] as never[],
+        );
+        await appendRoleAuditEvent(exec, {
+          companyId,
+          actorId,
+          eventType: "service_principal.revoked",
+          objType: "service_principal",
+          objId: id,
+          summary: { id, keyId: String(row.key_id ?? ""), revokedAt: timestamp },
+        });
+      });
+    },
+    async authenticateServicePrincipal(bearerToken) {
+      const raw = typeof bearerToken === "string" ? bearerToken.trim() : "";
+      const token = raw.replace(/^Bearer\s+/i, "").trim();
+      const match = new RegExp(`^${SERVICE_SECRET_PREFIX}([^.]*)\\.(.+)$`).exec(token);
+      const keyId = match?.[1] ?? "";
+      const secret = match?.[2] ?? "";
+      if (!match || !SERVICE_KEY_ID_RE.test(keyId) || !SERVICE_SECRET_RE.test(secret)) {
+        await verifyServiceSecret(secret || "invalid", DUMMY_SERVICE_SECRET_HASH);
+        throw new AccountingError("E_SERVICE_AUTH_FAILED", "invalid service principal credentials");
+      }
+      const rows = await options.driver.query(
+        `SELECT id, company_id, name, key_id, secret_hash, allowed_vertical_ids_json, status, expires_at FROM service_principals WHERE key_id = ${ph(1)} LIMIT 1`,
+        [keyId],
+      );
+      const row = rows[0];
+      if (!row) {
+        await verifyServiceSecret(secret, DUMMY_SERVICE_SECRET_HASH);
+        throw new AccountingError("E_SERVICE_AUTH_FAILED", "invalid service principal credentials");
+      }
+      const storedHash = String(row.secret_hash ?? "");
+      const secretOk = await verifyServiceSecret(secret, storedHash || DUMMY_SERVICE_SECRET_HASH);
+      if (!secretOk || String(row.status ?? "") !== "active") {
+        throw new AccountingError("E_SERVICE_AUTH_FAILED", "invalid service principal credentials");
+      }
+      if (row.expires_at !== null && row.expires_at !== undefined && String(row.expires_at) !== "") {
+        const expiry = Date.parse(String(row.expires_at));
+        if (!Number.isFinite(expiry) || expiry <= now()) {
+          throw new AccountingError("E_SERVICE_AUTH_FAILED", "service principal credential has expired");
+        }
+      }
+      const allowedVerticalIds = parseAllowedVerticalIds(row.allowed_vertical_ids_json);
+      return {
+        id: String(row.id),
+        companyId: String(row.company_id),
+        name: String(row.name),
+        keyId: String(row.key_id),
+        allowedVerticalIds,
+        ...(row.expires_at ? { expiresAt: String(row.expires_at) } : {}),
+      };
+    },
+    async listServicePrincipals(companyId) {
+      const rows = await options.driver.query(
+        `SELECT id, company_id, name, key_id, allowed_vertical_ids_json, status, rotated_from_id, expires_at, created_by, created_at, revoked_at, revoked_by FROM service_principals WHERE company_id = ${ph(1)} ORDER BY name, id`,
+        [companyId],
+      );
+      return rows.map((row) => ({
+        id: String(row.id),
+        companyId: String(row.company_id),
+        name: String(row.name),
+        keyId: String(row.key_id),
+        allowedVerticalIds: parseAllowedVerticalIds(row.allowed_vertical_ids_json),
+        status: String(row.status) === "revoked" ? "revoked" : "active",
+        rotatedFromId: row.rotated_from_id == null ? null : String(row.rotated_from_id),
+        expiresAt: row.expires_at == null ? null : String(row.expires_at),
+        createdAt: String(row.created_at),
+        createdBy: row.created_by == null ? null : String(row.created_by),
+        revokedAt: row.revoked_at == null ? null : String(row.revoked_at),
+        revokedBy: row.revoked_by == null ? null : String(row.revoked_by),
+      }));
     },
   };
   return service;

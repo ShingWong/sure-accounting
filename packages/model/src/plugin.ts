@@ -6,6 +6,8 @@
 
 import type { ColumnSpec, TableSpec } from "./tables.js";
 
+import { createHash } from "node:crypto";
+
 export const HOST_VERTICAL_API_VERSION = "1.0.0" as const;
 
 export const VERTICAL_CAPABILITIES = Object.freeze([
@@ -127,6 +129,10 @@ export interface SureVerticalManifest {
     driver: unknown,
     scope: { readonly companyId: string; readonly bookId: string },
   ) => Promise<string | null> | string | null;
+  /** Optional additive host ports hook for Mode A compiled vertical routes. */
+  readonly createRoutes?: (ports: any) => unknown;
+  /** Optional additive build-time UI entry path relative to the vertical root. */
+  readonly uiEntry?: string;
 }
 
 export interface VerticalHostValidationContext {
@@ -488,6 +494,12 @@ export function validateVerticalManifest(manifest: unknown): SureVerticalManifes
   if (manifest.checkDisableBlockers !== undefined && typeof manifest.checkDisableBlockers !== "function") {
     fail("checkDisableBlockers must be a function");
   }
+  if (manifest.createRoutes !== undefined && typeof manifest.createRoutes !== "function") {
+    fail("createRoutes must be a function");
+  }
+  if (manifest.uiEntry !== undefined) {
+    validateString(manifest.uiEntry, "uiEntry", 256);
+  }
 
   return Object.freeze({
     ...(manifest as unknown as SureVerticalManifest),
@@ -596,4 +608,328 @@ export function assertNoVerticalCollisions(manifests: readonly unknown[]): reado
     validated.push(manifest);
   }
   return Object.freeze(validated);
+}
+
+// Exact rational helpers kept local so source-level loading by the build-time
+// manifest validator never needs relative .js -> .ts source resolution.
+const SERVICE_I64_MIN = -(1n << 63n);
+const SERVICE_I64_MAX = (1n << 63n) - 1n;
+
+function serviceGcd(left: bigint, right: bigint): bigint {
+  let a = left < 0n ? -left : left;
+  let b = right < 0n ? -right : right;
+  while (b !== 0n) {
+    const next = a % b;
+    a = b;
+    b = next;
+  }
+  return a === 0n ? 1n : a;
+}
+
+function normalizeRational(value: { num: bigint; denom: bigint }): { num: bigint; denom: bigint } {
+  let num = value.num;
+  let denom = value.denom;
+  if (num < SERVICE_I64_MIN || num > SERVICE_I64_MAX || denom < SERVICE_I64_MIN || denom > SERVICE_I64_MAX) {
+    throw new RangeError("E_NUMERIC_OVERFLOW: signed 64-bit overflow");
+  }
+  if (denom === 0n) throw new RangeError("E_NUMERIC_OVERFLOW: zero denominator");
+  if (denom < 0n) {
+    num = -num;
+    denom = -denom;
+  }
+  if (num === 0n) return { num: 0n, denom: 1n };
+  const divisor = serviceGcd(num, denom);
+  const reducedNum = num / divisor;
+  const reducedDenom = denom / divisor;
+  if (reducedNum < SERVICE_I64_MIN || reducedNum > SERVICE_I64_MAX || reducedDenom < SERVICE_I64_MIN || reducedDenom > SERVICE_I64_MAX) {
+    throw new RangeError("E_NUMERIC_OVERFLOW: signed 64-bit overflow");
+  }
+  return { num: reducedNum, denom: reducedDenom };
+}
+
+function parseServiceInteger(value: unknown, label: string): bigint {
+  if (typeof value === "bigint") return value;
+  if (typeof value === "number") {
+    if (!Number.isSafeInteger(value)) throw new TypeError(`E_CLI_ARGS: ${label} must be an exact safe integer`);
+    return BigInt(value);
+  }
+  if (typeof value === "string" && /^[+-]?\d+$/.test(value.trim())) return BigInt(value.trim());
+  throw new TypeError(`E_CLI_ARGS: ${label} must be an exact integer`);
+}
+
+function parseRational(value: unknown, label: string): { num: bigint; denom: bigint } {
+  if (typeof value === "bigint") return normalizeRational({ num: value, denom: 1n });
+  if (typeof value === "number") {
+    if (!Number.isSafeInteger(value)) {
+      throw new TypeError(`E_CLI_ARGS: ${label} must be an exact integer, decimal or rational`);
+    }
+    return normalizeRational({ num: BigInt(value), denom: 1n });
+  }
+  if (typeof value === "string") {
+    const text = value.trim();
+    if (text.length === 0 || text.length > 256) throw new TypeError(`E_CLI_ARGS: ${label} is missing or too long`);
+    const slash = /^([+-]?\d+)\s*\/\s*([+-]?\d+)$/.exec(text);
+    if (slash) {
+      const denom = BigInt(slash[2]!);
+      if (denom === 0n) throw new TypeError(`E_CLI_ARGS: ${label} denominator must be non-zero`);
+      return normalizeRational({ num: BigInt(slash[1]!), denom });
+    }
+    const decimal = /^([+-]?)(?:(\d+)(?:\.(\d*))?|\.(\d+))$/.exec(text);
+    if (!decimal) throw new TypeError(`E_CLI_ARGS: ${label} must be a decimal or exact rational string`);
+    const sign = decimal[1] === "-" ? -1n : 1n;
+    const whole = decimal[2] ?? "0";
+    const fraction = decimal[2] !== undefined ? (decimal[3] ?? "") : decimal[4]!;
+    return normalizeRational({ num: sign * BigInt(`${whole}${fraction}`), denom: 10n ** BigInt(fraction.length) });
+  }
+  if (value && typeof value === "object" && !Array.isArray(value)) {
+    const record = value as Record<string, unknown>;
+    const pair =
+      "num" in record && "denom" in record
+        ? [record.num, record.denom]
+        : "valueNum" in record && "valueDenom" in record
+          ? [record.valueNum, record.valueDenom]
+          : null;
+    if (pair) {
+      const num = parseServiceInteger(pair[0], `${label}.num`);
+      const denom = parseServiceInteger(pair[1], `${label}.denom`);
+      if (denom === 0n) throw new TypeError(`E_CLI_ARGS: ${label} denominator must be non-zero`);
+      return normalizeRational({ num, denom });
+    }
+  }
+  throw new TypeError(`E_CLI_ARGS: ${label} must be an exact number, decimal string or rational`);
+}
+
+export type ServiceJournalDirection = "debit" | "credit";
+
+export interface CanonicalServiceJournalSplit {
+  readonly accountCode: string;
+  readonly denom: string;
+  readonly direction: ServiceJournalDirection;
+  readonly memo: string;
+  readonly num: string;
+}
+
+export interface CanonicalServiceJournalPayload {
+  readonly bookId: string;
+  readonly companyId: string;
+  readonly currency: string;
+  readonly description: string;
+  readonly entryDate: string;
+  readonly sourceEventId: string;
+  readonly splits: readonly CanonicalServiceJournalSplit[];
+  readonly verticalId: string;
+}
+
+export interface ServiceJournalSplitInput {
+  readonly accountCode?: unknown;
+  readonly account?: unknown;
+  readonly direction?: unknown;
+  readonly amount?: unknown;
+  readonly value?: unknown;
+  readonly num?: unknown;
+  readonly denom?: unknown;
+  readonly valueNum?: unknown;
+  readonly valueDenom?: unknown;
+  readonly debit?: unknown;
+  readonly credit?: unknown;
+  readonly memo?: unknown;
+}
+
+export interface ServiceJournalInput {
+  readonly companyId?: unknown;
+  readonly bookId?: unknown;
+  readonly verticalId?: unknown;
+  readonly sourceEventId?: unknown;
+  readonly idempotencyKey?: unknown;
+  readonly entryDate?: unknown;
+  readonly currency?: unknown;
+  readonly description?: unknown;
+  readonly splits?: unknown;
+}
+
+const VERTICAL_ID_RE = /^[a-z][a-z0-9-]{1,31}$/;
+const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+function argsError(message: string): never {
+  throw new TypeError(`E_CLI_ARGS: ${message}`);
+}
+
+function compareText(left: string, right: string): number {
+  return left < right ? -1 : left > right ? 1 : 0;
+}
+
+function compareBigInt(left: bigint, right: bigint): number {
+  return left < right ? -1 : left > right ? 1 : left === right ? 0 : 0;
+}
+
+function requiredTrimmed(value: unknown, label: string, max = 256): string {
+  if (typeof value !== "string") argsError(`${label} must be a string`);
+  const trimmed = value.trim();
+  if (trimmed.length === 0) argsError(`${label} is required`);
+  if (trimmed.length > max) argsError(`${label} exceeds ${max} characters`);
+  if (/[\u0000-\u001f\u007f]/.test(trimmed)) argsError(`${label} contains control characters`);
+  return trimmed;
+}
+
+function optionalTrimmed(value: unknown, label: string, max = 1000): string {
+  if (value === undefined || value === null) return "";
+  if (typeof value !== "string") argsError(`${label} must be a string`);
+  const trimmed = value.trim();
+  if (trimmed.length > max) argsError(`${label} exceeds ${max} characters`);
+  if (/[\u0000-\u001f\u007f]/.test(trimmed)) argsError(`${label} contains control characters`);
+  return trimmed;
+}
+
+function normalizeEntryDate(value: unknown): string {
+  const text = requiredTrimmed(value, "entryDate", 32);
+  if (!ISO_DATE_RE.test(text)) argsError("entryDate must be an ISO YYYY-MM-DD date");
+  const parsed = new Date(`${text}T00:00:00.000Z`);
+  if (Number.isNaN(parsed.getTime()) || parsed.toISOString().slice(0, 10) !== text) {
+    argsError("entryDate must be a valid calendar date");
+  }
+  return text;
+}
+
+function normalizeCurrency(value: unknown): string {
+  const text = requiredTrimmed(value, "currency", 32).toUpperCase();
+  if (!/^[A-Z0-9._-]{1,32}$/.test(text)) argsError("currency must be a mnemonic such as USD");
+  return text;
+}
+
+function parsePositiveAmount(raw: unknown, label: string): { readonly num: string; readonly denom: string } {
+  let parsed;
+  try {
+    parsed = parseRational(raw, label);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    if (message.startsWith("E_NUMERIC_OVERFLOW")) throw error;
+    argsError(message.replace(/^E_CLI_ARGS:\s*/, ""));
+  }
+  const normalized = normalizeRational(parsed);
+  if (normalized.num <= 0n) argsError(`${label} must be a positive rational amount`);
+  return { num: normalized.num.toString(), denom: normalized.denom.toString() };
+}
+
+function splitAmountSource(split: ServiceJournalSplitInput): unknown {
+  if (split.amount !== undefined) return split.amount;
+  if (split.value !== undefined) return split.value;
+  if (split.valueNum !== undefined || split.valueDenom !== undefined) {
+    return {
+      num: split.valueNum ?? 0,
+      denom: split.valueDenom ?? 1,
+    };
+  }
+  if (split.num !== undefined || split.denom !== undefined) {
+    return {
+      num: split.num ?? 0,
+      denom: split.denom ?? 1,
+    };
+  }
+  if (split.debit !== undefined && split.credit !== undefined) {
+    argsError("split cannot set both debit and credit");
+  }
+  if (split.credit !== undefined && split.credit !== null && split.credit !== "") return split.credit;
+  if (split.debit !== undefined && split.debit !== null && split.debit !== "") return split.debit;
+  argsError("split amount is required");
+}
+
+function normalizeSplit(raw: unknown, index: number): CanonicalServiceJournalSplit {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    argsError(`splits[${index}] must be an object`);
+  }
+  const split = raw as ServiceJournalSplitInput;
+  const accountCode = requiredTrimmed(split.accountCode ?? split.account, `splits[${index}].accountCode`, 128);
+  let direction = split.direction;
+  if (direction === undefined || direction === null) {
+    if (split.credit !== undefined && split.credit !== null && split.credit !== "") direction = "credit";
+    else if (split.debit !== undefined && split.debit !== null && split.debit !== "") direction = "debit";
+  }
+  if (direction !== "debit" && direction !== "credit") {
+    argsError(`splits[${index}].direction must be debit or credit`);
+  }
+  if (direction === "debit" && split.credit !== undefined && split.credit !== null && split.credit !== "") {
+    argsError(`splits[${index}] direction debit cannot carry a credit amount`);
+  }
+  if (direction === "credit" && split.debit !== undefined && split.debit !== null && split.debit !== "") {
+    argsError(`splits[${index}] direction credit cannot carry a debit amount`);
+  }
+  const amountSource = splitAmountSource(split);
+  const amount = parsePositiveAmount(amountSource, `splits[${index}].amount`);
+  const memo = optionalTrimmed(split.memo, `splits[${index}].memo`, 500);
+  return Object.freeze({
+    accountCode,
+    denom: amount.denom,
+    direction,
+    memo,
+    num: amount.num,
+  });
+}
+
+function compareSplits(left: CanonicalServiceJournalSplit, right: CanonicalServiceJournalSplit): number {
+  return (
+    compareText(left.accountCode, right.accountCode) ||
+    compareText(left.direction, right.direction) ||
+    compareBigInt(BigInt(left.num), BigInt(right.num)) ||
+    compareBigInt(BigInt(left.denom), BigInt(right.denom)) ||
+    compareText(left.memo, right.memo)
+  );
+}
+
+const canonicalValue = (value: unknown): unknown => {
+  if (Array.isArray(value)) return value.map(canonicalValue);
+  if (value && typeof value === "object") {
+    const record = value as Record<string, unknown>;
+    const out: Record<string, unknown> = {};
+    for (const key of Object.keys(record).sort(compareText)) {
+      const child = record[key];
+      if (child !== undefined) out[key] = canonicalValue(child);
+    }
+    return out;
+  }
+  return value;
+};
+
+export function canonicalServiceJournalJson(value: unknown): string {
+  return JSON.stringify(canonicalValue(value));
+}
+
+export function canonicalServiceJournalPayload(input: ServiceJournalInput | unknown): CanonicalServiceJournalPayload {
+  if (!input || typeof input !== "object" || Array.isArray(input)) argsError("journal payload must be an object");
+  const raw = input as ServiceJournalInput;
+  const companyId = requiredTrimmed(raw.companyId, "companyId", 128);
+  const bookId = requiredTrimmed(raw.bookId, "bookId", 128);
+  const verticalId = requiredTrimmed(raw.verticalId, "verticalId", 32);
+  if (!VERTICAL_ID_RE.test(verticalId)) argsError("verticalId is not a valid vertical identifier");
+  const sourceEventId = requiredTrimmed(raw.sourceEventId, "sourceEventId", 200);
+  const entryDate = normalizeEntryDate(raw.entryDate);
+  const currency = normalizeCurrency(raw.currency);
+  const description = optionalTrimmed(raw.description, "description", 1000);
+  if (!Array.isArray(raw.splits) || raw.splits.length === 0) {
+    argsError("splits must be a non-empty array");
+  }
+  if (raw.splits.length > 256) argsError("splits exceeds the 256-line limit");
+  const splits = raw.splits
+    .map((split, index) => normalizeSplit(split, index))
+    .sort(compareSplits);
+  return Object.freeze({
+    bookId,
+    companyId,
+    currency,
+    description,
+    entryDate,
+    sourceEventId,
+    splits: Object.freeze(splits),
+    verticalId,
+  });
+}
+
+export function computeServiceJournalPayloadSha256(input: ServiceJournalInput | unknown): string {
+  const canonical = canonicalServiceJournalPayload(input);
+  return createHash("sha256")
+    .update(canonicalServiceJournalJson(canonical), "utf8")
+    .digest("hex");
+}
+
+export function isValidServiceVerticalId(value: unknown): value is string {
+  return typeof value === "string" && VERTICAL_ID_RE.test(value);
 }

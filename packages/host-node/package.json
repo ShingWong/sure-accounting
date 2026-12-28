@@ -83,6 +83,18 @@
     "./vertical-migrations": {
       "types": "./dist/vertical-migrations.d.ts",
       "import": "./dist/vertical-migrations.js"
+    },
+    "./vertical-ports": {
+      "types": "./dist/vertical-ports.d.ts",
+      "import": "./dist/vertical-ports.js"
+    },
+    "./vertical-outbox": {
+      "types": "./dist/vertical-outbox.d.ts",
+      "import": "./dist/vertical-outbox.js"
+    },
+    "./service-journals": {
+      "types": "./dist/service-journals.d.ts",
+      "import": "./dist/service-journals.js"
     }
   },
   "files": [

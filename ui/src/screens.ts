@@ -86,11 +86,32 @@ export interface SessionData {
     projects: boolean;
     enterpriseDemo: boolean;
   };
+  portalOnly?: boolean;
   companyModules?: {
     inventory: boolean;
     payroll: boolean;
     projects: boolean;
     selfEmployedTax: boolean;
+    verticals?: Record<string, boolean>;
+  };
+  verticals?: Array<{
+    id: string;
+    displayName: string;
+    packageName: string;
+    version: string;
+    license: string;
+    sourceUrl: string;
+    enabled: boolean;
+    roles?: Array<{ id: string; audience: string }>;
+    actions?: string[];
+    demoContributor?: { id: string; reservedCompanyIds: string[] };
+  }>;
+  verticalScopes?: Record<string, Record<string, string[]>>;
+  licenses?: {
+    distributionMode?: string;
+    hasCopyleft?: boolean;
+    notice?: string;
+    verticals?: Array<Record<string, unknown>>;
   };
   version: string;
 }
