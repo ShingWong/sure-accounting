@@ -18,6 +18,7 @@ Public contract and planning record for `sure-accounting`.
   multi-DB `sure-store` layer, auth/RBAC/MFA, locking, `--agent` CLI, mail,
   optional AI/Positronic, and S3 WORM provenance.
 - [Web UI](WEB-UI.md) — server-hosted zero-hydration UI, catalog generation, HTTP/WS API, auth/tenant scope, SEA packaging and perf gates.
+- [External Vertical Plugins](VERTICAL-PLUGINS.md) — complete guide to connecting external domain verticals in Mode A (build-time embedded) and Mode B (standalone sidecar with `StandaloneVerticalHost`, service-principal GL API, transactional outbox, Ed25519 delegated SSO, `portalShell`, public-route middleware, and licensing).
 - [Example Companies (Demo & Training)](DEMO-COMPANY.md) — synthetic deterministic single `example-company` and Flag-ON 4-company Louisiana demo suite (`152 W-2 + 1 Solo`), safety/isolation, CLI/API/UI usage and production switch checklist.
 - [Company Branding & Branded Invoice Documents](INVOICE-BRANDING.md) — `company_branding`, inline SVG sanitizer contract, API/CLI and branded `sure-document` invoice output/guards.
 - [Schema Design](SCHEMA-DESIGN.md) — clean-room MIT double-entry schema

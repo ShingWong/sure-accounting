@@ -276,6 +276,7 @@ See [`docs/index.md`](docs/index.md) for the complete documentation index:
 - [`docs/PLAN.md`](docs/PLAN.md) — Multi-phase roadmap (Phase 1 through Phase 6B+)
 - [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — System architecture and ports
 - [`docs/WEB-UI.md`](docs/WEB-UI.md) — Server-hosted UI screens, HTTP/WS API and 409 resync
+- [`docs/VERTICAL-PLUGINS.md`](docs/VERTICAL-PLUGINS.md) — External vertical module integration guide (Mode A embedded, Mode B standalone SDK, capability ports, service-principal GL API, outbox, Ed25519 SSO, `portalShell`, public-route middleware, and licensing)
 - [`docs/SCHEMA-DESIGN.md`](docs/SCHEMA-DESIGN.md) — Clean-room double-entry schema and GnuCash mapping
 - [`docs/FOUNDATION-GAPS.md`](docs/FOUNDATION-GAPS.md) — Phase 2 enhancements to the Sure stack and Positronic
 - [`docs/DEMO-COMPANY.md`](docs/DEMO-COMPANY.md) — Example Companies (single `example-company` and Flag-ON 4-company Louisiana demo suite), safety/isolation and production switch checklist
