@@ -395,7 +395,9 @@ function prepareVerticals(config, root) {
 }
 
 function verticalSlug(id) {
-  return id.replace(/[^a-z0-9_-]/g, "_");
+  // JS identifiers (generated import bindings) cannot contain hyphens; map
+  // every non-identifier character to "_" so hyphenated vertical IDs bundle.
+  return id.replace(/[^a-zA-Z0-9_]/g, "_");
 }
 
 function copiedVerticalSource(entryPath, headerNote = "") {
