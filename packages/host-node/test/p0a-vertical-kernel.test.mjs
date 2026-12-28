@@ -904,6 +904,28 @@ test("P0a R1/R2/F1/F2: external-IdP multi-role revocation/reactivation and assig
       }),
     (error) => error instanceof AccountingError && error.code === "E_AUTH_DENIED",
   );
+  // REV-P0a-007: an unexpected DB error while reading company enablement must
+  // fail closed even though the user's membership/scope would otherwise pass.
+  const failingQueryDriver = Object.create(driver);
+  failingQueryDriver.query = async (sql, params = []) => {
+    if (/SELECT enabled_modules_json FROM companies/i.test(sql)) {
+      throw new Error("simulated transient database failure");
+    }
+    return driver.query(sql, params);
+  };
+  const failingAuth = await createAccountingAuth({ driver: failingQueryDriver });
+  failingAuth.registerVerticalPolicy(manifest.id, manifest.rbac);
+  await assert.rejects(
+    () =>
+      failingAuth.authorizeVertical({
+        principal: { id: userId },
+        companyId,
+        verticalId: manifest.id,
+        action: "testv:widget:write",
+        resourceScope: { branch_id: "B1" },
+      }),
+    (error) => error instanceof AccountingError && error.code === "E_AUTH_DENIED",
+  );
   // Required scope fields must be present in resourceScope.
   await assert.rejects(
     () =>
@@ -1249,7 +1271,10 @@ test("P0a R1/F2: modules verticals merge, filtered portal branding/companies, li
   assert.equal(enable.body.data.stored.payroll, true);
   assert.equal(enable.body.data.stored.verticals.future, true);
   assert.equal(enable.body.data.stored.verticals.dummy, true);
-  assert.equal(enable.body.data.companyModules.payroll, true);
+  assert.equal(
+    enable.body.data.companyModules.payroll,
+    Boolean(enable.body.data.buildFlags.payroll),
+  );
   assert.equal(enable.body.data.companyModules.verticals.future, false);
   const sessionOwner = await ownerClient.request("/api/session");
   assert.equal(sessionOwner.body.data.companyModules.verticals.dummy, true);

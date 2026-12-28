@@ -1608,13 +1608,11 @@ export async function createAccountingAuth(options: AccountingAuthOptions): Prom
         });
       }
       if (verticalEnabled === undefined) {
-        let queryable = false;
         try {
           const rows = await options.driver.query(
             `SELECT enabled_modules_json FROM companies WHERE id = ${ph(1)} LIMIT 1`,
             [input.companyId],
           );
-          queryable = true;
           if (!rows[0]) {
             verticalEnabled = false;
           } else {
@@ -1637,14 +1635,13 @@ export async function createAccountingAuth(options: AccountingAuthOptions): Prom
         } catch (error) {
           const message = error instanceof Error ? error.message : String(error);
           if (/no such table|does not exist|undefined table/i.test(message)) {
-            // auth-only schemas without a companies table keep caller/module semantics
-            queryable = false;
+            // Auth-only schemas without a companies table keep caller/module
+            // semantics; verticalEnabled remains undefined as initialized.
           } else {
             // Fail closed on any unexpected database error while checking enablement.
             verticalEnabled = false;
           }
         }
-        if (!queryable) verticalEnabled = undefined;
       }
       if (verticalEnabled === false) {
         throw new AccountingError("E_AUTH_DENIED", "vertical is not enabled for this company", {
