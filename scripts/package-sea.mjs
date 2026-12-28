@@ -62,7 +62,8 @@ const out =
 
 const SEA_EXTERNAL = ["pg", "@tursodatabase/database", "@tursodatabase/database/compat"];
 const flags = resolveBuildFlags();
-const anyOptional = flags.inventory || flags.payroll || flags.projects || flags.enterpriseDemo;
+const verticalCount = flags.verticalConfig?.verticals?.length ?? 0;
+const anyOptional = flags.inventory || flags.payroll || flags.projects || flags.enterpriseDemo || verticalCount > 0;
 const analysis = await build({
   absWorkingDir: ROOT,
   entryPoints: [entry],
@@ -80,7 +81,7 @@ const seaMetafilePath = resolve(ROOT, "dist", "sea.metafile.json");
 mkdirSync(resolve(ROOT, "dist"), { recursive: true });
 writeFileSync(seaMetafilePath, `${JSON.stringify(analysis.metafile, null, 2)}\n`, "utf8");
 const seaInputs = Object.keys(analysis.metafile.inputs).map((input) => input.replaceAll("\\", "/"));
-const forbidden = /(?:^|\/)(?:packages\/(?:inventory|payroll|projects)\/|ui\/src\/optional\/|node_modules\/@shing\.wong\/sure-accounting-(?:inventory|payroll|projects)\/)/;
+const forbidden = /(?:^|\/)(?:packages\/(?:inventory|payroll|projects)\/|ui\/src\/optional\/|node_modules\/@shing\.wong\/sure-accounting-(?:inventory|payroll|projects)\/|packages\/host-node\/src\/generated\/vertical-modules\/|node_modules\/@example\/dummy-vertical\/)/;
 if (!anyOptional) {
   const leaked = seaInputs.filter((input) => forbidden.test(input));
   if (leaked.length > 0) {
@@ -118,6 +119,9 @@ const SEA_OPTIONAL_SENTINELS = [
   "packages/payroll/",
   "packages/projects/",
   "ui/src/optional/",
+  "vertical-modules/",
+  "@example/dummy-vertical",
+  "Dummy Vertical",
 ];
 
 try {

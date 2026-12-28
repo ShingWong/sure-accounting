@@ -124,8 +124,9 @@ for (const engine of ["sqlite", "turso"]) {
       const tableSql = String(
         (await driver.query(`SELECT sql FROM sqlite_master WHERE type='table' AND name='company_memberships'`))[0]?.sql ?? "",
       );
-      assert.match(tableSql, /'payroll_clerk'/);
-      assert.match(tableSql, /'payroll_approver'/);
+      assert.match(tableSql, /length\s*\(role\) >= 2 AND length\s*\(role\) <= 64/);
+      assert.match(tableSql, /"vertical_id" TEXT/);
+      assert.match(tableSql, /"revoked_at" TEXT/);
       // New roles are accepted; multiple roles per user are allowed; legacy index removed.
       await driver.execute(
         `INSERT INTO "company_memberships" ("id", "company_id", "user_id", "role", "version", "created_at") VALUES (?, ?, ?, ?, ?, ?)`,
@@ -135,12 +136,10 @@ for (const engine of ["sqlite", "turso"]) {
         `INSERT INTO "company_memberships" ("id", "company_id", "user_id", "role", "version", "created_at") VALUES (?, ?, ?, ?, ?, ?)`,
         ["m4", "company-a", "user-1", "payroll_approver", 1, "2026-01-03T00:00:00.000Z"],
       );
+      const decision = await createAccountingAuth({ driver });
       await assert.rejects(
-        () =>
-          driver.execute(
-            `INSERT INTO "company_memberships" ("id", "company_id", "user_id", "role", "version", "created_at") VALUES (?, ?, ?, ?, ?, ?)`,
-            ["m5", "company-a", "user-3", "bogus_role", 1, "2026-01-04T00:00:00.000Z"],
-          ),
+        () => decision.assignRole({ companyId: "company-a", userId: "user-3", role: "bogus role!" }),
+        (error) => error.code === "E_CLI_ARGS",
       );
       const objectNames = (await driver.query(`SELECT name FROM sqlite_master WHERE type IN ('index','trigger')`)).map((row) =>
         String(row.name),
@@ -237,6 +236,7 @@ test("Stage 0: enabled_modules_json additive migration preserves existing compan
     payroll: false,
     projects: false,
     selfEmployedTax: false,
+    verticals: {},
   });
 });
 
@@ -784,6 +784,7 @@ test("Stage 0: is_demo immutability, session buildFlags/companyModules and PATCH
     payroll: false,
     projects: false,
     selfEmployedTax: false,
+    verticals: {},
   });
   const rejectedDemo = await request("/api/companies", {
     method: "POST",
@@ -909,12 +910,14 @@ test("Stage 0: module policy reads stored company modules and effective gating",
     payroll: false,
     projects: false,
     selfEmployedTax: false,
+    verticals: {},
   });
   assert.deepEqual(parseCompanyOptionalModules('{"inventory":true,"bogus":true}'), {
     inventory: true,
     payroll: false,
     projects: false,
     selfEmployedTax: false,
+    verticals: {},
   });
   const effective = resolveEffectiveModules({
     buildFlags: { inventory: true, payroll: true, projects: true },
@@ -926,6 +929,7 @@ test("Stage 0: module policy reads stored company modules and effective gating",
     payroll: true,
     projects: true,
     selfEmployedTax: true,
+    verticals: {},
   });
   const noPrereq = resolveEffectiveFromIndex({
     buildFlags: { inventory: true, payroll: true, projects: true },
@@ -937,5 +941,6 @@ test("Stage 0: module policy reads stored company modules and effective gating",
     payroll: false,
     projects: false,
     selfEmployedTax: true,
+    verticals: {},
   });
 });

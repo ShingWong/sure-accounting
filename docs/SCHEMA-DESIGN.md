@@ -343,7 +343,7 @@ DDL and `SchemaInfo`:
 - **Minimal Core GL default (7 tables):** `books`, `commodities`, `accounts`,
   `accounting_periods`, `transactions`, `splits`, `metadata_slots` — applied by
   `sure-accounting init` on embedded SQLite with zero ceremony.
-- **Opt-in modules (39 tables total with core; 7 modules):** `multi-company`
+- **Opt-in modules (43 tables total with core; 7 modules):** `multi-company`
   (1 table), `auth` (`users`, `user_mfa`, `company_memberships`,
   `sure_state_sessions`, `sure_state_leases`, `audit_events`), `worm`
   (`worm_archives`, `worm_backup_epochs`, `worm_backup_manifests`,

@@ -32,6 +32,10 @@
     "./rational": {
       "types": "./dist/rational.d.ts",
       "import": "./dist/rational.js"
+    },
+    "./plugin": {
+      "types": "./dist/plugin.d.ts",
+      "import": "./dist/plugin.js"
     }
   },
   "files": [

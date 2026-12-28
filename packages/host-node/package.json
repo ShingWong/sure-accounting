@@ -75,6 +75,14 @@
     "./demo-la-suite": {
       "types": "./dist/demo-la-suite.d.ts",
       "import": "./dist/demo-la-suite.js"
+    },
+    "./vertical-kernel": {
+      "types": "./dist/vertical-kernel.d.ts",
+      "import": "./dist/vertical-kernel.js"
+    },
+    "./vertical-migrations": {
+      "types": "./dist/vertical-migrations.d.ts",
+      "import": "./dist/vertical-migrations.js"
     }
   },
   "files": [

@@ -87,7 +87,7 @@ async function generateComponents() {
 
 async function main() {
   const flags = resolveBuildFlags();
-  const anyOptionalFlags = flags.inventory || flags.payroll || flags.projects || flags.enterpriseDemo;
+  const anyOptionalFlags = flags.inventory || flags.payroll || flags.projects || flags.enterpriseDemo || (flags.verticalConfig?.verticals?.length ?? 0) > 0;
   writeGeneratedArtifacts(flags);
   await rm(DIST, { recursive: true, force: true });
   await mkdir(join(DIST, "themes"), { recursive: true });

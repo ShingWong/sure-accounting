@@ -34,6 +34,7 @@ import {
   OPTIONAL_MODULE_SCHEMA_VERSIONS,
   getOptionalTableSpecs,
 } from "./generated/optional-registry.js";
+import { loadVerticalRegistry } from "./vertical-kernel.js";
 
 type SureWormLib = typeof import("@shing.wong/sure-worm");
 type SimulatorLib = typeof import("@shing.wong/sure-worm/simulator");
@@ -1778,6 +1779,7 @@ interface DatabaseSnapshotV2 {
   piiKeyIds: string[];
   appVersion: string;
   migrationProvenance: Record<string, unknown>;
+  verticalSchemaVersions?: Record<string, number>;
   tables: SnapshotTable[];
 }
 
@@ -1855,10 +1857,13 @@ export async function snapshotDatabase(
   ]);
   const optionalSpecs = (await getOptionalTableSpecs()).slice();
   const optionalTableNames = new Set(optionalSpecs.map((table) => table.name));
+  const verticalRegistry = await loadVerticalRegistry();
+  const verticalSpecs = verticalRegistry.manifests.flatMap((manifest) => [...manifest.tables]);
   const orderedTables = [
     ...TABLES.filter((table) => !tailTables.has(table.name)),
     ...TABLES.filter((table) => tailTables.has(table.name)),
     ...optionalSpecs,
+    ...verticalSpecs,
   ];
   const existingTables = new Set<string>();
   for (const table of orderedTables) {
@@ -1933,6 +1938,12 @@ export async function snapshotDatabase(
   ];
   const moduleSchemaVersions: Record<string, number> = {};
   for (const module of orderedModules) moduleSchemaVersions[String(module)] = moduleSchemaVersionFor(String(module));
+  const verticalSchemaVersions: Record<string, number> = {};
+  for (const manifest of verticalRegistry.manifests) {
+    if (manifest.tables.some((table) => existingTables.has(table.name))) {
+      verticalSchemaVersions[manifest.id] = manifest.schemaVersion;
+    }
+  }
   const snapshot: DatabaseSnapshotV2 = {
     snapshotVersion: 2,
     engine: driver.engineName,
@@ -1946,7 +1957,9 @@ export async function snapshotDatabase(
     migrationProvenance: {
       snapshotFormat: 2,
       sourceSchemaVersion: SCHEMA_VERSION,
+      ...(Object.keys(verticalSchemaVersions).length > 0 ? { verticalSchemaVersions } : {}),
     },
+    ...(Object.keys(verticalSchemaVersions).length > 0 ? { verticalSchemaVersions } : {}),
     tables: snapshotData.snapshotTables,
   };
   const text = lib.canonicalJson(snapshot);
@@ -2108,13 +2121,71 @@ export async function restoreDatabaseSnapshot(
       }
     }
   }
+  const verticalRegistry = await loadVerticalRegistry();
+  const snapshotVerticalVersions: Record<string, number> =
+    snapshot.snapshotVersion === 2 && snapshot.verticalSchemaVersions !== undefined
+      ? (() => {
+          if (
+            !snapshot.verticalSchemaVersions ||
+            typeof snapshot.verticalSchemaVersions !== "object" ||
+            Array.isArray(snapshot.verticalSchemaVersions)
+          ) {
+            throw new AccountingError("E_WORM_BACKUP_FAILED", "backup snapshot has malformed verticalSchemaVersions");
+          }
+          const result: Record<string, number> = {};
+          for (const [verticalId, rawVersion] of Object.entries(snapshot.verticalSchemaVersions)) {
+            if (!Number.isInteger(Number(rawVersion)) || Number(rawVersion) < 1) {
+              throw new AccountingError(
+                "E_WORM_BACKUP_FAILED",
+                `backup snapshot has invalid vertical schema version for "${verticalId}"`,
+              );
+            }
+            result[verticalId] = Number(rawVersion);
+          }
+          return result;
+        })()
+      : {};
+  for (const [verticalId, recordedVersion] of Object.entries(snapshotVerticalVersions)) {
+    const manifest = verticalRegistry.manifests.find((entry) => entry.id === verticalId);
+    if (!manifest) {
+      throw new AccountingError(
+        "E_WORM_BACKUP_FAILED",
+        `backup snapshot requires vertical "${verticalId}" which is not compiled into this build`,
+        { verticalId, recordedVersion },
+      );
+    }
+    if (manifest.schemaVersion < recordedVersion) {
+      throw new AccountingError(
+        "E_WORM_BACKUP_FAILED",
+        `backup snapshot vertical "${verticalId}" schema ${recordedVersion} is newer than installed ${manifest.schemaVersion}`,
+        { verticalId, recordedVersion, installedVersion: manifest.schemaVersion },
+      );
+    }
+    if (manifest.schemaVersion > recordedVersion) {
+      const steps = manifest.migrations ?? [];
+      for (let version = recordedVersion + 1; version <= manifest.schemaVersion; version += 1) {
+        if (!steps.some((step) => step.version === version)) {
+          throw new AccountingError(
+            "E_WORM_BACKUP_FAILED",
+            `backup snapshot vertical "${verticalId}" schema ${recordedVersion} has no migration path to ${manifest.schemaVersion}`,
+            { verticalId, recordedVersion, installedVersion: manifest.schemaVersion },
+          );
+        }
+      }
+    }
+  }
   const effectiveModelModules: ModuleName[] = modelModules.length > 0 ? modelModules : ["core"];
   await applySchema(driver, { modules: effectiveModelModules });
   if (optionalModules.length > 0) {
     await applyOptionalSchema(driver, optionalModules);
   }
+  if (verticalRegistry.manifests.length > 0) {
+    const { applyVerticalMigrations } = await import("./vertical-migrations.js");
+    await applyVerticalMigrations(driver, verticalRegistry.manifests);
+  }
   const optionalSpecs = optionalModules.length > 0 ? await getOptionalTableSpecs(optionalModules) : [];
-  const allTables: TableSpec[] = [...TABLES, ...optionalSpecs];
+  const verticalSpecs = verticalRegistry.manifests.flatMap((manifest) => [...manifest.tables]);
+  const allTables: TableSpec[] = [...TABLES, ...optionalSpecs, ...verticalSpecs];
   const tableByName = new Map(allTables.map((table) => [table.name, table]));
   const seenTables = new Set<string>();
   const validatedTables: SnapshotTable[] = [];
@@ -2211,6 +2282,23 @@ export async function restoreDatabaseSnapshot(
             `failed to restore table ${table.name}: ${error instanceof Error ? error.message : String(error)}`,
             { table: table.name },
             { cause: error },
+          );
+        }
+      }
+    }
+    if (Object.keys(snapshotVerticalVersions).length > 0) {
+      const ph = (index: number) => placeholderFor(tx as never, index);
+      for (const [verticalId, expectedVersion] of Object.entries(snapshotVerticalVersions)) {
+        const rows = await tx.query(
+          `SELECT MAX(schema_version) AS version FROM vertical_schema_migrations WHERE vertical_id = ${ph(1)}`,
+          [verticalId] as never[],
+        );
+        const actual = Number(rows[0]?.version ?? 0);
+        if (actual !== expectedVersion) {
+          throw new AccountingError(
+            "E_WORM_BACKUP_FAILED",
+            `restored vertical schema version mismatch for "${verticalId}"`,
+            { verticalId, expectedVersion, actualVersion: actual },
           );
         }
       }

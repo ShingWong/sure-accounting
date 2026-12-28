@@ -81,6 +81,55 @@ export interface MfaRequirement {
   reason?: string;
 }
 
+export type VerticalRoleAudience = "internal" | "portal";
+
+export interface VerticalRolePolicy {
+  readonly id: string;
+  readonly audience: VerticalRoleAudience;
+  readonly actions: readonly string[];
+  readonly unscopedInternal?: boolean;
+  readonly sodPairs?: readonly (readonly [string, string])[];
+  readonly mfaStepUpActions?: readonly string[];
+}
+
+export interface VerticalRbacPolicyInput {
+  readonly actions: readonly string[];
+  readonly roles: readonly VerticalRolePolicy[];
+  readonly userScopeFields?: readonly { readonly key: string; readonly label?: string; readonly required?: boolean }[];
+}
+
+export interface ActiveMembershipAssignment {
+  readonly id: string;
+  readonly companyId: string;
+  readonly userId: string;
+  readonly role: string;
+  readonly verticalId: string | null;
+  readonly revokedAt: string | null;
+}
+
+export interface VerticalAuthorizationInput {
+  readonly principal?: { readonly id?: string; readonly userId?: string; readonly roles?: readonly string[] } | null;
+  readonly userId?: string;
+  readonly companyId: string;
+  readonly activeMemberships?: readonly (Partial<ActiveMembershipAssignment> & {
+    readonly membershipId?: string;
+    readonly vertical_id?: string | null;
+    readonly revoked_at?: string | null;
+    readonly scopes?: Readonly<Record<string, string>> | readonly { readonly scopeKey?: string; readonly scope_key?: string; readonly scopeValue?: string; readonly scope_value?: string }[];
+  })[];
+  readonly verticalId: string;
+  readonly verticalEnabled?: boolean;
+  readonly action: string;
+  readonly resourceScope?: Readonly<Record<string, unknown>> | null;
+  readonly mfaState?: {
+    readonly verified?: boolean;
+    readonly mfaVerified?: boolean;
+    readonly mfaAuthenticated?: boolean;
+    readonly verifiedAt?: number | null;
+    readonly now?: number;
+  } | null;
+}
+
 export interface AccountingAuth {
   readonly name: string;
   readonly mfaIssuer: string;
@@ -94,11 +143,30 @@ export interface AccountingAuth {
   login(email: string, password: string, mfa?: { code?: string; recoveryCode?: string }): Promise<{ token: string; identity: RoleIdentity; expiresAt: number; mfaVerified?: boolean; mfaAuthenticated?: boolean; mfaMethod?: string }>;
   logout(token: string): Promise<void>;
   getSession(token: string): Promise<{ identity: RoleIdentity; expiresAt: number; mfaVerified?: boolean; mfaAuthenticated?: boolean; mfaMethod?: string } | null>;
-  assignRole(input: { companyId: string; userId: string; role: AccountingRole; policy?: unknown; id?: string }): Promise<{ id: string }>;
-  setRoles(input: { companyId: string; userId: string; roles: readonly AccountingRole[] }): Promise<{ roles: string[] }>;
+  assignRole(input: {
+    companyId: string;
+    userId: string;
+    role: string;
+    verticalId?: string | null;
+    actorId?: string | null;
+    policy?: unknown;
+    id?: string;
+  }): Promise<{ id: string }>;
+  setRoles(input: {
+    companyId: string;
+    userId: string;
+    roles: readonly string[];
+    actorId?: string | null;
+  }): Promise<{ roles: string[] }>;
+  revokeRole(input: { companyId: string; userId: string; role: string; actorId?: string | null }): Promise<void>;
   rolesFor(userId: string, companyId: string): Promise<string[]>;
   getUser(userId: string): Promise<UserSummary | null>;
   membershipsForUser(userId: string): Promise<Array<{ companyId: string; roles: string[] }>>;
+  activeMembershipsForUser(userId: string, companyId?: string): Promise<ActiveMembershipAssignment[]>;
+  registerVerticalPolicy(verticalId: string, rbac: VerticalRbacPolicyInput): void;
+  roleAudience(role: string): VerticalRoleAudience | undefined;
+  isPortalOnly(roles: readonly string[]): boolean;
+  authorizeVertical(input: VerticalAuthorizationInput): Promise<void>;
   mfaRequirement(userId: string, companyId?: string): Promise<MfaRequirement>;
   authorize(identity: RoleIdentity, action: string, context?: AuthorizationContext): Promise<void>;
   can(identity: RoleIdentity, action: string, context?: AuthorizationContext): Promise<boolean>;
@@ -465,6 +533,11 @@ export async function createAccountingAuth(options: AccountingAuthOptions): Prom
   const b = (value: boolean) => boolParam(options.driver, value);
   const mfaEnabledCache = new Map<string, boolean>();
   const mfaFailureCounts = new Map<string, number>();
+  const verticalPolicies = new Map<
+    string,
+    { readonly actions: Set<string>; readonly roles: Map<string, VerticalRolePolicy> }
+  >();
+  const verticalRoleOwners = new Map<string, { readonly verticalId: string; readonly role: VerticalRolePolicy }>();
 
   // Load MFA state once so isMfaEnabled() stays synchronous and durable.
   try {
@@ -485,6 +558,70 @@ export async function createAccountingAuth(options: AccountingAuthOptions): Prom
 
   function phFor(exec: ExecutorLike): (index: number) => string {
     return (index: number) => placeholderFor(exec as never, index);
+  }
+
+  async function cleanupOrphanedVerticalScopes(
+    exec: ExecutorLike,
+    companyId: string,
+    userId: string,
+    verticalId: string | null,
+  ): Promise<void> {
+    if (!verticalId) return;
+    const p = phFor(exec);
+    const active = await exec.query(
+      `SELECT id FROM company_memberships WHERE company_id = ${p(1)} AND user_id = ${p(2)} AND vertical_id = ${p(3)} AND revoked_at IS NULL LIMIT 1`,
+      [companyId, userId, verticalId] as never[],
+    );
+    if (active.length === 0) {
+      await exec.execute(
+        `DELETE FROM user_role_scopes WHERE company_id = ${p(1)} AND user_id = ${p(2)} AND vertical_id = ${p(3)}`,
+        [companyId, userId, verticalId] as never[],
+      );
+    }
+  }
+
+  async function appendRoleAuditEvent(
+    exec: ExecutorLike,
+    input: {
+      readonly companyId: string;
+      readonly actorId: string | null;
+      readonly eventType: "role.assigned" | "role.revoked" | "role.reactivated";
+      readonly objId: string;
+      readonly summary: Record<string, unknown>;
+    },
+  ): Promise<void> {
+    const p = phFor(exec);
+    const timestamp = new Date(now()).toISOString();
+    const prevRows = await exec.query(
+      `SELECT audit_hash FROM audit_events WHERE company_id = ${p(1)} ORDER BY created_at DESC, id DESC LIMIT 1`,
+      [input.companyId],
+    );
+    const prev = prevRows[0]?.audit_hash ? String(prevRows[0].audit_hash) : "";
+    const id = newId();
+    const hash = createHash("sha256")
+      .update(
+        `${prev}|${input.companyId}|${input.eventType}|membership|${input.objId}|${JSON.stringify(input.summary)}|${timestamp}`,
+        "utf8",
+      )
+      .digest("hex");
+    const values = [
+      id,
+      input.companyId,
+      input.actorId,
+      "system",
+      input.eventType,
+      "company_membership",
+      input.objId,
+      JSON.stringify(input.summary),
+      prev || null,
+      hash,
+      timestamp,
+    ];
+    const marks = values.map((_, index) => p(index + 1)).join(", ");
+    await exec.execute(
+      `INSERT INTO audit_events (id, company_id, actor_user_id, actor_role, event_type, obj_type, obj_id, summary_json, prev_audit_hash, audit_hash, created_at) VALUES (${marks})`,
+      values as never[],
+    );
   }
 
   async function findUserByEmailWith(exec: ExecutorLike, email: string): Promise<UserRow | null> {
@@ -707,17 +844,39 @@ export async function createAccountingAuth(options: AccountingAuthOptions): Prom
 
   async function rolesFor(userId: string, companyId: string): Promise<string[]> {
     const rows = await options.driver.query(
-      `SELECT role FROM company_memberships WHERE user_id = ${ph(1)} AND company_id = ${ph(2)} ORDER BY role`,
+      `SELECT role FROM company_memberships WHERE user_id = ${ph(1)} AND company_id = ${ph(2)} AND revoked_at IS NULL ORDER BY role`,
       [userId, companyId],
     );
     return rows.map((row) => String(row.role));
+  }
+
+  async function activeMembershipsForUser(
+    userId: string,
+    companyId?: string,
+  ): Promise<ActiveMembershipAssignment[]> {
+    const params: unknown[] = [userId];
+    let sql = `SELECT id, company_id, user_id, role, vertical_id, revoked_at FROM company_memberships WHERE user_id = ${ph(1)} AND revoked_at IS NULL`;
+    if (companyId !== undefined) {
+      params.push(companyId);
+      sql += ` AND company_id = ${ph(2)}`;
+    }
+    sql += " ORDER BY company_id, role, id";
+    const rows = await options.driver.query(sql, params as never[]);
+    return rows.map((row) => ({
+      id: String(row.id),
+      companyId: String(row.company_id),
+      userId: String(row.user_id),
+      role: String(row.role),
+      verticalId: row.vertical_id === null || row.vertical_id === undefined ? null : String(row.vertical_id),
+      revokedAt: row.revoked_at === null || row.revoked_at === undefined ? null : String(row.revoked_at),
+    }));
   }
 
   async function membershipsForUser(
     userId: string,
   ): Promise<Array<{ companyId: string; roles: string[] }>> {
     const rows = await options.driver.query(
-      `SELECT company_id, role FROM company_memberships WHERE user_id = ${ph(1)} ORDER BY company_id, role`,
+      `SELECT company_id, role FROM company_memberships WHERE user_id = ${ph(1)} AND revoked_at IS NULL ORDER BY company_id, role`,
       [userId],
     );
     const grouped = new Map<string, string[]>();
@@ -828,11 +987,31 @@ export async function createAccountingAuth(options: AccountingAuthOptions): Prom
     };
   }
 
-  function assertRole(role: string): AccountingRole {
-    if (!ACCOUNTING_ROLE_SET.has(role)) {
-      throw new AccountingError("E_CLI_ARGS", `unknown accounting role "${role}"`, { role });
+  function assertRole(role: string): string {
+    if (!/^[a-z][a-z0-9_]{1,63}$/.test(role)) {
+      throw new AccountingError("E_CLI_ARGS", `invalid role identifier "${role}"`, { role });
     }
-    return role as AccountingRole;
+    if (ACCOUNTING_ROLE_SET.has(role) || verticalRoleOwners.has(role)) return role;
+    throw new AccountingError("E_CLI_ARGS", `unknown accounting role "${role}"`, { role });
+  }
+
+  function roleAudience(role: string): VerticalRoleAudience | undefined {
+    if (ACCOUNTING_ROLE_SET.has(role)) return "internal";
+    return verticalRoleOwners.get(role)?.role.audience;
+  }
+
+  function isPortalOnly(roles: readonly string[]): boolean {
+    return roles.length > 0 && roles.every((role) => roleAudience(role) === "portal");
+  }
+
+  function assertNoPortalPrivilegeMix(roles: readonly string[]): void {
+    const hasPortal = roles.some((role) => roleAudience(role) === "portal");
+    if (hasPortal && roles.some((role) => role === "system_admin" || role === "company_owner")) {
+      throw new AccountingError(
+        "E_CLI_ARGS",
+        "system_admin or company_owner cannot be assigned alongside a portal role",
+      );
+    }
   }
 
   async function getValidSession(token: string): Promise<{
@@ -1072,47 +1251,162 @@ export async function createAccountingAuth(options: AccountingAuthOptions): Prom
     },
     async assignRole(input) {
       const role = assertRole(input.role);
-      const existing = await options.driver.query(
-        `SELECT id, role FROM company_memberships WHERE company_id = ${ph(1)} AND user_id = ${ph(2)} ORDER BY created_at`,
-        [input.companyId, input.userId],
-      );
-      const first = existing.length === 1 ? existing[0] : undefined;
-      if (first && String(first.role) === role) {
-        const id = input.id ?? String(first.id);
-        await options.driver.execute(
-          `UPDATE company_memberships SET policy_json = ${ph(1)}, version = version + 1 WHERE id = ${ph(2)}`,
-          [input.policy === undefined ? null : JSON.stringify(input.policy), id] as never[],
+      const owner = verticalRoleOwners.get(role);
+      const verticalId =
+        input.verticalId !== undefined
+          ? input.verticalId
+          : owner?.verticalId ?? null;
+      if (owner && verticalId !== owner.verticalId) {
+        throw new AccountingError(
+          "E_CLI_ARGS",
+          `role "${role}" belongs to vertical "${owner.verticalId}", not "${String(verticalId)}"`,
         );
-        return { id };
       }
-      const id = input.id ?? (first ? String(first.id) : newId());
+      if (!owner && verticalId !== null) {
+        throw new AccountingError("E_CLI_ARGS", `core role "${role}" cannot carry a verticalId`);
+      }
+      const actorId = input.actorId ?? "system";
       const timestamp = new Date(now()).toISOString();
-      const values = [
-        id,
-        input.companyId,
-        input.userId,
-        role,
-        input.policy === undefined ? null : JSON.stringify(input.policy),
-        1,
-        timestamp,
-      ];
+      let resultId = input.id ?? "";
       await options.driver.withTransaction(async (tx) => {
         const exec = tx as unknown as ExecutorLike;
         const p = phFor(exec);
-        await exec.execute(
-          `DELETE FROM company_memberships WHERE company_id = ${p(1)} AND user_id = ${p(2)}`,
+        const existing = await exec.query(
+          `SELECT id, role, revoked_at FROM company_memberships WHERE company_id = ${p(1)} AND user_id = ${p(2)} ORDER BY created_at`,
           [input.companyId, input.userId] as never[],
         );
-        const marks = values.map((_, index) => p(index + 1)).join(", ");
-        await exec.execute(
-          `INSERT INTO company_memberships (id, company_id, user_id, role, policy_json, version, created_at) VALUES (${marks})`,
-          values as never[],
-        );
+        const activeOtherRoles = existing
+          .filter((row) => String(row.role) !== role && (row.revoked_at === null || row.revoked_at === undefined))
+          .map((row) => String(row.role));
+        assertNoPortalPrivilegeMix([...activeOtherRoles, role]);
+        const target = existing.find((row) => String(row.role) === role);
+        if (target) {
+          resultId = input.id ?? String(target.id);
+          const wasRevoked = target.revoked_at !== null && target.revoked_at !== undefined;
+          await exec.execute(
+            `UPDATE company_memberships SET vertical_id = ${p(1)}, assigned_by = ${p(2)}, revoked_at = NULL, revoked_by = NULL, policy_json = ${p(3)}, version = version + 1 WHERE id = ${p(4)}`,
+            [
+              verticalId,
+              actorId,
+              input.policy === undefined ? null : JSON.stringify(input.policy),
+              resultId,
+            ] as never[],
+          );
+          await appendRoleAuditEvent(exec, {
+            companyId: input.companyId,
+            actorId,
+            eventType: wasRevoked ? "role.reactivated" : "role.assigned",
+            objId: resultId,
+            summary: {
+              membershipId: resultId,
+              userId: input.userId,
+              role,
+              verticalId,
+              reactivated: wasRevoked,
+            },
+          });
+        } else {
+          // Match historical singular assignRole behavior: a single existing
+          // core role is revoked (not deleted) and replaced by the new role.
+          if (existing.length === 1 && !owner) {
+            const previous = existing[0]!;
+            if (previous.revoked_at === null || previous.revoked_at === undefined) {
+              const previousId = String(previous.id);
+              await exec.execute(
+                `UPDATE company_memberships SET revoked_at = ${p(1)}, revoked_by = ${p(2)}, version = version + 1 WHERE id = ${p(3)}`,
+                [timestamp, actorId, previousId] as never[],
+              );
+              await exec.execute(
+                `DELETE FROM user_role_scopes WHERE membership_id = ${p(1)}`,
+                [previousId] as never[],
+              );
+              await appendRoleAuditEvent(exec, {
+                companyId: input.companyId,
+                actorId,
+                eventType: "role.revoked",
+                objId: previousId,
+                summary: {
+                  membershipId: previousId,
+                  userId: input.userId,
+                  role: String(previous.role),
+                  reason: "replaced_by_singular_assignRole",
+                },
+              });
+            }
+          }
+          resultId = input.id ?? newId();
+          const values = [
+            resultId,
+            input.companyId,
+            input.userId,
+            role,
+            verticalId,
+            actorId,
+            null,
+            null,
+            input.policy === undefined ? null : JSON.stringify(input.policy),
+            1,
+            timestamp,
+          ];
+          const marks = values.map((_, index) => p(index + 1)).join(", ");
+          await exec.execute(
+            `INSERT INTO company_memberships (id, company_id, user_id, role, vertical_id, assigned_by, revoked_at, revoked_by, policy_json, version, created_at) VALUES (${marks})`,
+            values as never[],
+          );
+          await appendRoleAuditEvent(exec, {
+            companyId: input.companyId,
+            actorId,
+            eventType: "role.assigned",
+            objId: resultId,
+            summary: { membershipId: resultId, userId: input.userId, role, verticalId },
+          });
+        }
       });
-      return { id };
+      return { id: resultId };
+    },
+    async revokeRole(input) {
+      const role = assertRole(input.role);
+      const actorId = input.actorId ?? "system";
+      const timestamp = new Date(now()).toISOString();
+      await options.driver.withTransaction(async (tx) => {
+        const exec = tx as unknown as ExecutorLike;
+        const p = phFor(exec);
+        const rows = await exec.query(
+          `SELECT id, revoked_at, vertical_id FROM company_memberships WHERE company_id = ${p(1)} AND user_id = ${p(2)} AND role = ${p(3)} LIMIT 1`,
+          [input.companyId, input.userId, role] as never[],
+        );
+        const row = rows[0];
+        if (!row) return;
+        const id = String(row.id);
+        if (row.revoked_at === null || row.revoked_at === undefined) {
+          await exec.execute(
+            `UPDATE company_memberships SET revoked_at = ${p(1)}, revoked_by = ${p(2)}, version = version + 1 WHERE id = ${p(3)}`,
+            [timestamp, actorId, id] as never[],
+          );
+          await exec.execute(`DELETE FROM user_role_scopes WHERE membership_id = ${p(1)}`, [id] as never[]);
+          await appendRoleAuditEvent(exec, {
+            companyId: input.companyId,
+            actorId,
+            eventType: "role.revoked",
+            objId: id,
+            summary: {
+              membershipId: id,
+              userId: input.userId,
+              role,
+              verticalId: row.vertical_id === null || row.vertical_id === undefined ? null : String(row.vertical_id),
+            },
+          });
+          await cleanupOrphanedVerticalScopes(
+            exec,
+            input.companyId,
+            input.userId,
+            row.vertical_id === null || row.vertical_id === undefined ? null : String(row.vertical_id),
+          );
+        }
+      });
     },
     async setRoles(input) {
-      const roles: AccountingRole[] = [];
+      const roles: string[] = [];
       for (const item of input.roles) {
         const role = assertRole(String(item ?? "").trim());
         if (!roles.includes(role)) roles.push(role);
@@ -1120,38 +1414,309 @@ export async function createAccountingAuth(options: AccountingAuthOptions): Prom
       if (roles.length === 0) {
         throw new AccountingError("E_CLI_ARGS", "at least one role is required", { field: "roles" });
       }
+      assertNoPortalPrivilegeMix(roles);
+      const actorId = input.actorId ?? "system";
       const timestamp = new Date(now()).toISOString();
       await options.driver.withTransaction(async (tx) => {
         const exec = tx as unknown as ExecutorLike;
         const p = phFor(exec);
         const existing = await exec.query(
-          `SELECT id, role FROM company_memberships WHERE company_id = ${p(1)} AND user_id = ${p(2)} ORDER BY created_at`,
+          `SELECT id, role, revoked_at, vertical_id FROM company_memberships WHERE company_id = ${p(1)} AND user_id = ${p(2)} ORDER BY created_at`,
           [input.companyId, input.userId] as never[],
         );
-        const existingRoles = new Set(existing.map((row) => String(row.role)));
+        const existingByRole = new Map(existing.map((row) => [String(row.role), row]));
         for (const row of existing) {
-          if (!roles.includes(String(row.role) as AccountingRole)) {
-            await exec.execute(
-              `DELETE FROM company_memberships WHERE id = ${p(1)}`,
-              [String(row.id)] as never[],
-            );
-          }
+          const role = String(row.role);
+          if (roles.includes(role)) continue;
+          if (row.revoked_at !== null && row.revoked_at !== undefined) continue;
+          const membershipId = String(row.id);
+          await exec.execute(
+            `UPDATE company_memberships SET revoked_at = ${p(1)}, revoked_by = ${p(2)}, version = version + 1 WHERE id = ${p(3)}`,
+            [timestamp, actorId, membershipId] as never[],
+          );
+          await exec.execute(
+            `DELETE FROM user_role_scopes WHERE membership_id = ${p(1)}`,
+            [membershipId] as never[],
+          );
+          await appendRoleAuditEvent(exec, {
+            companyId: input.companyId,
+            actorId,
+            eventType: "role.revoked",
+            objId: membershipId,
+            summary: {
+              membershipId,
+              userId: input.userId,
+              role,
+              verticalId: row.vertical_id === null || row.vertical_id === undefined ? null : String(row.vertical_id),
+            },
+          });
+          await cleanupOrphanedVerticalScopes(
+            exec,
+            input.companyId,
+            input.userId,
+            row.vertical_id === null || row.vertical_id === undefined ? null : String(row.vertical_id),
+          );
         }
         for (const role of roles) {
-          if (existingRoles.has(role)) continue;
-          const values = [newId(), input.companyId, input.userId, role, null, 1, timestamp];
+          const owner = verticalRoleOwners.get(role);
+          const verticalId = owner?.verticalId ?? null;
+          const existingRow = existingByRole.get(role);
+          if (existingRow) {
+            if (existingRow.revoked_at !== null && existingRow.revoked_at !== undefined) {
+              const membershipId = String(existingRow.id);
+              await exec.execute(
+                `UPDATE company_memberships SET vertical_id = ${p(1)}, assigned_by = ${p(2)}, revoked_at = NULL, revoked_by = NULL, version = version + 1 WHERE id = ${p(3)}`,
+                [verticalId, actorId, membershipId] as never[],
+              );
+              // Reactivation intentionally does NOT restore historical scopes.
+              await appendRoleAuditEvent(exec, {
+                companyId: input.companyId,
+                actorId,
+                eventType: "role.reactivated",
+                objId: membershipId,
+                summary: {
+                  membershipId,
+                  userId: input.userId,
+                  role,
+                  verticalId,
+                  historicalScopesRestored: false,
+                },
+              });
+            }
+            continue;
+          }
+          const membershipId = newId();
+          const values = [
+            membershipId,
+            input.companyId,
+            input.userId,
+            role,
+            verticalId,
+            actorId,
+            null,
+            null,
+            null,
+            1,
+            timestamp,
+          ];
           const marks = values.map((_, index) => p(index + 1)).join(", ");
           await exec.execute(
-            `INSERT INTO company_memberships (id, company_id, user_id, role, policy_json, version, created_at) VALUES (${marks})`,
+            `INSERT INTO company_memberships (id, company_id, user_id, role, vertical_id, assigned_by, revoked_at, revoked_by, policy_json, version, created_at) VALUES (${marks})`,
             values as never[],
           );
+          await appendRoleAuditEvent(exec, {
+            companyId: input.companyId,
+            actorId,
+            eventType: "role.assigned",
+            objId: membershipId,
+            summary: { membershipId, userId: input.userId, role, verticalId },
+          });
         }
       });
       return { roles };
     },
-    rolesFor,
+    async registerVerticalPolicy(verticalId, rbac) {
+      if (!/^[a-z][a-z0-9-]{1,31}$/.test(verticalId)) {
+        throw new AccountingError("E_CLI_ARGS", `invalid vertical id "${verticalId}"`);
+      }
+      if (verticalPolicies.has(verticalId)) {
+        throw new AccountingError("E_CLI_ARGS", `vertical policy "${verticalId}" is already registered`);
+      }
+      const actionRe = new RegExp(`^${verticalId}:[a-z0-9_]+(:[a-z0-9_]+)?$`);
+      const actions = new Set<string>();
+      for (const action of rbac.actions ?? []) {
+        if (typeof action !== "string" || !actionRe.test(action)) {
+          throw new AccountingError("E_CLI_ARGS", `invalid vertical action "${String(action)}" for "${verticalId}"`);
+        }
+        if (actions.has(action)) throw new AccountingError("E_CLI_ARGS", `duplicate vertical action "${action}"`);
+        actions.add(action);
+      }
+      const roleMap = new Map<string, VerticalRolePolicy>();
+      for (const role of rbac.roles ?? []) {
+        if (!/^[a-z][a-z0-9_]{1,63}$/.test(role.id) || ACCOUNTING_ROLE_SET.has(role.id)) {
+          throw new AccountingError("E_CLI_ARGS", `invalid or reserved vertical role id "${role.id}"`);
+        }
+        if (verticalRoleOwners.has(role.id)) {
+          throw new AccountingError("E_CLI_ARGS", `duplicate vertical role id "${role.id}"`);
+        }
+        if (role.audience !== "internal" && role.audience !== "portal") {
+          throw new AccountingError("E_CLI_ARGS", `vertical role "${role.id}" has invalid audience`);
+        }
+        for (const action of role.actions ?? []) {
+          if (!actions.has(action)) {
+            throw new AccountingError(
+              "E_CLI_ARGS",
+              `vertical role "${role.id}" references undeclared action "${action}"`,
+            );
+          }
+        }
+        for (const action of role.mfaStepUpActions ?? []) {
+          if (!actions.has(action)) {
+            throw new AccountingError(
+              "E_CLI_ARGS",
+              `vertical role "${role.id}" mfaStepUpActions references undeclared action "${action}"`,
+            );
+          }
+        }
+        roleMap.set(role.id, {
+          ...role,
+          actions: Object.freeze([...role.actions]),
+          ...(role.mfaStepUpActions ? { mfaStepUpActions: Object.freeze([...role.mfaStepUpActions]) } : {}),
+        });
+      }
+      verticalPolicies.set(verticalId, { actions, roles: roleMap });
+      for (const role of roleMap.values()) {
+        verticalRoleOwners.set(role.id, { verticalId, role });
+      }
+    },
+    roleAudience,
+    isPortalOnly,
+    async authorizeVertical(input) {
+      const verticalPolicy = verticalPolicies.get(input.verticalId);
+      const userId = input.userId ?? input.principal?.id ?? input.principal?.userId;
+      if (!verticalPolicy || !userId) {
+        throw new AccountingError("E_AUTH_DENIED", "vertical authorization denied", {
+          verticalId: input.verticalId,
+          action: input.action,
+        });
+      }
+      let verticalEnabled: boolean | undefined = input.verticalEnabled;
+      if (verticalEnabled === false) {
+        throw new AccountingError("E_AUTH_DENIED", "vertical is not enabled for this company", {
+          verticalId: input.verticalId,
+        });
+      }
+      if (verticalEnabled === undefined) {
+        try {
+          const rows = await options.driver.query(
+            `SELECT enabled_modules_json FROM companies WHERE id = ${ph(1)} LIMIT 1`,
+            [input.companyId],
+          );
+          if (rows[0]?.enabled_modules_json) {
+            const parsed = typeof rows[0].enabled_modules_json === "string"
+              ? JSON.parse(rows[0].enabled_modules_json)
+              : rows[0].enabled_modules_json;
+            const map = parsed && typeof parsed === "object" ? parsed.verticals : undefined;
+            if (map && typeof map === "object" && Object.prototype.hasOwnProperty.call(map, input.verticalId)) {
+              verticalEnabled = map[input.verticalId] === true;
+            }
+          }
+        } catch {
+          // auth-only schemas may not have companies; keep explicit/module-checked caller semantics
+        }
+      }
+      if (verticalEnabled === false) {
+        throw new AccountingError("E_AUTH_DENIED", "vertical is not enabled for this company", {
+          verticalId: input.verticalId,
+        });
+      }
+      const memberships: Array<{
+        id: string;
+        role: string;
+        verticalId: string | null;
+        revokedAt: string | null;
+        scopes?: Readonly<Record<string, string>> | readonly { scopeKey?: string; scope_key?: string; scopeValue?: string; scope_value?: string }[];
+      }> = [];
+      if (input.activeMemberships) {
+        for (const entry of input.activeMemberships) {
+          const id = String(entry.id ?? entry.membershipId ?? "");
+          const role = String(entry.role ?? "");
+          const revokedAt = entry.revokedAt ?? entry.revoked_at ?? null;
+          if (!id || !role || revokedAt) continue;
+          memberships.push({
+            id,
+            role,
+            verticalId:
+              entry.verticalId !== undefined
+                ? entry.verticalId
+                : entry.vertical_id !== undefined
+                  ? entry.vertical_id
+                  : null,
+            revokedAt: null,
+            ...(entry.scopes ? { scopes: entry.scopes } : {}),
+          });
+        }
+      } else {
+        const rows = await activeMembershipsForUser(userId, input.companyId);
+        for (const row of rows) {
+          memberships.push({
+            id: row.id,
+            role: row.role,
+            verticalId: row.verticalId,
+            revokedAt: row.revokedAt,
+          });
+        }
+      }
+      const dbScopes = new Map<string, Map<string, string>>();
+      try {
+        const rows = await options.driver.query(
+          `SELECT membership_id, scope_key, scope_value FROM user_role_scopes WHERE company_id = ${ph(1)} AND user_id = ${ph(2)} AND vertical_id = ${ph(3)}`,
+          [input.companyId, userId, input.verticalId],
+        );
+        for (const row of rows) {
+          const membershipId = String(row.membership_id);
+          const map = dbScopes.get(membershipId) ?? new Map<string, string>();
+          map.set(String(row.scope_key), String(row.scope_value));
+          dbScopes.set(membershipId, map);
+        }
+      } catch {
+        // table may not exist in pre-migration direct-auth tests
+      }
+      const mfaOk =
+        input.mfaState?.verified === true ||
+        input.mfaState?.mfaVerified === true ||
+        input.mfaState?.mfaAuthenticated === true;
+      const activeRoleNames = memberships.map((entry) => entry.role);
+      for (const membership of memberships) {
+        if (membership.verticalId !== input.verticalId) continue;
+        const role = verticalPolicy.roles.get(membership.role);
+        if (!role || !role.actions.includes(input.action)) continue;
+        // SoD pair check across active roles in the company.
+        const sodConflict = (role.sodPairs ?? []).some(([left, right]) => {
+          const peer = left === membership.role ? right : right === membership.role ? left : null;
+          return peer !== null && activeRoleNames.includes(peer);
+        });
+        if (sodConflict) continue;
+        if ((role.mfaStepUpActions ?? []).includes(input.action) && !mfaOk) {
+          throw new AccountingError(
+            "E_MFA_REQUIRED",
+            `action "${input.action}" requires MFA step-up for role "${membership.role}"`,
+          );
+        }
+        if (!role.unscopedInternal) {
+          const scopes = dbScopes.get(membership.id) ?? new Map<string, string>();
+          if (membership.scopes && !(membership.scopes instanceof Array)) {
+            for (const [key, value] of Object.entries(membership.scopes)) {
+              if (!scopes.has(key)) scopes.set(key, String(value));
+            }
+          } else if (Array.isArray(membership.scopes)) {
+            for (const entry of membership.scopes) {
+              const key = entry.scopeKey ?? entry.scope_key;
+              const value = entry.scopeValue ?? entry.scope_value;
+              if (key !== undefined && value !== undefined && !scopes.has(String(key))) {
+                scopes.set(String(key), String(value));
+              }
+            }
+          }
+          const requested = input.resourceScope ?? {};
+          const entries = Object.entries(requested).filter(([, value]) => value !== undefined && value !== null);
+          if (entries.length === 0) continue;
+          const scopeMatches = entries.every(
+            ([key, value]) => scopes.get(key) !== undefined && scopes.get(key) === String(value),
+          );
+          if (!scopeMatches) continue;
+        }
+        return;
+      }
+      throw new AccountingError("E_AUTH_DENIED", `vertical action "${input.action}" is not authorized`, {
+        verticalId: input.verticalId,
+        action: input.action,
+        companyId: input.companyId,
+      });
+    },    rolesFor,
     getUser,
     membershipsForUser,
+    activeMembershipsForUser,
     mfaRequirement,
     async authorize(identity, action, context) {
       const decision = await service.evaluate(identity, action, context);
@@ -1167,6 +1732,26 @@ export async function createAccountingAuth(options: AccountingAuthOptions): Prom
     },
     async evaluate(identity, action, context) {
       const resolved = await identityWithRoles(identity, context);
+      const colon = action.indexOf(":");
+      if (colon > 0) {
+        const verticalId = action.slice(0, colon);
+        const verticalPolicy = verticalPolicies.get(verticalId);
+        if (verticalPolicy && verticalPolicy.actions.has(action)) {
+          const roles = context?.companyId
+            ? resolved.companyRoles?.[context.companyId] ?? resolved.roles ?? []
+            : resolved.roles ?? [];
+          const allowed = roles.some((roleName) => {
+            const role = verticalPolicy.roles.get(roleName);
+            return Boolean(role && role.actions.includes(action));
+          });
+          return {
+            allowed,
+            reason: allowed
+              ? `allowed by registered vertical role for ${verticalId}`
+              : `no active vertical role grants "${action}"`,
+          };
+        }
+      }
       const decision = policy.evaluate(resolved, action, undefined, context);
       return { allowed: decision.allowed, reason: decision.reason };
     },
@@ -1374,11 +1959,11 @@ export async function createAccountingAuth(options: AccountingAuthOptions): Prom
       );
       const memberships = companyId
         ? await options.driver.query(
-            `SELECT user_id, role FROM company_memberships WHERE company_id = ${ph(1)} ORDER BY role`,
+            `SELECT user_id, role FROM company_memberships WHERE company_id = ${ph(1)} AND revoked_at IS NULL ORDER BY role`,
             [companyId],
           )
         : await options.driver.query(
-            "SELECT user_id, role FROM company_memberships ORDER BY role",
+            "SELECT user_id, role FROM company_memberships WHERE revoked_at IS NULL ORDER BY role",
           );
       const rolesByUser = new Map<string, Set<string>>();
       for (const row of memberships) {

@@ -3,8 +3,17 @@
 // Reads repo-root .env.local without overriding explicit process.env values and
 // writes deterministic, gitignored registry modules for host-node and the UI.
 
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, resolve } from "node:path";
+import { execFileSync } from "node:child_process";
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -16,6 +25,14 @@ export const FLAG_ENV_KEYS = Object.freeze({
   projects: "SURE_ACCOUNTING_PROJECTS",
   enterpriseDemo: "SURE_ACCOUNTING_ENTERPRISE_DEMO",
 });
+
+export const VERTICAL_ENV_KEYS = Object.freeze({
+  verticals: "SURE_ACCOUNTING_VERTICALS",
+  demos: "SURE_ACCOUNTING_VERTICAL_DEMOS",
+  roots: "SURE_ACCOUNTING_VERTICAL_ROOTS",
+});
+
+const VERTICAL_PACKAGE_RE = /^(?:@[a-z0-9-~][a-z0-9-._~]*\/)?[a-z0-9-~][a-z0-9-._~]*$/;
 
 export const OPTIONAL_WORKSPACES = Object.freeze({
   inventory: {
@@ -77,12 +94,360 @@ export function resolveBuildFlags(options = {}) {
     return fileValues[key];
   };
   const enterpriseDemo = truthy(pick(FLAG_ENV_KEYS.enterpriseDemo));
-  return {
+  const flags = {
     inventory: enterpriseDemo || truthy(pick(FLAG_ENV_KEYS.inventory)),
     payroll: enterpriseDemo || truthy(pick(FLAG_ENV_KEYS.payroll)),
     projects: enterpriseDemo || truthy(pick(FLAG_ENV_KEYS.projects)),
     enterpriseDemo,
   };
+  // Non-enumerable so existing tools and tests that JSON/deep-equal the
+  // optional module flags remain unchanged.
+  Object.defineProperty(flags, "verticalConfig", {
+    enumerable: false,
+    configurable: false,
+    writable: false,
+    value: resolveVerticalBuildConfig({ ...options, pick }),
+  });
+  return flags;
+}
+
+function splitList(value) {
+  return String(value ?? "")
+    .split(",")
+    .map((item) => item.trim())
+    .filter(Boolean);
+}
+
+function resolveVerticalBuildConfig(options = {}) {
+  const root = options.root ?? REPO_ROOT;
+  let pick = options.pick;
+  if (!pick) {
+    const env = options.env ?? process.env;
+    const envLocalPath = options.envLocalPath ?? resolve(root, ".env.local");
+    const fileValues =
+      options.envLocalText !== undefined
+        ? parseEnvFile(options.envLocalText)
+        : existsSync(envLocalPath)
+          ? parseEnvFile(readFileSync(envLocalPath, "utf8"))
+          : {};
+    pick = (key) => {
+      if (Object.prototype.hasOwnProperty.call(env, key) && env[key] !== undefined) return env[key];
+      return fileValues[key];
+    };
+  }
+  const specs = splitList(pick(VERTICAL_ENV_KEYS.verticals));
+  const demoSpecs = splitList(pick(VERTICAL_ENV_KEYS.demos));
+  const rootText = String(pick(VERTICAL_ENV_KEYS.roots) ?? "").trim();
+  const trustedRoots = (rootText ? rootText.split(":") : [resolve(root, "..")])
+    .map((entry) => entry.trim())
+    .filter(Boolean)
+    .map((entry) => {
+      const resolved = isAbsolute(entry) ? resolve(entry) : resolve(root, entry);
+      try {
+        return realpathSync(resolved);
+      } catch {
+        return resolved;
+      }
+    });
+  if (specs.length === 0) {
+    if (demoSpecs.length > 0) {
+      throw new Error("SURE_ACCOUNTING_VERTICAL_DEMOS requires SURE_ACCOUNTING_VERTICALS");
+    }
+    return Object.freeze({ verticals: Object.freeze([]), demoSpecs: Object.freeze([]), trustedRoots: Object.freeze(trustedRoots) });
+  }
+  const verticals = specs.map((specifier) => {
+    const looksLikePath =
+      specifier.startsWith(".") ||
+      isAbsolute(specifier) ||
+      specifier.startsWith("/") ||
+      existsSync(resolve(root, specifier));
+    if (!looksLikePath) {
+      if (!VERTICAL_PACKAGE_RE.test(specifier)) {
+        throw new Error(`E_VERTICAL_UNTRUSTED_PATH: invalid vertical package specifier "${specifier}"`);
+      }
+      const pkgDir = resolve(root, "node_modules", specifier);
+      const pkgPath = join(pkgDir, "package.json");
+      if (!existsSync(pkgPath)) {
+        throw new Error(
+          `vertical package "${specifier}" is not installed; provision it outside package.json/package-lock.json before a Flag-ON build`,
+        );
+      }
+      const pkg = JSON.parse(readFileSync(pkgPath, "utf8"));
+      return Object.freeze({
+        specifier,
+        kind: "package",
+        packageName: String(pkg.name ?? specifier),
+        version: String(pkg.version ?? "0.0.0"),
+        licenseFallback: String(pkg.license ?? "UNLICENSED"),
+        sourceUrlFallback: typeof pkg.homepage === "string" ? pkg.homepage.replace(/^git\+/, "").replace(/#.*$/, "") : undefined,
+      });
+    }
+    const candidate = isAbsolute(specifier) ? resolve(specifier) : resolve(root, specifier);
+    let realPath;
+    try {
+      realPath = realpathSync(candidate);
+    } catch {
+      throw new Error(`E_VERTICAL_UNTRUSTED_PATH: vertical path does not exist: ${specifier}`);
+    }
+    const contained = trustedRoots.some(
+      (trusted) => realPath === trusted || realPath.startsWith(trusted.endsWith(sep) ? trusted : trusted + sep),
+    );
+    if (!contained) {
+      throw new Error(`E_VERTICAL_UNTRUSTED_PATH: ${specifier} escapes trusted vertical roots`);
+    }
+    let entryPath = realPath;
+    let pkg = {};
+    if (statSync(realPath).isDirectory()) {
+      const pkgPath = join(realPath, "package.json");
+      if (existsSync(pkgPath)) pkg = JSON.parse(readFileSync(pkgPath, "utf8"));
+      const exp = pkg.exports?.["./plugin"];
+      const expPath =
+        typeof exp === "string"
+          ? exp
+          : exp && typeof exp === "object"
+            ? exp.import ?? exp.default ?? exp.types ?? undefined
+            : undefined;
+      const candidates = [
+        expPath ? resolve(realPath, expPath) : null,
+        pkg.module ? resolve(realPath, pkg.module) : null,
+        pkg.main ? resolve(realPath, pkg.main) : null,
+        join(realPath, "index.ts"),
+        join(realPath, "index.js"),
+        join(realPath, "index.mjs"),
+      ].filter(Boolean);
+      const found = candidates.find((item) => existsSync(item));
+      if (!found) throw new Error(`E_VERTICAL_UNTRUSTED_PATH: no vertical entry module found in ${specifier}`);
+      entryPath = realpathSync(found);
+    }
+    const relativeToRoot = relative(root, entryPath).replaceAll("\\", "/");
+    return Object.freeze({
+      specifier,
+      kind: "local",
+      entryPath,
+      relativeToRoot,
+      packageName: String(pkg.name ?? `local-vertical-${relativeToRoot.replace(/[^a-z0-9]+/gi, "-").toLowerCase()}`),
+      version: String(pkg.version ?? "0.0.0"),
+      licenseFallback: String(pkg.license ?? "UNLICENSED"),
+      sourceUrlFallback: typeof pkg.homepage === "string" ? pkg.homepage : undefined,
+    });
+  });
+  return Object.freeze({
+    verticals: Object.freeze(verticals),
+    demoSpecs: Object.freeze(demoSpecs),
+    trustedRoots: Object.freeze(trustedRoots),
+  });
+}
+
+export function resolveVerticalBuildConfigForTests(options = {}) {
+  return resolveVerticalBuildConfig(options);
+}
+
+function readVerticalManifestMetadata(vertical, root) {
+  const entrySpecifier =
+    vertical.kind === "local" ? pathToFileURL(vertical.entryPath).href : vertical.specifier;
+  const pluginSource = resolve(root, "packages/model/src/plugin.ts");
+  const validatorImport = existsSync(pluginSource)
+    ? `const { validateVerticalManifest, assertHostCompatibility } = await import(${JSON.stringify(
+        pathToFileURL(pluginSource).href,
+      )});`
+    : "const validateVerticalManifest = (m) => m; const assertHostCompatibility = (m) => m;";
+  const code = `
+    ${validatorImport}
+    const mod = await import(process.argv[1]);
+    const raw = mod.default ?? mod.manifest ?? mod;
+    const m = assertHostCompatibility(validateVerticalManifest(raw));
+    const safe = {};
+    for (const k of ["id","packageName","version","commitSha","license","sourceUrl"]) {
+      if (typeof m?.[k] === "string") safe[k] = m[k];
+    }
+    safe.tablePrefix = m.tablePrefix;
+    safe.schemaVersion = m.schemaVersion;
+    safe.apiPrefix = m.routes?.apiPrefix;
+    safe.publicPrefix = m.routes?.publicPrefix ?? null;
+    safe.roles = (m.rbac?.roles ?? []).map((r) => r.id);
+    safe.actions = m.rbac?.actions ?? [];
+    safe.reportTypes = (m.reports ?? []).map((r) => r.type);
+    safe.demoReservedIds = m.demoContributor?.reservedCompanyIds ?? [];
+    process.stdout.write(JSON.stringify(safe));
+  `;
+  let raw = "";
+  try {
+    raw = execFileSync(process.execPath, ["--input-type=module", "-e", code, entrySpecifier], {
+      encoding: "utf8",
+      cwd: root,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+  } catch (error) {
+    const stderr = error && typeof error === "object" && "stderr" in error ? String(error.stderr ?? "") : "";
+    throw new Error(
+      `failed to load vertical manifest "${vertical.specifier}": ${error instanceof Error ? error.message : String(error)} ${stderr}`.trim(),
+    );
+  }
+  const parsed = JSON.parse(raw);
+  const id = String(parsed.id ?? "");
+  if (!/^[a-z][a-z0-9-]{1,31}$/.test(id)) {
+    throw new Error(`E_VERTICAL_MANIFEST: vertical "${vertical.specifier}" has invalid or missing id`);
+  }
+  const sourceUrl = String(parsed.sourceUrl ?? vertical.sourceUrlFallback ?? "https://example.invalid/vertical");
+  return Object.freeze({
+    id,
+    packageName: String(parsed.packageName ?? vertical.packageName),
+    version: String(parsed.version ?? vertical.version),
+    ...(parsed.commitSha ? { commitSha: String(parsed.commitSha) } : {}),
+    license: String(parsed.license ?? vertical.licenseFallback),
+    sourceUrl,
+    tablePrefix: String(parsed.tablePrefix ?? ""),
+    schemaVersion: Number(parsed.schemaVersion ?? 1),
+    apiPrefix: String(parsed.apiPrefix ?? ""),
+    publicPrefix: parsed.publicPrefix === null ? null : String(parsed.publicPrefix ?? ""),
+    roles: Array.isArray(parsed.roles) ? parsed.roles.map(String) : [],
+    actions: Array.isArray(parsed.actions) ? parsed.actions.map(String) : [],
+    reportTypes: Array.isArray(parsed.reportTypes) ? parsed.reportTypes.map(String) : [],
+    demoReservedIds: Array.isArray(parsed.demoReservedIds)
+      ? parsed.demoReservedIds.map(String)
+      : [],
+    entrySpecifier,
+    kind: vertical.kind,
+    entryPath: vertical.kind === "local" ? vertical.entryPath : undefined,
+  });
+}
+
+function prepareVerticals(config, root) {
+  const entries = [];
+  const seen = {
+    id: new Set(),
+    tablePrefix: new Set(),
+    apiPrefix: new Set(),
+    publicPrefix: new Set(),
+    role: new Set(),
+    action: new Set(),
+    report: new Set(),
+    demoReserved: new Set(),
+  };
+  const assertUnique = (kind, value) => {
+    if (!value) return;
+    if (seen[kind].has(value)) {
+      throw new Error(`E_VERTICAL_MANIFEST: duplicate ${kind} "${value}" across registered verticals`);
+    }
+    seen[kind].add(value);
+  };
+  for (const vertical of config.verticals ?? []) {
+    const meta = readVerticalManifestMetadata(vertical, root);
+    assertUnique("id", meta.id);
+    assertUnique("tablePrefix", meta.tablePrefix);
+    assertUnique("apiPrefix", meta.apiPrefix);
+    if (meta.publicPrefix) assertUnique("publicPrefix", meta.publicPrefix);
+    for (const role of meta.roles) assertUnique("role", role);
+    for (const action of meta.actions) assertUnique("action", action);
+    for (const report of meta.reportTypes) assertUnique("report", report);
+    for (const demoId of meta.demoReservedIds) assertUnique("demoReserved", demoId);
+    const demoEnabled = config.demoSpecs.includes("*") || config.demoSpecs.includes(meta.id);
+    entries.push({ ...meta, demoEnabled });
+  }
+  const unknownDemo = config.demoSpecs.filter((id) => id !== "*" && !entries.some((entry) => entry.id === id));
+  if (unknownDemo.length > 0) {
+    throw new Error(`E_VERTICAL_MANIFEST: unknown demo vertical id(s): ${unknownDemo.join(", ")}`);
+  }
+  return entries;
+}
+
+function verticalSlug(id) {
+  return id.replace(/[^a-z0-9_-]/g, "_");
+}
+
+function copiedVerticalSource(entryPath, headerNote = "") {
+  let text = readFileSync(entryPath, "utf8");
+  if (!text.includes("SPDX-License-Identifier:")) {
+    text = `// SPDX-License-Identifier: MIT\n// Generated wrapper for trusted external vertical entry.\n${text}`;
+  }
+  if (entryPath.endsWith(".js") || entryPath.endsWith(".mjs")) {
+    text = `// @ts-nocheck\n${text}`;
+  }
+  return `${headerNote}${text}`;
+}
+
+function verticalRegistrySource(entries, copies) {
+  const lines = [];
+  lines.push("// SPDX-License-Identifier: MIT");
+  lines.push("// GENERATED by scripts/build-flags.mjs --write-generated. Do not hand-edit.");
+  lines.push('import type { SureVerticalManifest } from "@shing.wong/sure-accounting-model/plugin";');
+  lines.push("");
+  lines.push("export interface VerticalBuildMetadata {");
+  lines.push("  readonly id: string;");
+  lines.push("  readonly packageName: string;");
+  lines.push("  readonly version: string;");
+  lines.push("  readonly commitSha?: string;");
+  lines.push("  readonly license: string;");
+  lines.push("  readonly sourceUrl: string;");
+  lines.push("  readonly demoEnabled: boolean;");
+  lines.push("}");
+  lines.push("");
+  lines.push(`export const REGISTERED_VERTICAL_IDS = Object.freeze(${JSON.stringify(entries.map((entry) => entry.id))}) as readonly string[];`);
+  lines.push(`export const VERTICAL_DEMO_ENABLED_IDS = Object.freeze(${JSON.stringify(entries.filter((entry) => entry.demoEnabled).map((entry) => entry.id))}) as readonly string[];`);
+  const metadata = entries.map((entry) => ({
+    id: entry.id,
+    packageName: entry.packageName,
+    version: entry.version,
+    ...(entry.commitSha ? { commitSha: entry.commitSha } : {}),
+    license: entry.license,
+    sourceUrl: entry.sourceUrl,
+    demoEnabled: entry.demoEnabled,
+  }));
+  lines.push(`export const VERTICAL_BUILD_METADATA: readonly VerticalBuildMetadata[] = Object.freeze(${JSON.stringify(metadata)}) as readonly VerticalBuildMetadata[];`);
+  lines.push("");
+  lines.push("export async function loadRegisteredVerticals(): Promise<readonly SureVerticalManifest[]> {");
+  if (entries.length === 0) {
+    lines.push("  return [];");
+  } else {
+    lines.push("  const manifests: SureVerticalManifest[] = [];");
+    for (const entry of entries) {
+      const importSpecifier = copies.has(entry.id)
+        ? `./vertical-modules/${copies.get(entry.id)}.js`
+        : entry.entrySpecifier;
+      lines.push(`  {`);
+      lines.push(`    const mod = (await import(${JSON.stringify(importSpecifier)})) as Record<string, unknown>;`);
+      lines.push(`    manifests.push(((mod.default ?? mod.manifest ?? mod) as unknown as SureVerticalManifest));`);
+      lines.push(`  }`);
+    }
+    lines.push("  return manifests;");
+  }
+  lines.push("}");
+  lines.push("");
+  return lines.join("\n");
+}
+
+function verticalUiRegistrySource(entries) {
+  const lines = [];
+  lines.push("// SPDX-License-Identifier: MIT");
+  lines.push("// GENERATED by scripts/build-flags.mjs --write-generated. Do not hand-edit.");
+  lines.push("");
+  lines.push("export interface VerticalLicenseMetadata {");
+  lines.push("  readonly id: string;");
+  lines.push("  readonly packageName: string;");
+  lines.push("  readonly version: string;");
+  lines.push("  readonly commitSha?: string;");
+  lines.push("  readonly license: string;");
+  lines.push("  readonly sourceUrl: string;");
+  lines.push("}");
+  lines.push("");
+  lines.push(`export const REGISTERED_VERTICAL_IDS = Object.freeze(${JSON.stringify(entries.map((entry) => entry.id))}) as readonly string[];`);
+  const licenses = entries.map((entry) => ({
+    id: entry.id,
+    packageName: entry.packageName,
+    version: entry.version,
+    ...(entry.commitSha ? { commitSha: entry.commitSha } : {}),
+    license: entry.license,
+    sourceUrl: entry.sourceUrl,
+  }));
+  lines.push(`export const VERTICAL_LICENSES: readonly VerticalLicenseMetadata[] = Object.freeze(${JSON.stringify(licenses)}) as readonly VerticalLicenseMetadata[];`);
+  lines.push(`export const VERTICAL_UI_COMPILED = ${entries.length > 0 ? "true" : "false"};`);
+  lines.push("");
+  lines.push("export async function loadVerticalUiModule(id: string): Promise<unknown | null> {");
+  lines.push("  void id;");
+  lines.push("  return null;");
+  lines.push("}");
+  lines.push("");
+  return lines.join("\n");
 }
 
 function hostRegistrySource(flags) {
@@ -386,9 +751,13 @@ function uiRegistrySource(flags, root) {
 }
 
 export function generatedPaths(root = REPO_ROOT) {
+  const hostGenerated = resolve(root, "packages/host-node/src/generated");
   return {
-    hostRegistry: resolve(root, "packages/host-node/src/generated/optional-registry.ts"),
+    hostRegistry: resolve(hostGenerated, "optional-registry.ts"),
+    verticalRegistry: resolve(hostGenerated, "vertical-registry.ts"),
+    verticalModulesDir: resolve(hostGenerated, "vertical-modules"),
     uiRegistry: resolve(root, "ui/src/generated/optional-ui.ts"),
+    verticalUiRegistry: resolve(root, "ui/src/generated/vertical-ui.ts"),
   };
 }
 
@@ -396,8 +765,30 @@ export function writeGeneratedArtifacts(flags, root = REPO_ROOT) {
   const paths = generatedPaths(root);
   mkdirSync(dirname(paths.hostRegistry), { recursive: true });
   mkdirSync(dirname(paths.uiRegistry), { recursive: true });
+  const verticalConfig =
+    flags && typeof flags === "object" && "verticalConfig" in flags && flags.verticalConfig
+      ? flags.verticalConfig
+      : resolveVerticalBuildConfig({ root, env: {}, envLocalText: "" });
+  const entries = prepareVerticals(verticalConfig, root);
+  rmSync(paths.verticalModulesDir, { recursive: true, force: true });
+  const copies = new Map();
+  for (const entry of entries) {
+    if (entry.kind !== "local") continue;
+    const slug = verticalSlug(entry.id);
+    const destDir = paths.verticalModulesDir;
+    mkdirSync(destDir, { recursive: true });
+    const dest = resolve(destDir, `${slug}.ts`);
+    writeFileSync(
+      dest,
+      copiedVerticalSource(entry.entryPath, `// Copied from trusted external vertical ${entry.packageName}@${entry.version}.\n`),
+      "utf8",
+    );
+    copies.set(entry.id, slug);
+  }
   writeFileSync(paths.hostRegistry, hostRegistrySource(flags), "utf8");
   writeFileSync(paths.uiRegistry, uiRegistrySource(flags, root), "utf8");
+  writeFileSync(paths.verticalRegistry, verticalRegistrySource(entries, copies), "utf8");
+  writeFileSync(paths.verticalUiRegistry, verticalUiRegistrySource(entries), "utf8");
   return paths;
 }
 

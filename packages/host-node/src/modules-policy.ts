@@ -11,6 +11,7 @@ export interface CompanyOptionalModules {
   readonly payroll: boolean;
   readonly projects: boolean;
   readonly selfEmployedTax: boolean;
+  readonly verticals: Readonly<Record<string, boolean>>;
 }
 
 export interface OptionalBuildFlags {
@@ -20,7 +21,7 @@ export interface OptionalBuildFlags {
   readonly enterpriseDemo?: boolean;
 }
 
-export type CompanyModuleKey = keyof CompanyOptionalModules;
+export type CompanyModuleKey = "inventory" | "payroll" | "projects" | "selfEmployedTax";
 
 export const COMPANY_MODULE_KEYS: readonly CompanyModuleKey[] = [
   "inventory",
@@ -29,33 +30,50 @@ export const COMPANY_MODULE_KEYS: readonly CompanyModuleKey[] = [
   "selfEmployedTax",
 ];
 
-export const DEFAULT_COMPANY_OPTIONAL_MODULES: CompanyOptionalModules = Object.freeze({
-  inventory: false,
-  payroll: false,
-  projects: false,
-  selfEmployedTax: false,
-});
+export const DEFAULT_COMPANY_OPTIONAL_MODULES: CompanyOptionalModules = attachVerticals(
+  { inventory: false, payroll: false, projects: false, selfEmployedTax: false },
+  Object.freeze({}),
+);
+
+function attachVerticals<T extends { inventory: boolean; payroll: boolean; projects: boolean; selfEmployedTax: boolean }>(
+  base: T,
+  verticals: Readonly<Record<string, boolean>>,
+): T & { readonly verticals: Readonly<Record<string, boolean>> } {
+  return Object.freeze({
+    ...base,
+    verticals: Object.freeze({ ...verticals }),
+  });
+}
+
+function parseVerticalMap(value: unknown): Readonly<Record<string, boolean>> {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return Object.freeze({});
+  const out: Record<string, boolean> = {};
+  for (const [key, raw] of Object.entries(value as Record<string, unknown>)) {
+    if (/^[a-z][a-z0-9-]{1,31}$/.test(key)) out[key] = raw === true;
+  }
+  return Object.freeze(out);
+}
 
 export function parseCompanyOptionalModules(value: unknown): CompanyOptionalModules {
   let record: unknown = value;
   if (typeof record === "string") {
-    if (record.trim() === "") return { ...DEFAULT_COMPANY_OPTIONAL_MODULES };
+    if (record.trim() === "") return attachVerticals({ ...DEFAULT_COMPANY_OPTIONAL_MODULES }, {});
     try {
       record = JSON.parse(record);
     } catch {
-      return { ...DEFAULT_COMPANY_OPTIONAL_MODULES };
+      return attachVerticals({ ...DEFAULT_COMPANY_OPTIONAL_MODULES }, {});
     }
   }
   if (!record || typeof record !== "object" || Array.isArray(record)) {
-    return { ...DEFAULT_COMPANY_OPTIONAL_MODULES };
+    return attachVerticals({ ...DEFAULT_COMPANY_OPTIONAL_MODULES }, {});
   }
   const raw = record as Record<string, unknown>;
-  return {
+  return attachVerticals({
     inventory: raw.inventory === true,
     payroll: raw.payroll === true,
     projects: raw.projects === true,
     selfEmployedTax: raw.selfEmployedTax === true,
-  };
+  }, parseVerticalMap(raw.verticals));
 }
 
 export function buildFlagForModule(
@@ -74,27 +92,76 @@ export function buildFlagForModule(
 }
 
 export function resolveEffectiveModules(input: {
-  readonly buildFlags: OptionalBuildFlags;
+  readonly buildFlags: OptionalBuildFlags & { readonly verticals?: readonly string[] };
   readonly companyModules?: Partial<CompanyOptionalModules> | null;
   readonly installedModules?: Record<string, boolean> | null;
+  readonly registeredVerticalIds?: readonly string[];
 }): CompanyOptionalModules {
   const stored = parseCompanyOptionalModules(input.companyModules);
   const subledgers = input.installedModules?.subledgers === true;
-  return {
+  const registered = new Set<string>(
+    input.registeredVerticalIds ?? input.buildFlags.verticals ?? [],
+  );
+  const verticals: Record<string, boolean> = {};
+  for (const [id, enabled] of Object.entries(stored.verticals)) {
+    verticals[id] = registered.has(id) && enabled && subledgers;
+  }
+  return attachVerticals({
     inventory: input.buildFlags.inventory === true && stored.inventory && subledgers,
     payroll: input.buildFlags.payroll === true && stored.payroll && subledgers,
     projects: input.buildFlags.projects === true && stored.projects && subledgers,
     selfEmployedTax: input.buildFlags.payroll === true && stored.selfEmployedTax,
-  };
+  }, verticals);
 }
 
-export function validateCompanyModulePatch(body: Record<string, unknown>): Partial<CompanyOptionalModules> {
-  const patch: { -readonly [K in CompanyModuleKey]?: boolean } = {};
+export interface CompanyModulePatch {
+  readonly inventory?: boolean;
+  readonly payroll?: boolean;
+  readonly projects?: boolean;
+  readonly selfEmployedTax?: boolean;
+  readonly verticals?: Readonly<Record<string, boolean>>;
+}
+
+export function validateCompanyModulePatch(
+  body: Record<string, unknown>,
+  registeredVerticalIds?: readonly string[],
+): CompanyModulePatch {
+  const patch: {
+    inventory?: boolean;
+    payroll?: boolean;
+    projects?: boolean;
+    selfEmployedTax?: boolean;
+    verticals?: Readonly<Record<string, boolean>>;
+  } = {};
   const keys = Object.keys(body);
   if (keys.length === 0) {
     throw new AccountingError("E_CLI_ARGS", "at least one optional module setting is required");
   }
   for (const key of keys) {
+    if (key === "verticals") {
+      const value = body.verticals;
+      if (!value || typeof value !== "object" || Array.isArray(value)) {
+        throw new AccountingError("E_CLI_ARGS", "optional module field \"verticals\" must be an object map");
+      }
+      const map: Record<string, boolean> = {};
+      for (const [id, flag] of Object.entries(value as Record<string, unknown>)) {
+        if (!/^[a-z][a-z0-9-]{1,31}$/.test(id)) {
+          throw new AccountingError("E_CLI_ARGS", `invalid vertical id "${id}"`, { field: "verticals" });
+        }
+        if (registeredVerticalIds && !registeredVerticalIds.includes(id)) {
+          throw new AccountingError("E_MODULE_DISABLED", `vertical "${id}" is not compiled into this build`);
+        }
+        if (typeof flag !== "boolean") {
+          throw new AccountingError("E_CLI_ARGS", `vertical "${id}" must be a boolean`, { field: "verticals" });
+        }
+        map[id] = flag;
+      }
+      if (Object.keys(map).length === 0) {
+        throw new AccountingError("E_CLI_ARGS", "optional module field \"verticals\" must not be empty");
+      }
+      patch.verticals = Object.freeze(map);
+      continue;
+    }
     if (!(COMPANY_MODULE_KEYS as readonly string[]).includes(key)) {
       throw new AccountingError("E_CLI_ARGS", `unknown optional module field "${key}"`);
     }
@@ -332,16 +399,16 @@ export async function readStoredCompanyModules(
   driver: StoreDriver,
   companyId: string | null | undefined,
 ): Promise<CompanyOptionalModules> {
-  if (!companyId) return { ...DEFAULT_COMPANY_OPTIONAL_MODULES };
+  if (!companyId) return parseCompanyOptionalModules(null);
   try {
     const rows = await driver.query(
       `SELECT enabled_modules_json FROM companies WHERE id = ${placeholderFor(driver, 1)} LIMIT 1`,
       [companyId],
     );
-    if (!rows[0]) return { ...DEFAULT_COMPANY_OPTIONAL_MODULES };
+    if (!rows[0]) return parseCompanyOptionalModules(null);
     return parseCompanyOptionalModules(rows[0].enabled_modules_json);
   } catch {
-    return { ...DEFAULT_COMPANY_OPTIONAL_MODULES };
+    return parseCompanyOptionalModules(null);
   }
 }
 
@@ -350,11 +417,12 @@ export async function writeStoredCompanyModules(
   companyId: string,
   modules: CompanyOptionalModules,
 ): Promise<void> {
-  const normalized: CompanyOptionalModules = {
+  const normalized = {
     inventory: modules.inventory === true,
     payroll: modules.payroll === true,
     projects: modules.projects === true,
     selfEmployedTax: modules.selfEmployedTax === true,
+    verticals: { ...(modules.verticals ?? {}) },
   };
   const p1 = placeholderFor(driver, 1);
   const p2 = placeholderFor(driver, 2);

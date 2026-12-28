@@ -12,7 +12,7 @@ export interface ColumnSpec {
   primaryKey?: boolean;
   unique?: boolean;
   default?: string | number | boolean;
-  references?: { table: string; column: string };
+  references?: { table: string; column: string; onDelete?: "CASCADE" | "RESTRICT" | "SET NULL" };
   check?: string;
   enumValues?: string[];
   comment?: string;
@@ -359,23 +359,78 @@ export const TABLES: readonly TableSpec[] = [
       // so this is deliberately not a hard FK to the local users table.
       T("user_id"),
       T("role", {
-        enumValues: [
-          "system_admin",
-          "company_owner",
-          "controller",
-          "bookkeeper",
-          "ap_ar_clerk",
-          "auditor",
-          "agent_scoped",
-          "payroll_clerk",
-          "payroll_approver",
-        ],
+        check: "length(role) >= 2 AND length(role) <= 64",
+        comment: "Core or vertical role id; full identifier pattern validated by auth policy",
       }),
+      T("vertical_id", { nullable: true, comment: "NULL for core roles; manifest id for vertical roles" }),
+      T("assigned_by", { nullable: true }),
+      T("revoked_at", { nullable: true }),
+      T("revoked_by", { nullable: true }),
       JSONT("policy_json", { nullable: true }),
       versionColumn(),
       T("created_at"),
     ],
-    indexes: [{ columns: ["company_id", "user_id", "role"], unique: true }],
+    indexes: [
+      { columns: ["company_id", "user_id", "role"], unique: true },
+      { columns: ["company_id", "user_id", "vertical_id"] },
+    ],
+  },
+  {
+    name: "user_role_scopes",
+    module: "auth",
+    description: "Assignment-level vertical row scopes (bound to company_memberships.id).",
+    columns: [
+      PK(),
+      T("membership_id", { references: { table: "company_memberships", column: "id", onDelete: "CASCADE" } }),
+      T("company_id"),
+      T("user_id"),
+      T("vertical_id"),
+      T("scope_key"),
+      T("scope_value"),
+      T("created_by", { nullable: true }),
+      T("created_at"),
+    ],
+    indexes: [
+      { columns: ["membership_id", "scope_key", "scope_value"], unique: true },
+      { columns: ["company_id", "user_id", "vertical_id", "membership_id"] },
+    ],
+  },
+  {
+    name: "vertical_schema_migrations",
+    module: "auth",
+    description: "Host-owned vertical schema migration registry with checksums.",
+    columns: [
+      T("vertical_id"),
+      INT("schema_version"),
+      T("checksum_sha256"),
+      T("applied_at"),
+      T("app_version"),
+    ],
+    primaryKey: ["vertical_id", "schema_version"],
+  },
+  {
+    name: "vertical_public_rate_limits",
+    module: "auth",
+    description: "Host-owned public-route rate limit buckets across engines.",
+    columns: [
+      T("bucket_key", { primaryKey: true }),
+      T("vertical_id"),
+      T("window_start"),
+      INT("hit_count"),
+      T("expires_at"),
+    ],
+    indexes: [{ columns: ["expires_at"] }, { columns: ["vertical_id", "expires_at"] }],
+  },
+  {
+    name: "vertical_public_nonces",
+    module: "auth",
+    description: "Host-owned public-route replay/duplicate nonce hashes.",
+    columns: [
+      T("nonce_hash", { primaryKey: true }),
+      T("vertical_id"),
+      T("expires_at"),
+    ],
+    indexes: [{ columns: ["expires_at"] }],
   },
   {
     name: "sure_state_sessions",

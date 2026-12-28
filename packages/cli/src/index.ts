@@ -1517,6 +1517,13 @@ export async function main(argv: string[] = process.argv.slice(2), io: CliIo = {
     stdout(`${versionLine()}\n`);
     return 0;
   }
+  if (first === "--license") {
+    const { loadVerticalRegistry, licenseCliNotice } = await import(
+      "@shing.wong/sure-accounting-host-node/vertical-kernel"
+    );
+    stdout(licenseCliNotice(await loadVerticalRegistry()));
+    return 0;
+  }
   try {
     for (const arg of argv) {
       if (!arg.startsWith("--")) continue;

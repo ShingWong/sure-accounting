@@ -113,6 +113,7 @@ function renderColumn(engine: SupportedEngine, column: ColumnSpec): string {
         column.references.column,
       )})`,
     );
+    if (column.references.onDelete) parts.push(`ON DELETE ${column.references.onDelete}`);
   }
   return parts.join(" ");
 }

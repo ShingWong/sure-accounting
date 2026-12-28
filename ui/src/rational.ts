@@ -26,7 +26,13 @@ export interface Rat {
 
 export function rat(n: bigint, d: bigint = 1n): Rat {
   if (d === 0n) throw new Error("rational denominator must not be zero");
-  const out = normalizeRationalUnbounded({ num: n, denom: d });
+  let num = n;
+  let den = d;
+  if (den < 0n) {
+    num = -num;
+    den = -den;
+  }
+  const out = normalizeRationalUnbounded({ num, denom: den });
   return { n: out.num, d: out.denom };
 }
 

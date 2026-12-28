@@ -290,9 +290,7 @@ export const CANONICAL_SCHEMAS: Record<string, JsonSchema> = {
       id: common.id,
       companyId: common.companyId,
       userId: { type: "string" },
-      role: {
-        enum: ["system_admin", "company_owner", "controller", "bookkeeper", "ap_ar_clerk", "auditor", "agent_scoped"],
-      },
+      role: { type: "string", pattern: "^[a-z][a-z0-9_]{1,63}$" },
       policy: { type: ["object", "null"] },
       version: common.version,
       createdAt: common.createdAt,

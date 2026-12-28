@@ -35,6 +35,10 @@ import { contractDocument, placeholderFor } from "./driver.js";
 export interface SchemaOptions {
   profile?: "simple" | "all";
   modules?: readonly string[];
+  /** Internal/test hook for atomic migration failure injection. */
+  migrationStepHook?: (
+    step: "after-copy" | "after-drop" | "after-rename" | "after-fk-check",
+  ) => void | Promise<void>;
 }
 
 export interface InitOptions extends SchemaOptions {
@@ -109,51 +113,22 @@ function companyMembershipsSpec(): TableSpec {
   return spec;
 }
 
-function companyMembershipRoles(): string[] {
-  const column = companyMembershipsSpec().columns.find((entry) => entry.name === "role");
-  return column?.enumValues ? [...column.enumValues] : [];
-}
-
-function splitOptionalModules(options: SchemaOptions): {
-  coreOptions: SchemaOptions;
-  optionalModules: string[];
-} {
-  if (!options.modules) return { coreOptions: options, optionalModules: [] };
-  const modelModules: string[] = [];
-  const optionalModules: string[] = [];
-  for (const candidate of options.modules) {
-    const name = String(candidate).trim();
-    if (!name) continue;
-    if ((OPTIONAL_MODULE_NAMES as readonly string[]).includes(name)) {
-      if (!optionalModules.includes(name)) optionalModules.push(name);
-      continue;
-    }
-    if (name === "inventory" || name === "payroll" || name === "projects") {
-      throw new AccountingError(
-        "E_MODULE_DISABLED",
-        `optional module "${name}" is not compiled into this build`,
-      );
-    }
-    modelModules.push(name);
-  }
-  const coreOptions: SchemaOptions =
-    modelModules.length > 0
-      ? { ...options, modules: modelModules }
-      : options.profile
-        ? { profile: options.profile }
-        : {};
-  return { coreOptions, optionalModules };
-}
-
 async function sqliteMembershipNeedsRoleCheckRebuild(driver: StoreDriver): Promise<boolean> {
   try {
+    const info = await driver.query(`PRAGMA table_info("company_memberships")`);
+    if (info.length === 0) return false;
+    const columns = new Set(info.map((row) => String(row.name)));
+    for (const required of ["vertical_id", "assigned_by", "revoked_at", "revoked_by"]) {
+      if (!columns.has(required)) return true;
+    }
     const rows = await driver.query(
       `SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'company_memberships' LIMIT 1`,
     );
     const sql = rows[0]?.sql;
     if (!sql) return false;
     const text = String(sql);
-    return !text.includes("'payroll_clerk'") || !text.includes("'payroll_approver'");
+    // Legacy RC5/RC6 role enum CHECK needs replacing with bounded length check.
+    return /role[^\n]*IN\s*\(/i.test(text) || !text.includes("length(role)");
   } catch {
     return false;
   }
@@ -162,6 +137,7 @@ async function sqliteMembershipNeedsRoleCheckRebuild(driver: StoreDriver): Promi
 async function rebuildCompanyMembershipsSqlite(
   tx: StoreExecutor,
   engine: "sqlite" | "turso",
+  hook?: SchemaOptions["migrationStepHook"],
 ): Promise<void> {
   const spec = companyMembershipsSpec();
   const tempSpec: TableSpec = { ...spec, name: "company_memberships__new" };
@@ -205,6 +181,7 @@ async function rebuildCompanyMembershipsSqlite(
   await tx.execute(
     `INSERT INTO "company_memberships__new" (${columnList}) SELECT ${columnList} FROM "company_memberships"`,
   );
+  await hook?.("after-copy");
   const countAfter = Number(
     (await tx.query(`SELECT COUNT(*) AS n FROM "company_memberships__new"`))[0]?.n ?? 0,
   );
@@ -216,39 +193,93 @@ async function rebuildCompanyMembershipsSqlite(
     );
   }
   await tx.execute(`DROP TABLE "company_memberships"`);
+  await hook?.("after-drop");
   await tx.execute(`ALTER TABLE "company_memberships__new" RENAME TO "company_memberships"`);
+  await hook?.("after-rename");
   for (const index of spec.indexes ?? []) {
     await tx.execute(renderIndex(engine, spec, index));
   }
   for (const sql of customIndexes) await tx.execute(sql);
   for (const sql of triggers) await tx.execute(sql);
+  const violations = await tx.query("PRAGMA foreign_key_check");
+  if (Array.isArray(violations) && violations.length > 0) {
+    throw new AccountingError(
+      "E_CLI_FAILED",
+      "foreign key check failed after company_memberships migration",
+      { violations: violations.slice(0, 10) },
+    );
+  }
+  await hook?.("after-fk-check");
 }
 
-async function migrateCompanyMembershipsPostgres(tx: StoreExecutor): Promise<void> {
+async function migrateCompanyMembershipsPostgres(
+  tx: StoreExecutor,
+  existingColumns: readonly string[],
+): Promise<void> {
+  for (const [column, type] of [
+    ["vertical_id", "TEXT"],
+    ["assigned_by", "TEXT"],
+    ["revoked_at", "TEXT"],
+    ["revoked_by", "TEXT"],
+  ] as const) {
+    if (!existingColumns.includes(column)) {
+      await tx.execute(`ALTER TABLE "company_memberships" ADD COLUMN IF NOT EXISTS "${column}" ${type}`);
+    }
+  }
   const rows = await tx.query(
     `SELECT c.conname AS name, pg_get_constraintdef(c.oid) AS def ` +
       `FROM pg_constraint c JOIN pg_class t ON t.oid = c.conrelid JOIN pg_namespace n ON n.oid = t.relnamespace ` +
       `WHERE t.relname = 'company_memberships' AND n.nspname = current_schema() AND c.contype = 'c'`,
   );
-  const roleChecks = rows.filter((row) => /\brole\b/i.test(String(row.def ?? "")));
-  if (
-    roleChecks.some((row) => {
-      const def = String(row.def ?? "");
-      return !def.includes("'payroll_clerk'") || !def.includes("'payroll_approver'");
-    })
-  ) {
-    for (const row of roleChecks) {
+  for (const row of rows) {
+    const def = String(row.def ?? "");
+    if (
+      /\brole\b/i.test(def) &&
+      (/\bIN\s*\(/i.test(def) || /length\(role\)/i.test(def))
+    ) {
       await tx.execute(
         `ALTER TABLE "company_memberships" DROP CONSTRAINT IF EXISTS ${quoteSqlIdentifier(String(row.name))}`,
       );
     }
-    const values = companyMembershipRoles()
-      .map((value) => `'${value.replaceAll("'", "''")}'`)
-      .join(", ");
-    await tx.execute(
-      `ALTER TABLE "company_memberships" ADD CONSTRAINT "company_memberships_role_check" CHECK ("role" IN (${values}))`,
-    );
   }
+  await tx.execute(
+    `ALTER TABLE "company_memberships" DROP CONSTRAINT IF EXISTS "company_memberships_role_pattern_check"`,
+  );
+  await tx.execute(
+    `ALTER TABLE "company_memberships" ADD CONSTRAINT "company_memberships_role_pattern_check" ` +
+      `CHECK (role ~ '^[a-z][a-z0-9_]{1,63}$')`,
+  );
+}
+
+function splitOptionalModules(options: SchemaOptions): {
+  coreOptions: SchemaOptions;
+  optionalModules: string[];
+} {
+  if (!options.modules) return { coreOptions: options, optionalModules: [] };
+  const modelModules: string[] = [];
+  const optionalModules: string[] = [];
+  for (const candidate of options.modules) {
+    const name = String(candidate).trim();
+    if (!name) continue;
+    if ((OPTIONAL_MODULE_NAMES as readonly string[]).includes(name)) {
+      if (!optionalModules.includes(name)) optionalModules.push(name);
+      continue;
+    }
+    if (name === "inventory" || name === "payroll" || name === "projects") {
+      throw new AccountingError(
+        "E_MODULE_DISABLED",
+        `optional module "${name}" is not compiled into this build`,
+      );
+    }
+    modelModules.push(name);
+  }
+  const coreOptions: SchemaOptions =
+    modelModules.length > 0
+      ? { ...options, modules: modelModules }
+      : options.profile
+        ? { profile: options.profile }
+        : {};
+  return { coreOptions, optionalModules };
 }
 
 /** Apply selected optional-module tables/DDL inside one transaction. */
@@ -292,9 +323,16 @@ export async function applySchema(driver: StoreDriver, options: SchemaOptions = 
   const rendered = renderSchemaDdl(engine, coreOptions);
   const sqliteMembershipMigration =
     (engine === "sqlite" || engine === "turso") && (await sqliteMembershipNeedsRoleCheckRebuild(driver));
+  let originalForeignKeys: boolean | undefined;
   if (sqliteMembershipMigration) {
     // PRAGMA foreign_keys is a no-op inside a transaction and must be toggled
-    // outside it on the exact same connection.
+    // outside it on the exact same pinned connection, restoring its original value.
+    try {
+      const fkRows = await driver.query("PRAGMA foreign_keys");
+      originalForeignKeys = Number(fkRows[0]?.foreign_keys ?? 1) !== 0;
+    } catch {
+      originalForeignKeys = true;
+    }
     await driver.execute("PRAGMA foreign_keys = OFF");
   }
   try {
@@ -365,9 +403,9 @@ export async function applySchema(driver: StoreDriver, options: SchemaOptions = 
       if (membershipColumns.length > 0) {
         await tx.execute(`DROP INDEX IF EXISTS "company_memberships_company_id_user_id_uniq"`);
         if (engine === "postgres") {
-          await migrateCompanyMembershipsPostgres(tx);
+          await migrateCompanyMembershipsPostgres(tx, membershipColumns);
         } else if (sqliteMembershipMigration) {
-          await rebuildCompanyMembershipsSqlite(tx, engine);
+          await rebuildCompanyMembershipsSqlite(tx, engine, options.migrationStepHook);
         }
         const membershipSpec = companyMembershipsSpec();
         for (const index of membershipSpec.indexes ?? []) {
@@ -376,16 +414,6 @@ export async function applySchema(driver: StoreDriver, options: SchemaOptions = 
       }
       for (const statement of indexStatements) {
         await tx.execute(statement);
-      }
-      if (sqliteMembershipMigration) {
-        const violations = await tx.query("PRAGMA foreign_key_check");
-        if (Array.isArray(violations) && violations.length > 0) {
-          throw new AccountingError(
-            "E_CLI_FAILED",
-            "foreign key check failed after company_memberships migration",
-            { violations: violations.slice(0, 10) },
-          );
-        }
       }
       // When multi-company is added to an existing simple-profile database,
       // backfill companies rows for every orphaned books.company_id (default,
@@ -459,8 +487,8 @@ export async function applySchema(driver: StoreDriver, options: SchemaOptions = 
       await writeSchemaVersion(tx, engine, tx.bindingName, rendered.schemaVersion, contractDocument());
     });
   } finally {
-    if (sqliteMembershipMigration) {
-      await driver.execute("PRAGMA foreign_keys = ON");
+    if (sqliteMembershipMigration && originalForeignKeys !== undefined) {
+      await driver.execute(`PRAGMA foreign_keys = ${originalForeignKeys ? "ON" : "OFF"}`);
     }
   }
   if (optionalModules.length > 0) {

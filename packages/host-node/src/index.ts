@@ -17,6 +17,21 @@ export * from "./coa.js";
 export * from "./tx-context.js";
 export * from "./modules-policy.js";
 export * from "./portfolio.js";
+export * from "./vertical-migrations.js";
+export {
+  HOST_LICENSE,
+  HOST_PACKAGE_VERSION,
+  HOST_SOURCE_URL,
+  licenseCliNotice,
+  licensePayload,
+  loadVerticalRegistry,
+  renderLicenseHtml,
+} from "./vertical-kernel.js";
+export type {
+  VerticalDistributionMode,
+  VerticalLicenseMetadata,
+  VerticalRegistryState,
+} from "./vertical-kernel.js";
 export { createAccountingLeaseLocks } from "./locks.js";
 export type { AccountingLease, AccountingLeaseLocks, AccountingLeaseOptions } from "./locks.js";
 export { createAccountingAuth } from "./auth.js";
@@ -26,6 +41,11 @@ export type {
   AccountingRole,
   AuthorizationContext,
   RoleIdentity,
+  VerticalRoleAudience,
+  VerticalRolePolicy,
+  VerticalRbacPolicyInput,
+  ActiveMembershipAssignment,
+  VerticalAuthorizationInput,
 } from "./auth.js";
 
 export interface AccountingHostOptions extends OpenDriverOptions {

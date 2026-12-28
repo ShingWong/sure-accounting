@@ -77,15 +77,8 @@
       "type": "string"
     },
     "role": {
-      "enum": [
-        "system_admin",
-        "company_owner",
-        "controller",
-        "bookkeeper",
-        "ap_ar_clerk",
-        "auditor",
-        "agent_scoped"
-      ]
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_]{1,63}$"
     },
     "policy": {
       "type": [

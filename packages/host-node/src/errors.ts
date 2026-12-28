@@ -57,6 +57,10 @@ export type AccountingErrorCode =
   | "E_PAYROLL_NEGATIVE_NET"
   | "E_PAYROLL_INVALID_BANK"
   | "E_PAYROLL_UNSUPPORTED_SCENARIO"
+  | "E_SCHEMA_MIGRATION_CONFLICT"
+  | "E_SCHEMA_INCOMPATIBLE"
+  | "E_VERTICAL_UNTRUSTED_PATH"
+  | "E_VERTICAL_MANIFEST"
   | "E_PII_KEY_CONFIG"
   | "E_PROJECT_NOT_FOUND"
   | "E_PROJECT_INVALID_STATE"
@@ -124,6 +128,10 @@ const ERROR_META: Record<AccountingErrorCode, ErrorMeta> = {
   E_PAYROLL_NEGATIVE_NET: { httpStatus: 422, exitCode: 1 },
   E_PAYROLL_INVALID_BANK: { httpStatus: 422, exitCode: 1 },
   E_PAYROLL_UNSUPPORTED_SCENARIO: { httpStatus: 422, exitCode: 1 },
+  E_SCHEMA_MIGRATION_CONFLICT: { httpStatus: 409, exitCode: 1 },
+  E_SCHEMA_INCOMPATIBLE: { httpStatus: 409, exitCode: 1 },
+  E_VERTICAL_UNTRUSTED_PATH: { httpStatus: 400, exitCode: 2 },
+  E_VERTICAL_MANIFEST: { httpStatus: 422, exitCode: 1 },
   E_PII_KEY_CONFIG: { httpStatus: 500, exitCode: 1 },
   E_PROJECT_NOT_FOUND: { httpStatus: 404, exitCode: 1 },
   E_PROJECT_INVALID_STATE: { httpStatus: 409, exitCode: 1 },

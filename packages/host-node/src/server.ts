@@ -15,6 +15,16 @@ import { dirname, join, posix, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { StoreDriver } from "@shing.wong/sure-store";
 import { AccountingError, type AccountingErrorCode } from "./errors.js";
+import {
+  getVerticalByApiPath,
+  getVerticalManifestById,
+  getVerticalReport,
+  licensePayload,
+  loadVerticalRegistry,
+  renderLicenseHtml,
+  type VerticalRegistryState,
+} from "./vertical-kernel.js";
+import { applyVerticalMigrations } from "./vertical-migrations.js";
 import { createAccountingAuth, type AccountingAuth, type RoleIdentity } from "./auth.js";
 import { placeholderFor } from "./driver.js";
 import {
@@ -137,6 +147,7 @@ interface ServerState {
   auth: AccountingAuth | null;
   authActive: boolean;
   modules: Record<string, boolean>;
+  verticalRegistry: VerticalRegistryState;
   companies: CompanySummary[];
   coreInfo: { abiVersion: number; bytes: number; imports: number };
   indexHtml: string;
@@ -943,6 +954,16 @@ function emptyCompanyModules(): CompanyOptionalModules {
   return { ...DEFAULT_COMPANY_OPTIONAL_MODULES };
 }
 
+function wireCompanyModules(modules: CompanyOptionalModules): Record<string, unknown> {
+  return {
+    inventory: modules.inventory,
+    payroll: modules.payroll,
+    projects: modules.projects,
+    selfEmployedTax: modules.selfEmployedTax,
+    verticals: { ...(modules.verticals ?? {}) },
+  };
+}
+
 async function effectiveCompanyModules(
   state: ServerState,
   companyId: string | null | undefined,
@@ -950,13 +971,20 @@ async function effectiveCompanyModules(
   if (!companyId) return emptyCompanyModules();
   const stored = await readStoredCompanyModules(state.driver, companyId);
   return resolveEffectiveModules({
-    buildFlags: BUILD_FLAGS,
+    buildFlags: {
+      ...BUILD_FLAGS,
+      verticals: state.verticalRegistry.manifests.map((manifest) => manifest.id),
+    },
     companyModules: stored,
     installedModules: state.modules,
+    registeredVerticalIds: state.verticalRegistry.manifests.map((manifest) => manifest.id),
   });
 }
 
-function parseRosterRoles(body: Record<string, unknown>): string[] {
+function parseRosterRoles(
+  body: Record<string, unknown>,
+  auth?: AccountingAuth | null,
+): string[] {
   let raw: unknown[];
   if (body.roles !== undefined) {
     if (!Array.isArray(body.roles)) {
@@ -974,7 +1002,8 @@ function parseRosterRoles(body: Record<string, unknown>): string[] {
       throw new AccountingError("E_CLI_ARGS", "each role must be a string", { field: "roles" });
     }
     const role = item.trim();
-    if (!ROSTER_ROLE_VALUES.has(role)) {
+    const known = ROSTER_ROLE_VALUES.has(role) || (auth ? auth.roleAudience(role) !== undefined : false);
+    if (!known) {
       throw new AccountingError("E_CLI_ARGS", `unknown role "${role}"`, { field: "roles" });
     }
     if (!roles.includes(role)) roles.push(role);
@@ -1280,7 +1309,19 @@ async function sessionPayload(
       csrfToken: ctx.csrfToken,
       modules: state.modules,
       buildFlags: buildFlagsPayload(),
-      companyModules: emptyCompanyModules(),
+      companyModules: wireCompanyModules(emptyCompanyModules()),
+      portalOnly: false,
+      verticals: state.verticalRegistry.manifests.map((manifest) => ({
+        id: manifest.id,
+        displayName: manifest.displayName,
+        packageName: manifest.packageName,
+        version: manifest.version,
+        license: manifest.license,
+        sourceUrl: manifest.sourceUrl,
+        enabled: false,
+      })),
+      verticalScopes: {},
+      licenses: licensePayload(state.verticalRegistry),
       version: "0.1.0-rc.6",
     };
   }
@@ -1297,7 +1338,19 @@ async function sessionPayload(
       csrfToken: ctx.csrfToken,
       modules: state.modules,
       buildFlags: buildFlagsPayload(),
-      companyModules: emptyCompanyModules(),
+      companyModules: wireCompanyModules(emptyCompanyModules()),
+      portalOnly: false,
+      verticals: state.verticalRegistry.manifests.map((manifest) => ({
+        id: manifest.id,
+        displayName: manifest.displayName,
+        packageName: manifest.packageName,
+        version: manifest.version,
+        license: manifest.license,
+        sourceUrl: manifest.sourceUrl,
+        enabled: false,
+      })),
+      verticalScopes: {},
+      licenses: licensePayload(state.verticalRegistry),
       version: "0.1.0-rc.6",
     };
   }
@@ -1342,13 +1395,51 @@ async function sessionPayload(
   const companyModules = activeCompanyId
     ? await effectiveCompanyModules(state, activeCompanyId)
     : emptyCompanyModules();
+  const activeRoles = activeCompany?.roles ?? [];
+  const portalOnly = Boolean(
+    state.authActive && state.auth && activeRoles.length > 0 && state.auth.isPortalOnly(activeRoles),
+  );
+  let verticalScopes: Record<string, Record<string, string>> = {};
+  if (state.authActive && state.auth && ctx.session && activeCompanyId) {
+    try {
+      const scopeRows = await state.driver.query(
+        `SELECT vertical_id, scope_key, scope_value FROM user_role_scopes WHERE company_id = ${placeholderFor(state.driver, 1)} AND user_id = ${placeholderFor(state.driver, 2)} ORDER BY vertical_id, scope_key`,
+        [activeCompanyId, ctx.session.identity.id],
+      );
+      for (const row of scopeRows) {
+        const verticalId = String(row.vertical_id);
+        const map = verticalScopes[verticalId] ?? {};
+        map[String(row.scope_key)] = String(row.scope_value);
+        verticalScopes[verticalId] = map;
+      }
+    } catch {
+      verticalScopes = {};
+    }
+  }
+  const verticalsPayload = state.verticalRegistry.manifests.map((manifest) => ({
+    id: manifest.id,
+    displayName: manifest.displayName,
+    packageName: manifest.packageName,
+    version: manifest.version,
+    license: manifest.license,
+    sourceUrl: manifest.sourceUrl,
+    enabled: companyModules.verticals[manifest.id] === true,
+  }));
+  const publicCompanies = portalOnly
+    ? available.map((company) => ({
+        id: company.id,
+        slug: company.slug ?? company.id,
+        legalName: company.name,
+        isDemo: company.isDemo,
+      }))
+    : available;
   return {
     authActive: state.authActive,
     authenticated: true,
     registrationOpen: false,
     csrfToken: ctx.csrfToken,
     user,
-    companies: available,
+    companies: publicCompanies,
     activeCompanyId,
     activeCompanyName,
     activeBookId,
@@ -1356,7 +1447,11 @@ async function sessionPayload(
     baseCurrencyId,
     modules: state.modules,
     buildFlags: buildFlagsPayload(),
-    companyModules,
+    companyModules: wireCompanyModules(companyModules),
+    portalOnly,
+    verticals: verticalsPayload,
+    verticalScopes,
+    licenses: licensePayload(state.verticalRegistry),
     version: "0.1.0-rc.6",
   };
 }
@@ -1495,6 +1590,11 @@ async function handleRequest(state: ServerState, req: IncomingMessage, res: Serv
       return true;
     }
 
+    if (method === "GET" && path === "/api/license") {
+      sendJson(res, 200, { ok: true, data: licensePayload(state.verticalRegistry) });
+      return true;
+    }
+
     if (method === "GET" && path === "/api/auth/status") {
       sendJson(res, 200, {
         ok: true,
@@ -1613,7 +1713,7 @@ async function handleRequest(state: ServerState, req: IncomingMessage, res: Serv
       return true;
     }
 
-    if (method === "POST" && path === "/api/auth/password") {
+    if (method === "POST" && (path === "/api/auth/password" || path === "/api/auth/change-password")) {
       if (!state.auth || !state.authActive) throw new AccountingError("E_AUTH_DENIED", "auth is not enabled");
       if (!ctx.session) throw new AccountingError("E_AUTH_UNAUTHENTICATED", "login is required");
       const body = await readJsonBody(req);
@@ -1700,6 +1800,60 @@ async function handleRequest(state: ServerState, req: IncomingMessage, res: Serv
       }
     }
 
+    const portalOnly = Boolean(
+      state.authActive && state.auth && ctx.session && state.auth.isPortalOnly(scope.roles),
+    );
+    if (portalOnly && state.auth && ctx.session) {
+      const allowSelfService =
+        path === "/api/session" ||
+        path === "/api/auth/logout" ||
+        path === "/api/auth/password" ||
+        path === "/api/auth/change-password" ||
+        path.startsWith("/api/mfa/") ||
+        path.startsWith("/api/auth/mfa/") ||
+        (method === "GET" && (path === "/api/license" || path === "/api/branding" || path === "/api/companies"));
+      let allowVertical = false;
+      if (method === "GET" && path.startsWith("/api/v/")) {
+        const match = getVerticalByApiPath(state.verticalRegistry, path);
+        if (match) {
+          const effective = await effectiveCompanyModules(state, scope.companyId);
+          if (effective.verticals[match.manifest.id] === true) {
+            const assignments = await state.auth.activeMembershipsForUser(ctx.session.identity.id, scope.companyId);
+            allowVertical = assignments.some(
+              (entry) =>
+                entry.verticalId === match.manifest.id &&
+                state.auth!.roleAudience(entry.role) === "portal",
+            );
+          }
+        }
+      }
+      let allowReport = false;
+      const portalReportMatch = /^\/api\/reports\/([^/]+)$/.exec(path);
+      if (method === "GET" && portalReportMatch) {
+        let reportType = "";
+        try {
+          reportType = decodePathParam(portalReportMatch[1]!);
+        } catch {
+          reportType = "";
+        }
+        const found = getVerticalReport(state.verticalRegistry, reportType);
+        if (found && found.report.portalAllowed) {
+          const effective = await effectiveCompanyModules(state, scope.companyId);
+          if (effective.verticals[found.manifest.id] === true) {
+            const assignments = await state.auth.activeMembershipsForUser(ctx.session.identity.id, scope.companyId);
+            allowReport = assignments.some(
+              (entry) =>
+                entry.verticalId === found.manifest.id &&
+                state.auth!.roleAudience(entry.role) === "portal",
+            );
+          }
+        }
+      }
+      if (!allowSelfService && !allowVertical && !allowReport) {
+        throw new AccountingError("E_AUTH_DENIED", "portal role cannot access core accounting routes");
+      }
+    }
+
     if (method === "GET" && path === "/api/companies") {
       const companies = await refreshCompanies(state);
       let visible: CompanySummary[] = companies;
@@ -1712,7 +1866,15 @@ async function handleRequest(state: ServerState, req: IncomingMessage, res: Serv
         const allowed = new Set(memberships.map((entry) => entry.companyId));
         visible = isAdmin ? companies : companies.filter((company) => allowed.has(company.id));
       }
-      sendJson(res, 200, { ok: true, data: { companies: visible, count: visible.length } });
+      const responseCompanies = portalOnly
+        ? visible.map((company) => ({
+            id: company.id,
+            slug: company.slug ?? company.id,
+            legalName: company.name,
+            isDemo: company.isDemo,
+          }))
+        : visible;
+      sendJson(res, 200, { ok: true, data: { companies: responseCompanies, count: responseCompanies.length } });
       return true;
     }
     if (method === "POST" && path === "/api/companies") {
@@ -1798,15 +1960,26 @@ async function handleRequest(state: ServerState, req: IncomingMessage, res: Serv
         );
       }
       const body = await readJsonBody(req);
-      const patch = validateCompanyModulePatch(body);
+      const registeredIds = state.verticalRegistry.manifests.map((manifest) => manifest.id);
+      const patch = validateCompanyModulePatch(body, registeredIds);
       const current = await readStoredCompanyModules(state.driver, targetId);
-      const next: CompanyOptionalModules = {
-        inventory: patch.inventory ?? current.inventory,
-        payroll: patch.payroll ?? current.payroll,
-        projects: patch.projects ?? current.projects,
-        selfEmployedTax: patch.selfEmployedTax ?? current.selfEmployedTax,
-      };
-      for (const key of Object.keys(patch) as CompanyModuleKey[]) {
+      const nextVerticals: Record<string, boolean> = { ...current.verticals };
+      for (const [verticalId, enabled] of Object.entries(patch.verticals ?? {})) {
+        nextVerticals[verticalId] = enabled;
+      }
+      const next: CompanyOptionalModules = resolveEffectiveModules({
+        buildFlags: { ...BUILD_FLAGS, verticals: registeredIds },
+        companyModules: {
+          inventory: patch.inventory ?? current.inventory,
+          payroll: patch.payroll ?? current.payroll,
+          projects: patch.projects ?? current.projects,
+          selfEmployedTax: patch.selfEmployedTax ?? current.selfEmployedTax,
+          verticals: nextVerticals,
+        },
+        installedModules: state.modules,
+        registeredVerticalIds: registeredIds,
+      });
+      for (const key of ["inventory", "payroll", "projects", "selfEmployedTax"] as CompanyModuleKey[]) {
         if (patch[key] !== true) continue;
         if (!buildFlagForModule(key, BUILD_FLAGS)) {
           throw new AccountingError(
@@ -1823,7 +1996,40 @@ async function handleRequest(state: ServerState, req: IncomingMessage, res: Serv
           }
         }
       }
+      for (const [verticalId, enabled] of Object.entries(patch.verticals ?? {})) {
+        if (!registeredIds.includes(verticalId)) {
+          throw new AccountingError(
+            "E_MODULE_DISABLED",
+            `vertical "${verticalId}" is not compiled into this build`,
+          );
+        }
+        if (enabled && state.modules.subledgers !== true) {
+          throw new AccountingError(
+            "E_MODULE_DISABLED",
+            `vertical "${verticalId}" requires the subledgers schema module`,
+          );
+        }
+      }
       await assertModuleDisableAllowed(state.driver, targetId, current, next);
+      for (const [verticalId, enabled] of Object.entries(patch.verticals ?? {})) {
+        if (!enabled && current.verticals[verticalId] === true) {
+          const manifest = getVerticalManifestById(state.verticalRegistry, verticalId);
+          if (manifest?.checkDisableBlockers) {
+            const book = await state.store.getBook(undefined, targetId);
+            const reason = await manifest.checkDisableBlockers(state.driver, {
+              companyId: targetId,
+              bookId: book?.id ?? "",
+            });
+            if (reason) {
+              throw new AccountingError(
+                "E_MODULE_DEPENDENCY_BLOCKED",
+                `cannot disable vertical "${verticalId}": ${reason}`,
+                { module: verticalId, reason },
+              );
+            }
+          }
+        }
+      }
       for (const key of ["inventory", "payroll", "projects"] as const) {
         if (patch[key] === true && current[key] !== true) {
           await applyOptionalSchema(state.driver, [key]);
@@ -1842,8 +2048,8 @@ async function handleRequest(state: ServerState, req: IncomingMessage, res: Serv
         ok: true,
         data: {
           companyId: targetId,
-          companyModules: effective,
-          stored: next,
+          companyModules: wireCompanyModules(effective),
+          stored: wireCompanyModules(next),
           buildFlags: buildFlagsPayload(),
         },
       });
@@ -1887,9 +2093,27 @@ async function handleRequest(state: ServerState, req: IncomingMessage, res: Serv
     if (path === "/api/branding" || path === "/api/branding/logo") {
       const branding = await import("./branding.js");
       if (method === "GET" && path === "/api/branding") {
-        await requireAuthorized(state, ctx, "report:read", scope.companyId);
+        const isPortalOnly = Boolean(
+          state.authActive && state.auth && ctx.session && state.auth.isPortalOnly(scope.roles),
+        );
+        if (!isPortalOnly) await requireAuthorized(state, ctx, "report:read", scope.companyId);
         const record = await branding.getBranding(state.driver, { companyId: scope.companyId });
-        sendJson(res, 200, { ok: true, data: { branding: record } });
+        if (isPortalOnly) {
+          const recordTyped = record as unknown as Record<string, unknown>;
+          sendJson(res, 200, {
+            ok: true,
+            data: {
+              branding: {
+                displayName: recordTyped.displayName ?? null,
+                wordmark: recordTyped.wordmark ?? recordTyped.displayName ?? null,
+                logoSvg: recordTyped.logoSvg ?? null,
+                accentColor: recordTyped.accentColor ?? null,
+              },
+            },
+          });
+        } else {
+          sendJson(res, 200, { ok: true, data: { branding: record } });
+        }
         return true;
       }
       if (method === "PUT" && path === "/api/branding") {
@@ -2652,11 +2876,25 @@ async function handleRequest(state: ServerState, req: IncomingMessage, res: Serv
       }
       const effectiveModules = await effectiveCompanyModules(state, scope.companyId);
       const optionalCatalog = await getOptionalReportCatalog(effectiveModules);
+      const verticalCatalog = state.verticalRegistry.manifests.flatMap((manifest) =>
+        effectiveModules.verticals[manifest.id] === true
+          ? (manifest.reports ?? [])
+              .filter((report) => !portalOnly || report.portalAllowed)
+              .map((report) => ({
+                type: report.type,
+                title: report.title,
+                description: report.description,
+                requiresWorm: false,
+                formats: report.formats,
+              }))
+          : [],
+      );
       const available = [
         ...reports.REPORT_CATALOG.filter(
           (entry) => !entry.requiresWorm || (Boolean(state.modules.worm) && canWorm),
         ),
         ...optionalCatalog,
+        ...verticalCatalog,
       ];
       const commodities = await state.store.listCommodities(scope.companyId);
       const currencies = commodities
@@ -2773,6 +3011,93 @@ async function handleRequest(state: ServerState, req: IncomingMessage, res: Serv
       }
       const reports = await import("@shing.wong/sure-accounting-reports");
       const entry = reports.REPORT_CATALOG.find((item) => item.type === reportType);
+      const verticalReport = getVerticalReport(state.verticalRegistry, reportType);
+      if (!entry && verticalReport) {
+        if (!verticalReport.report.portalAllowed && portalOnly) {
+          throw new AccountingError("E_AUTH_DENIED", "portal role cannot read this vertical report");
+        }
+        const effective = await effectiveCompanyModules(state, scope.companyId);
+        if (effective.verticals[verticalReport.manifest.id] !== true) {
+          throw new AccountingError(
+            "E_MODULE_DISABLED",
+            `vertical "${verticalReport.manifest.id}" is not enabled for this company`,
+          );
+        }
+        const verticalAssignments =
+          state.authActive && state.auth && ctx.session
+            ? await state.auth.activeMembershipsForUser(ctx.session.identity.id, scope.companyId)
+            : [];
+        const hasVerticalRole = verticalAssignments.some(
+          (entry) =>
+            entry.verticalId === verticalReport.manifest.id &&
+            state.auth!.roleAudience(entry.role) !== undefined,
+        );
+        if (hasVerticalRole && state.auth && ctx.session) {
+          const action =
+            verticalReport.manifest.rbac.actions.find((candidate) =>
+              candidate.endsWith(":report:read"),
+            ) ?? verticalReport.manifest.rbac.actions[0];
+          if (!action) throw new AccountingError("E_AUTH_DENIED", "vertical report action is not declared");
+          const resourceScope: Record<string, string> = {};
+          for (const field of verticalReport.manifest.rbac.userScopeFields ?? []) {
+            const value = url.searchParams.get(field.key);
+            if (value !== null) resourceScope[field.key] = value;
+          }
+          await state.auth.authorizeVertical({
+            principal: { id: ctx.session.identity.id, roles: scope.roles },
+            userId: ctx.session.identity.id,
+            companyId: scope.companyId,
+            verticalId: verticalReport.manifest.id,
+            verticalEnabled: true,
+            action,
+            resourceScope,
+            mfaState: {
+              verified: ctx.session.mfaAuthenticated === true && ctx.session.mfaVerified !== false,
+              verifiedAt: null,
+            },
+          });
+        } else {
+          await requireAuthorized(state, ctx, "report:read", scope.companyId);
+        }
+        const verticalFormat = (url.searchParams.get("format") ?? "json").toLowerCase();
+        if (!["html", "json", "csv"].includes(verticalFormat)) {
+          throw new AccountingError("E_CLI_ARGS", "format must be html, json or csv");
+        }
+        const generatedAt = new Date().toISOString();
+        const payload = {
+          schema: "sure-accounting-vertical-report/1",
+          reportType: reportType,
+          title: verticalReport.report.title,
+          description: verticalReport.report.description,
+          verticalId: verticalReport.manifest.id,
+          companyId: scope.companyId,
+          bookId: scope.bookId,
+          portalAllowed: verticalReport.report.portalAllowed,
+          generatedAt,
+        };
+        if (verticalFormat === "json") {
+          sendJson(res, 200, { ok: true, data: payload });
+          return true;
+        }
+        const content =
+          verticalFormat === "csv"
+            ? `reportType,verticalId,companyId,bookId,generatedAt\n${reportType},${verticalReport.manifest.id},${scope.companyId},${scope.bookId},${generatedAt}\n`
+            : `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>${verticalReport.report.title.replaceAll("&", "&amp;").replaceAll("<", "&lt;")}</title></head><body><h1>${verticalReport.report.title.replaceAll("&", "&amp;").replaceAll("<", "&lt;")}</h1><p>${verticalReport.report.description.replaceAll("&", "&amp;").replaceAll("<", "&lt;")}</p></body></html>\n`;
+        res.writeHead(200, {
+          "content-type": verticalFormat === "csv" ? "text/csv; charset=utf-8" : "text/html; charset=utf-8",
+          "cache-control": "no-store",
+          "x-content-type-options": "nosniff",
+          ...(verticalFormat === "html"
+            ? {
+                "content-security-policy": "default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+                "x-frame-options": "DENY",
+                "referrer-policy": "no-referrer",
+              }
+            : {}),
+        });
+        res.end(content);
+        return true;
+      }
       if (!entry) {
         const effectiveModules = await effectiveCompanyModules(state, scope.companyId);
         if (OPTIONAL_REPORT_IDS.includes(reportType)) {
@@ -3143,7 +3468,7 @@ async function handleRequest(state: ServerState, req: IncomingMessage, res: Serv
         const email = asString(body.email, "email");
         const password = asString(body.password, "password");
         const displayName = asOptionalString(body.displayName);
-        const requestedRoles = parseRosterRoles(body);
+        const requestedRoles = parseRosterRoles(body, state.auth);
         if (requestedRoles.includes("system_admin") && !isSystemAdmin) {
           throw new AccountingError("E_AUTH_DENIED", "only system_admin can grant system_admin");
         }
@@ -3152,6 +3477,7 @@ async function handleRequest(state: ServerState, req: IncomingMessage, res: Serv
           companyId: targetCompanyId,
           userId: user.id,
           roles: requestedRoles as never[],
+          actorId: ctx.session?.identity.id ?? null,
         });
         await state.auth.setUserSystemAdmin(user.id, requestedRoles.includes("system_admin"));
         const users = isSystemAdmin
@@ -3212,7 +3538,7 @@ async function handleRequest(state: ServerState, req: IncomingMessage, res: Serv
         if (!isSystemAdminActor && !targetMemberships.some((entry) => entry.companyId === targetCompanyId)) {
           throw new AccountingError("E_AUTH_DENIED", "user is not a member of this company");
         }
-        const requestedRoles = parseRosterRoles(body);
+        const requestedRoles = parseRosterRoles(body, state.auth);
         if (requestedRoles.includes("system_admin") && !isSystemAdminActor) {
           throw new AccountingError("E_AUTH_DENIED", "only system_admin can grant system_admin");
         }
@@ -3220,6 +3546,7 @@ async function handleRequest(state: ServerState, req: IncomingMessage, res: Serv
           companyId: targetCompanyId,
           userId,
           roles: requestedRoles as never[],
+          actorId: ctx.session?.identity.id ?? null,
         });
         await state.auth.setUserSystemAdmin(userId, requestedRoles.includes("system_admin"));
         invalidateWsClients(state, (client) => client.userId === userId, "role changed");
@@ -4767,7 +5094,7 @@ export async function startAccountingServer(options: AccountingServerOptions): P
   }
   const uiDir = options.uiDir ? resolve(options.uiDir) : defaultUiDir();
   const uiIndexPath = join(uiDir, "index.html");
-  const indexHtml = await readFile(uiIndexPath, "utf8");
+  let indexHtml = await readFile(uiIndexPath, "utf8");
   const driver = await openDriver(options);
   let hostHandle:
     | { uiUrl: string; relayUrl: string; uiPort: number; close(): Promise<void> }
@@ -4814,6 +5141,18 @@ export async function startAccountingServer(options: AccountingServerOptions): P
       // existing databases even when the schema version number is unchanged.
       await applySchema(driver, {});
     }
+    const verticalRegistry = await loadVerticalRegistry();
+    if (verticalRegistry.manifests.length > 0) {
+      await applyVerticalMigrations(driver, verticalRegistry.manifests, {
+        appVersion: "0.1.0-rc.6",
+      });
+    }
+    if (verticalRegistry.hasCopyleft && !indexHtml.includes("/legal/license")) {
+      indexHtml = indexHtml.replace(
+        "</body>",
+        '<footer class="sa-license-footer"><a href="/legal/license">License &amp; Source</a></footer></body>',
+      );
+    }
     const [hasUsers, hasSessions, hasCompanies, hasWorm, hasPrices, hasAi, hasSubledgers] = await Promise.all([
       tableExists(driver, "users"),
       tableExists(driver, "sure_state_sessions"),
@@ -4828,6 +5167,11 @@ export async function startAccountingServer(options: AccountingServerOptions): P
       throw new AccountingError("E_AUTH_DENIED", "a non-loopback bind requires the auth schema module and session authentication");
     }
     const auth = authActive ? await createAccountingAuth({ driver }) : null;
+    if (auth) {
+      for (const manifest of verticalRegistry.manifests) {
+        auth.registerVerticalPolicy(manifest.id, manifest.rbac);
+      }
+    }
     const defaultCompanyId = (await discoverCompanies(driver, store))[0]?.id ?? "default";
 
     // Optional CLI/env-seeded owner (documented in .env.example): consumed
@@ -4889,6 +5233,7 @@ export async function startAccountingServer(options: AccountingServerOptions): P
       auth,
       authActive,
       modules,
+      verticalRegistry,
       companies,
       coreInfo: { abiVersion: core.abiVersion, bytes: bytes.length, imports: core.imports.length },
       indexHtml,
@@ -4962,6 +5307,19 @@ export async function startAccountingServer(options: AccountingServerOptions): P
         if (!sameOrigin(req, state.trustProxy)) {
           res.writeHead(403, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
           res.end(JSON.stringify({ ok: false, code: "E_AUTH_DENIED", error: "cross-origin request refused" }));
+          return true;
+        }
+        if ((req.method === "GET" || req.method === "HEAD") && pathname === "/legal/license") {
+          res.writeHead(200, {
+            "content-type": "text/html; charset=utf-8",
+            "cache-control": "no-store",
+            "x-content-type-options": "nosniff",
+            "referrer-policy": "no-referrer",
+            "x-frame-options": "DENY",
+            "content-security-policy": "default-src 'none'; style-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+          });
+          if (req.method === "HEAD") res.end();
+          else res.end(renderLicenseHtml(state.verticalRegistry));
           return true;
         }
         if (req.method === "GET" && pathname === "/favicon.ico") {
