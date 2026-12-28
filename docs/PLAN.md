@@ -173,7 +173,7 @@ core, multi-database host backend, auth/MFA/lock subsystems, and dual human +
 
 > **Status (2026-12-15): implemented and verified.** GL backend + human/`--agent`
 > CLI (`coa`, `account`, `journal`, `register`, `trial-balance`, `period`,
-> `gnucash`), 7 MIT COA templates in `catalog/coa/`, clean-room lazy GnuCash
+> `gnucash`), 8 MIT COA templates in `catalog/coa/`, clean-room lazy GnuCash
 > XML/SQLite bridge, and property/fuzz/3-engine invariant tests are complete.
 > See `session-state.md` §7 for exact evidence.
 
@@ -191,6 +191,7 @@ by both humans and AI agents via CLI and API.
   5. `us-freelancer-sole-prop` (Schedule C / Independent Consultant)
   6. `personal-common` (Personal / Household Common Accounts)
   7. `holding-multi-entity` (Holding Company + Intercompany Due-To/Due-From)
+  8. `us-premium-finance-gaap` (US Premium Finance — GAAP)
 - **GL Backend & CLI verbs:**
   - `coa catalog`, `coa apply <template>`, `account create|list|tree|update|archive`
   - `journal draft|approve|post|reverse|void|list|get` (multi-split,
@@ -205,7 +206,7 @@ by both humans and AI agents via CLI and API.
 - Double-entry invariants proved with property/fuzz tests (unbalanced entries
   rejected, closed periods reject backdated posts, reversals link cleanly,
   trial balance always nets to zero).
-- All 7 COA templates validate and bootstrap cleanly on all 3 DB engines.
+- All 8 COA templates validate and bootstrap cleanly on all 3 DB engines.
 - Agent smoke test: an AI agent initializes a company, applies a COA, posts
   balanced entries, closes a period, and pulls a trial balance purely through
   `--agent`.

@@ -201,8 +201,8 @@ try {
   const coaResponse = await call("/api/coa");
   if (!coaResponse.ok) throw new Error(`GET /api/coa -> ${coaResponse.status}`);
   const coaBody = await coaResponse.json();
-  if ((coaBody.data?.templates?.length ?? 0) !== 7) {
-    throw new Error(`GET /api/coa returned ${String(coaBody.data?.templates?.length)} templates (expected 7)`);
+  if ((coaBody.data?.templates?.length ?? 0) !== 8) {
+    throw new Error(`GET /api/coa returned ${String(coaBody.data?.templates?.length)} templates (expected 8)`);
   }
 
   const applyResponse = await call("/api/coa/apply", {
@@ -577,7 +577,7 @@ try {
   }
 
   const cliHuman = spawnSync(binary, ["coa", "list"], { cwd: work, env, encoding: "utf8", timeout: 20000 });
-  if (cliHuman.status !== 0 || !cliHuman.stdout.includes("7 COA templates")) {
+  if (cliHuman.status !== 0 || !cliHuman.stdout.includes("8 COA templates")) {
     throw new Error(`packaged coa list failed: ${cliHuman.stderr}${cliHuman.stdout}`);
   }
   const cliAgent = spawnSync(
@@ -589,7 +589,7 @@ try {
     throw new Error(`packaged --agent coa.list failed: ${cliAgent.stderr}${cliAgent.stdout}`);
   }
   const agentBody = JSON.parse(cliAgent.stdout.trim());
-  if (agentBody.ok !== true || agentBody.data.templates.length !== 7) {
+  if (agentBody.ok !== true || agentBody.data.templates.length !== 8) {
     throw new Error("packaged --agent coa.list returned an invalid envelope");
   }
 

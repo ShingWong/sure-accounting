@@ -229,7 +229,7 @@ errors, accessible labels and `.sa-table-wrap` responsive tables/forms.
 | Screen | Stack components | Verbs / flows |
 | --- | --- | --- |
 | Sign in / Register / MFA | generated `form` | first-run owner registration, login, TOTP/recovery verification, logout |
-| Accounts / COA | generated `tree-table`, generated `form`, generated `approval-banner`, `sure-ui h()` | apply any of the 7 MIT COA templates, searchable/filterable tree (status/type), add/edit/archive accounts with optimistic version + inline validation, Open register shortcut; non-blocking “Try the Example Company” empty-state card when no accounts/transactions and no demo company |
+| Accounts / COA | generated `tree-table`, generated `form`, generated `approval-banner`, `sure-ui h()` | apply any of the 8 MIT COA templates, searchable/filterable tree (status/type), add/edit/archive accounts with optimistic version + inline validation, Open register shortcut; non-blocking “Try the Example Company” empty-state card when no accounts/transactions and no demo company |
 | Journals | generated `form`, generated `data-table`, `approval-banner`, product-domain `ui/src/journal-lines.ts` (reuses generated split math) | filtered/paginated list (status/account/date/search), composer with real account pickers + balanced exact split lines, edit existing draft (`PATCH` + `expectedVersion`), create/update draft, approve/post/reverse/void/copy, attachment metadata count/digest display, closed-period warning + `E_PERIOD_CLOSED` mapping, sure-document journal-register voucher print/download |
 | Register | generated `form`, generated `data-table` | account running balance with account picker, date/status filters and journal drill-down rows |
 | Trial Balance | generated `form`, generated `data-table`, generated `approval-banner` | exact rational debit/credit columns, balanced proof, currency/as-of/include-zero/pending, HTML/CSV/JSON download + scoped print view/Reports link |
@@ -351,7 +351,7 @@ update) sends its old `expectedVersion`; the server fails with HTTP 409
 `scripts/package-sea.mjs` uses `@shing.wong/sure-wasm-helper/packager` to build
 the real single-file SEA binary (`linux-x64` and, when run on Windows,
 `win32-x64` / `sure-accounting.exe`) bundling the CLI/server, `core.wasm`, the
-SQLite built-in, `sure-store`'s contract JSON, all 7 `catalog/coa/*.json`
+SQLite built-in, `sure-store`'s contract JSON, all 8 `catalog/coa/*.json`
 templates, and the built UI assets. The packaged prelude extracts assets to a
 content-addressed cache and exports `SURE_APP_UI_DIR` / `SURE_APP_CORE_WASM`;
 `sea-entry.mjs` maps server flags to `serve`, points `SURE_STORE_CONTRACTS` at

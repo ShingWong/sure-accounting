@@ -22,7 +22,7 @@ An agentic-friendly, multi-platform double-entry accounting system built on the
 
 - **Core ledger (Phases 3–4A):** canonical JSON schemas, checked `i64` rational
   `core.wasm` (zero host imports), SQLite/Turso/PostgreSQL storage through
-  `sure-store`, GL/COA/journal/period/register/trial-balance workflows, 7 MIT
+  `sure-store`, GL/COA/journal/period/register/trial-balance workflows, 8 MIT
   COA templates, clean-room GnuCash XML/SQLite interchange, and lazy opt-in
   auth/MFA/RBAC/SoD/lease locks via `sure-state`.
 - **Web UI and packaging (Phase 4B + RC2 workbenches + Stage 1–4 QBO UX):**

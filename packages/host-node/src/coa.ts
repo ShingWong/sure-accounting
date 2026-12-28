@@ -83,6 +83,7 @@ const TEMPLATE_IDS = [
   "us-freelancer-sole-prop",
   "personal-common",
   "holding-multi-entity",
+  "us-premium-finance-gaap",
 ] as const;
 
 export function coaCatalogDir(): string {

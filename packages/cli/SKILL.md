@@ -127,7 +127,7 @@ export live in a separate lazy module loaded only by `gnucash import` /
 | `db.status` | Report engine, schema version, modules, expected tables and actual introspected tables. |
 | `company.list` | List active companies (including orphaned book companies and the `isDemo` flag) visible to the session. |
 | `company.create` | Create a company with validated id/slug, legal name, base currency and fiscal-year start month without overwriting existing companies. |
-| `coa.list` | List the 7 clean-room MIT sample COA templates in `catalog/coa/`. |
+| `coa.list` | List the 8 clean-room MIT sample COA templates in `catalog/coa/`. |
 | `coa.apply` | Idempotently apply a COA template to the active book (atomic hierarchy creation). |
 | `account.add` | Add an account with code, name, type, parent, normal balance, placeholder/hidden flags. |
 | `account.list` | List accounts in the active book with code/type/archived filters. |

@@ -367,10 +367,10 @@ DDL and `SchemaInfo`:
 
 ## 8. Phase 4A Implementation & Clean-Room GnuCash Bridge Scope
 
-- **COA catalog (`catalog/coa/*.json`):** 7 MIT clean-room templates
+- **COA catalog (`catalog/coa/*.json`):** 8 MIT clean-room templates
   (`us-small-business-gaap`, `us-saas-tech`, `us-retail-inventory`,
   `us-nonprofit-501c3`, `us-freelancer-sole-prop`, `personal-common`,
-  `holding-multi-entity`) carrying `id`, name, description, optional currency,
+  `holding-multi-entity`, `us-premium-finance-gaap`) carrying `id`, name, description, optional currency,
   and hierarchical `accounts[]` (`code`, `name`, `accountType`, `parentCode`,
   `normalBalance`, `placeholder`, `hidden`, `description`). Every template is
   validated in `packages/host-node/src/coa.ts` and applied atomically and
