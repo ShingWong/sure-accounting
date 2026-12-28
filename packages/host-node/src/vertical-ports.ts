@@ -327,12 +327,12 @@ export function createVerticalHostPorts(options: VerticalHostPortsOptions): Read
         const p = (index: number) => placeholderFor(directExecutor as never, index);
         const statuses = [...(scope.statuses ?? ["posted"])];
         if (statuses.length === 0) return { bookId, asOf: scope.asOf ?? null, statuses, accounts: [], total: { num: "0", denom: "1" }, totalDebit: { num: "0", denom: "1" }, totalCredit: { num: "0", denom: "1" }, difference: { num: "0", denom: "1" }, balanced: true };
-        const splitParams: unknown[] = [companyId, bookId, ...statuses];
+        const splitParams: unknown[] = [companyId, bookId];
         const statusMarks = statuses.map((status, index) => {
           splitParams.push(status);
           return p(index + 3);
         });
-        let splitSql = `SELECT s.account_id, s.value_num, s.value_denom FROM splits s JOIN transactions t ON t.id = s.tx_id WHERE t.company_id = ${p(1)} AND s.company_id = ${p(1)} AND t.book_id = ${p(2)} AND t.status IN (${statusMarks.join(", ")})`;
+        let splitSql = `SELECT s.account_id, s.value_num, s.value_denom FROM splits s JOIN transactions t ON t.id = s.tx_id WHERE t.company_id = ${p(1)} AND s.company_id = t.company_id AND t.book_id = ${p(2)} AND t.status IN (${statusMarks.join(", ")})`;
         if (scope.asOf) {
           splitParams.push(scope.asOf);
           splitSql += ` AND t.post_date <= ${p(splitParams.length)}`;
@@ -383,7 +383,7 @@ export function createVerticalHostPorts(options: VerticalHostPortsOptions): Read
           asOf: scope.asOf ?? null,
           statuses,
           accounts,
-          total: { num: totalDebit.num - totalCredit.num, denom: totalDebit.denom },
+          total: difference,
           totalDebit,
           totalCredit,
           difference,

@@ -656,7 +656,7 @@ test("P0a R5/F5: PostgreSQL RC6 migration uses dynamic pg_constraint discovery a
     const rows = await driver.query(`SELECT id, role FROM "company_memberships" ORDER BY id`);
     assert.deepEqual(rows.map((row) => [String(row.id), String(row.role)]), [["m1", "bookkeeper"], ["m2", "controller"]]);
     const constraints = await driver.query(
-      `SELECT pg_get_constraintdef(c.oid) AS def FROM pg_constraint c JOIN pg_class t ON t.oid = c.conrelid WHERE t.relname = 'company_memberships' AND c.contype = 'c'`,
+      `SELECT pg_get_constraintdef(c.oid) AS def FROM pg_constraint c JOIN pg_class t ON t.oid = c.conrelid JOIN pg_namespace n ON n.oid = t.relnamespace WHERE t.relname = 'company_memberships' AND n.nspname = current_schema() AND c.contype = 'c'`,
     );
     assert.ok(
       constraints.some((row) => String(row.def).includes("[a-z][a-z0-9_]")),

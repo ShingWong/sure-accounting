@@ -2421,6 +2421,9 @@ async function handleRequest(state: ServerState, req: IncomingMessage, res: Serv
         return true;
       }
       if (method === "POST" && !scopeId) {
+        if (membership.revoked_at !== null && membership.revoked_at !== undefined) {
+          throw new AccountingError("E_CONFLICT", "cannot add assignment-level scopes to a revoked membership");
+        }
         const body = await readJsonBody(req);
         const scopeKey = asString(body.scopeKey ?? body.key, "scopeKey")!;
         const scopeValue = asString(body.scopeValue ?? body.value, "scopeValue")!;

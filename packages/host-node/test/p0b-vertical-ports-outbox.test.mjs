@@ -942,6 +942,23 @@ test("P0b service-principal HTTP auth, strict WORM rollback, human separation, r
     method: "DELETE",
   });
   assert.equal(scopeDeleted.status, 200, scopeDeleted.text);
+  await rotatingAuth.revokeRole({
+    companyId: "sp-co",
+    userId: portalUser.id,
+    role: "testv_portal",
+    actorId: ownerId,
+  });
+  const revokedScopeAdd = await ownerClient.request(scopesPath, {
+    method: "POST",
+    body: { scopeKey: "branch_id", scopeValue: "B2" },
+  });
+  assert.equal(revokedScopeAdd.status, 409, revokedScopeAdd.text);
+  assert.equal(revokedScopeAdd.body.code, "E_CONFLICT");
+  const scopesAfterRevoke = await adminDriver.query(
+    `SELECT id FROM user_role_scopes WHERE membership_id = ?`,
+    [dummyMembership.id],
+  );
+  assert.equal(scopesAfterRevoke.length, 0);
   const scopeAudits = await adminDriver.query(
     `SELECT event_type FROM audit_events WHERE company_id = 'sp-co' AND event_type IN ('user.scope_added', 'user.scope_removed')`,
   );
@@ -1380,6 +1397,323 @@ test("P0b Mode A dummy HTTP routes: atomic widget+GL post, fault/WORM rollback, 
   const disabledRoute = await ownerClient.request("/api/v/dummy/widgets?branch_id=B1");
   assert.equal(disabledRoute.status, 403, disabledRoute.text);
   assert.equal(disabledRoute.body.code, "E_MODULE_DISABLED");
+});
+
+test("P0b REV-P0b-001: lease-loss guard, company-scoped dead-letter replay, permanent dead-letter codes, probe attempt count", async (t) => {
+  const dir = tempDir(t);
+  const driver = await openDriver({ engine: "sqlite", path: join(dir, "rev001.db") });
+  t.after(() => driver.close());
+  const seeded = await seedCompany(driver, "rev-a");
+  const other = await seedCompany(driver, "rev-b");
+  const enqueue = async (company, bookId, suffix, nowDate = new Date("2026-02-01T00:00:00.000Z")) => {
+    const input = canonicalJournal(company, bookId, {
+      sourceEventId: `rev1-evt-${suffix}`,
+      idempotencyKey: `rev1-idem-${suffix}`,
+    });
+    return runInExecutionContext(
+      driver,
+      { companyId: company, bookId, actorId: "actor", now: nowDate },
+      (ctx) => enqueueOutboxJournal(ctx, input),
+    );
+  };
+
+  // Worker 1 holds lease 1. Worker 2 reclaims and posts while Worker 1 is in flight.
+  const stale = await enqueue(seeded.companyId, seeded.bookId, "stale");
+  const claimedStale = (
+    await claimOutboxBatch(driver, {
+      workerId: "worker-1",
+      leaseMs: 1_000,
+      limit: 10,
+      now: new Date("2026-02-01T00:00:00.000Z"),
+    })
+  ).find((entry) => entry.id === stale.id);
+  assert.ok(claimedStale);
+  const staleAdapter = {
+    async postJournal() {
+      await driver.execute(
+        `UPDATE vertical_accounting_outbox SET status = 'posted', remote_tx_id = 'worker-2-tx', posted_at = ?, attempts = 2, lease_owner = NULL, lease_expires_at = NULL WHERE id = ?`,
+        ["2026-02-01T00:02:00.000Z", stale.id],
+      );
+      throw new Error("simulated Worker 1 timeout after lease expiry");
+    },
+    async getJournalByIdempotencyKey() {
+      return null;
+    },
+  };
+  await assert.rejects(
+    () =>
+      processOutboxEntry(driver, claimedStale, staleAdapter, {
+        workerId: "worker-1",
+        now: new Date("2026-02-01T00:01:00.000Z"),
+      }),
+    expectErrorCode("E_CONFLICT"),
+  );
+  const staleRow = (
+    await driver.query(
+      `SELECT status, remote_tx_id, lease_owner FROM vertical_accounting_outbox WHERE id = ?`,
+      [stale.id],
+    )
+  )[0];
+  assert.equal(String(staleRow.status), "posted");
+  assert.equal(String(staleRow.remote_tx_id), "worker-2-tx");
+  assert.equal(staleRow.lease_owner, null);
+
+  // Cross-company dead-letter replay is rejected with 404 E_NOT_FOUND.
+  const foreign = await enqueue(other.companyId, other.bookId, "foreign");
+  await driver.execute(
+    `UPDATE vertical_accounting_outbox SET status = 'dead_letter', last_error_code = 'E_CONFLICT' WHERE id = ?`,
+    [foreign.id],
+  );
+  await assert.rejects(
+    () =>
+      runInExecutionContext(
+        driver,
+        { companyId: seeded.companyId, bookId: seeded.bookId, actorId: "admin-a", now: new Date("2026-02-02T00:00:00.000Z") },
+        (ctx) => replayDeadLetterEntry(ctx, { entryId: foreign.id, mfaVerified: true }),
+      ),
+    expectErrorCode("E_NOT_FOUND"),
+  );
+  const stillDead = (
+    await driver.query(`SELECT status FROM vertical_accounting_outbox WHERE id = ?`, [foreign.id])
+  )[0];
+  assert.equal(String(stillDead.status), "dead_letter");
+  const replayedFromOwner = await runInExecutionContext(
+    driver,
+    { companyId: other.companyId, bookId: other.bookId, actorId: "admin-b", now: new Date("2026-02-02T00:00:00.000Z") },
+    (ctx) => replayDeadLetterEntry(ctx, { entryId: foreign.id, mfaVerified: true }),
+  );
+  assert.equal(replayedFromOwner.status, "pending");
+
+  // Park all non-terminal rows before testing one claimed entry per permanent code.
+  await driver.execute(
+    `UPDATE vertical_accounting_outbox SET status = 'posted', lease_owner = NULL, lease_expires_at = NULL WHERE status IN ('pending', 'failed', 'sending')`,
+  );
+  const permanentCodes = [
+    "E_ACCOUNT_NOT_FOUND",
+    "E_ACCOUNT_ARCHIVED",
+    "E_PLACEHOLDER_ACCOUNT",
+    "E_UNBALANCED_TX",
+    "E_PERIOD_CLOSED",
+  ];
+  for (const [index, code] of permanentCodes.entries()) {
+    const entry = await enqueue(
+      seeded.companyId,
+      seeded.bookId,
+      `perm-${index}`,
+      new Date("2026-02-03T00:00:00.000Z"),
+    );
+    const workerId = `perm-worker-${index}`;
+    const claimed = (
+      await claimOutboxBatch(driver, {
+        workerId,
+        leaseMs: 10_000,
+        limit: 10,
+        now: new Date("2026-02-03T00:00:00.000Z"),
+      })
+    ).find((item) => item.id === entry.id);
+    assert.ok(claimed, `claim target for ${code}`);
+    const processed = await processOutboxEntry(
+      driver,
+      claimed,
+      {
+        async postJournal() {
+          throw new AccountingError(code, `permanent ${code}`);
+        },
+        async getJournalByIdempotencyKey() {
+          return null;
+        },
+      },
+      { workerId, now: new Date("2026-02-03T00:00:00.000Z"), maxAttempts: 10 },
+    );
+    assert.equal(processed.status, "dead_letter", `${code} must dead-letter immediately`);
+    assert.equal(processed.lastErrorCode, code);
+    assert.equal(processed.attempts, 1);
+  }
+
+  // probeRemote permanent catch must persist attemptNumber, not the stale entry.attempts.
+  const probe = await enqueue(
+    seeded.companyId,
+    seeded.bookId,
+    "probe-attempt",
+    new Date("2026-02-04T00:00:00.000Z"),
+  );
+  await driver.execute(
+    `UPDATE vertical_accounting_outbox SET status = 'sending', attempts = 1, lease_owner = 'probe-worker', lease_expires_at = '2026-02-04T01:00:00.000Z', updated_at = '2026-02-04T00:00:00.000Z' WHERE id = ?`,
+    [probe.id],
+  );
+  const probeResult = await processOutboxEntry(
+    driver,
+    { ...probe, attempts: 1 },
+    {
+      async postJournal() {
+        throw new Error("probe should short-circuit before POST");
+      },
+      async getJournalByIdempotencyKey() {
+        throw new AccountingError("E_ACCOUNT_NOT_FOUND", "probe account missing");
+      },
+    },
+    { workerId: "probe-worker", now: new Date("2026-02-04T00:00:00.000Z"), maxAttempts: 10 },
+  );
+  assert.equal(probeResult.status, "dead_letter");
+  assert.equal(probeResult.lastErrorCode, "E_ACCOUNT_NOT_FOUND");
+  assert.equal(probeResult.attempts, 2);
+});
+
+test("P0b REV-P0b-002: getTrialBalance direct transaction executor binding and exact rational totals", async (t) => {
+  const dir = tempDir(t);
+  const driver = await openDriver({ engine: "sqlite", path: join(dir, "rev002.db") });
+  t.after(() => driver.close());
+  const seeded = await seedCompany(driver, "tbv-co");
+  for (const [index, entryDate, amount] of [
+    [1, "2026-02-15", "12.50"],
+    [2, "2026-03-15", "7.25"],
+  ]) {
+    const input = canonicalJournal(seeded.companyId, seeded.bookId, {
+      sourceEventId: `tbv-evt-${index}`,
+      idempotencyKey: `tbv-idem-${index}`,
+      entryDate,
+      splits: [
+        { accountCode: "1000", direction: "debit", amount },
+        { accountCode: "4000", direction: "credit", amount },
+      ],
+    });
+    await runInExecutionContext(
+      driver,
+      { companyId: seeded.companyId, bookId: seeded.bookId, actorId: "actor", now: new Date("2026-02-01T00:00:00.000Z") },
+      (ctx) =>
+        postServiceJournalInTransaction(ctx, input, {
+          store: seeded.store,
+          servicePrincipalId: "sp-tb",
+          expectedCompanyId: seeded.companyId,
+          expectedBookId: seeded.bookId,
+          expectedVerticalId: "dummy",
+          wormSchema: false,
+          wormAppendHook: () => ({
+            entryHash: createHash("sha256").update(`tbv-worm-${input.idempotencyKey}`).digest("hex"),
+          }),
+        }),
+    );
+  }
+  const manifest = validateVerticalManifest({
+    compatibility: {
+      manifestVersion: 1,
+      minHostApiVersion: "1.0.0",
+      maxHostApiVersion: "1.9.9",
+      requiredCapabilities: ["ledger.read"],
+    },
+    id: "tbv",
+    packageName: "@example/tbv",
+    version: "1.0.0",
+    commitSha: "abcdef1",
+    sourceUrl: "https://example.invalid/tbv",
+    license: "MIT",
+    schemaVersion: 1,
+    displayName: "Trial Balance Test",
+    tablePrefix: "tbv_",
+    requiredCoreModules: ["auth"],
+    tables: [
+      {
+        name: "tbv_items",
+        module: "tbv",
+        description: "Trial balance test table",
+        columns: [
+          { name: "id", type: "text", primaryKey: true },
+          { name: "company_id", type: "text" },
+        ],
+      },
+    ],
+    rbac: {
+      actions: ["tbv:read"],
+      roles: [
+        {
+          id: "tbv_reader",
+          audience: "internal",
+          actions: ["tbv:read"],
+          unscopedInternal: true,
+          sodPairs: [],
+          mfaStepUpActions: [],
+        },
+      ],
+      userScopeFields: [],
+    },
+    routes: { apiPrefix: "/api/v/tbv" },
+    reports: [],
+    coaTemplates: [],
+  });
+  const rational = (value) => ({ num: String(value.num), denom: String(value.denom) });
+  const comparable = (report) => ({
+    bookId: report.bookId,
+    asOf: report.asOf,
+    statuses: [...report.statuses],
+    accounts: report.accounts
+      .filter((account) => BigInt(account.value.num) !== 0n)
+      .map((account) => ({
+        accountId: account.accountId,
+        code: account.code,
+        value: rational(account.value),
+        debit: rational(account.debit),
+        credit: rational(account.credit),
+      })),
+    total: rational(report.total),
+    totalDebit: rational(report.totalDebit),
+    totalCredit: rational(report.totalCredit),
+    difference: rational(report.difference),
+    balanced: report.balanced,
+  });
+  const recent = await runInExecutionContext(
+    driver,
+    { companyId: seeded.companyId, bookId: seeded.bookId, actorId: "actor" },
+    (ctx) =>
+      createVerticalHostPorts({
+        manifest,
+        driver,
+        store: seeded.store,
+        auth: null,
+        effectiveModules: { inventory: false, payroll: false, projects: false, selfEmployedTax: false, verticals: {} },
+        companyId: seeded.companyId,
+        bookId: seeded.bookId,
+        actorId: "actor",
+        executor: ctx.tx,
+      }).ledgerRead.getTrialBalance({ asOf: "2026-02-28" }),
+  );
+  const expectedRecent = await seeded.store.trialBalanceReport({
+    companyId: seeded.companyId,
+    bookId: seeded.bookId,
+    statuses: ["posted"],
+    asOf: "2026-02-28",
+  });
+  assert.deepEqual(comparable(recent), comparable(expectedRecent));
+  assert.deepEqual(recent.total, recent.difference);
+
+  const multiStatus = await runInExecutionContext(
+    driver,
+    { companyId: seeded.companyId, bookId: seeded.bookId, actorId: "actor" },
+    (ctx) =>
+      createVerticalHostPorts({
+        manifest,
+        driver,
+        store: seeded.store,
+        auth: null,
+        effectiveModules: { inventory: false, payroll: false, projects: false, selfEmployedTax: false, verticals: {} },
+        companyId: seeded.companyId,
+        bookId: seeded.bookId,
+        actorId: "actor",
+        executor: ctx.tx,
+      }).ledgerRead.getTrialBalance({
+        asOf: "2026-02-28",
+        statuses: ["posted", "draft"],
+        currencyId: seeded.currencyId,
+      }),
+  );
+  const expectedMultiStatus = await seeded.store.trialBalanceReport({
+    companyId: seeded.companyId,
+    bookId: seeded.bookId,
+    statuses: ["posted", "draft"],
+    asOf: "2026-02-28",
+    currencyId: seeded.currencyId,
+  });
+  assert.deepEqual(comparable(multiStatus), comparable(expectedMultiStatus));
+  assert.deepEqual(multiStatus.total, multiStatus.difference);
 });
 
 test("P0b UI vertical mount + portalShell support and Flag-OFF zero-byte proof", () => {

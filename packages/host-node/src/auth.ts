@@ -426,7 +426,7 @@ async function verifyPassword(password: string, stored: string): Promise<boolean
 const SERVICE_SECRET_PREFIX = "sa_sp_";
 const SERVICE_KEY_ID_RE = /^[A-Za-z0-9_-]{8,64}$/;
 const SERVICE_SECRET_RE = /^[A-Za-z0-9_-]{16,256}$/;
-const DUMMY_SERVICE_SECRET_HASH = `${"0".repeat(32)}:${"0".repeat(128)}`;
+const DUMMY_SERVICE_SECRET_HASH = "scrypt$" + "0".repeat(32) + "$" + "0".repeat(128);
 
 async function hashServiceSecret(secret: string): Promise<string> {
   const salt = randomBytes(16).toString("hex");

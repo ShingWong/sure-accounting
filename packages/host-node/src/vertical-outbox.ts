@@ -377,14 +377,23 @@ function errorCode(error: unknown): string {
   return "E_OUTBOX_DEAD_LETTER";
 }
 
+const PERMANENT_OUTBOX_CODES = new Set([
+  "E_CLI_ARGS",
+  "E_AUTH_DENIED",
+  "E_CONFLICT",
+  "E_MODULE_DISABLED",
+  "E_ACCOUNT_NOT_FOUND",
+  "E_ACCOUNT_ARCHIVED",
+  "E_PLACEHOLDER_ACCOUNT",
+  "E_UNBALANCED_TX",
+  "E_PERIOD_CLOSED",
+]);
+
 function isPermanentError(error: unknown): boolean {
   const status = errorStatus(error);
-  if (status !== undefined && [400, 403, 409, 422].includes(status)) return true;
-  if (error instanceof AccountingError) {
-    return ["E_CLI_ARGS", "E_AUTH_DENIED", "E_CONFLICT", "E_MODULE_DISABLED"].includes(error.code);
-  }
-  const code = errorCode(error);
-  return ["E_CLI_ARGS", "E_AUTH_DENIED", "E_CONFLICT", "E_MODULE_DISABLED"].includes(code);
+  if (status !== undefined && [400, 403, 404, 409, 422].includes(status)) return true;
+  if (error instanceof AccountingError && PERMANENT_OUTBOX_CODES.has(error.code)) return true;
+  return PERMANENT_OUTBOX_CODES.has(errorCode(error));
 }
 
 function isAmbiguousError(error: unknown): boolean {
@@ -431,23 +440,35 @@ export async function processOutboxEntry(
   const baseBackoffMs = Math.max(0, Math.trunc(options.baseBackoffMs ?? 1000));
   const p = (index: number) => placeholderFor(driver, index);
   const attemptNumber = entry.attempts + 1;
-  await driver.execute(
-    `UPDATE vertical_accounting_outbox SET attempts = attempts + 1, updated_at = ${p(1)} WHERE id = ${p(2)}`,
-    [nowIso, entry.id] as never[],
+  const assertLeaseUpdate = (result: { readonly affectedRows: number }, operation: string): void => {
+    if (result.affectedRows !== 1) {
+      throw new AccountingError(
+        "E_CONFLICT",
+        `outbox lease lost before ${operation}`,
+        { entryId: entry.id, workerId },
+      );
+    }
+  };
+  const beginResult = await driver.execute(
+    `UPDATE vertical_accounting_outbox SET attempts = attempts + 1, updated_at = ${p(1)} WHERE id = ${p(2)} AND status = 'sending' AND lease_owner = ${p(3)}`,
+    [nowIso, entry.id, workerId] as never[],
   );
+  assertLeaseUpdate(beginResult, "attempt start");
 
   const markPosted = async (remoteTxId: string, attempts = attemptNumber): Promise<OutboxEntry> => {
-    await driver.execute(
-      `UPDATE vertical_accounting_outbox SET status = 'posted', remote_tx_id = ${p(1)}, posted_at = ${p(2)}, attempts = ${p(3)}, lease_owner = NULL, lease_expires_at = NULL, last_error_code = NULL, last_error_message = NULL, updated_at = ${p(4)} WHERE id = ${p(5)}`,
-      [remoteTxId, nowIso, attempts, nowIso, entry.id] as never[],
+    const result = await driver.execute(
+      `UPDATE vertical_accounting_outbox SET status = 'posted', remote_tx_id = ${p(1)}, posted_at = ${p(2)}, attempts = ${p(3)}, lease_owner = NULL, lease_expires_at = NULL, last_error_code = NULL, last_error_message = NULL, updated_at = ${p(4)} WHERE id = ${p(5)} AND status = 'sending' AND lease_owner = ${p(6)}`,
+      [remoteTxId, nowIso, attempts, nowIso, entry.id, workerId] as never[],
     );
+    assertLeaseUpdate(result, "mark posted");
     return loadOutboxRow(driver, entry.id);
   };
   const markDeadLetter = async (code: string, message: string, attempts = attemptNumber): Promise<OutboxEntry> => {
-    await driver.execute(
-      `UPDATE vertical_accounting_outbox SET status = 'dead_letter', attempts = ${p(1)}, lease_owner = NULL, lease_expires_at = NULL, last_error_code = ${p(2)}, last_error_message = ${p(3)}, updated_at = ${p(4)} WHERE id = ${p(5)}`,
-      [attempts, code, message.slice(0, 1000), nowIso, entry.id] as never[],
+    const result = await driver.execute(
+      `UPDATE vertical_accounting_outbox SET status = 'dead_letter', attempts = ${p(1)}, lease_owner = NULL, lease_expires_at = NULL, last_error_code = ${p(2)}, last_error_message = ${p(3)}, updated_at = ${p(4)} WHERE id = ${p(5)} AND status = 'sending' AND lease_owner = ${p(6)}`,
+      [attempts, code, message.slice(0, 1000), nowIso, entry.id, workerId] as never[],
     );
+    assertLeaseUpdate(result, "mark dead_letter");
     return loadOutboxRow(driver, entry.id);
   };
   const markRetry = async (error: unknown, attempts = attemptNumber): Promise<OutboxEntry> => {
@@ -456,10 +477,11 @@ export async function processOutboxEntry(
     if (attempts >= maxAttempts) return markDeadLetter(code, message, attempts);
     const delay = baseBackoffMs * 2 ** Math.max(0, attempts - 1);
     const nextAttempt = new Date(nowDate.getTime() + delay).toISOString();
-    await driver.execute(
-      `UPDATE vertical_accounting_outbox SET status = 'failed', attempts = ${p(1)}, next_attempt_at = ${p(2)}, lease_owner = NULL, lease_expires_at = NULL, last_error_code = ${p(3)}, last_error_message = ${p(4)}, updated_at = ${p(5)} WHERE id = ${p(6)}`,
-      [attempts, nextAttempt, code, message.slice(0, 1000), nowIso, entry.id] as never[],
+    const result = await driver.execute(
+      `UPDATE vertical_accounting_outbox SET status = 'failed', attempts = ${p(1)}, next_attempt_at = ${p(2)}, lease_owner = NULL, lease_expires_at = NULL, last_error_code = ${p(3)}, last_error_message = ${p(4)}, updated_at = ${p(5)} WHERE id = ${p(6)} AND status = 'sending' AND lease_owner = ${p(7)}`,
+      [attempts, nextAttempt, code, message.slice(0, 1000), nowIso, entry.id, workerId] as never[],
     );
+    assertLeaseUpdate(result, "mark retry");
     return loadOutboxRow(driver, entry.id);
   };
 
@@ -475,7 +497,7 @@ export async function processOutboxEntry(
       if (isPermanentError(error)) {
         return {
           found: true,
-          result: await markDeadLetter(errorCode(error), error instanceof Error ? error.message : String(error), entry.attempts),
+          result: await markDeadLetter(errorCode(error), error instanceof Error ? error.message : String(error), attemptNumber),
         };
       }
       return { found: true, result: await markRetry(error, attemptNumber) };
@@ -562,8 +584,8 @@ export async function replayDeadLetterEntry(
   }
   const p = (index: number) => placeholderFor(ctx.tx as never, index);
   const rows = await ctx.tx.query(
-    `SELECT * FROM vertical_accounting_outbox WHERE id = ${p(1)} LIMIT 1`,
-    [input.entryId],
+    `SELECT * FROM vertical_accounting_outbox WHERE id = ${p(1)} AND company_id = ${p(2)} LIMIT 1`,
+    [input.entryId, ctx.companyId] as never[],
   );
   const row = rows[0];
   if (!row) throw new AccountingError("E_NOT_FOUND", `outbox entry "${input.entryId}" not found`);
@@ -572,8 +594,8 @@ export async function replayDeadLetterEntry(
   }
   const nowIso = new Date(ctx.now).toISOString();
   await ctx.tx.execute(
-    `UPDATE vertical_accounting_outbox SET status = 'pending', attempts = 0, next_attempt_at = ${p(1)}, lease_owner = NULL, lease_expires_at = NULL, last_error_code = NULL, last_error_message = NULL, updated_at = ${p(2)} WHERE id = ${p(3)} AND status = 'dead_letter'`,
-    [nowIso, nowIso, input.entryId] as never[],
+    `UPDATE vertical_accounting_outbox SET status = 'pending', attempts = 0, next_attempt_at = ${p(1)}, lease_owner = NULL, lease_expires_at = NULL, last_error_code = NULL, last_error_message = NULL, updated_at = ${p(2)} WHERE id = ${p(3)} AND company_id = ${p(4)} AND status = 'dead_letter'`,
+    [nowIso, nowIso, input.entryId, ctx.companyId] as never[],
   );
   await appendAuditEventInTransaction(ctx.tx, {
     companyId: String(row.company_id),
