@@ -159,6 +159,7 @@ interface StandaloneSessionRecord {
   verticalId: string;
   roles: string[];
   scopes: Record<string, string[]>;
+  roleScopes: Record<string, Record<string, string[]>>;
   portalOnly: boolean;
   mfaVerified: boolean;
   mfaVerifiedAt: number | null;
@@ -630,6 +631,18 @@ function normalizeRoles(value: unknown): string[] {
   return [...new Set(value.filter((entry): entry is string => typeof entry === "string" && entry.trim() !== "").map((entry) => entry.trim()))];
 }
 
+function normalizeRoleScopes(value: unknown): Record<string, Record<string, string[]>> {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return {};
+  const out: Record<string, Record<string, string[]>> = {};
+  for (const [roleId, rawScopes] of Object.entries(value as Record<string, unknown>)) {
+    if (!roleId || !rawScopes || typeof rawScopes !== "object" || Array.isArray(rawScopes)) continue;
+    const scopes = normalizeScopes(rawScopes);
+    if (Object.keys(scopes).length > 0) out[roleId] = scopes;
+    else out[roleId] = {};
+  }
+  return out;
+}
+
 function normalizeRequestedScope(resourceScope: Record<string, unknown>): Map<string, string[]> {
   const out = new Map<string, string[]>();
   for (const [key, raw] of Object.entries(resourceScope ?? {})) {
@@ -680,10 +693,11 @@ function authorizeManifestLocal(
       );
     }
     if (!role.unscopedInternal) {
+      const roleScopeMap = session.roleScopes[role.id] ?? {};
       let ok = true;
       for (const requiredKey of requiredScopeKeys) {
         const requested = requestedByKey.get(requiredKey);
-        const allowed = session.scopes[requiredKey];
+        const allowed = roleScopeMap[requiredKey];
         if (!requested || requested.length === 0 || !allowed || requested.some((value) => !allowed.includes(value))) {
           ok = false;
           break;
@@ -691,7 +705,7 @@ function authorizeManifestLocal(
       }
       if (!ok) continue;
       for (const [key, values] of requestedByKey) {
-        const allowed = session.scopes[key];
+        const allowed = roleScopeMap[key];
         if (!allowed || values.some((value) => !allowed.includes(value))) {
           ok = false;
           break;
@@ -1048,6 +1062,12 @@ export async function startStandaloneVerticalHost(
       },
       nowSec: number,
     ): Promise<Record<string, unknown>> => {
+      const authorizingRoles = manifest.rbac.roles
+        .filter((role) => role.actions.includes(payload.requestedAction))
+        .map((role) => role.id);
+      const unscopedRoles = manifest.rbac.roles
+        .filter((role) => role.actions.includes(payload.requestedAction) && role.unscopedInternal === true)
+        .map((role) => role.id);
       return await postJsonToHost(
         sso,
         sso.ssoCheckUrl,
@@ -1060,6 +1080,8 @@ export async function startStandaloneVerticalHost(
           requireMfa: payload.requireMfa,
           mfaMaxAgeSeconds: sso.mfaMaxAgeSeconds,
           sessionMfaVerifiedAt: session.mfaVerified === true ? session.mfaVerifiedAt : null,
+          authorizingRoles,
+          unscopedRoles,
           mode: payload.mode,
         },
         "sso-check",
@@ -1071,8 +1093,38 @@ export async function startStandaloneVerticalHost(
       if (result.scopes && typeof result.scopes === "object" && !Array.isArray(result.scopes)) {
         session.scopes = normalizeScopes(result.scopes);
       }
+      if (result.roleScopes && typeof result.roleScopes === "object" && !Array.isArray(result.roleScopes)) {
+        session.roleScopes = normalizeRoleScopes(result.roleScopes);
+      }
       if (typeof result.portalOnly === "boolean") session.portalOnly = result.portalOnly;
       session.lastCheckedAt = nowMs;
+    };
+
+    const refreshSessionFromHost = async (
+      session: StandaloneSessionRecord,
+      nowDate: Date,
+    ): Promise<boolean> => {
+      const result = await postJsonToHost(
+        sso,
+        sso.ssoCheckUrl,
+        {
+          sub: session.userId,
+          companyId: session.companyId,
+          verticalId: manifest.id,
+          requireMfa: false,
+          mfaMaxAgeSeconds: sso.mfaMaxAgeSeconds,
+          sessionMfaVerifiedAt: session.mfaVerified === true ? session.mfaVerifiedAt : null,
+          mode: "standard",
+        },
+        "sso-check",
+      );
+      if (result.allowed !== true) {
+        session.revoked = true;
+        sessions.delete(session.tokenHash);
+        return false;
+      }
+      updateSessionFromCheck(session, result, nowDate.getTime());
+      return true;
     };
 
     const ensureActiveSession = async (
@@ -1108,6 +1160,7 @@ export async function startStandaloneVerticalHost(
             companyId: session.companyId,
             roles: [...session.roles],
             scopes: session.scopes,
+            roleScopes: session.roleScopes,
             mfaVerified: session.mfaVerified,
             mfaVerifiedAt: session.mfaVerifiedAt,
           },
@@ -1220,7 +1273,15 @@ export async function startStandaloneVerticalHost(
         return;
       }
       if (method === "GET" && pathname === "/api/session") {
-        const loaded = getSession(req);
+        let loaded = getSession(req);
+        if (
+          loaded &&
+          sso.ssoCheckUrl &&
+          sso.now().getTime() - loaded.session.lastCheckedAt > sso.fallbackCheckIntervalMs
+        ) {
+          const live = await refreshSessionFromHost(loaded.session, sso.now());
+          if (!live) loaded = null;
+        }
         const sessionInfo = loaded
           ? {
               authenticated: true,
@@ -1229,6 +1290,7 @@ export async function startStandaloneVerticalHost(
               companyId: loaded.session.companyId,
               roles: [...loaded.session.roles],
               scopes: loaded.session.scopes,
+              roleScopes: loaded.session.roleScopes,
               portalOnly: loaded.session.portalOnly,
               verticalId: manifest.id,
               mfaVerified: loaded.session.mfaVerified,
@@ -1243,6 +1305,7 @@ export async function startStandaloneVerticalHost(
               companyId: null,
               roles: [],
               scopes: {},
+              roleScopes: {},
               portalOnly: false,
               verticalId: manifest.id,
               mfaVerified: false,
@@ -1260,6 +1323,12 @@ export async function startStandaloneVerticalHost(
         }
         const loaded = getSession(req);
         if (loaded) {
+          const header = req.headers["x-csrf-token"];
+          const supplied = Array.isArray(header) ? header[0] : header;
+          if (!supplied || !safeEqualText(supplied, loaded.session.csrfToken)) {
+            sendStandaloneJson(res, 403, { ok: false, code: "E_AUTH_DENIED", error: "missing or invalid CSRF token" });
+            return;
+          }
           loaded.session.revoked = true;
           sessions.delete(loaded.session.tokenHash);
         }
@@ -1332,6 +1401,11 @@ export async function startStandaloneVerticalHost(
           const nowMs = nowDate.getTime();
           const token = randomBytes(32).toString("base64url");
           const csrfToken = randomBytes(24).toString("hex");
+          let roleScopes = normalizeRoleScopes(claims.roleScopes);
+          if (Object.keys(roleScopes).length === 0 && claims.roles.length === 1) {
+            const flatScopes = normalizeScopes(claims.scopes);
+            if (Object.keys(flatScopes).length > 0) roleScopes = { [claims.roles[0]!]: flatScopes };
+          }
           const session: StandaloneSessionRecord = {
             tokenHash: tokenHash(token),
             csrfToken,
@@ -1340,6 +1414,7 @@ export async function startStandaloneVerticalHost(
             verticalId: claims.verticalId,
             roles: [...claims.roles],
             scopes: normalizeScopes(claims.scopes),
+            roleScopes,
             portalOnly: claims.portalOnly,
             mfaVerified: claims.mfaVerified,
             mfaVerifiedAt: claims.mfaVerifiedAt,
@@ -1359,6 +1434,7 @@ export async function startStandaloneVerticalHost(
             companyId: session.companyId,
             roles: [...session.roles],
             scopes: session.scopes,
+            roleScopes: session.roleScopes,
             portalOnly: session.portalOnly,
             verticalId: session.verticalId,
             mfaVerified: session.mfaVerified,
@@ -1508,11 +1584,16 @@ export async function startStandaloneVerticalHost(
             sendStandaloneJson(res, 403, { ok: false, code: "E_AUTH_DENIED", error: "missing or invalid CSRF token" });
             return;
           }
-          const rawContentType = req.headers["content-type"];
-          const contentType = Array.isArray(rawContentType) ? String(rawContentType[0] ?? "") : String(rawContentType ?? "");
-          if (!contentType.toLowerCase().startsWith("application/json")) {
-            sendStandaloneJson(res, 415, { ok: false, code: "E_CLI_ARGS", error: "Content-Type must be application/json" });
-            return;
+          const hasDeleteBody =
+            method === "DELETE" &&
+            (Number(req.headers["content-length"] ?? "0") > 0 || req.headers["transfer-encoding"] !== undefined);
+          if (!(method === "DELETE" && !hasDeleteBody)) {
+            const rawContentType = req.headers["content-type"];
+            const contentType = Array.isArray(rawContentType) ? String(rawContentType[0] ?? "") : String(rawContentType ?? "");
+            if (!contentType.toLowerCase().startsWith("application/json")) {
+              sendStandaloneJson(res, 415, { ok: false, code: "E_CLI_ARGS", error: "Content-Type must be application/json" });
+              return;
+            }
           }
         }
         const body = mutating ? await readJsonObject(req) : {};
@@ -1557,6 +1638,7 @@ export async function startStandaloneVerticalHost(
                   companyId: holder.session.companyId,
                   roles: [...holder.session.roles],
                   scopes: holder.session.scopes,
+                  roleScopes: holder.session.roleScopes,
                   portalOnly: holder.session.portalOnly,
                   mfaVerified: holder.session.mfaVerified,
                   mfaVerifiedAt: holder.session.mfaVerifiedAt,

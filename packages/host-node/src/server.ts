@@ -1832,6 +1832,7 @@ async function loadLiveVerticalAccess(
   readonly activeAssignments: Array<{ readonly id: string; readonly role: string; readonly verticalId: string }>;
   readonly roles: string[];
   readonly scopes: Record<string, string[]>;
+  readonly roleScopes: Record<string, Record<string, string[]>>;
   readonly membershipScopes: Map<string, Map<string, Set<string>>>;
   readonly portalOnly: boolean;
 }> {
@@ -1878,9 +1879,64 @@ async function loadLiveVerticalAccess(
   for (const key of [...scopesOut.keys()].sort()) {
     scopes[key] = [...scopesOut.get(key)!].sort();
   }
+  const roleScopes: Record<string, Record<string, string[]>> = {};
+  for (const assignment of activeAssignments) {
+    const target = roleScopes[assignment.role] ?? (roleScopes[assignment.role] = {});
+    const held = membershipScopes.get(assignment.id);
+    if (!held) continue;
+    for (const [key, values] of held) {
+      target[key] = [...new Set([...(target[key] ?? []), ...values])].sort();
+    }
+  }
   const portalOnly =
     allActive.length > 0 && state.auth ? state.auth.isPortalOnly(allActive.map((entry) => entry.role)) : false;
-  return { allActive, activeAssignments, roles, scopes, membershipScopes, portalOnly };
+  return { allActive, activeAssignments, roles, scopes, roleScopes, membershipScopes, portalOnly };
+}
+
+async function companyVerticalAllowedForSso(
+  state: ServerState,
+  companyId: string,
+  verticalId: string,
+): Promise<boolean> {
+  const p = (index: number) => placeholderFor(state.driver, index);
+  let rows: Record<string, unknown>[];
+  try {
+    rows = await state.driver.query(
+      `SELECT enabled_modules_json FROM companies WHERE id = ${p(1)} LIMIT 1`,
+      [companyId],
+    );
+  } catch {
+    return true;
+  }
+  const row = rows[0];
+  if (!row) return false;
+  let parsed: unknown = row.enabled_modules_json;
+  if (typeof parsed === "string") {
+    try {
+      parsed = parsed.trim() === "" ? {} : JSON.parse(parsed);
+    } catch {
+      parsed = {};
+    }
+  }
+  const verticals =
+    parsed && typeof parsed === "object" && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>).verticals
+      : undefined;
+  const explicit =
+    verticals && typeof verticals === "object" && !Array.isArray(verticals)
+      ? (verticals as Record<string, unknown>)[verticalId]
+      : undefined;
+  if (explicit === false) return false;
+  const compiled = Boolean(getVerticalManifestById(state.verticalRegistry, verticalId));
+  if (compiled) {
+    try {
+      const effective = await effectiveCompanyModules(state, companyId);
+      return effective.verticals[verticalId] === true;
+    } catch {
+      return false;
+    }
+  }
+  return true;
 }
 
 function normalizeRequestedScopeMap(resourceScope: Record<string, unknown>): Map<string, string[]> {
@@ -1940,6 +1996,12 @@ async function handleSsoApi(
     }
     const requestedCompany = asString(body.companyId, "companyId", true);
     const companyId = requestedCompany ?? (await resolveScope(state, ctx)).companyId;
+    if (!(await companyVerticalAllowedForSso(state, companyId, verticalId))) {
+      throw new AccountingError("E_AUTH_DENIED", "vertical is not enabled for this company", {
+        verticalId,
+        companyId,
+      });
+    }
     const userId = ctx.session.identity.id;
     const access = await loadLiveVerticalAccess(state, companyId, userId, verticalId);
     if (access.activeAssignments.length === 0) {
@@ -1968,6 +2030,7 @@ async function handleSsoApi(
       verticalId,
       roles: Object.freeze(access.roles),
       scopes: Object.freeze(access.scopes),
+      roleScopes: Object.freeze(access.roleScopes),
       portalOnly: access.portalOnly,
       mfaVerified,
       mfaVerifiedAt,
@@ -2130,6 +2193,20 @@ async function handleSsoApi(
       }
       requiredScopeKeys = (body.requiredScopeKeys as string[]).map((key) => key.trim()).filter(Boolean);
     }
+    let authorizingRoles: string[] | null = null;
+    if (body.authorizingRoles !== undefined) {
+      if (!Array.isArray(body.authorizingRoles) || body.authorizingRoles.some((role) => typeof role !== "string")) {
+        throw new AccountingError("E_CLI_ARGS", "authorizingRoles must be an array of strings");
+      }
+      authorizingRoles = (body.authorizingRoles as string[]).map((role) => role.trim()).filter(Boolean);
+    }
+    let unscopedRoles: string[] = [];
+    if (body.unscopedRoles !== undefined) {
+      if (!Array.isArray(body.unscopedRoles) || body.unscopedRoles.some((role) => typeof role !== "string")) {
+        throw new AccountingError("E_CLI_ARGS", "unscopedRoles must be an array of strings");
+      }
+      unscopedRoles = (body.unscopedRoles as string[]).map((role) => role.trim()).filter(Boolean);
+    }
     const nowDate = runtime.now();
     const nowMs = nowDate.getTime();
     const nowSec = nowMs / 1000;
@@ -2143,7 +2220,8 @@ async function handleSsoApi(
       // Auth-only or external-IdP deployments may not carry a local users row.
     }
     const access = await loadLiveVerticalAccess(state, companyId, sub, verticalId);
-    const active = userActive && access.activeAssignments.length > 0;
+    const verticalAllowed = await companyVerticalAllowedForSso(state, companyId, verticalId);
+    const active = verticalAllowed && userActive && access.activeAssignments.length > 0;
     const ageSeconds = sessionMfaVerifiedAt === null ? Number.NaN : nowSec - sessionMfaVerifiedAt;
     const mfaFresh =
       Number.isFinite(ageSeconds) &&
@@ -2160,6 +2238,7 @@ async function handleSsoApi(
           reason,
           roles: access.roles,
           scopes: access.scopes,
+          roleScopes: access.roleScopes,
           portalOnly: access.portalOnly,
           mfaValid,
           checkedAt,
@@ -2167,6 +2246,7 @@ async function handleSsoApi(
       });
       return true;
     };
+    if (!verticalAllowed) return deny("E_AUTH_DENIED", "vertical is not enabled for this company");
     if (!userActive) return deny("E_AUTH_DENIED", "user is not active");
     if (access.activeAssignments.length === 0) {
       return deny("E_AUTH_DENIED", "no active vertical role membership");
@@ -2181,7 +2261,7 @@ async function handleSsoApi(
           userId: sub,
           companyId,
           verticalId,
-          verticalEnabled: true,
+          verticalEnabled: verticalAllowed,
           action: requestedAction,
           resourceScope,
           mfaState: {
@@ -2206,8 +2286,17 @@ async function handleSsoApi(
         ...(manifest?.rbac.userScopeFields?.filter((field) => field.required === true).map((field) => field.key) ?? []),
       ]);
       const requestedByKey = normalizeRequestedScopeMap(resourceScope);
+      const candidateAssignments =
+        authorizingRoles !== null
+          ? access.activeAssignments.filter((assignment) => authorizingRoles!.includes(assignment.role))
+          : access.activeAssignments;
+      const unscopedRoleSet = new Set(unscopedRoles);
       let matched = false;
-      for (const assignment of access.activeAssignments) {
+      for (const assignment of candidateAssignments) {
+        if (unscopedRoleSet.has(assignment.role)) {
+          matched = true;
+          break;
+        }
         const held = access.membershipScopes.get(assignment.id) ?? new Map<string, Set<string>>();
         let ok = true;
         for (const requiredKey of requiredKeys) {
@@ -2232,7 +2321,12 @@ async function handleSsoApi(
         }
       }
       if (!matched) {
-        return deny("E_AUTH_DENIED", "no active membership matches the requested F2 scopes");
+        return deny(
+          "E_AUTH_DENIED",
+          authorizingRoles !== null && candidateAssignments.length === 0
+            ? "no active assignment authorizes the requested action"
+            : "no active membership matches the requested F2 scopes",
+        );
       }
     }
     sendJson(res, 200, {
@@ -2242,6 +2336,7 @@ async function handleSsoApi(
         active: true,
         roles: access.roles,
         scopes: access.scopes,
+        roleScopes: access.roleScopes,
         portalOnly: access.portalOnly,
         mfaValid,
         checkedAt,

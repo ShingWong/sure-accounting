@@ -186,6 +186,7 @@ function makeClaims(nowSec, overrides = {}) {
     verticalId: "dummy",
     roles: ["dummy_admin"],
     scopes: { branch_id: ["B1"] },
+    roleScopes: { dummy_admin: { branch_id: ["B1"] } },
     portalOnly: false,
     mfaVerified: true,
     mfaVerifiedAt: nowSec,
@@ -311,7 +312,8 @@ test("P0c SSO Ed25519 keyring, claim/TTL/skew/MFA validation and SQL replay cach
   const tamperedPayload = Buffer.from(parts[1], "base64url").toString("utf8").replace("user-1", "user-2");
   const tamperedClaimToken = `${parts[0]}.${Buffer.from(tamperedPayload).toString("base64url")}.${parts[2]}`;
   assert.throws(() => keyring.verifyAssertion(tamperedClaimToken, verifyOptions), expectErrorCode("E_AUTH_DENIED"));
-  const badSig = `${parts[0]}.${parts[1]}.${parts[2].slice(0, -2)}AA`;
+  const firstSigChar = parts[2][0] === "A" ? "B" : "A";
+  const badSig = `${parts[0]}.${parts[1]}.${firstSigChar}${parts[2].slice(1)}`;
   assert.throws(() => keyring.verifyAssertion(badSig, verifyOptions), expectErrorCode("E_AUTH_DENIED"));
 
   // TTL, skew, nbf and exact match invariants.
@@ -415,7 +417,7 @@ test("P0c public-route middleware guards, SQL rate/nonce, headers and PII redact
         const base = host.url.replace(/\/$/, "");
         const nowMs = Date.now();
         let ipCounter = 0;
-        const uniqueIp = () => `10.20.${Math.floor(++ipCounter / 250)}.${ipCounter % 250}`;
+        const uniqueIp = () => `203.0.113.${++ipCounter % 250}`;
         const postPing = async (body, headers = {}) => {
           const nonce = randomBytes(16).toString("hex");
           const ip = headers["x-forwarded-for"] ?? uniqueIp();
@@ -1343,4 +1345,563 @@ test("P0c StandaloneVerticalHost SSO handoff, strict/standard live checks, push 
     headers: { cookie: fallbackCookies.cookieHeader },
   });
   assert.equal((fallbackSession.body.data ?? fallbackSession.body).authenticated, false);
+});
+
+function rolevManifest() {
+  return validateVerticalManifest({
+    compatibility: {
+      manifestVersion: 1,
+      minHostApiVersion: "1.0.0",
+      maxHostApiVersion: "1.9.9",
+      requiredCapabilities: [],
+      optionalCapabilities: [],
+    },
+    id: "rolev",
+    packageName: "@example/rolev",
+    version: "1.0.0",
+    commitSha: "abcdef1",
+    sourceUrl: "https://example.invalid/rolev",
+    license: "MIT",
+    schemaVersion: 1,
+    displayName: "Role Scope Test",
+    tablePrefix: "rolev_",
+    requiredCoreModules: ["auth"],
+    tables: [
+      {
+        name: "rolev_items",
+        module: "rolev",
+        description: "Role scope test table",
+        columns: [
+          { name: "id", type: "text", primaryKey: true },
+          { name: "company_id", type: "text" },
+        ],
+      },
+    ],
+    rbac: {
+      actions: ["rolev:read", "rolev:write"],
+      roles: [
+        {
+          id: "rolev_writer",
+          audience: "internal",
+          actions: ["rolev:write"],
+          unscopedInternal: false,
+          sodPairs: [],
+          mfaStepUpActions: [],
+        },
+        {
+          id: "rolev_reader",
+          audience: "internal",
+          actions: ["rolev:read"],
+          unscopedInternal: false,
+          sodPairs: [],
+          mfaStepUpActions: [],
+        },
+        {
+          id: "rolev_admin",
+          audience: "internal",
+          actions: ["rolev:read", "rolev:write"],
+          unscopedInternal: true,
+          sodPairs: [],
+          mfaStepUpActions: [],
+        },
+      ],
+      userScopeFields: [{ key: "branch_id", label: "Branch", required: true }],
+    },
+    routes: { apiPrefix: "/api/v/rolev" },
+    reports: [],
+    coaTemplates: [],
+    createRoutes: () => {
+      const read = async (req) => ({
+        status: 200,
+        data: { checked: "read", branch: req.query?.branch_id ?? null },
+      });
+      const standardWrite = async (req) => ({
+        status: 200,
+        data: { checked: "standard-write", branch: req.query?.branch_id ?? null },
+      });
+      const strictWrite = async (req) => ({
+        status: 200,
+        data: { checked: "strict-write", branch: req.body?.branch_id ?? null },
+      });
+      const removeItem = async () => ({ status: 200, data: { deleted: true } });
+      return {
+        "GET /read-check": Object.assign(read, { ssoMode: "standard", action: "rolev:read" }),
+        "GET /standard-write": Object.assign(standardWrite, { ssoMode: "standard", action: "rolev:write" }),
+        "POST /strict-write": Object.assign(strictWrite, { ssoMode: "strict", action: "rolev:write" }),
+        "DELETE /item": Object.assign(removeItem, { ssoMode: "standard", action: "rolev:write" }),
+      };
+    },
+  });
+}
+
+function makePublicOnlyManifest(id) {
+  const prefix = `${id}_`;
+  return validateVerticalManifest({
+    compatibility: {
+      manifestVersion: 1,
+      minHostApiVersion: "1.0.0",
+      maxHostApiVersion: "1.9.9",
+      requiredCapabilities: [],
+      optionalCapabilities: [],
+    },
+    id,
+    packageName: `@example/${id}`,
+    version: "1.0.0",
+    commitSha: "abcdef1",
+    sourceUrl: `https://example.invalid/${id}`,
+    license: "MIT",
+    schemaVersion: 1,
+    displayName: `Public ${id}`,
+    tablePrefix: prefix,
+    requiredCoreModules: ["auth"],
+    tables: [
+      {
+        name: `${prefix}items`,
+        module: id,
+        description: "Public route test table",
+        columns: [
+          { name: "id", type: "text", primaryKey: true },
+          { name: "company_id", type: "text" },
+        ],
+      },
+    ],
+    rbac: {
+      actions: [`${id}:read`],
+      roles: [
+        {
+          id: `${prefix}reader`,
+          audience: "internal",
+          actions: [`${id}:read`],
+          unscopedInternal: true,
+          sodPairs: [],
+          mfaStepUpActions: [],
+        },
+      ],
+      userScopeFields: [],
+    },
+    routes: {
+      apiPrefix: `/api/v/${id}`,
+      publicPrefix: `/public/${id}`,
+      publicRoutes: [
+        {
+          method: "POST",
+          path: "/ping",
+          maxBodyBytes: 1024,
+          contentTypes: ["application/json"],
+          rateLimit: { max: 100, windowMs: 60_000 },
+          antiSpam: true,
+        },
+      ],
+    },
+    reports: [],
+    coaTemplates: [],
+    createRoutes: () => ({}),
+    createPublicRoutes: () => ({
+      "POST /ping": async () => ({ status: 200, data: { pong: true } }),
+    }),
+  });
+}
+
+test("P0c REV-P0c-001/002/004: per-role F2 scopes, Flag-OFF unscoped internal, vertical enablement, logout CSRF/DELETE/session refresh and logout revocation", async (t) => {
+  const dir = tempDir(t, "sure-accounting-p0c-rev-");
+  const hostDbPath = join(dir, "host.db");
+  const standaloneDbPath = join(dir, "standalone.db");
+  const companyId = "rolev-co";
+  const emailFor = (label) => `${label}@rolev.test`;
+
+  const seedDriver = await openDriver({ engine: "sqlite", path: hostDbPath });
+  await initCoreBook(seedDriver, {
+    companyId,
+    legalName: "Role Scope Co",
+    bookName: "Role Scope Book",
+    baseCurrency: "USD",
+    modules: ["multi-company", "auth"],
+  });
+  const seedAuth = await createAccountingAuth({ driver: seedDriver });
+  const insertMembership = async (userId, role, branch) => {
+    const membershipId = `m-${role}-${randomBytes(4).toString("hex")}`;
+    await seedDriver.execute(
+      `INSERT INTO company_memberships (id, company_id, user_id, role, vertical_id, assigned_by, revoked_at, revoked_by, policy_json, version, created_at) VALUES (?, ?, ?, ?, 'rolev', 'seed', NULL, NULL, NULL, 1, '2026-01-01T00:00:00.000Z')`,
+      [membershipId, companyId, userId, role],
+    );
+    if (branch !== null) {
+      await seedDriver.execute(
+        `INSERT INTO user_role_scopes (id, membership_id, company_id, user_id, vertical_id, scope_key, scope_value, created_by, created_at) VALUES (?, ?, ?, ?, 'rolev', 'branch_id', ?, 'seed', '2026-01-01T00:00:00.000Z')`,
+        [`scope-${membershipId}`, membershipId, companyId, userId, branch],
+      );
+    }
+    return membershipId;
+  };
+  const createHostUser = async (email, label) =>
+    (await seedAuth.createUser(email, "StrongPass1A", label)).id;
+
+  const multiId = await createHostUser(emailFor("multi"), "Multi Role");
+  await insertMembership(multiId, "rolev_writer", "B1");
+  await insertMembership(multiId, "rolev_reader", "B2");
+  const adminId = await createHostUser(emailFor("admin"), "Unscoped Admin");
+  await insertMembership(adminId, "rolev_admin", null);
+  const logoutId = await createHostUser(emailFor("logout"), "Logout User");
+  await insertMembership(logoutId, "rolev_reader", "B2");
+  const fallbackId = await createHostUser(emailFor("fallback"), "Fallback User");
+  const fallbackMembershipId = await insertMembership(fallbackId, "rolev_reader", "B2");
+  const sp = await seedAuth.createServicePrincipal({
+    companyId,
+    name: "Rolev SSO Sidecar",
+    allowedVerticalIds: ["rolev"],
+  });
+  const spToken = `sa_sp_${sp.keyId}.${sp.secret}`;
+  const enabledJson = JSON.stringify({
+    inventory: false,
+    payroll: false,
+    projects: false,
+    selfEmployedTax: false,
+    verticals: { rolev: true },
+  });
+  await seedDriver.execute(`UPDATE companies SET enabled_modules_json = ? WHERE id = ?`, [enabledJson, companyId]);
+  await seedDriver.close();
+
+  const key = generateSsoKeyPair("revp0c_key01", {
+    activatedAt: new Date(Date.now() - 120_000).toISOString(),
+  });
+  const keyring = new SsoKeyRing([key.entry], { clockSkewSeconds: 30 });
+  const issuer = "https://host-rolev.test";
+  const audience = "rolev";
+  const revocationTargets = [];
+  const host = await startAccountingServer({
+    uiDir: UI_DIR,
+    path: hostDbPath,
+    port: 0,
+    noOpen: true,
+    log: () => undefined,
+    sso: {
+      keyring,
+      issuer,
+      audience,
+      mfaMaxAgeSeconds: 900,
+      revocationTargets,
+    },
+  });
+  const hostBase = host.uiUrl.replace(/\/$/, "");
+  const standaloneNow = { current: Date.now() };
+  const standalone = await startStandaloneVerticalHost({
+    manifest: rolevManifest(),
+    engine: "sqlite",
+    path: standaloneDbPath,
+    host: "127.0.0.1",
+    port: 0,
+    now: () => new Date(standaloneNow.current),
+    sso: {
+      keyring,
+      issuer,
+      audience,
+      ssoCheckUrl: `${hostBase}/api/auth/sso-check`,
+      ssoRedeemUrl: `${hostBase}/api/auth/sso-redeem`,
+      serviceToken: spToken,
+      fallbackCheckIntervalMs: 30_000,
+      mfaMaxAgeSeconds: 900,
+    },
+    log: () => undefined,
+  });
+  const standaloneBase = standalone.url.replace(/\/$/, "");
+  revocationTargets.push({
+    url: `${standaloneBase}/api/auth/sso-revoke`,
+    companyId,
+    verticalId: "rolev",
+  });
+  t.after(async () => {
+    await standalone.close();
+    await host.close();
+  });
+
+  const hostService = async (path, body) => {
+    const response = await fetch(`${hostBase}${path}`, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${spToken}` },
+      body: JSON.stringify(body),
+    });
+    const text = await response.text();
+    let parsed;
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      parsed = text;
+    }
+    return { status: response.status, body: parsed, text };
+  };
+  const issueStandaloneSession = async (email) => {
+    const hostClient = makeHostClient(hostBase);
+    const login = await hostClient.login(email, "StrongPass1A");
+    assert.equal(login.status, 200, login.text);
+    const issued = await hostClient.request("/api/auth/sso-code", {
+      method: "POST",
+      body: { verticalId: "rolev", audience, companyId },
+    });
+    assert.equal(issued.status, 200, issued.text);
+    const exchanged = await httpJson(`${standaloneBase}/api/auth/sso-exchange`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: { code: issued.body.data.code },
+    });
+    assert.equal(exchanged.status, 200, exchanged.text);
+    const session = exchanged.setCookies.find((line) => line.startsWith("sure_vertical_session="));
+    const csrfCookie = exchanged.setCookies.find((line) => line.startsWith("sure_vertical_csrf="));
+    assert.ok(session);
+    assert.ok(csrfCookie);
+    const cookieHeader = `${session.split(";")[0]}; ${csrfCookie.split(";")[0]}`;
+    const csrfToken = exchanged.body.csrfToken ?? exchanged.body.data?.csrfToken;
+    return {
+      hostClient,
+      cookieHeader,
+      csrfToken,
+      client: makeStandaloneClient(standaloneBase, cookieHeader, csrfToken),
+    };
+  };
+
+  // REV-P0c-001(a): multi-role user cannot use the read role's B2 scope to write.
+  const multiSession = await issueStandaloneSession(emailFor("multi"));
+  const standardB1 = await multiSession.client("/api/v/rolev/standard-write?branch_id=B1");
+  assert.equal(standardB1.status, 200, standardB1.text);
+  const standardB2 = await multiSession.client("/api/v/rolev/standard-write?branch_id=B2");
+  assert.equal(standardB2.status, 403, standardB2.text);
+  assert.equal(standardB2.body.code, "E_AUTH_DENIED");
+  const strictB1 = await multiSession.client("/api/v/rolev/strict-write", {
+    method: "POST",
+    body: { branch_id: "B1" },
+  });
+  assert.equal(strictB1.status, 200, strictB1.text);
+  const strictB2 = await multiSession.client("/api/v/rolev/strict-write", {
+    method: "POST",
+    body: { branch_id: "B2" },
+  });
+  assert.equal(strictB2.status, 403, strictB2.text);
+  assert.equal(strictB2.body.code, "E_AUTH_DENIED");
+  const multiCheck = await hostService("/api/auth/sso-check", {
+    sub: multiId,
+    companyId,
+    verticalId: "rolev",
+    requestedAction: "rolev:read",
+    resourceScope: { branch_id: "B2" },
+    mode: "standard",
+  });
+  assert.equal(multiCheck.status, 200, multiCheck.text);
+  assert.equal(multiCheck.body.data.allowed, true);
+  assert.deepEqual(multiCheck.body.data.roleScopes.rolev_writer.branch_id, ["B1"]);
+  assert.deepEqual(multiCheck.body.data.roleScopes.rolev_reader.branch_id, ["B2"]);
+  const multiHostWriteB2 = await hostService("/api/auth/sso-check", {
+    sub: multiId,
+    companyId,
+    verticalId: "rolev",
+    requestedAction: "rolev:write",
+    resourceScope: { branch_id: "B2" },
+    authorizingRoles: ["rolev_writer", "rolev_admin"],
+    unscopedRoles: ["rolev_admin"],
+    mode: "strict",
+  });
+  assert.equal(multiHostWriteB2.status, 200, multiHostWriteB2.text);
+  assert.equal(multiHostWriteB2.body.data.allowed, false);
+  assert.equal(multiHostWriteB2.body.data.code, "E_AUTH_DENIED");
+
+  // REV-P0c-001(b): unscoped internal admin works in Flag-OFF strict mode with resourceScope present.
+  const adminSession = await issueStandaloneSession(emailFor("admin"));
+  const adminStrict = await adminSession.client("/api/v/rolev/strict-write", {
+    method: "POST",
+    body: { branch_id: "B1" },
+  });
+  assert.equal(adminStrict.status, 200, adminStrict.text);
+  const adminCheck = await hostService("/api/auth/sso-check", {
+    sub: adminId,
+    companyId,
+    verticalId: "rolev",
+    requestedAction: "rolev:write",
+    resourceScope: { branch_id: "B1" },
+    authorizingRoles: ["rolev_writer", "rolev_admin"],
+    unscopedRoles: ["rolev_admin"],
+    mode: "strict",
+  });
+  assert.equal(adminCheck.status, 200, adminCheck.text);
+  assert.equal(adminCheck.body.data.allowed, true);
+
+  // REV-P0c-002: bodyless DELETE is allowed on standalone vertical routes.
+  const deleteResponse = await adminSession.client("/api/v/rolev/item", { method: "DELETE" });
+  assert.equal(deleteResponse.status, 200, deleteResponse.text);
+  assert.equal(deleteResponse.body.data.deleted, true);
+
+  // REV-P0c-002: standalone logout requires CSRF when a session exists.
+  const badLogout = await httpJson(`${standaloneBase}/api/auth/logout`, {
+    method: "POST",
+    headers: { origin: standaloneBase, cookie: adminSession.cookieHeader },
+  });
+  assert.equal(badLogout.status, 403, badLogout.text);
+  assert.equal(badLogout.body.code, "E_AUTH_DENIED");
+  const stillActive = await adminSession.client("/api/session");
+  assert.equal((stillActive.body.data ?? stillActive.body).authenticated, true);
+  const goodLogout = await adminSession.client("/api/auth/logout", { method: "POST" });
+  assert.equal(goodLogout.status, 200, goodLogout.text);
+  const afterLogout = await adminSession.client("/api/session");
+  assert.equal((afterLogout.body.data ?? afterLogout.body).authenticated, false);
+
+  // REV-P0c-004: host POST /api/auth/logout propagates session.revoked via outbox.
+  const logoutSession = await issueStandaloneSession(emailFor("logout"));
+  assert.equal((await logoutSession.client("/api/v/rolev/read-check?branch_id=B2")).status, 200);
+  const hostLogout = await logoutSession.hostClient.request("/api/auth/logout", {
+    method: "POST",
+    body: {},
+  });
+  assert.equal(hostLogout.status, 200, hostLogout.text);
+  const revokedByLogout = await logoutSession.client("/api/v/rolev/read-check?branch_id=B2");
+  assert.equal(revokedByLogout.status, 401, revokedByLogout.text);
+  assert.equal(revokedByLogout.body.code, "E_AUTH_UNAUTHENTICATED");
+  const outboxDriver = await openDriver({ engine: "sqlite", path: hostDbPath });
+  try {
+    const rows = await outboxDriver.query(
+      `SELECT status, event_type FROM sso_revocation_outbox WHERE user_id = ? AND event_type = 'session.revoked' ORDER BY created_at DESC LIMIT 1`,
+      [logoutId],
+    );
+    assert.ok(rows[0]);
+    assert.equal(String(rows[0].status), "delivered");
+  } finally {
+    await outboxDriver.close();
+  }
+
+  // REV-P0c-002: GET /api/session refreshes live state after fallback interval.
+  const fallbackSession = await issueStandaloneSession(emailFor("fallback"));
+  assert.equal(
+    (await fallbackSession.client("/api/v/rolev/read-check?branch_id=B2")).status,
+    200,
+  );
+  const fallbackDriver = await openDriver({ engine: "sqlite", path: hostDbPath });
+  try {
+    await fallbackDriver.execute(
+      `UPDATE company_memberships SET revoked_at = ? WHERE id = ?`,
+      [new Date().toISOString(), fallbackMembershipId],
+    );
+  } finally {
+    await fallbackDriver.close();
+  }
+  standaloneNow.current += 31_000;
+  const refreshedSession = await httpJson(`${standaloneBase}/api/session`, {
+    headers: { cookie: fallbackSession.cookieHeader },
+  });
+  assert.equal(refreshedSession.status, 200, refreshedSession.text);
+  const refreshedData = refreshedSession.body.data ?? refreshedSession.body;
+  assert.equal(refreshedData.authenticated, false);
+  const afterRefreshRevoke = await fallbackSession.client("/api/v/rolev/read-check?branch_id=B2");
+  assert.equal(afterRefreshRevoke.status, 401, afterRefreshRevoke.text);
+
+  // REV-P0c-001(c): explicit company vertical disable denies sso-code and sso-check.
+  const disableDriver = await openDriver({ engine: "sqlite", path: hostDbPath });
+  try {
+    await disableDriver.execute(`UPDATE companies SET enabled_modules_json = ? WHERE id = ?`, [
+      JSON.stringify({
+        inventory: false,
+        payroll: false,
+        projects: false,
+        selfEmployedTax: false,
+        verticals: { rolev: false },
+      }),
+      companyId,
+    ]);
+  } finally {
+    await disableDriver.close();
+  }
+  const disabledCode = await adminSession.hostClient.request("/api/auth/sso-code", {
+    method: "POST",
+    body: { verticalId: "rolev", audience, companyId },
+  });
+  assert.equal(disabledCode.status, 403, disabledCode.text);
+  assert.equal(disabledCode.body.code, "E_AUTH_DENIED");
+  const disabledCheck = await hostService("/api/auth/sso-check", {
+    sub: adminId,
+    companyId,
+    verticalId: "rolev",
+    requestedAction: "rolev:read",
+    mode: "standard",
+  });
+  assert.equal(disabledCheck.status, 200, disabledCheck.text);
+  assert.equal(disabledCheck.body.data.allowed, false);
+  assert.equal(disabledCheck.body.data.code, "E_AUTH_DENIED");
+});
+
+test("P0c REV-P0c-003: vertical-scoped public nonce hashes and atomic concurrent rate-limit upserts across engines", async (t) => {
+  for (const engine of ["sqlite", "turso", "postgres"]) {
+    await withEngine(engine, t, async (driver) => {
+      if (!driver) return;
+      const fixedNow = new Date("2027-03-01T12:00:00.000Z");
+      const key = generateSsoKeyPair("p0cpubkey01", {
+        activatedAt: new Date(fixedNow.getTime() - 60_000).toISOString(),
+      });
+      const manifestA = makePublicOnlyManifest("puba");
+      const manifestB = makePublicOnlyManifest("pubb");
+      const startHost = async (manifest) => {
+        return await startStandaloneVerticalHost({
+          manifest,
+          driver,
+          host: "127.0.0.1",
+          port: 0,
+          now: () => fixedNow,
+          trustProxy: true,
+          sso: {
+            keyring: [key.entry],
+            issuer: "https://public-host.test",
+            audience: manifest.id,
+            serviceToken: "unused-token",
+            now: () => fixedNow,
+          },
+          log: () => undefined,
+        });
+      };
+      const hostA = await startHost(manifestA);
+      const hostB = await startHost(manifestB);
+      try {
+        const baseA = hostA.url.replace(/\/$/, "");
+        const baseB = hostB.url.replace(/\/$/, "");
+        const sharedNonce = randomBytes(16).toString("hex");
+        const crossPing = async (base, verticalId, ip) =>
+          httpJson(`${base}/public/${verticalId}/ping`, {
+            method: "POST",
+            headers: {
+              "content-type": "application/json",
+              "x-forwarded-for": ip,
+              "x-idempotency-nonce": sharedNonce,
+            },
+            body: { nonce: sharedNonce },
+          });
+        const pingA = await crossPing(baseA, "puba", "203.0.113.10");
+        assert.equal(pingA.status, 200, pingA.text);
+        const pingB = await crossPing(baseB, "pubb", "203.0.113.11");
+        assert.equal(pingB.status, 200, pingB.text);
+        const placeholder1 = driver.engineName === "postgres" ? "$1" : "?";
+        const nonceRows = await driver.query(
+          `SELECT vertical_id FROM vertical_public_nonces WHERE vertical_id IN (${placeholder1}, ${driver.engineName === "postgres" ? "$2" : "?"}) ORDER BY vertical_id`,
+          ["puba", "pubb"],
+        );
+        assert.deepEqual(nonceRows.map((row) => String(row.vertical_id)), ["puba", "pubb"]);
+
+        const concurrentCount = 16;
+        const concurrentIp = "203.0.113.12";
+        const requests = Array.from({ length: concurrentCount }, () => {
+          const nonce = randomBytes(16).toString("hex");
+          return httpJson(`${baseA}/public/puba/ping`, {
+            method: "POST",
+            headers: {
+              "content-type": "application/json",
+              "x-forwarded-for": concurrentIp,
+              "x-idempotency-nonce": nonce,
+            },
+            body: { nonce },
+          });
+        });
+        const responses = await Promise.all(requests);
+        for (const response of responses) assert.equal(response.status, 200, response.text);
+        const rateRows = await driver.query(
+          `SELECT hit_count FROM vertical_public_rate_limits WHERE vertical_id = ${placeholder1} ORDER BY hit_count DESC LIMIT 1`,
+          ["puba"],
+        );
+        assert.equal(Number(rateRows[0]?.hit_count), concurrentCount);
+      } finally {
+        await hostA.close();
+        await hostB.close();
+      }
+    });
+  }
 });

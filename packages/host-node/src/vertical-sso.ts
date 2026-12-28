@@ -45,6 +45,7 @@ export interface SsoAssertionClaims {
   readonly verticalId: string;
   readonly roles: readonly string[];
   readonly scopes: Readonly<Record<string, readonly string[]>>;
+  readonly roleScopes: Readonly<Record<string, Readonly<Record<string, readonly string[]>>>>;
   readonly portalOnly: boolean;
   readonly mfaVerified: boolean;
   readonly mfaVerifiedAt: number | null;
@@ -396,6 +397,29 @@ export class SsoKeyRing {
       }
       scopesOut[scopeKey] = Object.freeze([...(scopeValue as string[])]);
     }
+    const roleScopesOut: Record<string, Readonly<Record<string, readonly string[]>>> = {};
+    if (payload.roleScopes !== undefined) {
+      if (!payload.roleScopes || typeof payload.roleScopes !== "object" || Array.isArray(payload.roleScopes)) {
+        denied("invalid SSO assertion roleScopes");
+      }
+      for (const [roleId, rawRoleScopes] of Object.entries(payload.roleScopes as Record<string, unknown>)) {
+        if (!roleId || !rawRoleScopes || typeof rawRoleScopes !== "object" || Array.isArray(rawRoleScopes)) {
+          denied("invalid SSO assertion roleScopes");
+        }
+        const perRole: Record<string, readonly string[]> = {};
+        for (const [scopeKey, scopeValue] of Object.entries(rawRoleScopes as Record<string, unknown>)) {
+          if (
+            !scopeKey ||
+            !Array.isArray(scopeValue) ||
+            scopeValue.some((value) => typeof value !== "string")
+          ) {
+            denied("invalid SSO assertion roleScopes");
+          }
+          perRole[scopeKey] = Object.freeze([...(scopeValue as string[])]);
+        }
+        roleScopesOut[roleId] = Object.freeze(perRole);
+      }
+    }
     if (typeof payload.portalOnly !== "boolean") denied("invalid SSO assertion portalOnly");
     if (typeof payload.mfaVerified !== "boolean") denied("invalid SSO assertion mfaVerified");
     if (payload.mfaVerifiedAt !== null && (typeof payload.mfaVerifiedAt !== "number" || !Number.isFinite(payload.mfaVerifiedAt))) {
@@ -436,6 +460,7 @@ export class SsoKeyRing {
       verticalId,
       roles,
       scopes: Object.freeze(scopesOut),
+      roleScopes: Object.freeze(roleScopesOut),
       portalOnly: payload.portalOnly,
       mfaVerified: payload.mfaVerified,
       mfaVerifiedAt: payload.mfaVerifiedAt === null ? null : (payload.mfaVerifiedAt as number),

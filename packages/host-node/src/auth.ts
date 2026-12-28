@@ -1451,7 +1451,27 @@ export async function createAccountingAuth(options: AccountingAuthOptions): Prom
       }
     },
     async logout(token) {
+      const raw = token
+        ? ((await sessionStore.get(token)) as { identity?: { id?: unknown } } | null)
+        : null;
+      const userId =
+        raw && raw.identity && typeof raw.identity.id === "string" && raw.identity.id.trim() !== ""
+          ? raw.identity.id
+          : null;
       if (token) await sessionStore.delete(token);
+      if (userId) {
+        const timestamp = new Date(now()).toISOString();
+        await options.driver.withTransaction(async (tx) => {
+          await enqueueUserMembershipRevocations(
+            tx as unknown as ExecutorLike,
+            userId,
+            "session.revoked",
+            timestamp,
+            null,
+          );
+        });
+        await deliverQueuedSsoRevocations();
+      }
     },
     async getSession(token) {
       const session = await getValidSession(token);

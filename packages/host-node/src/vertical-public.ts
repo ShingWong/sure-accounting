@@ -391,39 +391,16 @@ async function consumeRateLimit(
   expiresAt: Date,
   now: Date,
 ): Promise<{ readonly hitCount: number; readonly expiresAt: Date }> {
-  const p = (index: number) => placeholderFor(driver, index);
-  const nowIso = now.toISOString();
   const result = await driver.withTransaction(async (tx) => {
     const tp = (index: number) => placeholderFor(tx as never, index);
-    if (driver.engineName === "postgres") {
-      const rows = await tx.query(
-        `INSERT INTO vertical_public_rate_limits (bucket_key, vertical_id, window_start, hit_count, expires_at) VALUES (${tp(1)}, ${tp(2)}, ${tp(3)}, ${tp(4)}, ${tp(5)}) ON CONFLICT (bucket_key) DO UPDATE SET vertical_id = EXCLUDED.vertical_id, window_start = EXCLUDED.window_start, hit_count = vertical_public_rate_limits.hit_count + 1, expires_at = EXCLUDED.expires_at RETURNING hit_count, expires_at`,
-        [bucketKey, verticalId, windowStart.toISOString(), 1, expiresAt.toISOString()] as never[],
-      );
-      return rows[0]!;
-    }
-    const existing = await tx.query(
-      `SELECT hit_count, expires_at FROM vertical_public_rate_limits WHERE bucket_key = ${tp(1)} LIMIT 1`,
-      [bucketKey] as never[],
-    );
-    if (existing[0]) {
-      const nextCount = Number(existing[0].hit_count ?? 0) + 1;
-      const updated = await tx.execute(
-        `UPDATE vertical_public_rate_limits SET vertical_id = ${tp(1)}, window_start = ${tp(2)}, hit_count = ${tp(3)}, expires_at = ${tp(4)} WHERE bucket_key = ${tp(5)}`,
-        [verticalId, windowStart.toISOString(), nextCount, expiresAt.toISOString(), bucketKey] as never[],
-      );
-      if (updated.affectedRows === 1) {
-        return { hit_count: nextCount, expires_at: expiresAt.toISOString() };
-      }
-    }
-    await tx.execute(
-      `INSERT INTO vertical_public_rate_limits (bucket_key, vertical_id, window_start, hit_count, expires_at) VALUES (${tp(1)}, ${tp(2)}, ${tp(3)}, ${tp(4)}, ${tp(5)})`,
+    const rows = await tx.query(
+      `INSERT INTO vertical_public_rate_limits (bucket_key, vertical_id, window_start, hit_count, expires_at) VALUES (${tp(1)}, ${tp(2)}, ${tp(3)}, ${tp(4)}, ${tp(5)}) ON CONFLICT (bucket_key) DO UPDATE SET vertical_id = EXCLUDED.vertical_id, window_start = EXCLUDED.window_start, hit_count = vertical_public_rate_limits.hit_count + 1, expires_at = EXCLUDED.expires_at RETURNING hit_count, expires_at`,
       [bucketKey, verticalId, windowStart.toISOString(), 1, expiresAt.toISOString()] as never[],
     );
-    return { hit_count: 1, expires_at: expiresAt.toISOString() };
+    return rows[0]!;
   });
-  void p;
-  void nowIso;
+  void routePath;
+  void now;
   const storedExpiry = Date.parse(String(result.expires_at));
   return {
     hitCount: Number(result.hit_count ?? 0),
@@ -641,7 +618,13 @@ export async function handleVerticalPublicRequest(input: HandleVerticalPublicReq
     }
     const nonceExpires = new Date(nowMs + Math.max(1, Math.trunc(options.nonceTtlMs ?? 10 * 60_000)));
     try {
-      await consumePublicNonce(options.driver, hashText(rawNonce), manifest.id, nonceExpires, now);
+      await consumePublicNonce(
+        options.driver,
+        hashText(`${manifest.id}|${rawNonce}`),
+        manifest.id,
+        nonceExpires,
+        now,
+      );
     } catch (error) {
       if (error instanceof AccountingError && error.code === "E_CONFLICT") {
         publicError(res, 409, "E_CONFLICT", "duplicate public request nonce", extraHeaders);
