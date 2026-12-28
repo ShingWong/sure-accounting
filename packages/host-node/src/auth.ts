@@ -17,6 +17,13 @@ import type { StoreDriver, StoreExecutor } from "@shing.wong/sure-store";
 import { AccountingError } from "./errors.js";
 import { placeholderFor, placeholderStyleFor, sqlExecutorFor } from "./driver.js";
 import { boolParam, newId, readBool } from "./schema.js";
+import {
+  deliverSsoRevocationBatch,
+  enqueueSsoRevocation,
+  type SsoKeyRing,
+  type SsoRevocationEventInput,
+  type SsoRevocationTarget,
+} from "./vertical-sso.js";
 
 export type AccountingRole =
   | "system_admin"
@@ -63,6 +70,17 @@ export interface AccountingAuthOptions {
   sessionMaxAgeMs?: number;
   mfaIssuer?: string;
   recoveryCodeCount?: number;
+  ssoRevocationTargets?:
+    | readonly SsoRevocationTarget[]
+    | ((event: SsoRevocationEventInput) => readonly SsoRevocationTarget[]);
+  ssoRevocationDelivery?: {
+    readonly keyring: SsoKeyRing;
+    readonly fetch?: typeof fetch;
+    readonly timeoutMs?: number;
+    readonly maxAttempts?: number;
+    readonly baseBackoffMs?: number;
+    readonly workerId?: string;
+  };
 }
 
 export interface UserSummary {
@@ -175,7 +193,7 @@ export interface AccountingAuth {
   }): Promise<{ token: string; identity: RoleIdentity; expiresAt: number; mfaVerified?: boolean; mfaAuthenticated?: boolean; mfaMethod?: string }>;
   login(email: string, password: string, mfa?: { code?: string; recoveryCode?: string }): Promise<{ token: string; identity: RoleIdentity; expiresAt: number; mfaVerified?: boolean; mfaAuthenticated?: boolean; mfaMethod?: string }>;
   logout(token: string): Promise<void>;
-  getSession(token: string): Promise<{ identity: RoleIdentity; expiresAt: number; mfaVerified?: boolean; mfaAuthenticated?: boolean; mfaMethod?: string } | null>;
+  getSession(token: string): Promise<{ identity: RoleIdentity; expiresAt: number; mfaVerified?: boolean; mfaAuthenticated?: boolean; mfaMethod?: string; mfaVerifiedAt?: number } | null>;
   assignRole(input: {
     companyId: string;
     userId: string;
@@ -197,6 +215,7 @@ export interface AccountingAuth {
   membershipsForUser(userId: string): Promise<Array<{ companyId: string; roles: string[] }>>;
   activeMembershipsForUser(userId: string, companyId?: string): Promise<ActiveMembershipAssignment[]>;
   registerVerticalPolicy(verticalId: string, rbac: VerticalRbacPolicyInput): void;
+  hasVerticalPolicy(verticalId: string): boolean;
   roleAudience(role: string): VerticalRoleAudience | undefined;
   isPortalOnly(roles: readonly string[]): boolean;
   authorizeVertical(input: VerticalAuthorizationInput): Promise<void>;
@@ -735,6 +754,81 @@ export async function createAccountingAuth(options: AccountingAuthOptions): Prom
       `INSERT INTO audit_events (id, company_id, actor_user_id, actor_role, event_type, obj_type, obj_id, summary_json, prev_audit_hash, audit_hash, created_at) VALUES (${marks})`,
       values as never[],
     );
+  }
+
+  function resolveSsoTargets(event: SsoRevocationEventInput): readonly SsoRevocationTarget[] {
+    const configured = options.ssoRevocationTargets;
+    if (!configured) return [];
+    try {
+      const resolved = typeof configured === "function" ? configured(event) : configured;
+      return Array.isArray(resolved) ? resolved : [];
+    } catch {
+      return [];
+    }
+  }
+
+  async function enqueueSsoRevocationEvents(
+    exec: ExecutorLike,
+    events: readonly Omit<SsoRevocationEventInput, "targets">[],
+  ): Promise<void> {
+    if (!options.ssoRevocationTargets) return;
+    for (const event of events) {
+      const targets = resolveSsoTargets({ ...event, targets: [] });
+      if (targets.length === 0) continue;
+      await enqueueSsoRevocation(exec as unknown as StoreExecutor, { ...event, targets });
+    }
+  }
+
+  async function enqueueUserMembershipRevocations(
+    exec: ExecutorLike,
+    userId: string,
+    eventType: "user.revoked" | "session.revoked" | "role.revoked",
+    occurredAt: string,
+    actorId: string | null,
+  ): Promise<void> {
+    if (!options.ssoRevocationTargets) return;
+    const p = phFor(exec);
+    const rows = await exec.query(
+      `SELECT DISTINCT company_id, vertical_id, role FROM company_memberships WHERE user_id = ${p(1)} ORDER BY company_id, vertical_id, role`,
+      [userId] as never[],
+    );
+    const seen = new Set<string>();
+    const events: Array<Omit<SsoRevocationEventInput, "targets">> = [];
+    for (const row of rows) {
+      const companyId = String(row.company_id);
+      const verticalId = row.vertical_id == null ? null : String(row.vertical_id);
+      const dedupeKey = `${companyId}|${verticalId ?? ""}|${eventType === "role.revoked" ? String(row.role) : ""}`;
+      if (seen.has(dedupeKey)) continue;
+      seen.add(dedupeKey);
+      events.push({
+        companyId,
+        userId,
+        verticalId,
+        ...(eventType === "role.revoked" ? { role: String(row.role) } : {}),
+        eventType,
+        occurredAt,
+        payload: { actorId, ...(eventType === "role.revoked" ? { role: String(row.role) } : {}) },
+      });
+    }
+    if (events.length > 0) await enqueueSsoRevocationEvents(exec, events);
+  }
+
+  async function deliverQueuedSsoRevocations(): Promise<void> {
+    const delivery = options.ssoRevocationDelivery;
+    if (!delivery) return;
+    try {
+      await deliverSsoRevocationBatch(options.driver, {
+        workerId: delivery.workerId ?? `auth-${randomBytes(6).toString("hex")}`,
+        keyring: delivery.keyring,
+        now: () => new Date(now()),
+        ...(delivery.fetch ? { fetch: delivery.fetch } : {}),
+        ...(delivery.timeoutMs !== undefined ? { timeoutMs: delivery.timeoutMs } : {}),
+        ...(delivery.maxAttempts !== undefined ? { maxAttempts: delivery.maxAttempts } : {}),
+        ...(delivery.baseBackoffMs !== undefined ? { baseBackoffMs: delivery.baseBackoffMs } : {}),
+      });
+    } catch {
+      // Durable outbox remains for retry; auth mutation stays committed.
+    }
   }
 
   async function findUserByEmailWith(exec: ExecutorLike, email: string): Promise<UserRow | null> {
@@ -1369,6 +1463,7 @@ export async function createAccountingAuth(options: AccountingAuthOptions): Prom
         ...(session.mfaVerified !== undefined ? { mfaVerified: session.mfaVerified } : {}),
         ...(session.mfaAuthenticated !== undefined ? { mfaAuthenticated: session.mfaAuthenticated === true } : {}),
         ...(mfaMethod ? { mfaMethod } : {}),
+        ...(typeof session.mfaVerifiedAt === "number" ? { mfaVerifiedAt: session.mfaVerifiedAt } : {}),
       };
     },
     async assignRole(input) {
@@ -1394,7 +1489,7 @@ export async function createAccountingAuth(options: AccountingAuthOptions): Prom
         const exec = tx as unknown as ExecutorLike;
         const p = phFor(exec);
         const existing = await exec.query(
-          `SELECT id, role, revoked_at FROM company_memberships WHERE company_id = ${p(1)} AND user_id = ${p(2)} ORDER BY created_at`,
+          `SELECT id, role, revoked_at, vertical_id FROM company_memberships WHERE company_id = ${p(1)} AND user_id = ${p(2)} ORDER BY created_at`,
           [input.companyId, input.userId] as never[],
         );
         const activeOtherRoles = existing
@@ -1454,6 +1549,20 @@ export async function createAccountingAuth(options: AccountingAuthOptions): Prom
                   reason: "replaced_by_singular_assignRole",
                 },
               });
+              await enqueueSsoRevocationEvents(exec, [
+                {
+                  companyId: input.companyId,
+                  userId: input.userId,
+                  verticalId:
+                    previous.vertical_id === null || previous.vertical_id === undefined
+                      ? null
+                      : String(previous.vertical_id),
+                  role: String(previous.role),
+                  eventType: "role.revoked",
+                  occurredAt: timestamp,
+                  payload: { reason: "replaced_by_singular_assignRole", actorId },
+                },
+              ]);
             }
           }
           resultId = input.id ?? newId();
@@ -1484,6 +1593,7 @@ export async function createAccountingAuth(options: AccountingAuthOptions): Prom
           });
         }
       });
+      await deliverQueuedSsoRevocations();
       return { id: resultId };
     },
     async revokeRole(input) {
@@ -1524,8 +1634,21 @@ export async function createAccountingAuth(options: AccountingAuthOptions): Prom
             input.userId,
             row.vertical_id === null || row.vertical_id === undefined ? null : String(row.vertical_id),
           );
+          await enqueueSsoRevocationEvents(exec, [
+            {
+              companyId: input.companyId,
+              userId: input.userId,
+              verticalId:
+                row.vertical_id === null || row.vertical_id === undefined ? null : String(row.vertical_id),
+              role,
+              eventType: "role.revoked",
+              occurredAt: timestamp,
+              payload: { actorId },
+            },
+          ]);
         }
       });
+      await deliverQueuedSsoRevocations();
     },
     async setRoles(input) {
       const roles: string[] = [];
@@ -1578,6 +1701,18 @@ export async function createAccountingAuth(options: AccountingAuthOptions): Prom
             input.userId,
             row.vertical_id === null || row.vertical_id === undefined ? null : String(row.vertical_id),
           );
+          await enqueueSsoRevocationEvents(exec, [
+            {
+              companyId: input.companyId,
+              userId: input.userId,
+              verticalId:
+                row.vertical_id === null || row.vertical_id === undefined ? null : String(row.vertical_id),
+              role,
+              eventType: "role.revoked",
+              occurredAt: timestamp,
+              payload: { actorId },
+            },
+          ]);
         }
         for (const role of roles) {
           const owner = verticalRoleOwners.get(role);
@@ -1635,6 +1770,7 @@ export async function createAccountingAuth(options: AccountingAuthOptions): Prom
           });
         }
       });
+      await deliverQueuedSsoRevocations();
       return { roles };
     },
     async registerVerticalPolicy(verticalId, rbac) {
@@ -1700,6 +1836,9 @@ export async function createAccountingAuth(options: AccountingAuthOptions): Prom
       for (const role of roleMap.values()) {
         verticalRoleOwners.set(role.id, { verticalId, role });
       }
+    },
+    hasVerticalPolicy(verticalId) {
+      return verticalPolicies.has(verticalId);
     },
     roleAudience,
     isPortalOnly,
@@ -2234,6 +2373,16 @@ export async function createAccountingAuth(options: AccountingAuthOptions): Prom
       );
       if (status !== "active") {
         await revokeSessions(userId);
+        await options.driver.withTransaction(async (tx) => {
+          await enqueueUserMembershipRevocations(
+            tx as unknown as ExecutorLike,
+            userId,
+            "user.revoked",
+            timestamp,
+            null,
+          );
+        });
+        await deliverQueuedSsoRevocations();
       }
     },
     async setUserSystemAdmin(userId, isSystemAdmin) {
@@ -2245,6 +2394,17 @@ export async function createAccountingAuth(options: AccountingAuthOptions): Prom
     },
     async revokeUserSessions(userId, exceptToken) {
       await revokeSessions(userId, exceptToken);
+      const timestamp = new Date(now()).toISOString();
+      await options.driver.withTransaction(async (tx) => {
+        await enqueueUserMembershipRevocations(
+          tx as unknown as ExecutorLike,
+          userId,
+          "session.revoked",
+          timestamp,
+          null,
+        );
+      });
+      await deliverQueuedSsoRevocations();
     },
     async createServicePrincipal(input) {
       const companyId = String(input.companyId ?? "").trim();

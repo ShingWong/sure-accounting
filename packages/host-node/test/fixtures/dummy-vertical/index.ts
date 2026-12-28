@@ -71,7 +71,20 @@ export const dummyManifestV1: SureVerticalManifest = {
     ],
     userScopeFields: [{ key: "branch_id", label: "Branch", required: true }],
   },
-  routes: { apiPrefix: "/api/v/dummy" },
+  routes: {
+    apiPrefix: "/api/v/dummy",
+    publicPrefix: "/public/dummy",
+    publicRoutes: [
+      {
+        method: "POST",
+        path: "/ping",
+        maxBodyBytes: 1024,
+        contentTypes: ["application/json"],
+        rateLimit: { max: 3, windowMs: 60_000 },
+        antiSpam: true,
+      },
+    ],
+  },
   reports: [
     {
       type: "dummy-report",
@@ -84,6 +97,7 @@ export const dummyManifestV1: SureVerticalManifest = {
   coaTemplates: [],
   demoContributor: { id: "dummy-demo", reservedCompanyIds: ["example-dummy"] },
   createRoutes: (ports: any) => createDummyRoutes(ports),
+  createPublicRoutes: (ports: any) => createDummyPublicRoutes(ports),
   checkDisableBlockers: async (driver: unknown, scope: { companyId: string; bookId: string }) => {
     const db = driver as { query(sql: string, params?: unknown[]): Promise<Record<string, unknown>[]>; engineName?: string };
     const result = await db.query("SELECT company_id FROM dummy_widgets");
@@ -109,6 +123,20 @@ function placeholder(tx: any, index: number): string {
   return tx?.bindingName === "pg" ? `$${index}` : "?";
 }
 
+function createDummyPublicRoutes(_ports: any): Record<string, (req: any) => Promise<any>> {
+  return {
+    "POST /ping": async (req: any) => {
+      await req.audit?.({
+        eventType: "dummy.public.ping",
+        objType: "public_route",
+        objId: "/public/dummy/ping",
+        summary: { ...(req.body ?? {}), path: req.path },
+      });
+      return { status: 200, data: { pong: true } };
+    },
+  };
+}
+
 function createDummyRoutes(ports: any): Record<string, (req: any) => Promise<any>> {
   async function authorize(req: any, action: string, resourceScope: Record<string, unknown>) {
     if (ports && typeof ports.authorize === "function") {
@@ -116,8 +144,7 @@ function createDummyRoutes(ports: any): Record<string, (req: any) => Promise<any
     }
   }
 
-  return {
-    "POST /widgets": async (req: any) => {
+  const postWidgets = async (req: any) => {
       const body = req.body ?? {};
       const branchId = String(body.branch_id ?? body.branchId ?? "B1").trim() || "B1";
       await authorize(req, "dummy:widget:write", { branch_id: branchId });
@@ -132,16 +159,22 @@ function createDummyRoutes(ports: any): Record<string, (req: any) => Promise<any
         [id, req.companyId, branchId, label, notes, 1],
       );
 
+      const useOutbox = typeof ports?.enqueueOutboxJournal === "function";
       let debitCode = String(body.debitAccountCode ?? body.debitAccount ?? "").trim();
       let creditCode = String(body.creditAccountCode ?? body.creditAccount ?? "").trim();
       if (!debitCode || !creditCode) {
-        const rows = await tx.query(
-          `SELECT code FROM accounts WHERE company_id = ${ph(1)} AND book_id = ${ph(2)} AND code IS NOT NULL ORDER BY code`,
-          [req.companyId, req.bookId],
-        );
-        const codes = rows.map((row: any) => String(row.code)).filter(Boolean);
-        if (!debitCode) debitCode = codes[0] ?? "";
-        if (!creditCode) creditCode = codes.find((code: string) => code !== debitCode) ?? "";
+        if (useOutbox) {
+          if (!debitCode) debitCode = "1000";
+          if (!creditCode) creditCode = "4000";
+        } else {
+          const rows = await tx.query(
+            `SELECT code FROM accounts WHERE company_id = ${ph(1)} AND book_id = ${ph(2)} AND code IS NOT NULL ORDER BY code`,
+            [req.companyId, req.bookId],
+          );
+          const codes = rows.map((row: any) => String(row.code)).filter(Boolean);
+          if (!debitCode) debitCode = codes[0] ?? "";
+          if (!creditCode) creditCode = codes.find((code: string) => code !== debitCode) ?? "";
+        }
       }
       if (!debitCode || !creditCode) {
         throw new Error("dummy route requires two account codes for the GL posting");
@@ -152,7 +185,8 @@ function createDummyRoutes(ports: any): Record<string, (req: any) => Promise<any
       const currency = String(body.currency ?? "USD").trim().toUpperCase();
       const amount = body.amount ?? "1";
       const description = String(body.description ?? label);
-      const receipt = await ports.ledgerPost.postJournalInTransaction(req.executionContext ?? { tx, companyId: req.companyId, bookId: req.bookId, actorId: req.actorId ?? null, now: new Date(), operationId: "dummy-route" }, {
+      const ctx = req.executionContext ?? { tx, companyId: req.companyId, bookId: req.bookId, actorId: req.actorId ?? null, now: new Date(), operationId: "dummy-route" };
+      const journalInput = {
         companyId: req.companyId,
         bookId: req.bookId,
         verticalId: "dummy",
@@ -165,7 +199,14 @@ function createDummyRoutes(ports: any): Record<string, (req: any) => Promise<any
           { accountCode: debitCode, direction: "debit", amount, memo: label },
           { accountCode: creditCode, direction: "credit", amount, memo: label },
         ],
-      });
+      };
+      let receipt: any;
+      if (useOutbox) {
+        const helper = ports.enqueueOutboxJournal;
+        receipt = typeof helper === "function" ? await helper(ctx, journalInput) : await helper.enqueue(ctx, journalInput);
+      } else {
+        receipt = await ports.ledgerPost.postJournalInTransaction(ctx, journalInput);
+      }
       if (
         body.faultAfterPost === true ||
         body.simulateFaultAfterPost === true ||
@@ -181,8 +222,8 @@ function createDummyRoutes(ports: any): Record<string, (req: any) => Promise<any
           receipt,
         },
       };
-    },
-    "GET /widgets": async (req: any) => {
+    };
+  const getWidgets = async (req: any) => {
       const branchId = String(req.query?.branch_id ?? req.query?.branchId ?? "").trim();
       await authorize(req, "dummy:widget:read", branchId ? { branch_id: branchId } : {});
       const tx = req.tx ?? req.executionContext?.tx;
@@ -210,7 +251,17 @@ function createDummyRoutes(ports: any): Record<string, (req: any) => Promise<any
           })),
         },
       };
-    },
+    };
+  return {
+    "POST /widgets": Object.assign(postWidgets, {
+      ssoMode: "strict",
+      requireMfa: true,
+      action: "dummy:widget:write",
+    }),
+    "GET /widgets": Object.assign(getWidgets, {
+      ssoMode: "standard",
+      action: "dummy:widget:read",
+    }),
   };
 }
 

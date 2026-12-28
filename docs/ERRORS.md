@@ -40,10 +40,11 @@ In `--agent` mode, stdout emits `{ "ok": false, "code": "E_...", "error": "...",
 | `E_LOCK_EXPIRED` | `host` | `409` | `4` | Supplied `fence_token` is stale or lock lease expired before commit. |
 | `E_AUTH_UNAUTHENTICATED` | `host` | `401` | `3` | Missing, invalid, or expired session token (when the `auth` module is active, supply it via `SURE_ACCOUNTING_SESSION_TOKEN`/stdin, never argv). |
 | `E_AUTH_DENIED` | `host` | `403` | `3` | Authenticated identity lacks required company role/verb/SoD permission, or attempted a self-asserted `--role`/`--actor` override or unprivileged hard-closed period reopen. |
+| `E_AUTH_UNAVAILABLE` | `host` | `503` | `3` | Required host authentication/SSO service is unavailable, timed out, or failed closed during strict-mode `sso-check`. |
 | `E_MFA_REQUIRED` | `host` | `401` | `3` | Policy requires MFA verification/enrollment before completing this session or sensitive verb, or MFA disable is blocked by `companies.mfa_policy`. |
 | `E_MFA_INVALID` | `host` | `401` | `3` | Invalid or already-consumed TOTP code or recovery code. |
 | `E_MFA_CONFIG` | `host` | `500` | `1` | MFA encryption key (`SURE_ACCOUNTING_MFA_KEY`) is missing/invalid, or stored `user_mfa` secret envelope is corrupt/legacy plaintext (fail closed). |
-| `E_RATE_LIMITED` | `host` | `429` | `3` | Too many failed login/MFA attempts; retry after the window or locked session expiry. |
+| `E_RATE_LIMITED` | `host` | `429` | `1` | Too many failed login/MFA attempts or public-route SQL rate-limit window exceeded; retry after the window or locked session expiry. |
 | `E_STORE_UNSUPPORTED` | `host` | `500` | `1` | Configured DB engine/driver missing a required `sure-store` capability (fail closed). |
 | `E_WORM_WRITE_FAILED` | `host` | `502` | `1` | S3 WORM `PutObject` failed (network, permissions, or bucket lacks Object Lock). |
 | `E_WORM_VERIFY_FAILED` | `host` | `500` | `1` | Provenance verification detected hash mismatch, broken chain, invalid hybrid signature, missing object, or missing Object Lock retention. |

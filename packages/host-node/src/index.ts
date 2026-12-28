@@ -20,6 +20,9 @@ export * from "./portfolio.js";
 export * from "./vertical-migrations.js";
 export * from "./service-journals.js";
 export * from "./vertical-outbox.js";
+export * from "./vertical-sso.js";
+export * from "./vertical-public.js";
+export * from "./vertical-standalone.js";
 export {
   createVerticalHostPorts,
   requireCapability,

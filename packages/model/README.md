@@ -17,7 +17,7 @@ Storage-agnostic accounting domain contract modeled after `sure-mail-model`:
 - **Modular table specs:** minimal default **7-table Core GL** profile
   (`books`, `commodities`, `accounts`, `accounting_periods`, `transactions`,
   `splits`, `metadata_slots`) plus opt-in `multi-company`, `auth`, `worm`,
-  `advanced-gl`, `ai`, and `subledgers` modules (46 tables / 7 modules with all
+  `advanced-gl`, `ai`, and `subledgers` modules (49 tables / 7 modules with all
   opt-ins, including `companies.is_demo` and `company_branding`).
 - **Deterministic DDL** rendered through `@shing.wong/sure-store` engine
   contracts (`renderSchemaDdl`, `renderDdl`) for SQLite, Turso, and PostgreSQL;

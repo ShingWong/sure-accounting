@@ -565,7 +565,7 @@ spec-driven UI/documents** pattern established by `sure-mail`,
   vendors, jobs, cost_centers, invoices, invoice_entries, payment_batches,
   invoice_payments, bank_statements, bank_statement_lines, bank_rules,
   reconciliation_sessions, budgets, budget_amounts, scheduled_runs) and
-  `ai_proposals.created_by`. Profile-all is **46 tables / 7 modules**; the
+  `ai_proposals.created_by`. Profile-all is **49 tables / 7 modules**; the
   default Core GL profile remains exactly 7 tables with zero opt-in modules.
   `scheduled_runs` intentionally has no cross-module FK to `advanced-gl` so
   subledgers applies cleanly without `advanced-gl` on PostgreSQL.
@@ -639,7 +639,7 @@ spec-driven UI/documents** pattern established by `sure-mail`,
 
 - **Schema/company foundation:** additive `companies.is_demo` marker (idempotent
   upgrade on SQLite/Turso/PostgreSQL), `company_branding` table inside
-  `subledgers` (profile-all **46 tables / 7 modules**, default Core GL still 7),
+  `subledgers` (profile-all **49 tables / 7 modules**, default Core GL still 7),
   production-safe orphaned `books.company_id` backfill, and
   `listCompanies`/`createCompany` helpers plus `GET/POST /api/companies` and
   `company list|create`.

@@ -131,6 +131,8 @@ export interface SureVerticalManifest {
   ) => Promise<string | null> | string | null;
   /** Optional additive host ports hook for Mode A compiled vertical routes. */
   readonly createRoutes?: (ports: any) => unknown;
+  /** Optional host public-route handler factory for Mode A/B public routes. */
+  readonly createPublicRoutes?: (ports: any) => unknown;
   /** Optional additive build-time UI entry path relative to the vertical root. */
   readonly uiEntry?: string;
 }
@@ -496,6 +498,9 @@ export function validateVerticalManifest(manifest: unknown): SureVerticalManifes
   }
   if (manifest.createRoutes !== undefined && typeof manifest.createRoutes !== "function") {
     fail("createRoutes must be a function");
+  }
+  if (manifest.createPublicRoutes !== undefined && typeof manifest.createPublicRoutes !== "function") {
+    fail("createPublicRoutes must be a function");
   }
   if (manifest.uiEntry !== undefined) {
     validateString(manifest.uiEntry, "uiEntry", 256);

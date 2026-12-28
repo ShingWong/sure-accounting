@@ -25,7 +25,19 @@ import {
   type VerticalRegistryState,
 } from "./vertical-kernel.js";
 import { applyVerticalMigrations } from "./vertical-migrations.js";
-import { createAccountingAuth, type AccountingAuth, type RoleIdentity } from "./auth.js";
+import { createAccountingAuth, type AccountingAuth, type RoleIdentity, type ServicePrincipalContext } from "./auth.js";
+import {
+  SsoKeyRing,
+  deliverSsoRevocationBatch,
+  type SsoAssertionClaims,
+  type SsoKeyEntry,
+  type SsoRevocationEventInput,
+  type SsoRevocationTarget,
+} from "./vertical-sso.js";
+import {
+  handleVerticalPublicRequest,
+  type VerticalPublicMiddlewareOptions,
+} from "./vertical-public.js";
 import { placeholderFor } from "./driver.js";
 import {
   applyOptionalSchema,
@@ -88,6 +100,28 @@ const SESSION_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 const MAX_JSON_BYTES = 2 * 1024 * 1024;
 const MAX_IMPORT_BYTES = 64 * 1024 * 1024;
 
+export interface AccountingServerSsoOptions {
+  readonly keyring?:
+    | SsoKeyRing
+    | readonly SsoKeyEntry[]
+    | { readonly keys: readonly SsoKeyEntry[]; readonly clockSkewSeconds?: number; readonly now?: () => number | Date | string };
+  readonly keys?: readonly SsoKeyEntry[];
+  readonly issuer?: string;
+  readonly audience?: string;
+  readonly allowedAudiences?: readonly string[];
+  readonly codeTtlSeconds?: number;
+  readonly assertionTtlSeconds?: number;
+  readonly mfaMaxAgeSeconds?: number;
+  readonly clockSkewSeconds?: number;
+  readonly now?: () => number | Date | string;
+  readonly revocationTargets?:
+    | readonly SsoRevocationTarget[]
+    | ((event: SsoRevocationEventInput) => readonly SsoRevocationTarget[]);
+  readonly allowedOrigins?: readonly string[];
+  readonly timeoutMs?: number;
+  readonly fetch?: typeof fetch;
+}
+
 export interface AccountingServerOptions extends OpenDriverOptions {
   uiDir: string;
   host?: string;
@@ -109,6 +143,23 @@ export interface AccountingServerOptions extends OpenDriverOptions {
   serviceJournal?: {
     readonly wormAppendHook?: (info: any) => Promise<unknown> | unknown;
   };
+  sso?: AccountingServerSsoOptions;
+  ssoKeyring?:
+    | SsoKeyRing
+    | readonly SsoKeyEntry[]
+    | { readonly keys: readonly SsoKeyEntry[]; readonly clockSkewSeconds?: number; readonly now?: () => number | Date | string };
+  ssoKeyRing?:
+    | SsoKeyRing
+    | readonly SsoKeyEntry[]
+    | { readonly keys: readonly SsoKeyEntry[]; readonly clockSkewSeconds?: number; readonly now?: () => number | Date | string };
+  keyring?:
+    | SsoKeyRing
+    | readonly SsoKeyEntry[]
+    | { readonly keys: readonly SsoKeyEntry[]; readonly clockSkewSeconds?: number; readonly now?: () => number | Date | string };
+  ssoRevocationTargets?:
+    | readonly SsoRevocationTarget[]
+    | ((event: SsoRevocationEventInput) => readonly SsoRevocationTarget[]);
+  publicRouteAllowedOrigins?: readonly string[];
   log?: (message: string) => void;
 }
 
@@ -118,6 +169,7 @@ export interface AccountingServerHandle {
   host: string;
   port: number;
   close(): Promise<void>;
+  flushSsoRevocations?: () => Promise<unknown>;
 }
 
 interface WebSession {
@@ -127,6 +179,7 @@ interface WebSession {
   mfaVerified?: boolean;
   mfaAuthenticated?: boolean;
   mfaMethod?: string;
+  mfaVerifiedAt?: number;
 }
 
 interface RequestContext {
@@ -154,6 +207,23 @@ interface RateEntry {
   resetAt: number;
 }
 
+interface ServerSsoRuntime {
+  readonly keyring: SsoKeyRing;
+  readonly issuer: string;
+  readonly allowedAudiences: readonly string[] | null;
+  readonly codeTtlSeconds: number;
+  readonly assertionTtlSeconds: number;
+  readonly mfaMaxAgeSeconds: number;
+  readonly clockSkewSeconds: number;
+  readonly now: () => Date;
+  readonly timeoutMs: number;
+  readonly fetchImpl: typeof fetch;
+  readonly allowedOrigins: readonly string[];
+  readonly revocationTargets?:
+    | readonly SsoRevocationTarget[]
+    | ((event: SsoRevocationEventInput) => readonly SsoRevocationTarget[]);
+}
+
 interface ServerState {
   driver: StoreDriver;
   store: ReturnType<typeof createAccountingStore>;
@@ -172,7 +242,82 @@ interface ServerState {
   wsClients: Set<WsClient>;
   rateLimits: Map<string, RateEntry>;
   wormAppendHook?: (info: any) => Promise<unknown> | unknown;
+  sso?: ServerSsoRuntime;
+  publicRouteAllowedOrigins: readonly string[];
   log: (message: string) => void;
+}
+
+function normalizeServerEpochMs(value: number | Date | string): number {
+  if (value instanceof Date) return value.getTime();
+  if (typeof value === "number") {
+    if (!Number.isFinite(value)) return Number.NaN;
+    return Math.abs(value) < 1e11 ? value * 1000 : value;
+  }
+  return Date.parse(value);
+}
+
+function buildServerSsoRuntime(options: AccountingServerOptions): ServerSsoRuntime | undefined {
+  const cfg = options.sso ?? {};
+  const rawKeyring = cfg.keyring ?? options.ssoKeyring ?? options.ssoKeyRing ?? options.keyring;
+  let keyring: SsoKeyRing | undefined;
+  if (rawKeyring instanceof SsoKeyRing) {
+    keyring = rawKeyring;
+  } else if (Array.isArray(rawKeyring)) {
+    keyring = new SsoKeyRing(rawKeyring as readonly SsoKeyEntry[], {
+      ...(cfg.clockSkewSeconds !== undefined ? { clockSkewSeconds: cfg.clockSkewSeconds } : {}),
+      ...(cfg.now ? { now: cfg.now } : {}),
+    });
+  } else if (rawKeyring && typeof rawKeyring === "object" && Array.isArray((rawKeyring as { keys?: unknown }).keys)) {
+    keyring = new SsoKeyRing(rawKeyring as { keys: readonly SsoKeyEntry[]; clockSkewSeconds?: number; now?: () => number | Date | string });
+  } else if (Array.isArray(cfg.keys)) {
+    keyring = new SsoKeyRing(cfg.keys, {
+      ...(cfg.clockSkewSeconds !== undefined ? { clockSkewSeconds: cfg.clockSkewSeconds } : {}),
+      ...(cfg.now ? { now: cfg.now } : {}),
+    });
+  }
+  const issuer = String(cfg.issuer ?? "sure-accounting").trim();
+  if (!issuer || issuer.length > 512) throw new AccountingError("E_CLI_ARGS", "invalid SSO issuer");
+  const codeTtlSeconds = Math.min(300, Math.max(1, Math.trunc(Number(cfg.codeTtlSeconds ?? 30))));
+  const assertionTtlSeconds = Math.min(60, Math.max(1, Math.trunc(Number(cfg.assertionTtlSeconds ?? 60))));
+  const mfaMaxAgeSeconds = Math.max(1, Math.trunc(Number(cfg.mfaMaxAgeSeconds ?? 900)));
+  const clockSkewSeconds = Math.max(0, Number(cfg.clockSkewSeconds ?? keyring?.clockSkewSeconds ?? 30));
+  const nowSource = cfg.now ?? (() => Date.now());
+  const now = (): Date => {
+    const raw = nowSource();
+    const ms = normalizeServerEpochMs(raw);
+    if (!Number.isFinite(ms)) throw new AccountingError("E_CLI_ARGS", "invalid SSO clock value");
+    return new Date(ms);
+  };
+  const allowedAudiences =
+    cfg.allowedAudiences && cfg.allowedAudiences.length > 0
+      ? Object.freeze([...cfg.allowedAudiences])
+      : cfg.audience !== undefined
+        ? Object.freeze([String(cfg.audience)])
+        : null;
+  const timeoutMs = Math.max(1, Math.trunc(Number(cfg.timeoutMs ?? 5000)));
+  const fetchImpl = cfg.fetch ?? globalThis.fetch.bind(globalThis);
+  const revocationTargets = cfg.revocationTargets ?? options.ssoRevocationTargets;
+  const allowedOrigins = Object.freeze([
+    ...new Set([
+      ...(options.publicRouteAllowedOrigins ?? []),
+      ...(cfg.allowedOrigins ?? []),
+    ]),
+  ]);
+  if (!keyring) return undefined;
+  return {
+    keyring,
+    issuer,
+    allowedAudiences,
+    codeTtlSeconds,
+    assertionTtlSeconds,
+    mfaMaxAgeSeconds,
+    clockSkewSeconds,
+    now,
+    timeoutMs,
+    fetchImpl,
+    allowedOrigins,
+    ...(revocationTargets ? { revocationTargets } : {}),
+  };
 }
 
 function containerRoot(): string {
@@ -886,6 +1031,7 @@ async function authenticate(req: IncomingMessage, state: ServerState): Promise<W
     ...(session.mfaVerified !== undefined ? { mfaVerified: session.mfaVerified } : {}),
     ...(session.mfaAuthenticated !== undefined ? { mfaAuthenticated: session.mfaAuthenticated === true } : {}),
     ...(session.mfaMethod ? { mfaMethod: session.mfaMethod } : {}),
+    ...(typeof session.mfaVerifiedAt === "number" ? { mfaVerifiedAt: session.mfaVerifiedAt } : {}),
   };
 }
 
@@ -1653,6 +1799,460 @@ function resolveVerticalRoute(table: unknown, method: string, subPath: string): 
   return null;
 }
 
+async function requireServicePrincipalBearer(
+  state: ServerState,
+  ctx: RequestContext,
+  req: IncomingMessage,
+): Promise<ServicePrincipalContext> {
+  const cookieHeader = req.headers.cookie;
+  if ((typeof cookieHeader === "string" && cookieHeader.includes(`${SESSION_COOKIE}=`)) || ctx.session) {
+    throw new AccountingError(
+      "E_AUTH_DENIED",
+      "interactive human sessions cannot access service-principal endpoints",
+    );
+  }
+  const authHeaderRaw = req.headers.authorization;
+  const authHeader = Array.isArray(authHeaderRaw) ? authHeaderRaw[0] : authHeaderRaw;
+  if (!authHeader || !/^Bearer\s+\S+/i.test(authHeader)) {
+    throw new AccountingError("E_SERVICE_AUTH_FAILED", "service principal bearer token is required");
+  }
+  if (!state.auth || !state.authActive) {
+    throw new AccountingError("E_SERVICE_AUTH_FAILED", "service principals require the auth schema module");
+  }
+  return state.auth.authenticateServicePrincipal(authHeader);
+}
+
+async function loadLiveVerticalAccess(
+  state: ServerState,
+  companyId: string,
+  userId: string,
+  verticalId: string,
+): Promise<{
+  readonly allActive: Array<{ readonly id: string; readonly role: string; readonly verticalId: string | null }>;
+  readonly activeAssignments: Array<{ readonly id: string; readonly role: string; readonly verticalId: string }>;
+  readonly roles: string[];
+  readonly scopes: Record<string, string[]>;
+  readonly membershipScopes: Map<string, Map<string, Set<string>>>;
+  readonly portalOnly: boolean;
+}> {
+  const p = (index: number) => placeholderFor(state.driver, index);
+  const membershipRows = await state.driver.query(
+    `SELECT id, company_id, user_id, role, vertical_id, revoked_at FROM company_memberships WHERE company_id = ${p(1)} AND user_id = ${p(2)} AND revoked_at IS NULL ORDER BY role, id`,
+    [companyId, userId],
+  );
+  const allActive = membershipRows.map((row) => ({
+    id: String(row.id),
+    role: String(row.role),
+    verticalId: row.vertical_id == null ? null : String(row.vertical_id),
+  }));
+  const activeAssignments = allActive
+    .filter((entry): entry is { readonly id: string; readonly role: string; readonly verticalId: string } =>
+      entry.verticalId === verticalId,
+    )
+    .map((entry) => ({ id: entry.id, role: entry.role, verticalId: entry.verticalId }));
+  const roles = [...new Set(activeAssignments.map((entry) => entry.role))].sort();
+  const scopeRows = await state.driver.query(
+    `SELECT urs.membership_id, urs.scope_key, urs.scope_value ` +
+      `FROM user_role_scopes urs JOIN company_memberships cm ON cm.id = urs.membership_id ` +
+      `WHERE urs.company_id = ${p(1)} AND urs.user_id = ${p(2)} AND urs.vertical_id = ${p(3)} ` +
+      `AND cm.company_id = ${p(4)} AND cm.user_id = ${p(5)} AND cm.vertical_id = ${p(6)} AND cm.revoked_at IS NULL ` +
+      `ORDER BY urs.membership_id, urs.scope_key, urs.scope_value`,
+    [companyId, userId, verticalId, companyId, userId, verticalId],
+  );
+  const membershipScopes = new Map<string, Map<string, Set<string>>>();
+  const scopesOut = new Map<string, Set<string>>();
+  for (const row of scopeRows) {
+    const membershipId = String(row.membership_id);
+    const key = String(row.scope_key);
+    const value = String(row.scope_value);
+    const byMembership = membershipScopes.get(membershipId) ?? new Map<string, Set<string>>();
+    const memberSet = byMembership.get(key) ?? new Set<string>();
+    memberSet.add(value);
+    byMembership.set(key, memberSet);
+    membershipScopes.set(membershipId, byMembership);
+    const globalSet = scopesOut.get(key) ?? new Set<string>();
+    globalSet.add(value);
+    scopesOut.set(key, globalSet);
+  }
+  const scopes: Record<string, string[]> = {};
+  for (const key of [...scopesOut.keys()].sort()) {
+    scopes[key] = [...scopesOut.get(key)!].sort();
+  }
+  const portalOnly =
+    allActive.length > 0 && state.auth ? state.auth.isPortalOnly(allActive.map((entry) => entry.role)) : false;
+  return { allActive, activeAssignments, roles, scopes, membershipScopes, portalOnly };
+}
+
+function normalizeRequestedScopeMap(resourceScope: Record<string, unknown>): Map<string, string[]> {
+  const requestedByKey = new Map<string, string[]>();
+  for (const [key, raw] of Object.entries(resourceScope ?? {})) {
+    if (raw === undefined || raw === null) continue;
+    const values: string[] = [];
+    if (Array.isArray(raw)) {
+      for (const item of raw) {
+        if (item !== undefined && item !== null) values.push(String(item));
+      }
+    } else if (raw instanceof Set) {
+      for (const item of raw) {
+        if (item !== undefined && item !== null) values.push(String(item));
+      }
+    } else {
+      values.push(String(raw));
+    }
+    if (values.length > 0) requestedByKey.set(key, [...new Set(values)]);
+  }
+  return requestedByKey;
+}
+
+async function handleSsoApi(
+  state: ServerState,
+  ctx: RequestContext,
+  req: IncomingMessage,
+  res: ServerResponse,
+  method: string,
+  path: string,
+): Promise<boolean> {
+  if (!state.auth || !state.authActive) {
+    throw new AccountingError("E_AUTH_DENIED", "SSO requires the auth schema module");
+  }
+  if (!state.sso) {
+    throw new AccountingError("E_AUTH_UNAVAILABLE", "SSO is not configured for this host");
+  }
+  const runtime = state.sso;
+
+  if (path === "/api/auth/sso-code") {
+    if (method !== "POST") throw new AccountingError("E_NOT_FOUND", `unknown SSO route ${method} ${path}`);
+    if (!ctx.session) throw new AccountingError("E_AUTH_UNAUTHENTICATED", "login is required");
+    if (ctx.session.mfaVerified === false) {
+      throw new AccountingError("E_MFA_REQUIRED", "MFA verification is required before issuing an SSO code");
+    }
+    const body = await readJsonBody(req);
+    const verticalId = asString(body.verticalId, "verticalId")!;
+    if (!/^[a-z][a-z0-9-]{1,31}$/.test(verticalId)) {
+      throw new AccountingError("E_CLI_ARGS", "invalid verticalId");
+    }
+    const audience = asString(body.audience, "audience")!;
+    if (audience.length > 512 || /[\u0000-\u001f\u007f]/.test(audience)) {
+      throw new AccountingError("E_CLI_ARGS", "invalid audience");
+    }
+    if (runtime.allowedAudiences && !runtime.allowedAudiences.includes(audience)) {
+      throw new AccountingError("E_AUTH_DENIED", "requested SSO audience is not allowed");
+    }
+    const requestedCompany = asString(body.companyId, "companyId", true);
+    const companyId = requestedCompany ?? (await resolveScope(state, ctx)).companyId;
+    const userId = ctx.session.identity.id;
+    const access = await loadLiveVerticalAccess(state, companyId, userId, verticalId);
+    if (access.activeAssignments.length === 0) {
+      throw new AccountingError(
+        "E_AUTH_DENIED",
+        "user has no active role membership for the requested vertical and company",
+      );
+    }
+    const nowDate = runtime.now();
+    const iat = Math.floor(nowDate.getTime() / 1000);
+    const nbf = iat;
+    const exp = iat + runtime.assertionTtlSeconds;
+    if (exp - iat > 60) {
+      throw new AccountingError("E_AUTH_UNAVAILABLE", "SSO assertion lifetime exceeds 60 seconds");
+    }
+    const mfaVerified = ctx.session.mfaAuthenticated === true && ctx.session.mfaVerified === true;
+    const mfaVerifiedAt =
+      mfaVerified && typeof ctx.session.mfaVerifiedAt === "number" && Number.isFinite(ctx.session.mfaVerifiedAt)
+        ? Math.floor(ctx.session.mfaVerifiedAt / 1000)
+        : null;
+    const claims: SsoAssertionClaims = Object.freeze({
+      iss: runtime.issuer,
+      aud: audience,
+      sub: userId,
+      companyId,
+      verticalId,
+      roles: Object.freeze(access.roles),
+      scopes: Object.freeze(access.scopes),
+      portalOnly: access.portalOnly,
+      mfaVerified,
+      mfaVerifiedAt,
+      iat,
+      nbf,
+      exp,
+      jti: randomBytes(16).toString("hex"),
+    });
+    let assertion: string;
+    try {
+      assertion = runtime.keyring.signAssertion(claims, { now: nowDate });
+    } catch (error) {
+      if (error instanceof AccountingError) throw error;
+      throw new AccountingError("E_AUTH_UNAVAILABLE", "SSO assertion signing failed", undefined, { cause: error });
+    }
+    const code = randomBytes(32).toString("base64url");
+    const codeHash = createHash("sha256").update(code, "utf8").digest("hex");
+    const expiresAt = new Date(nowDate.getTime() + runtime.codeTtlSeconds * 1000).toISOString();
+    await state.driver.withTransaction(async (tx) => {
+      const p = (index: number) => placeholderFor(tx as never, index);
+      const values = [
+        codeHash,
+        verticalId,
+        companyId,
+        userId,
+        assertion,
+        expiresAt,
+        null,
+        nowDate.toISOString(),
+      ];
+      const marks = values.map((_, index) => p(index + 1)).join(", ");
+      await tx.execute(
+        `INSERT INTO sso_exchange_codes (code_hash, vertical_id, company_id, user_id, assertion_jws, expires_at, consumed_at, created_at) VALUES (${marks})`,
+        values as never[],
+      );
+      await appendAuditEventInTransaction(tx, {
+        companyId,
+        actorUserId: userId,
+        actorRole: access.roles[0] ?? "user",
+        eventType: "sso.code_issued",
+        objType: "sso_exchange_code",
+        objId: codeHash,
+        summary: { verticalId, audience, expiresAt },
+        occurredAt: nowDate.toISOString(),
+      });
+    });
+    sendJson(res, 200, { ok: true, data: { code, expiresAt } });
+    return true;
+  }
+
+  if (path === "/api/auth/sso-redeem") {
+    if (method !== "POST") throw new AccountingError("E_NOT_FOUND", `unknown SSO route ${method} ${path}`);
+    const principal = await requireServicePrincipalBearer(state, ctx, req);
+    const body = await readJsonBody(req);
+    const code = asString(body.code, "code")!;
+    const verticalId = asString(body.verticalId, "verticalId")!;
+    if (!/^[a-z][a-z0-9-]{1,31}$/.test(verticalId)) {
+      throw new AccountingError("E_CLI_ARGS", "invalid verticalId");
+    }
+    if (!principal.allowedVerticalIds.includes(verticalId)) {
+      throw new AccountingError("E_AUTH_DENIED", "service principal is not allowed for this vertical");
+    }
+    const codeHash = createHash("sha256").update(code, "utf8").digest("hex");
+    const nowIso = runtime.now().toISOString();
+    const p = (index: number) => placeholderFor(state.driver, index);
+    const existingCodeRows = await state.driver.query(
+      `SELECT company_id FROM sso_exchange_codes WHERE code_hash = ${p(1)} AND vertical_id = ${p(2)} LIMIT 1`,
+      [codeHash, verticalId],
+    );
+    if (
+      existingCodeRows[0] &&
+      String(existingCodeRows[0].company_id) !== principal.companyId
+    ) {
+      throw new AccountingError("E_AUTH_DENIED", "service principal company mismatch for SSO exchange code");
+    }
+    const updated = await state.driver.execute(
+      `UPDATE sso_exchange_codes SET consumed_at = ${p(1)} WHERE code_hash = ${p(2)} AND vertical_id = ${p(3)} AND company_id = ${p(4)} AND consumed_at IS NULL AND expires_at > ${p(5)}`,
+      [nowIso, codeHash, verticalId, principal.companyId, nowIso] as never[],
+    );
+    if (updated.affectedRows !== 1) {
+      sendJson(res, 401, {
+        ok: false,
+        code: "E_AUTH_DENIED",
+        error: "SSO exchange code is invalid, expired, or already consumed",
+      }, { "referrer-policy": "no-referrer", "cache-control": "no-store" });
+      return true;
+    }
+    const rows = await state.driver.query(
+      `SELECT assertion_jws, expires_at FROM sso_exchange_codes WHERE code_hash = ${p(1)} AND vertical_id = ${p(2)} AND company_id = ${p(3)} LIMIT 1`,
+      [codeHash, verticalId, principal.companyId],
+    );
+    const row = rows[0];
+    if (!row) {
+      sendJson(res, 401, { ok: false, code: "E_AUTH_DENIED", error: "SSO exchange code not found" }, {
+        "referrer-policy": "no-referrer",
+        "cache-control": "no-store",
+      });
+      return true;
+    }
+    sendJson(
+      res,
+      200,
+      { ok: true, data: { assertion: String(row.assertion_jws), expiresAt: String(row.expires_at) } },
+      { "referrer-policy": "no-referrer", "cache-control": "no-store" },
+    );
+    return true;
+  }
+
+  if (path === "/api/auth/sso-check") {
+    if (method !== "POST") throw new AccountingError("E_NOT_FOUND", `unknown SSO route ${method} ${path}`);
+    const principal = await requireServicePrincipalBearer(state, ctx, req);
+    const body = await readJsonBody(req);
+    const sub = asString(body.sub, "sub")!;
+    const companyId = asString(body.companyId, "companyId")!;
+    const verticalId = asString(body.verticalId, "verticalId")!;
+    if (principal.companyId !== companyId) {
+      throw new AccountingError("E_AUTH_DENIED", "service principal company mismatch");
+    }
+    if (!principal.allowedVerticalIds.includes(verticalId)) {
+      throw new AccountingError("E_AUTH_DENIED", "service principal is not allowed for this vertical");
+    }
+    const rawMode = body.mode === undefined ? "standard" : body.mode;
+    if (rawMode !== "strict" && rawMode !== "standard") {
+      throw new AccountingError("E_CLI_ARGS", "mode must be strict or standard");
+    }
+    const mode = rawMode;
+    const requestedAction = asString(body.requestedAction, "requestedAction", true);
+    if (mode === "strict" && !requestedAction) {
+      throw new AccountingError("E_CLI_ARGS", "requestedAction is required in strict mode");
+    }
+    if (body.resourceScope !== undefined && body.resourceScope !== null) {
+      if (typeof body.resourceScope !== "object" || Array.isArray(body.resourceScope)) {
+        throw new AccountingError("E_CLI_ARGS", "resourceScope must be an object");
+      }
+    }
+    const resourceScope =
+      body.resourceScope && typeof body.resourceScope === "object" && !Array.isArray(body.resourceScope)
+        ? (body.resourceScope as Record<string, unknown>)
+        : {};
+    const requireMfa = body.requireMfa === undefined ? false : body.requireMfa;
+    if (typeof requireMfa !== "boolean") throw new AccountingError("E_CLI_ARGS", "requireMfa must be a boolean");
+    const mfaMaxAgeSeconds =
+      body.mfaMaxAgeSeconds === undefined
+        ? runtime.mfaMaxAgeSeconds
+        : Number(body.mfaMaxAgeSeconds);
+    if (!Number.isFinite(mfaMaxAgeSeconds) || mfaMaxAgeSeconds <= 0) {
+      throw new AccountingError("E_CLI_ARGS", "mfaMaxAgeSeconds must be a positive number");
+    }
+    let sessionMfaVerifiedAt: number | null = null;
+    if (body.sessionMfaVerifiedAt !== undefined && body.sessionMfaVerifiedAt !== null) {
+      if (typeof body.sessionMfaVerifiedAt !== "number" || !Number.isFinite(body.sessionMfaVerifiedAt)) {
+        throw new AccountingError("E_CLI_ARGS", "sessionMfaVerifiedAt must be epoch seconds or null");
+      }
+      sessionMfaVerifiedAt = body.sessionMfaVerifiedAt;
+    }
+    let requiredScopeKeys: string[] = [];
+    if (body.requiredScopeKeys !== undefined) {
+      if (!Array.isArray(body.requiredScopeKeys) || body.requiredScopeKeys.some((key) => typeof key !== "string")) {
+        throw new AccountingError("E_CLI_ARGS", "requiredScopeKeys must be an array of strings");
+      }
+      requiredScopeKeys = (body.requiredScopeKeys as string[]).map((key) => key.trim()).filter(Boolean);
+    }
+    const nowDate = runtime.now();
+    const nowMs = nowDate.getTime();
+    const nowSec = nowMs / 1000;
+    const checkedAt = nowDate.toISOString();
+    const p = (index: number) => placeholderFor(state.driver, index);
+    let userActive = true;
+    try {
+      const userRows = await state.driver.query(`SELECT status FROM users WHERE id = ${p(1)} LIMIT 1`, [sub]);
+      if (userRows[0] && String(userRows[0].status ?? "") !== "active") userActive = false;
+    } catch {
+      // Auth-only or external-IdP deployments may not carry a local users row.
+    }
+    const access = await loadLiveVerticalAccess(state, companyId, sub, verticalId);
+    const active = userActive && access.activeAssignments.length > 0;
+    const ageSeconds = sessionMfaVerifiedAt === null ? Number.NaN : nowSec - sessionMfaVerifiedAt;
+    const mfaFresh =
+      Number.isFinite(ageSeconds) &&
+      ageSeconds >= -runtime.clockSkewSeconds &&
+      ageSeconds <= mfaMaxAgeSeconds;
+    const mfaValid = mfaFresh;
+    const deny = (code: string, reason: string): boolean => {
+      sendJson(res, 200, {
+        ok: true,
+        data: {
+          allowed: false,
+          active,
+          code,
+          reason,
+          roles: access.roles,
+          scopes: access.scopes,
+          portalOnly: access.portalOnly,
+          mfaValid,
+          checkedAt,
+        },
+      });
+      return true;
+    };
+    if (!userActive) return deny("E_AUTH_DENIED", "user is not active");
+    if (access.activeAssignments.length === 0) {
+      return deny("E_AUTH_DENIED", "no active vertical role membership");
+    }
+    if (requireMfa && !mfaFresh) {
+      return deny("E_MFA_REQUIRED", "MFA verification is missing or older than mfaMaxAgeSeconds");
+    }
+    if (requestedAction && state.auth.hasVerticalPolicy(verticalId)) {
+      try {
+        await state.auth.authorizeVertical({
+          principal: { id: sub, userId: sub, roles: access.roles },
+          userId: sub,
+          companyId,
+          verticalId,
+          verticalEnabled: true,
+          action: requestedAction,
+          resourceScope,
+          mfaState: {
+            verified: mfaFresh,
+            mfaVerified: mfaFresh,
+            mfaAuthenticated: mfaFresh,
+            verifiedAt: sessionMfaVerifiedAt,
+            now: nowSec,
+          },
+        });
+      } catch (error) {
+        if (error instanceof AccountingError) {
+          if (error.code === "E_MFA_REQUIRED") return deny("E_MFA_REQUIRED", error.message);
+          return deny("E_AUTH_DENIED", error.message);
+        }
+        throw error;
+      }
+    } else if (requestedAction || requiredScopeKeys.length > 0 || Object.keys(resourceScope).length > 0) {
+      const manifest = getVerticalManifestById(state.verticalRegistry, verticalId);
+      const requiredKeys = new Set<string>([
+        ...requiredScopeKeys,
+        ...(manifest?.rbac.userScopeFields?.filter((field) => field.required === true).map((field) => field.key) ?? []),
+      ]);
+      const requestedByKey = normalizeRequestedScopeMap(resourceScope);
+      let matched = false;
+      for (const assignment of access.activeAssignments) {
+        const held = access.membershipScopes.get(assignment.id) ?? new Map<string, Set<string>>();
+        let ok = true;
+        for (const requiredKey of requiredKeys) {
+          const values = requestedByKey.get(requiredKey);
+          const allowed = held.get(requiredKey);
+          if (!values || values.length === 0 || !allowed || values.some((value) => !allowed.has(value))) {
+            ok = false;
+            break;
+          }
+        }
+        if (!ok) continue;
+        for (const [key, values] of requestedByKey) {
+          const allowed = held.get(key);
+          if (!allowed || values.some((value) => !allowed.has(value))) {
+            ok = false;
+            break;
+          }
+        }
+        if (ok) {
+          matched = true;
+          break;
+        }
+      }
+      if (!matched) {
+        return deny("E_AUTH_DENIED", "no active membership matches the requested F2 scopes");
+      }
+    }
+    sendJson(res, 200, {
+      ok: true,
+      data: {
+        allowed: true,
+        active: true,
+        roles: access.roles,
+        scopes: access.scopes,
+        portalOnly: access.portalOnly,
+        mfaValid,
+        checkedAt,
+      },
+    });
+    return true;
+  }
+
+  throw new AccountingError("E_NOT_FOUND", `unknown SSO route ${method} ${path}`);
+}
+
 async function handleServiceJournalApi(
   state: ServerState,
   ctx: RequestContext,
@@ -1969,8 +2569,10 @@ async function handleRequest(state: ServerState, req: IncomingMessage, res: Serv
   const mutating = method === "POST" || method === "PATCH" || method === "PUT" || method === "DELETE";
   const serviceJournalEndpoint =
     url.pathname === "/api/v1/service-journals" || url.pathname.startsWith("/api/v1/service-journals/");
+  const serviceBearerEndpoint =
+    serviceJournalEndpoint || url.pathname === "/api/auth/sso-redeem" || url.pathname === "/api/auth/sso-check";
   if (mutating) {
-    if (!serviceJournalEndpoint) {
+    if (!serviceBearerEndpoint) {
       const headerToken = req.headers["x-csrf-token"];
       const supplied = Array.isArray(headerToken) ? headerToken[0] : headerToken;
       if (!supplied || !safeEqualText(supplied, csrfToken)) {
@@ -2187,6 +2789,10 @@ async function handleRequest(state: ServerState, req: IncomingMessage, res: Serv
       ctx.session = null;
       sendJson(res, 200, { ok: true, data: await sessionPayload(state, ctx) });
       return true;
+    }
+
+    if (path === "/api/auth/sso-code" || path === "/api/auth/sso-redeem" || path === "/api/auth/sso-check") {
+      return await handleSsoApi(state, ctx, req, res, method, path);
     }
 
     if (path === "/api/v1/service-journals" || path.startsWith("/api/v1/service-journals/")) {
@@ -5811,7 +6417,24 @@ export async function startAccountingServer(options: AccountingServerOptions): P
     if (!loopbackBind && !authActive) {
       throw new AccountingError("E_AUTH_DENIED", "a non-loopback bind requires the auth schema module and session authentication");
     }
-    const auth = authActive ? await createAccountingAuth({ driver }) : null;
+    const ssoRuntime = authActive ? buildServerSsoRuntime(options) : undefined;
+    const ssoRevocationTargets =
+      options.ssoRevocationTargets ?? options.sso?.revocationTargets;
+    const auth = authActive
+      ? await createAccountingAuth({
+          driver,
+          ...(ssoRevocationTargets ? { ssoRevocationTargets } : {}),
+          ...(ssoRuntime
+            ? {
+                ssoRevocationDelivery: {
+                  keyring: ssoRuntime.keyring,
+                  fetch: ssoRuntime.fetchImpl,
+                  timeoutMs: ssoRuntime.timeoutMs,
+                },
+              }
+            : {}),
+        })
+      : null;
     if (auth) {
       for (const manifest of verticalRegistry.manifests) {
         auth.registerVerticalPolicy(manifest.id, manifest.rbac);
@@ -5893,6 +6516,13 @@ export async function startAccountingServer(options: AccountingServerOptions): P
       wsClients: new Set(),
       rateLimits: new Map(),
       ...(wormAppendHook ? { wormAppendHook } : {}),
+      ...(ssoRuntime ? { sso: ssoRuntime } : {}),
+      publicRouteAllowedOrigins: Object.freeze([
+        ...new Set([
+          ...(options.publicRouteAllowedOrigins ?? []),
+          ...(ssoRuntime?.allowedOrigins ?? []),
+        ]),
+      ]),
       log,
     };
     const helper = await import("@shing.wong/sure-wasm-helper/loopback-host");
@@ -5950,6 +6580,41 @@ export async function startAccountingServer(options: AccountingServerOptions): P
         }
         if (pathname.startsWith("/api")) {
           return handleRequest(state, req, res);
+        }
+        if (pathname === "/public" || pathname.startsWith("/public/")) {
+          const publicManifest = state.verticalRegistry.manifests.find((manifest) => {
+            const prefix = manifest.routes.publicPrefix;
+            return Boolean(prefix) && (pathname === prefix || pathname.startsWith(`${prefix}/`));
+          });
+          if (!publicManifest) {
+            res.writeHead(404, {
+              "content-type": "application/json; charset=utf-8",
+              "cache-control": "no-store",
+              "x-content-type-options": "nosniff",
+              "x-frame-options": "DENY",
+              "referrer-policy": "no-referrer",
+              "content-security-policy": "default-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
+            });
+            res.end(JSON.stringify({ ok: false, code: "E_NOT_FOUND", error: "public vertical route not found" }));
+            return true;
+          }
+          const publicOptions: VerticalPublicMiddlewareOptions = {
+            driver: state.driver,
+            now: () => new Date(),
+            log: state.log,
+            trustProxy: state.trustProxy,
+            allowedOrigins: state.publicRouteAllowedOrigins,
+          };
+          await handleVerticalPublicRequest({
+            manifest: publicManifest,
+            method: req.method ?? "GET",
+            pathname,
+            req,
+            res,
+            url: new URL(req.url ?? "/", `http://${req.headers.host ?? "127.0.0.1"}`),
+            options: publicOptions,
+          });
+          return true;
         }
         if (!sameOrigin(req, state.trustProxy)) {
           res.writeHead(403, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
@@ -6123,6 +6788,20 @@ export async function startAccountingServer(options: AccountingServerOptions): P
       relayUrl,
       host,
       port: resolvedPort,
+      ...(state.sso
+        ? {
+            flushSsoRevocations: async () => {
+              const runtime = state.sso!;
+              return await deliverSsoRevocationBatch(driver, {
+                workerId: `server-flush-${randomBytes(6).toString("hex")}`,
+                keyring: runtime.keyring,
+                fetch: runtime.fetchImpl,
+                timeoutMs: runtime.timeoutMs,
+                now: runtime.now,
+              });
+            },
+          }
+        : {}),
       async close() {
         await startedHandle.close();
         await driver.close();
