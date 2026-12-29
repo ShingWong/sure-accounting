@@ -244,7 +244,12 @@ Three additional private build-flag-gated workspace modules (`0.1.0-rc.6`, tree-
 - **Dual human + agent CLI:** human-readable subcommands alongside the Sure
   stack `--agent '<json>'` / `--agent -` / `--agent-stdin` JSON envelope
   contract (matching `sure-agent-term`) with stable `E_*` error codes and no
-  secrets in `argv`.
+  secrets in `argv`. Production secrets (`SURE_ACCOUNTING_MFA_KEY`,
+  `SURE_ACCOUNTING_VAULT_KEY`, `SURE_ACCOUNTING_PII_KEY`,
+  `SURE_ACCOUNTING_WORM_*`, `SURE_ACCOUNTING_ADMIN_PASSWORD`,
+  `SURE_ACCOUNTING_BOOTSTRAP_SECRET`) support `<NAME>_FILE` (`0600`/`0400` on
+  POSIX) and systemd `${CREDENTIALS_DIRECTORY}/<NAME>` (`LoadCredential=`) so
+  secrets never need to reside in `/proc/<pid>/environ`.
 - **Multi-database via `sure-store`:** SQLite (`node:sqlite`), Turso and
   PostgreSQL through the measured `sure-store` dialect contract.
 - **Multi-platform packaging:** headless zero-I/O `core.wasm` packaged via
