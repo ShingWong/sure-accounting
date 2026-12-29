@@ -19,6 +19,7 @@ import type { ExecutionContext } from "./tx-context.js";
 import { assertTransactionScoped } from "./tx-context.js";
 import type { CompanyOptionalModules } from "./modules-policy.js";
 import { AccountingError } from "./errors.js";
+import { readSecretEnv } from "./secret-env.js";
 import { placeholderFor } from "./driver.js";
 import { readBool } from "./schema.js";
 import { appendAuditEventInTransaction } from "./audit-chain.js";
@@ -94,7 +95,7 @@ function parseVaultKey(raw: string, label: string): Buffer {
 }
 
 function vaultKeys(): Map<string, Buffer> {
-  const rawPrimary = process.env.SURE_ACCOUNTING_VAULT_KEY ?? process.env.SURE_ACCOUNTING_MFA_KEY;
+  const rawPrimary = readSecretEnv("SURE_ACCOUNTING_VAULT_KEY") ?? readSecretEnv("SURE_ACCOUNTING_MFA_KEY");
   if (!rawPrimary || rawPrimary.trim().length === 0) {
     throw new AccountingError(
       "E_CLI_ARGS",
@@ -107,7 +108,7 @@ function vaultKeys(): Map<string, Buffer> {
     keys.set(createHash("sha256").update(key).digest("hex").slice(0, 16), key);
   };
   add(rawPrimary, "SURE_ACCOUNTING_VAULT_KEY");
-  const old = process.env.SURE_ACCOUNTING_VAULT_OLD_KEYS ?? "";
+  const old = readSecretEnv("SURE_ACCOUNTING_VAULT_OLD_KEYS") ?? "";
   for (const [index, part] of old.split(",").map((item) => item.trim()).filter(Boolean).entries()) {
     add(part, `SURE_ACCOUNTING_VAULT_OLD_KEYS[${index}]`);
   }

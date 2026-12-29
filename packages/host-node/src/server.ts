@@ -15,6 +15,7 @@ import { dirname, join, posix, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { StoreDriver } from "@shing.wong/sure-store";
 import { AccountingError, type AccountingErrorCode } from "./errors.js";
+import { readSecretEnv } from "./secret-env.js";
 import {
   getVerticalByApiPath,
   getVerticalManifestById,
@@ -6549,7 +6550,7 @@ export async function startAccountingServer(options: AccountingServerOptions): P
       }
       if (userCount === 0) {
         const adminEmail = options.adminEmail ?? process.env.SURE_ACCOUNTING_ADMIN_EMAIL;
-        const adminPassword = options.adminPassword ?? process.env.SURE_ACCOUNTING_ADMIN_PASSWORD;
+        const adminPassword = options.adminPassword ?? readSecretEnv("SURE_ACCOUNTING_ADMIN_PASSWORD");
         if (adminEmail && adminPassword) {
           const seeded = await auth.bootstrapOwner({
             email: adminEmail,
@@ -6559,11 +6560,12 @@ export async function startAccountingServer(options: AccountingServerOptions): P
           void seeded;
           delete process.env.SURE_ACCOUNTING_ADMIN_EMAIL;
           delete process.env.SURE_ACCOUNTING_ADMIN_PASSWORD;
+          delete process.env.SURE_ACCOUNTING_ADMIN_PASSWORD_FILE;
           userCount = 1;
         }
       }
     }
-    const remoteBootstrapSecret = options.bootstrapSecret ?? process.env.SURE_ACCOUNTING_BOOTSTRAP_SECRET;
+    const remoteBootstrapSecret = options.bootstrapSecret ?? readSecretEnv("SURE_ACCOUNTING_BOOTSTRAP_SECRET");
     if (!loopbackBind && userCount === 0 && (!remoteBootstrapSecret || remoteBootstrapSecret.trim().length === 0)) {
       throw new AccountingError(
         "E_AUTH_DENIED",

@@ -15,6 +15,7 @@ import {
 import { promisify } from "node:util";
 import type { StoreDriver, StoreExecutor } from "@shing.wong/sure-store";
 import { AccountingError } from "./errors.js";
+import { readSecretEnv } from "./secret-env.js";
 import { placeholderFor, placeholderStyleFor, sqlExecutorFor } from "./driver.js";
 import { boolParam, newId, readBool } from "./schema.js";
 import {
@@ -566,15 +567,15 @@ function parseMfaKey(raw: string, label: string): Buffer {
 }
 
 function mfaKeyRing(): Buffer[] {
-  const primary = process.env.SURE_ACCOUNTING_MFA_KEY;
+  const primary = readSecretEnv("SURE_ACCOUNTING_MFA_KEY");
   if (!primary || primary.trim().length === 0) {
     throw new AccountingError(
       "E_MFA_CONFIG",
-      "MFA encryption is not configured: set SURE_ACCOUNTING_MFA_KEY (32 bytes, hex or base64)",
+      "MFA encryption is not configured: set SURE_ACCOUNTING_MFA_KEY (or SURE_ACCOUNTING_MFA_KEY_FILE / systemd LoadCredential)",
     );
   }
   const keys = [parseMfaKey(primary, "SURE_ACCOUNTING_MFA_KEY")];
-  const oldKeys = process.env.SURE_ACCOUNTING_MFA_OLD_KEYS ?? "";
+  const oldKeys = readSecretEnv("SURE_ACCOUNTING_MFA_OLD_KEYS") ?? "";
   for (const [index, part] of oldKeys.split(",").map((item) => item.trim()).filter(Boolean).entries()) {
     keys.push(parseMfaKey(part, `SURE_ACCOUNTING_MFA_OLD_KEYS[${index}]`));
   }

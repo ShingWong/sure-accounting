@@ -8,6 +8,8 @@ import {
   createHash,
   randomBytes,
 } from "node:crypto";
+import { existsSync, readFileSync, statSync } from "node:fs";
+import { join, resolve } from "node:path";
 import { AccountingError } from "./errors.js";
 import { engineOf, ph, tableExists, type Executor } from "./sql.js";
 
@@ -92,14 +94,47 @@ export function createPiiKeyRing(
   });
 }
 
+function readPiiSecretFile(filePath: string, label: string, allowGroupRead: boolean): string {
+  const resolved = resolve(filePath);
+  let stats;
+  try {
+    stats = statSync(resolved);
+  } catch (error) {
+    throw keyError(`${label} secret file could not be read`, { cause: error });
+  }
+  if (!stats.isFile()) throw keyError(`${label} secret path must be a regular file`);
+  if (process.platform !== "win32") {
+    const mask = allowGroupRead ? 0o007 : 0o077;
+    if ((stats.mode & mask) !== 0) {
+      throw keyError(`${label} secret file permissions are too open (require 0600 or 0400)`);
+    }
+  }
+  return readFileSync(resolved, "utf8").trim();
+}
+
+function resolvePiiEnv(name: string, env: Record<string, string | undefined>): string | undefined {
+  const filePath = env[`${name}_FILE`];
+  if (typeof filePath === "string" && filePath.trim().length > 0) {
+    return readPiiSecretFile(filePath.trim(), `${name}_FILE`, false);
+  }
+  const credDir = env.CREDENTIALS_DIRECTORY;
+  if (typeof credDir === "string" && credDir.trim().length > 0) {
+    const candidate = join(credDir.trim(), name);
+    if (existsSync(candidate)) {
+      return readPiiSecretFile(candidate, `CREDENTIALS_DIRECTORY/${name}`, true);
+    }
+  }
+  return env[name];
+}
+
 export function loadPiiKeyRingFromEnv(
   env: Record<string, string | undefined> = process.env,
 ): PiiKeyRing {
-  const primary = env[PII_KEY_ENV];
+  const primary = resolvePiiEnv(PII_KEY_ENV, env);
   if (!primary || primary.trim().length === 0) {
     throw keyError(`${PII_KEY_ENV} is required`);
   }
-  const oldRaw = env[PII_OLD_KEYS_ENV] ?? "";
+  const oldRaw = resolvePiiEnv(PII_OLD_KEYS_ENV, env) ?? "";
   const oldKeys = oldRaw
     .split(",")
     .map((entry) => entry.trim())

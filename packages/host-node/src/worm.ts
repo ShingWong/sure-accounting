@@ -27,6 +27,7 @@ import {
   type TableSpec,
 } from "@shing.wong/sure-accounting-model";
 import { AccountingError, asAccountingError } from "./errors.js";
+import { readSecretEnv } from "./secret-env.js";
 import { placeholderFor } from "./driver.js";
 import { applyOptionalSchema, applySchema, boolParam, newId, readBool } from "./schema.js";
 import {
@@ -401,9 +402,9 @@ function buildResolvedConfig(
     simulatorRaw === "memory" || simulatorRaw === "fs" || simulatorRaw === "s3" ? simulatorRaw : null;
   const storeDirRaw = options?.storeDir ?? env.SURE_ACCOUNTING_WORM_STORE_DIR ?? null;
   const endpoint = env.SURE_ACCOUNTING_WORM_ENDPOINT ?? null;
-  const accessKeyId = env.SURE_ACCOUNTING_WORM_ACCESS_KEY_ID ?? null;
-  const secretAccessKey = env.SURE_ACCOUNTING_WORM_SECRET_ACCESS_KEY ?? null;
-  const sessionToken = env.SURE_ACCOUNTING_WORM_SESSION_TOKEN ?? null;
+  const accessKeyId = readSecretEnv("SURE_ACCOUNTING_WORM_ACCESS_KEY_ID", env) ?? null;
+  const secretAccessKey = readSecretEnv("SURE_ACCOUNTING_WORM_SECRET_ACCESS_KEY", env) ?? null;
+  const sessionToken = readSecretEnv("SURE_ACCOUNTING_WORM_SESSION_TOKEN", env) ?? null;
   const backend: WormBackend = options?.store
     ? "injected"
     : simulator === "memory"

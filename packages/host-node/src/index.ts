@@ -9,6 +9,7 @@ import { initCoreBook, type InitOptions, type InitResult } from "./schema.js";
 import { AccountingStore, createAccountingStore } from "./store.js";
 
 export * from "./errors.js";
+export * from "./secret-env.js";
 export * from "./driver.js";
 export * from "./schema.js";
 export * from "./store.js";
