@@ -538,7 +538,7 @@ test("clean-room licensing: GnuCash bridge and COA catalog are authored under MI
     assert.match(readFileSync(file, "utf8"), /SPDX-License-Identifier: MIT/);
   }
   const coaFiles = walk(join(process.cwd(), "catalog/coa")).filter((file) => file.endsWith(".json"));
-  assert.equal(coaFiles.length, 8);
+  assert.equal(coaFiles.length, 9);
   for (const file of coaFiles) {
     assert.match(readFileSync(file, "utf8"), /SPDX-License-Identifier: MIT/);
   }

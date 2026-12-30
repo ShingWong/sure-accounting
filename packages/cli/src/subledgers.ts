@@ -734,6 +734,7 @@ async function runSubledgerCommandInner(
         to: requiredFlag(flags, "to", "--to"),
         ...(flagString(flags, "subject") ? { subject: flagString(flags, "subject")! } : {}),
         ...(flagString(flags, "body") ? { body: flagString(flags, "body")! } : {}),
+        ...(flagBool(flags, "include-payment-link") ? { includePaymentLink: true } : {}),
         ...(auth ? { actorRoles: auth.roles } : {}),
       };
       if (dryRunInvoiceEmail) {

@@ -104,6 +104,10 @@
       "types": "./dist/vertical-public.d.ts",
       "import": "./dist/vertical-public.js"
     },
+    "./payment-link": {
+      "types": "./dist/payment-link.d.ts",
+      "import": "./dist/payment-link.js"
+    },
     "./vertical-standalone": {
       "types": "./dist/vertical-standalone.d.ts",
       "import": "./dist/vertical-standalone.js"

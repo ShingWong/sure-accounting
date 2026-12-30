@@ -3,7 +3,7 @@
 // driver's declared placeholder style; no engine-conditional SQL lives here.
 // All balance aggregation runs through core.wasm's checked i64 rationals.
 
-import type { StoreDriver, StoreExecutor } from "@shing.wong/sure-store";
+import type { StoreDriver, StoreExecutor, StoreTransaction } from "@shing.wong/sure-store";
 import {
   I64_MIN,
   asBigInt,
@@ -12,6 +12,11 @@ import {
   type RationalAmount,
 } from "@shing.wong/sure-accounting-model";
 import type { LoadedCore } from "@shing.wong/sure-accounting-core";
+import type {
+  PeriodCloseBlockerFinding,
+  PeriodCloseBlockerHook,
+  PeriodCloseBlockerInput,
+} from "@shing.wong/sure-accounting-model/plugin";
 import { AccountingError } from "./errors.js";
 import { placeholderFor } from "./driver.js";
 import { boolParam, newId, readBool } from "./schema.js";
@@ -181,6 +186,9 @@ export interface AccountingStoreOptions {
   worm?: WormStoreOptions;
   /** Additive dry-run hook: suppress external WORM archival I/O and record it. */
   dryRunCollector?: (record: DryRunSideEffectRecord) => void;
+  /** Optional generic period-close blocker hooks (vertical neutral). */
+  periodCloseBlockerHook?: PeriodCloseBlockerHook;
+  periodCloseBlockerHooks?: readonly PeriodCloseBlockerHook[];
 }
 
 export interface WormEventRecordInput {
@@ -375,6 +383,7 @@ export interface PeriodRecord {
   closedAt: string | null;
   closingTxId: string | null;
   version: number;
+  blockers?: readonly PeriodCloseBlockerFinding[];
 }
 
 export interface OpenPeriodInput {
@@ -404,6 +413,7 @@ export interface ClosePeriodInput {
   actorRoles?: readonly string[] | null;
   expectedVersion?: number;
   now?: () => Date;
+  strictBlockers?: boolean;
 }
 
 export interface EnsureCommodityInput {
@@ -652,12 +662,107 @@ export class AccountingStore {
   private wormTablePromise: Promise<boolean> | undefined;
   private readonly wormOptions: WormStoreOptions | undefined;
   private readonly dryRunCollector: ((record: DryRunSideEffectRecord) => void) | undefined;
+  private readonly periodCloseBlockerHooks: readonly PeriodCloseBlockerHook[];
   private dryRunWormRecorded = false;
 
   constructor(driver: StoreDriver, options: AccountingStoreOptions = {}) {
     this.driver = driver;
     this.wormOptions = options.worm;
     this.dryRunCollector = options.dryRunCollector;
+    this.periodCloseBlockerHooks = Object.freeze([
+      ...(options.periodCloseBlockerHook ? [options.periodCloseBlockerHook] : []),
+      ...(options.periodCloseBlockerHooks ?? []),
+    ]);
+  }
+
+  private async collectPeriodCloseBlockerHooks(): Promise<readonly PeriodCloseBlockerHook[]> {
+    const hooks = [...this.periodCloseBlockerHooks];
+    try {
+      const kernel = await import("./vertical-kernel.js");
+      const registry = await kernel.loadVerticalRegistry();
+      for (const manifest of registry.manifests) {
+        if (typeof manifest.checkPeriodCloseBlockers === "function") {
+          hooks.push(manifest.checkPeriodCloseBlockers);
+        }
+        if (typeof manifest.periodCloseBlockerHook === "function") {
+          hooks.push(manifest.periodCloseBlockerHook);
+        }
+      }
+    } catch {
+      // No registered verticals or unavailable generated registry: optional hooks only.
+    }
+    return hooks;
+  }
+
+  private async runPeriodCloseBlockerHooks(
+    tx: StoreTransaction,
+    period: PeriodRecord,
+    status: "soft_closed" | "hard_closed" | "year_end_close",
+    input: { actor?: string | null; actorRoles?: readonly string[] | null; now?: (() => Date) | undefined },
+    roles: readonly string[],
+  ): Promise<readonly PeriodCloseBlockerFinding[]> {
+    const hooks = await this.collectPeriodCloseBlockerHooks();
+    if (hooks.length === 0) return [];
+    const hookInput: PeriodCloseBlockerInput = {
+      periodId: period.id,
+      periodName: period.name,
+      startDate: period.startDate,
+      endDate: period.endDate,
+      status,
+      actor: input.actor ?? null,
+      actorRoles: [...roles],
+    };
+    const findings: PeriodCloseBlockerFinding[] = [];
+    for (const hook of hooks) {
+      let raw: readonly PeriodCloseBlockerFinding[];
+      try {
+        raw = await hook(
+          {
+            tx,
+            companyId: period.companyId,
+            bookId: period.bookId,
+            actorId: input.actor ?? null,
+            actorRoles: roles,
+            now: input.now ? input.now() : new Date(),
+          },
+          hookInput,
+        );
+      } catch (error) {
+        if (error instanceof AccountingError) throw error;
+        throw new AccountingError(
+          "E_PERIOD_CLOSE_BLOCKED",
+          "period-close blocker hook failed closed",
+          { periodId: period.id, error: error instanceof Error ? error.message : String(error) },
+        );
+      }
+      if (!Array.isArray(raw)) {
+        throw new AccountingError("E_CLI_ARGS", "period-close blocker hook must return an array of findings");
+      }
+      for (const finding of raw) {
+        if (!finding || typeof finding !== "object") {
+          throw new AccountingError("E_CLI_ARGS", "period-close blocker finding must be an object");
+        }
+        if (typeof finding.code !== "string" || finding.code.trim() === "" || finding.code.length > 128) {
+          throw new AccountingError("E_CLI_ARGS", "period-close blocker finding requires a bounded code");
+        }
+        if (finding.severity !== "block" && finding.severity !== "warn") {
+          throw new AccountingError("E_CLI_ARGS", "period-close blocker severity must be block or warn");
+        }
+        if (typeof finding.message !== "string" || finding.message.length > 1000) {
+          throw new AccountingError("E_CLI_ARGS", "period-close blocker finding requires a bounded message");
+        }
+        if (finding.count !== undefined && (!Number.isInteger(finding.count) || finding.count < 0)) {
+          throw new AccountingError("E_CLI_ARGS", "period-close blocker count must be a non-negative integer");
+        }
+        findings.push({
+          code: finding.code,
+          severity: finding.severity,
+          message: finding.message,
+          ...(finding.count !== undefined ? { count: finding.count } : {}),
+        });
+      }
+    }
+    return Object.freeze(findings);
   }
 
   private recordDryRunSideEffect(kind: string, action: string, detail?: string): void {
@@ -3791,6 +3896,7 @@ export class AccountingStore {
       version: currentPeriod.version + 1,
     };
     let strictFlush = false;
+    let closeFindings: readonly PeriodCloseBlockerFinding[] = [];
     await this.driver.withTransaction(async (tx) => {
       const ph = (index: number) => placeholderFor(tx as never, index);
       // Lock the book row to serialize close/posting and evaluate the WORM
@@ -3818,6 +3924,21 @@ export class AccountingStore {
           );
           wormContext = { worm, config };
         }
+      }
+      closeFindings = await this.runPeriodCloseBlockerHooks(
+        tx,
+        currentPeriod,
+        input.status,
+        { actor: input.actor ?? null, actorRoles: input.actorRoles ?? null, now: input.now },
+        roles,
+      );
+      const blocking = closeFindings.filter((finding) => finding.severity === "block");
+      if (blocking.length > 0 && (input.status === "hard_closed" || input.strictBlockers === true)) {
+        throw new AccountingError(
+          "E_PERIOD_CLOSE_BLOCKED",
+          `period "${currentPeriod.name}" close blocked by ${blocking.length} finding(s)`,
+          { periodId: currentPeriod.id, periodName: currentPeriod.name, status: input.status, blockers: closeFindings },
+        );
       }
       const result = await tx.execute(
         `UPDATE accounting_periods SET status = ${ph(1)}, closed_by = ${ph(2)}, closed_at = ${ph(3)}, version = version + 1 WHERE id = ${ph(4)} AND version = ${ph(5)} AND status IN ('open', 'soft_closed')`,
@@ -3854,7 +3975,7 @@ export class AccountingStore {
       bookId: currentPeriod.bookId,
     });
     if (!updated) throw new AccountingError("E_PERIOD_NOT_FOUND", `period "${currentPeriod.id}" disappeared`);
-    return updated;
+    return closeFindings.length > 0 ? { ...updated, blockers: closeFindings } : updated;
   }
 
   async yearEndClose(input: YearEndCloseInput): Promise<{
@@ -3896,6 +4017,7 @@ export class AccountingStore {
     const netIncomeByCurrency: Record<string, { num: string; denom: string }> = {};
     let retainedAccountId = input.closingAccountId ?? null;
     let retainedSnapshot: AccountRecord | null = null;
+    let yearEndFindings: readonly PeriodCloseBlockerFinding[] = [];
 
     await this.driver.withTransaction(async (tx) => {
       const ph = (index: number) => placeholderFor(tx as never, index);
@@ -3920,6 +4042,21 @@ export class AccountingStore {
           expectedVersion: input.expectedVersion,
           currentVersion: period.version,
         });
+      }
+      yearEndFindings = await this.runPeriodCloseBlockerHooks(
+        tx,
+        period,
+        "year_end_close",
+        { actor: input.actor ?? null, actorRoles: input.actorRoles ?? null, now: input.now },
+        roles,
+      );
+      const blocking = yearEndFindings.filter((finding) => finding.severity === "block");
+      if (blocking.length > 0) {
+        throw new AccountingError(
+          "E_PERIOD_CLOSE_BLOCKED",
+          `period "${period.name}" year-end close blocked by ${blocking.length} finding(s)`,
+          { periodId: period.id, periodName: period.name, status: "year_end_close", blockers: yearEndFindings },
+        );
       }
       let wormContext: { worm: typeof import("./worm.js"); config: ResolvedWormConfig } | null = null;
       if (hasWorm) {
@@ -4266,7 +4403,7 @@ export class AccountingStore {
       if (tx) closingTransactions.push(tx);
     }
     return {
-      period: updated,
+      period: yearEndFindings.length > 0 ? { ...updated, blockers: yearEndFindings } : updated,
       closingTransaction: closingTransactions[0] ?? null,
       closingTransactions,
     };

@@ -45,6 +45,13 @@ export interface InvoiceDocumentLine {
   taxAmount: RationalWire;
 }
 
+export interface InvoicePaymentLink {
+  readonly url: string;
+  readonly label?: string;
+  readonly qrPayload?: string;
+  readonly expiresAt?: string;
+}
+
 export interface InvoiceDocumentPayload {
   reportType: "invoice";
   title: string;
@@ -74,6 +81,7 @@ export interface InvoiceDocumentPayload {
     paid: RationalWire;
     balanceDue: RationalWire;
   };
+  paymentLink?: InvoicePaymentLink;
 }
 
 export interface InvoiceDocumentArtifact {
@@ -157,7 +165,7 @@ const DOC_TITLES: Record<InvoiceDocumentPayload["documentType"], string> = {
 export async function buildInvoiceDocumentPayload(
   driver: StoreDriver,
   scope: ReportScope,
-  options: { invoiceId: string; generatedAt?: string; title?: string },
+  options: { invoiceId: string; generatedAt?: string; title?: string; paymentLink?: InvoicePaymentLink | null },
 ): Promise<InvoiceDocumentPayload> {
   if (!scope || !scope.companyId || !scope.bookId) {
     throw new ReportError("E_CLI_ARGS", "invoice document requires explicit companyId and bookId scope");
@@ -352,6 +360,7 @@ export async function buildInvoiceDocumentPayload(
       paid: { num: paid.num.toString(), denom: paid.denom.toString() },
       balanceDue: { num: balanceDue.num.toString(), denom: balanceDue.denom.toString() },
     },
+    ...(options.paymentLink ? { paymentLink: options.paymentLink } : {}),
   };
 }
 
@@ -733,8 +742,11 @@ function buildInvoiceLayoutAndData(payload: InvoiceDocumentPayload): {
       displayMoney(isVoided ? ZERO : balanceDue),
     ],
   ];
+  const paymentLinkLabel = payload.paymentLink?.label ?? "Pay Online";
   const rawNoteBlocks: Array<[string, string]> = (
     [
+      ["invoice-payment-link", payload.paymentLink ? `${paymentLinkLabel}: ${payload.paymentLink.url}` : null],
+      ["invoice-payment-qr", payload.paymentLink?.qrPayload ? `Payment QR: ${payload.paymentLink.qrPayload}` : null],
       ["invoice-payment-instructions", payload.branding.paymentInstructions],
       ["invoice-terms", payload.branding.invoiceTerms],
       ["invoice-footer-note", payload.branding.invoiceFooter],
@@ -962,6 +974,7 @@ export function renderInvoiceDocumentPayload(
     displayRows,
     totals: payload.totals,
     exactTotals: payload.totals,
+    ...(payload.paymentLink ? { paymentLink: payload.paymentLink } : {}),
     guards,
     guardStatus: "passed",
   };
@@ -986,6 +999,75 @@ export function renderInvoiceDocumentPayload(
   };
 }
 
+function validateInvoicePaymentLink(value: unknown): InvoicePaymentLink {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    throw new ReportError("E_REPORT_GUARD", "invoice payment link provider must return an object or null");
+  }
+  const record = value as Record<string, unknown>;
+  if (typeof record.url !== "string" || record.url.length === 0 || record.url.length > 2048) {
+    throw new ReportError("E_REPORT_GUARD", "invoice payment link URL is required");
+  }
+  const url = record.url.trim();
+  if (url !== record.url || /[\u0000-\u001f\u007f\\]/.test(url) || /^\/\//.test(url)) {
+    throw new ReportError("E_REPORT_GUARD", "invoice payment link URL contains forbidden characters");
+  }
+  let valid = false;
+  if (url.startsWith("/public/")) {
+    const pathPart = url.split(/[?#]/)[0] ?? "";
+    valid = pathPart.length > "/public/".length && !pathPart.split("/").some((segment) => segment === ".." || segment === ".");
+  } else {
+    try {
+      const parsed = new URL(url);
+      valid =
+        parsed.protocol === "https:" &&
+        Boolean(parsed.hostname) &&
+        !parsed.username &&
+        !parsed.password &&
+        !parsed.pathname.split("/").some((segment) => segment === "..");
+    } catch {
+      valid = false;
+    }
+  }
+  if (!valid) {
+    throw new ReportError("E_REPORT_GUARD", "invoice payment link URL must be https:// or /public/...");
+  }
+  const label = record.label === undefined ? undefined : String(record.label);
+  if (label !== undefined && (label.length > 120 || /[\u0000-\u001f\u007f]/.test(label))) {
+    throw new ReportError("E_REPORT_GUARD", "invoice payment link label is invalid");
+  }
+  const qrPayload = record.qrPayload === undefined ? undefined : String(record.qrPayload);
+  if (qrPayload !== undefined && (qrPayload.length > 2048 || /[\u0000-\u001f\u007f]/.test(qrPayload))) {
+    throw new ReportError("E_REPORT_GUARD", "invoice payment QR payload is invalid");
+  }
+  let expiresAt: string | undefined;
+  if (record.expiresAt !== undefined) {
+    if (typeof record.expiresAt !== "string" || Number.isNaN(Date.parse(record.expiresAt))) {
+      throw new ReportError("E_REPORT_GUARD", "invoice payment link expiresAt is invalid");
+    }
+    expiresAt = record.expiresAt;
+  }
+  return Object.freeze({
+    url,
+    ...(label !== undefined && label.length > 0 ? { label } : {}),
+    ...(qrPayload !== undefined && qrPayload.length > 0 ? { qrPayload } : {}),
+    ...(expiresAt !== undefined ? { expiresAt } : {}),
+  });
+}
+
+export interface InvoicePaymentLinkRequest {
+  readonly companyId: string;
+  readonly bookId: string;
+  readonly invoiceId: string;
+  readonly invoiceNumber: string;
+  readonly customerId: string;
+  readonly amountDue: { readonly num: bigint; readonly denom: bigint };
+  readonly currency: string;
+}
+
+export interface InvoicePaymentLinkResolver {
+  resolveInvoicePaymentLink(input: InvoicePaymentLinkRequest): Promise<InvoicePaymentLink | null> | InvoicePaymentLink | null;
+}
+
 export async function generateInvoiceDocument(request: {
   driver: StoreDriver;
   scope: ReportScope;
@@ -993,11 +1075,37 @@ export async function generateInvoiceDocument(request: {
   generatedAt?: string;
   title?: string;
   format?: "html" | "json" | string;
+  paymentLink?: InvoicePaymentLink | null;
+  paymentLinkProvider?: InvoicePaymentLinkResolver | null;
+  includePaymentLink?: boolean;
 }): Promise<InvoiceDocumentArtifact> {
-  const payload = await buildInvoiceDocumentPayload(request.driver, request.scope, {
+  let payload = await buildInvoiceDocumentPayload(request.driver, request.scope, {
     invoiceId: request.invoiceId,
     ...(request.generatedAt ? { generatedAt: request.generatedAt } : {}),
     ...(request.title ? { title: request.title } : {}),
+    ...(request.paymentLink ? { paymentLink: request.paymentLink } : {}),
   });
+  if (
+    !payload.paymentLink &&
+    request.paymentLinkProvider &&
+    request.includePaymentLink !== false &&
+    payload.documentType === "invoice" &&
+    !["draft", "voided", "paid", "pending_approval"].includes(payload.status)
+  ) {
+    const amountDue = payload.totals.balanceDue;
+    const result = await request.paymentLinkProvider.resolveInvoicePaymentLink({
+      companyId: payload.scope.companyId,
+      bookId: payload.scope.bookId,
+      invoiceId: request.invoiceId,
+      invoiceNumber: payload.number,
+      customerId: payload.billTo.id,
+      amountDue: { num: BigInt(amountDue.num), denom: BigInt(amountDue.denom) },
+      currency: payload.currency.mnemonic,
+    });
+    if (result !== null && result !== undefined) {
+      const link = validateInvoicePaymentLink(result);
+      payload = { ...payload, paymentLink: link };
+    }
+  }
   return renderInvoiceDocumentPayload(payload, { format: request.format ?? "html" });
 }

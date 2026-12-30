@@ -26,7 +26,7 @@ Dual-mode command-line interface matching the Sure stack `--agent` contract
 | `init` | Simple default minimal 7-table Core GL SQLite profile; opt-in modules/engines on demand. |
 | `db migrate` / `db.migrate` | Idempotently apply selected schema modules. |
 | `db status` / `db.status` | Report engine, schema version, modules, expected and actual tables. |
-| `coa list` / `coa apply` | List and apply the 8 MIT COA templates (alias `coa seed`). |
+| `coa list` / `coa apply` | List and apply the 9 MIT COA templates (alias `coa seed`). |
 | `account add\|list\|tree\|update\|archive` | Chart of accounts CRUD/archive with hierarchy and version fencing. |
 | `journal draft\|approve\|post\|reverse\|void\|list\|get` | Exact rational journal lifecycle with idempotency, immutability and linked reversals. |
 | `register` | Account register with running balance and date/reconcile filters. |

@@ -2520,6 +2520,18 @@ async function handleModeAVerticalApi(
   }
   const body = mutating ? await readJsonBody(req) : {};
   const actorId = state.authActive && ctx.session ? ctx.session.identity.id : null;
+  let hostCustomerId: string | null = null;
+  if (portalOnly && state.authActive && ctx.session) {
+    const p = (index: number) => placeholderFor(state.driver, index);
+    const scopeRows = await state.driver.query(
+      `SELECT DISTINCT scope_value FROM user_role_scopes WHERE company_id = ${p(1)} AND user_id = ${p(2)} AND vertical_id = ${p(3)} AND scope_key = ${p(4)} ORDER BY scope_value`,
+      [scope.companyId, ctx.session.identity.id, manifest.id, "host_customer_id"],
+    );
+    if (scopeRows.length > 1) {
+      throw new AccountingError("E_AUTH_DENIED", "portal customer scope is ambiguous");
+    }
+    if (scopeRows[0]) hostCustomerId = String(scopeRows[0].scope_value);
+  }
   const mfaState = {
     verified: state.authActive
       ? ctx.session?.mfaAuthenticated === true && ctx.session?.mfaVerified !== false
@@ -2535,6 +2547,8 @@ async function handleModeAVerticalApi(
       companyId: scope.companyId,
       bookId: scope.bookId,
       actorId,
+      ...(portalOnly ? { portalOnly: true } : {}),
+      ...(hostCustomerId !== null ? { hostCustomerId } : {}),
       now: new Date(),
     },
     async (execCtx) => {
@@ -2554,6 +2568,7 @@ async function handleModeAVerticalApi(
         roles: scope.roles,
         mfaState,
         portalOnly,
+        ...(hostCustomerId !== null ? { hostCustomerId } : {}),
         executor: execCtx.tx,
       });
       const routeTable = createRoutes(ports);

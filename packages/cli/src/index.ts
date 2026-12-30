@@ -247,6 +247,7 @@ export const BOOL_FLAGS = new Set([
   "reopen",
   "include-zero",
   "include-pending",
+  "include-payment-link",
   "dry-run",
   "include-non-posted",
   "no-open",

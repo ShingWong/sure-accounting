@@ -26,6 +26,12 @@ import { appendAuditEventInTransaction } from "./audit-chain.js";
 import { postServiceJournalInTransaction } from "./service-journals.js";
 import * as subledgers from "./subledgers.js";
 
+export type {
+  InvoicePaymentLinkInput,
+  InvoicePaymentLinkProvider,
+  InvoicePaymentLinkResult,
+} from "./payment-link.js";
+
 const CAMEL_KEYS: Readonly<Record<VerticalCapability, string>> = Object.freeze({
   "ledger.post": "ledgerPost",
   "ledger.read": "ledgerRead",
@@ -33,6 +39,8 @@ const CAMEL_KEYS: Readonly<Record<VerticalCapability, string>> = Object.freeze({
   "subledger.invoice": "subledgerInvoice",
   "subledger.bill": "subledgerBill",
   "subledger.job": "subledgerJob",
+  "subledger.payment": "subledgerPayment",
+  "subledger.bank": "subledgerBank",
   "documents.render": "documentsRender",
   "vault.seal": "vaultSeal",
   "audit.append": "auditAppend",
@@ -60,6 +68,7 @@ export interface VerticalHostPortsOptions {
   readonly roles?: readonly string[];
   readonly mfaState?: VerticalAuthorizationInput["mfaState"];
   readonly portalOnly?: boolean;
+  readonly hostCustomerId?: string | null;
   /** Optional transaction-bound executor for in-route ledger reads. */
   readonly executor?: StoreExecutor;
 }
@@ -530,6 +539,75 @@ export function createVerticalHostPorts(options: VerticalHostPortsOptions): Read
           companyId: ctx.companyId,
           bookId: ctx.bookId,
         });
+      },
+    });
+  }
+  if (declared.has("subledger.payment")) {
+    const scopedContext = (ctx: ExecutionContext): ExecutionContext => {
+      assertTransactionScoped(ctx.tx);
+      if (boundCompanyId && ctx.companyId !== boundCompanyId) {
+        throw new AccountingError("E_AUTH_DENIED", "cross-company subledger payment denied");
+      }
+      if (boundBookId && ctx.bookId !== boundBookId) {
+        throw new AccountingError("E_AUTH_DENIED", "cross-book subledger payment denied");
+      }
+      const portalOnly = options.portalOnly === true || ctx.portalOnly === true;
+      const hostCustomerId =
+        ctx.hostCustomerId !== undefined && ctx.hostCustomerId !== null
+          ? ctx.hostCustomerId
+          : options.hostCustomerId ?? null;
+      return Object.freeze({
+        ...ctx,
+        ...(portalOnly ? { portalOnly: true } : {}),
+        ...(hostCustomerId !== null ? { hostCustomerId } : {}),
+      });
+    };
+    bindings.subledgerPayment = Object.freeze({
+      async allocatePayment(ctx: ExecutionContext, input: Record<string, unknown>) {
+        const scoped = scopedContext(ctx);
+        return subledgers.allocatePaymentInTransaction(scoped.tx, store, scoped, input as Record<string, any>);
+      },
+      async reversePaymentAllocation(ctx: ExecutionContext, input: Record<string, unknown>) {
+        const scoped = scopedContext(ctx);
+        return subledgers.reversePaymentAllocationInTransaction(scoped.tx, store, scoped, input as Record<string, any>);
+      },
+      async createCreditNoteInTransaction(ctx: ExecutionContext, input: Record<string, unknown>) {
+        const scoped = scopedContext(ctx);
+        return subledgers.createCreditNoteInTransactionCapability(scoped.tx, store, scoped, input as Record<string, any>);
+      },
+      async getCustomerOpenBalance(ctx: ExecutionContext, input: Record<string, unknown> = {}) {
+        const scoped = scopedContext(ctx);
+        return subledgers.getCustomerOpenBalanceInTransaction(scoped.tx, scoped, input as { customerId?: string });
+      },
+      async listOpenInvoicesForCustomer(ctx: ExecutionContext, input: Record<string, unknown> = {}) {
+        const scoped = scopedContext(ctx);
+        return subledgers.listOpenInvoicesForCustomerInTransaction(scoped.tx, scoped, input as { customerId?: string });
+      },
+    });
+  }
+  if (declared.has("subledger.bank")) {
+    const scopedContext = (ctx: ExecutionContext): ExecutionContext => {
+      assertTransactionScoped(ctx.tx);
+      if (boundCompanyId && ctx.companyId !== boundCompanyId) {
+        throw new AccountingError("E_AUTH_DENIED", "cross-company subledger bank denied");
+      }
+      if (boundBookId && ctx.bookId !== boundBookId) {
+        throw new AccountingError("E_AUTH_DENIED", "cross-book subledger bank denied");
+      }
+      return ctx;
+    };
+    bindings.subledgerBank = Object.freeze({
+      async listUnmatchedBankLines(ctx: ExecutionContext, filter: Record<string, unknown> = {}) {
+        const scoped = scopedContext(ctx);
+        return subledgers.listUnmatchedBankLinesInTransaction(scoped.tx, scoped, filter as Record<string, any>);
+      },
+      async getBankLine(ctx: ExecutionContext, input: Record<string, unknown>) {
+        const scoped = scopedContext(ctx);
+        return subledgers.getBankLineInTransaction(scoped.tx, scoped, input as { bankLineId?: string; lineId?: string });
+      },
+      async matchBankLineToJournal(ctx: ExecutionContext, input: Record<string, unknown>) {
+        const scoped = scopedContext(ctx);
+        return subledgers.matchBankLineToJournalInTransaction(scoped.tx, store, scoped, input as Record<string, any>);
       },
     });
   }

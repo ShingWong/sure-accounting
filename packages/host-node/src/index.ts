@@ -23,6 +23,7 @@ export * from "./service-journals.js";
 export * from "./vertical-outbox.js";
 export * from "./vertical-sso.js";
 export * from "./vertical-public.js";
+export * from "./payment-link.js";
 export * from "./vertical-standalone.js";
 export {
   createVerticalHostPorts,

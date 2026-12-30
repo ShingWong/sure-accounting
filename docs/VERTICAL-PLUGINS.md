@@ -182,7 +182,7 @@ export default manifest;
 
 Both `scripts/build-flags.mjs` (at build time) and `loadVerticalRegistry()` (at host boot) execute:
 - `validateVerticalManifest(manifest)` — enforces schema version, `id`, `tablePrefix` (blocking reserved prefixes such as `payroll_`, `inventory_`, `project_`, `company_`, `user_`, `vertical_`, `sure_`, `worm_`, `audit_`, `invoice_`, `bill_`, `vendor_`, `customer_`, `sales_`, `accounting_`, `metadata_`, `scheduled_`, `ai_`, `cost_`, `payment_`, `tax_`), all table names in `tables` and `migrations[].tables`/`addColumns`, explicit action names (no wildcards), and role prefixes (blocking core accounting role IDs).
-- `assertHostCompatibility(manifest)` — verifies `manifestVersion === 1`, `HOST_VERTICAL_API_VERSION` (`1.0.0`) within `[minHostApiVersion, maxHostApiVersion]`, and every entry in `requiredCapabilities` is supported.
+- `assertHostCompatibility(manifest)` — verifies `manifestVersion === 1`, `HOST_VERTICAL_API_VERSION` (`1.1.0`) within `[minHostApiVersion, maxHostApiVersion]`, and every entry in `requiredCapabilities` is supported.
 - `assertNoVerticalCollisions(manifests)` — rejects duplicate `id`, `tablePrefix`, `apiPrefix`, `publicPrefix`, role IDs, action IDs, report types, or reserved demo company IDs across compiled verticals.
 
 ### 2.3 Declared Capability Ports (`VerticalCapability`)
@@ -199,6 +199,8 @@ At runtime, the host constructs a **frozen, least-privilege port object** contai
 | `subledger.invoice` | `ports.subledgerInvoice.createInvoiceInTransaction(ctx, input)` | Delegates to host `createInvoiceInTransaction` (draft SoD preserved) |
 | `subledger.bill` | `ports.subledgerBill.createBillInTransaction(ctx, input)` | Delegates to host subledger bill creation inside `ctx.tx` |
 | `subledger.job` | `ports.subledgerJob.createJobInTransaction(ctx, input)` | Delegates to host `createJobInTransaction` inside `ctx.tx` |
+| `subledger.payment` | `ports.subledgerPayment.{allocatePayment,reversePaymentAllocation,createCreditNoteInTransaction,getCustomerOpenBalance,listOpenInvoicesForCustomer}` | Scope-bound, transaction-pinned AR allocation/reversal/credit-note and customer-balance reads with portal customer isolation |
+| `subledger.bank` | `ports.subledgerBank.{listUnmatchedBankLines,getBankLine,matchBankLineToJournal}` | Scope-bound unmatched bank-line reads and atomic journal matching with explicit variance/audit recording |
 | `documents.render` | `ports.documentsRender.renderDocument(input)` | Safe HTML/PDF rendering via `@shing.wong/sure-document` |
 | `vault.seal` | `ports.vaultSeal.{encrypt,decrypt,seal,unseal}` | `v2:<keyId>` AES-256-GCM PII sealing/unsealing with key rotation |
 | `audit.append` | `ports.auditAppend.append(ctx, input)` | Company-scoped hash-chained `audit_events` + optional WORM append inside `ctx.tx` |
@@ -464,6 +466,7 @@ Both Mode A (`server.ts`) and Mode B (`StandaloneVerticalHost`) route `/public/:
 - Only routes declared in `manifest.routes.publicRoutes` are reachable (all others return `404 E_NOT_FOUND`).
 - Enforces `Content-Type` allowlist (`415`), streaming `maxBodyBytes` cap (`413`), SQL-backed atomic rate limits in `vertical_public_rate_limits` (`429 E_RATE_LIMITED` + `Retry-After`), and SQL-backed vertical-scoped nonce replay + honeypot (`_hp`/`website_hp`) checks in `vertical_public_nonces` when `antiSpam: true` (`400`/`409`).
 - Never reads/trusts session cookies, never emits `Set-Cookie`, rejects cross-origin requests unless explicitly allowlisted, and emits `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, and strict `Content-Security-Policy`.
+- Supports parameterized `:param` segments (static routes take precedence; ambiguous parameterized collisions fail at boot), validated path traversal rejection, per-route header allowlists, exact raw-body forwarding, optional HTML response mode with validated CSP, and `ip+params` rate-limit bucketing.
 - Automatically redacts emails, phone numbers, SSN/TIN patterns, 9+ digit account/routing/card sequences, and sensitive field keys via `redactPublicPayload()` before writing public `audit_events`.
 
 ---
@@ -472,6 +475,7 @@ Both Mode A (`server.ts`) and Mode B (`StandaloneVerticalHost`) route `/public/:
 
 - `applyVerticalMigrations(driver, manifests, options)` runs across SQLite, Turso, and PostgreSQL using engine-appropriate locking (SQLite pinned transaction, PostgreSQL `pg_advisory_xact_lock`, Turso committed fenced lease re-verified before commit).
 - Records canonical `TableSpec` SHA-256 checksums in `vertical_schema_migrations`, fails closed on checksum drift (`E_SCHEMA_MIGRATION_CONFLICT`) or DB schema newer than installed manifest (`E_SCHEMA_INCOMPATIBLE`), and runs ordered `manifest.migrations` on upgrade.
+- Vertical `TableSpec` tables may declare portable composite `foreignKeys`, `uniqueConstraints`, and dialect-aware/portable `checks`; migrations topologically order parent tables before foreign-key children.
 - WORM v2 snapshots (`DatabaseSnapshotV2.verticalSchemaVersions`) include vertical tables and `vertical_schema_migrations`. Restoring a snapshot fails closed if a required vertical is not compiled or is older than the snapshot, and automatically runs `applyVerticalMigrations` when restoring an older snapshot into a newer compatible manifest.
 
 ---

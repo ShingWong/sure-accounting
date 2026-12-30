@@ -577,7 +577,7 @@ try {
   }
 
   const cliHuman = spawnSync(binary, ["coa", "list"], { cwd: work, env, encoding: "utf8", timeout: 20000 });
-  if (cliHuman.status !== 0 || !cliHuman.stdout.includes("8 COA templates")) {
+  if (cliHuman.status !== 0 || !cliHuman.stdout.includes("9 COA templates")) {
     throw new Error(`packaged coa list failed: ${cliHuman.stderr}${cliHuman.stdout}`);
   }
   const cliAgent = spawnSync(
@@ -589,7 +589,7 @@ try {
     throw new Error(`packaged --agent coa.list failed: ${cliAgent.stderr}${cliAgent.stdout}`);
   }
   const agentBody = JSON.parse(cliAgent.stdout.trim());
-  if (agentBody.ok !== true || agentBody.data.templates.length !== 8) {
+  if (agentBody.ok !== true || agentBody.data.templates.length !== 9) {
     throw new Error("packaged --agent coa.list returned an invalid envelope");
   }
 

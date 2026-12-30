@@ -52,6 +52,9 @@ export type {
   InvoiceDocumentArtifact,
   InvoiceDocumentLine,
   InvoiceDocumentBranding,
+  InvoicePaymentLink,
+  InvoicePaymentLinkRequest,
+  InvoicePaymentLinkResolver,
 } from "./invoice.js";
 export { REPORT_CATALOG, REPORT_TYPE_TITLES } from "./catalog.js";
 export type { ReportCatalogEntry } from "./catalog.js";

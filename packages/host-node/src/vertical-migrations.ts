@@ -253,7 +253,7 @@ async function applyStep(
       await tx.execute(renderAddColumn(engine, addition.table, addition.column));
     }
   }
-  for (const table of step.tables ?? []) {
+  for (const table of sortTablesByForeignKeys(step.tables ?? [])) {
     await checkStep();
     await tx.execute(renderCreateTable(engine, table));
     for (const index of table.indexes ?? []) {
@@ -266,13 +266,34 @@ async function applyStep(
   }
 }
 
+function sortTablesByForeignKeys(tables: readonly TableSpec[]): readonly TableSpec[] {
+  const byName = new Map(tables.map((table) => [table.name, table]));
+  const ordered: TableSpec[] = [];
+  const visiting = new Set<string>();
+  const visited = new Set<string>();
+  const visit = (table: TableSpec): void => {
+    if (visited.has(table.name)) return;
+    if (visiting.has(table.name)) return; // tolerate self/cyclic references deterministically
+    visiting.add(table.name);
+    for (const foreign of table.foreignKeys ?? []) {
+      const parent = byName.get(foreign.references.table);
+      if (parent && parent.name !== table.name) visit(parent);
+    }
+    visiting.delete(table.name);
+    visited.add(table.name);
+    ordered.push(table);
+  };
+  for (const table of tables) visit(table);
+  return ordered;
+}
+
 async function applyManifestTables(
   tx: StoreTransaction,
   engine: "sqlite" | "turso" | "postgres",
   manifest: SureVerticalManifest,
   options: ApplyVerticalMigrationsOptions,
 ): Promise<void> {
-  for (const table of manifest.tables) {
+  for (const table of sortTablesByForeignKeys(manifest.tables)) {
     await options.faultInjection?.(`${manifest.id}:table:${table.name}`);
     await tx.execute(renderCreateTable(engine, table));
     for (const index of table.indexes ?? []) {

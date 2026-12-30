@@ -19,6 +19,10 @@ export interface ExecutionContext {
   /** Per-call tracing/operation identifier (defaults to a fresh UUID). */
   readonly operationId: string;
   readonly now: Date;
+  /** Portal-only execution must bind hostCustomerId and scope reads to that customer. */
+  readonly portalOnly?: boolean;
+  readonly hostCustomerId?: string | null;
+  readonly actorRoles?: readonly string[];
 }
 
 export interface CreateExecutionContextInput {
@@ -28,6 +32,9 @@ export interface CreateExecutionContextInput {
   readonly idempotencyKey?: string | null;
   readonly operationId?: string | null;
   readonly now?: Date;
+  readonly portalOnly?: boolean;
+  readonly hostCustomerId?: string | null;
+  readonly actorRoles?: readonly string[];
 }
 
 export interface ExecutionContextRunInput extends Omit<CreateExecutionContextInput, "now"> {
@@ -96,6 +103,7 @@ export function createExecutionContext(tx: StoreTransaction, input: CreateExecut
   const explicitOperationId = normalizeOptionalText(input.operationId, "operationId");
   const operationId = explicitOperationId ?? randomUUID();
   const now = input.now instanceof Date ? input.now : new Date();
+  const hostCustomerId = normalizeOptionalText(input.hostCustomerId, "hostCustomerId");
   return {
     tx,
     companyId,
@@ -104,6 +112,9 @@ export function createExecutionContext(tx: StoreTransaction, input: CreateExecut
     ...(idempotencyKey !== undefined ? { idempotencyKey } : {}),
     operationId,
     now,
+    ...(input.portalOnly === true ? { portalOnly: true } : {}),
+    ...(hostCustomerId !== undefined ? { hostCustomerId } : {}),
+    ...(input.actorRoles !== undefined ? { actorRoles: Object.freeze([...input.actorRoles]) } : {}),
   };
 }
 
@@ -285,6 +296,9 @@ export async function runInExecutionContext<T>(
           ...(input.actorId !== undefined ? { actorId: input.actorId } : {}),
           ...(input.idempotencyKey !== undefined ? { idempotencyKey: input.idempotencyKey } : {}),
           ...(input.operationId !== undefined ? { operationId: input.operationId } : {}),
+          ...(input.portalOnly !== undefined ? { portalOnly: input.portalOnly } : {}),
+          ...(input.hostCustomerId !== undefined ? { hostCustomerId: input.hostCustomerId } : {}),
+          ...(input.actorRoles !== undefined ? { actorRoles: input.actorRoles } : {}),
           now: nowValue,
         });
         return fn(ctx);

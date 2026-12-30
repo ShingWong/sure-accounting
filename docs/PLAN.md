@@ -103,7 +103,7 @@ ahead of Phase 4B / Phase 5 / Phase 6A.
 > parity and cold-start evidence. Implementation notes:
 > - `packages/model`: 15 canonical JSON Schema v1 files + `SchemaInfo` +
 >   deterministic DDL from `@shing.wong/sure-store` 0.6.0 contracts; minimal
->   7-table Core GL simple profile plus opt-in modules (49 tables / 7 modules
+>   7-table Core GL simple profile plus opt-in modules (50 tables / 7 modules
 >   total after Phase 6B).
 > - `packages/core`: zero-I/O AssemblyScript `core.wasm` (ABI v1:
 >   `sure_version`, `sure_alloc`, `sure_init`, `sure_drain`, `sure_feed`, plus
@@ -173,7 +173,7 @@ core, multi-database host backend, auth/MFA/lock subsystems, and dual human +
 
 > **Status (2026-12-15): implemented and verified.** GL backend + human/`--agent`
 > CLI (`coa`, `account`, `journal`, `register`, `trial-balance`, `period`,
-> `gnucash`), 8 MIT COA templates in `catalog/coa/`, clean-room lazy GnuCash
+> `gnucash`), 9 MIT COA templates in `catalog/coa/`, clean-room lazy GnuCash
 > XML/SQLite bridge, and property/fuzz/3-engine invariant tests are complete.
 > See `session-state.md` §7 for exact evidence.
 
@@ -206,7 +206,7 @@ by both humans and AI agents via CLI and API.
 - Double-entry invariants proved with property/fuzz tests (unbalanced entries
   rejected, closed periods reject backdated posts, reversals link cleanly,
   trial balance always nets to zero).
-- All 8 COA templates validate and bootstrap cleanly on all 3 DB engines.
+- All 9 COA templates validate and bootstrap cleanly on all 3 DB engines.
 - Agent smoke test: an AI agent initializes a company, applies a COA, posts
   balanced entries, closes a period, and pulls a trial balance purely through
   `--agent`.
@@ -377,7 +377,7 @@ certificates using `@shing.wong/sure-document` (zero headless browser).
 > rational tax validation, negative aging credit rows, 1099-vendor-only
 > currency detection) and P2 cleanups (see `session-state.md` §15).**
 > Delivered: opt-in `subledgers` schema module (16 tables; profile-all now
-> **49 tables / 7 modules**, minimal 7-table Core GL default untouched) and
+> **50 tables / 7 modules**, minimal 7-table Core GL default untouched) and
 > lazy host modules `./subledgers`, `./bank-import`, `./ai-workflows`; AR/AP
 > customers/vendors, invoices/bills/credit notes with SoD approval/posting and
 > immutability, payments/payment batches, clean-room OFX/QFX/QIF/CSV/MT940

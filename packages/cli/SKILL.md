@@ -127,7 +127,7 @@ export live in a separate lazy module loaded only by `gnucash import` /
 | `db.status` | Report engine, schema version, modules, expected tables and actual introspected tables. |
 | `company.list` | List active companies (including orphaned book companies and the `isDemo` flag) visible to the session. |
 | `company.create` | Create a company with validated id/slug, legal name, base currency and fiscal-year start month without overwriting existing companies. |
-| `coa.list` | List the 8 clean-room MIT sample COA templates in `catalog/coa/`. |
+| `coa.list` | List the 9 clean-room MIT sample COA templates in `catalog/coa/`. |
 | `coa.apply` | Idempotently apply a COA template to the active book (atomic hierarchy creation). |
 | `account.add` | Add an account with code, name, type, parent, normal balance, placeholder/hidden flags. |
 | `account.list` | List accounts in the active book with code/type/archived filters. |
@@ -183,7 +183,7 @@ export live in a separate lazy module loaded only by `gnucash import` /
 | `invoice.approve` | Approve an invoice with maker-checker separation of duties. |
 | `invoice.post` | Post an approved invoice to GL (AR control, revenue/tax) with Tier 2 WORM seal. |
 | `invoice.void` | Void an unposted invoice; posted documents are immutable. |
-| `invoice.email` | Email an approved/posted invoice through an env-gated/injected `MailPort` (no SMTP duplication). |
+| `invoice.email` | Email an approved/posted invoice through an env-gated/injected `MailPort` (no SMTP duplication); optional `--include-payment-link` adds a generic invoice payment URL. |
 | `bill.create` | Create a draft AP bill/bill credit with exact rational lines, tax and dimensions. |
 | `bill.list` | List AP bills/bill credits. |
 | `bill.update` | Update a draft AP bill/bill credit header/lines with server-side exact rational recomputation and optimistic version fencing. |

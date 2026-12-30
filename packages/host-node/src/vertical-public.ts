@@ -78,6 +78,51 @@ function publicError(
   sendPublicJson(res, status, { ok: false, code, error: message }, extraHeaders);
 }
 
+const FORBIDDEN_RESPONSE_HEADERS = new Set([
+  "set-cookie",
+  "content-security-policy",
+  "content-type",
+  "x-frame-options",
+  "x-content-type-options",
+  "referrer-policy",
+  "cache-control",
+]);
+
+function sanitizeHandlerHeaders(raw: unknown): Record<string, string> {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+  const out: Record<string, string> = {};
+  for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
+    const lower = key.toLowerCase();
+    if (FORBIDDEN_RESPONSE_HEADERS.has(lower)) continue;
+    if (!/^[a-z0-9-]+$/.test(lower)) continue;
+    if (typeof value === "string" && !/[\r\n]/.test(value)) out[lower] = value;
+  }
+  return out;
+}
+
+function sendPublicHtml(
+  res: ServerResponse,
+  status: number,
+  html: string,
+  cspPolicy: string,
+  extraHeaders: Record<string, string> = {},
+  handlerHeaders: Record<string, string> = {},
+): void {
+  if (res.headersSent) return;
+  res.removeHeader("set-cookie");
+  const headers: Record<string, string> = {
+    ...PUBLIC_SECURITY_HEADERS,
+    "content-type": "text/html; charset=utf-8",
+    "content-security-policy": cspPolicy,
+    ...sanitizeHandlerHeaders(handlerHeaders),
+    ...extraHeaders,
+  };
+  delete headers["set-cookie"];
+  delete headers["Set-Cookie"];
+  res.writeHead(status, headers);
+  res.end(html);
+}
+
 function nowDateFrom(value: unknown): Date {
   if (value instanceof Date) return new Date(value.getTime());
   if (typeof value === "function") {
@@ -177,6 +222,7 @@ export interface VerticalPublicRequestContext {
   readonly method: string;
   readonly path: string;
   readonly subPath: string;
+  readonly params: Readonly<Record<string, string>>;
   readonly verticalId: string;
   readonly query: Record<string, string>;
   readonly headers: Record<string, string | undefined>;
@@ -488,21 +534,74 @@ export async function pruneExpiredPublicGuards(
   return { rateLimits: rateLimits.affectedRows, nonces: nonces.affectedRows };
 }
 
+function hasUnsafePublicPath(value: string): boolean {
+  return /%(?:2e|2f|5c)/i.test(value) || /[\u0000-\u001f\u007f]/.test(value);
+}
+
+function parseRouteSegments(path: string): string[] {
+  const normalized = normalizePath(path);
+  return normalized === "/" ? [] : normalized.split("/").slice(1);
+}
+
 export function resolvePublicRouteSpec(
   manifest: SureVerticalManifest,
   method: string,
   pathname: string,
-): { readonly route: VerticalPublicRouteSpec; readonly subPath: string; readonly prefix: string } | null {
+): {
+  readonly route: VerticalPublicRouteSpec;
+  readonly subPath: string;
+  readonly prefix: string;
+  readonly params: Readonly<Record<string, string>>;
+} | null {
   const prefix = manifest.routes.publicPrefix;
   if (!prefix || !Array.isArray(manifest.routes.publicRoutes)) return null;
   if (!(pathname === prefix || pathname.startsWith(`${prefix}/`))) return null;
+  if (hasUnsafePublicPath(pathname)) return null;
   const subPath = pathname === prefix ? "/" : pathname.slice(prefix.length);
   const normalizedSub = normalizePath(subPath);
-  const route = manifest.routes.publicRoutes.find(
-    (entry) => entry.method.toUpperCase() === method.toUpperCase() && normalizePath(entry.path) === normalizedSub,
+  const methodUpper = method.toUpperCase();
+  const routes = manifest.routes.publicRoutes.filter((entry) => entry.method.toUpperCase() === methodUpper);
+  // Static exact matches always take precedence over parameterized patterns.
+  const staticRoute = routes.find(
+    (entry) => !normalizePath(entry.path).split("/").some((segment) => segment.startsWith(":")) && normalizePath(entry.path) === normalizedSub,
   );
-  if (!route) return null;
-  return { route, subPath, prefix };
+  if (staticRoute) return { route: staticRoute, subPath, prefix, params: Object.freeze({}) };
+  const requestSegments = parseRouteSegments(normalizedSub);
+  const parameterized: Array<{ route: VerticalPublicRouteSpec; params: Record<string, string> }> = [];
+  for (const entry of routes) {
+    const patternSegments = parseRouteSegments(entry.path);
+    if (patternSegments.length !== requestSegments.length) continue;
+    if (!patternSegments.some((segment) => segment.startsWith(":"))) continue;
+    const params: Record<string, string> = {};
+    let matched = true;
+    for (let index = 0; index < patternSegments.length; index += 1) {
+      const pattern = patternSegments[index]!;
+      const actual = requestSegments[index]!;
+      if (pattern.startsWith(":")) {
+        if (
+          actual === "." ||
+          actual === ".." ||
+          !/^[A-Za-z0-9._-]{1,128}$/.test(actual)
+        ) {
+          matched = false;
+          break;
+        }
+        params[pattern.slice(1)] = actual;
+      } else if (pattern !== actual) {
+        matched = false;
+        break;
+      }
+    }
+    if (matched) parameterized.push({ route: entry, params });
+  }
+  if (parameterized.length !== 1) return null;
+  const matchedRoute = parameterized[0]!;
+  return {
+    route: matchedRoute.route,
+    subPath,
+    prefix,
+    params: Object.freeze(matchedRoute.params),
+  };
 }
 
 export async function handleVerticalPublicRequest(input: HandleVerticalPublicRequestInput): Promise<boolean> {
@@ -513,12 +612,16 @@ export async function handleVerticalPublicRequest(input: HandleVerticalPublicReq
   if (!prefix || !(pathname === prefix || pathname.startsWith(`${prefix}/`))) return false;
   res.removeHeader("set-cookie");
   const url = input.url ?? new URL(req.url ?? "/", `http://${req.headers.host ?? "127.0.0.1"}`);
+  if (hasUnsafePublicPath(pathname)) {
+    publicError(res, 400, "E_CLI_ARGS", "unsafe public request path");
+    return true;
+  }
   const resolved = resolvePublicRouteSpec(manifest, method, pathname);
   if (!resolved) {
     publicError(res, 404, "E_NOT_FOUND", "public vertical route not found");
     return true;
   }
-  const { route, subPath } = resolved;
+  const { route, subPath, params } = resolved;
   const now = nowDateFrom(options.now);
   if (!Number.isFinite(now.getTime())) {
     publicError(res, 400, "E_CLI_ARGS", "invalid server clock");
@@ -573,7 +676,15 @@ export async function handleVerticalPublicRequest(input: HandleVerticalPublicReq
   const windowStartMs = Math.floor(nowMs / windowMs) * windowMs;
   const windowStart = new Date(windowStartMs);
   const expiresAt = new Date(windowStartMs + windowMs);
-  const bucketKey = hashText(`${manifest.id}|${method}|${normalizePath(route.path)}|${ip}|${windowStart.toISOString()}`);
+  const canonicalParams =
+    route.rateLimitKey === "ip+params"
+      ? JSON.stringify(Object.keys(params).sort().map((key) => [key, params[key]]))
+      : "";
+  const bucketKey = hashText(
+    route.rateLimitKey === "ip+params"
+      ? `${manifest.id}|${method}|${normalizePath(route.path)}|${ip}|${canonicalParams}|${windowStart.toISOString()}`
+      : `${manifest.id}|${method}|${normalizePath(route.path)}|${ip}|${windowStart.toISOString()}`,
+  );
   const limit = await consumeRateLimit(
     options.driver,
     bucketKey,
@@ -600,9 +711,13 @@ export async function handleVerticalPublicRequest(input: HandleVerticalPublicReq
   try {
     body = parsePublicBody(rawBody, contentType);
   } catch (error) {
-    const message = error instanceof Error ? error.message : "invalid public request body";
-    publicError(res, 400, "E_CLI_ARGS", message, extraHeaders);
-    return true;
+    if (route.passRawBody === true) {
+      body = {};
+    } else {
+      const message = error instanceof Error ? error.message : "invalid public request body";
+      publicError(res, 400, "E_CLI_ARGS", message, extraHeaders);
+      return true;
+    }
   }
   if (route.antiSpam) {
     if (hasHoneypot(body)) {
@@ -660,18 +775,28 @@ export async function handleVerticalPublicRequest(input: HandleVerticalPublicReq
     const value = url.searchParams.get(key);
     if (value !== null) query[key] = value;
   }
+  const requestHeaders: Record<string, string | undefined> = {};
+  if (route.allowedHeaders !== undefined) {
+    for (const headerName of route.allowedHeaders) {
+      const lower = headerName.toLowerCase();
+      const raw = req.headers[lower];
+      const value = Array.isArray(raw) ? raw[0] : raw;
+      if (value !== undefined) requestHeaders[lower] = value;
+    }
+  } else {
+    requestHeaders["content-type"] = req.headers["content-type"] as string | undefined;
+    requestHeaders["x-idempotency-nonce"] = req.headers["x-idempotency-nonce"] as string | undefined;
+    requestHeaders.origin = origin;
+    requestHeaders["user-agent"] = req.headers["user-agent"] as string | undefined;
+  }
   const reqCtx: VerticalPublicRequestContext = Object.freeze({
     method,
     path: pathname,
     subPath: normalizePath(subPath),
+    params,
     verticalId: manifest.id,
     query,
-    headers: Object.freeze({
-      "content-type": req.headers["content-type"] as string | undefined,
-      "x-idempotency-nonce": req.headers["x-idempotency-nonce"] as string | undefined,
-      origin: origin,
-      "user-agent": req.headers["user-agent"] as string | undefined,
-    }),
+    headers: Object.freeze(requestHeaders),
     body,
     rawBody,
     clientIpHash: hashText(ip),
@@ -716,6 +841,17 @@ export async function handleVerticalPublicRequest(input: HandleVerticalPublicReq
   if (typeof result === "object" && !Array.isArray(result)) {
     const record = result as Record<string, unknown>;
     const status = typeof record.status === "number" ? record.status : 200;
+    if (route.responseMode === "html" && typeof record.html === "string") {
+      sendPublicHtml(
+        res,
+        status,
+        record.html,
+        route.cspPolicy ?? PUBLIC_SECURITY_HEADERS["content-security-policy"]!,
+        extraHeaders,
+        sanitizeHandlerHeaders(record.headers),
+      );
+      return true;
+    }
     if (record.body !== undefined) {
       sendPublicJson(res, status, record.body, extraHeaders);
       return true;

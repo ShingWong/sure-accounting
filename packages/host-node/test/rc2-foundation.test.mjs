@@ -87,7 +87,7 @@ async function runFoundationScenario(engine, t) {
     // Applying additive modules creates companies/company_branding and backfills
     // the orphaned books.company_id row without touching ledger rows.
     const rendered = await applySchema(driver, { modules: ["multi-company", "subledgers", "advanced-gl", "ai"] });
-    assert.equal(rendered.tables.length, 29);
+    assert.equal(rendered.tables.length, 30);
     assert.ok(rendered.tables.includes("company_branding"));
     assert.ok(!rendered.tables.includes("users"));
     assert.ok(!rendered.tables.includes("worm_archives"));

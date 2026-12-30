@@ -129,6 +129,7 @@ const RECORD_BOOL_FLAGS = [
   "mfa-verified",
   "approved",
   "replayed",
+  "include-payment-link",
 ] as const;
 
 export const COMMAND_SCHEMA: Record<string, CommandInfo> = {
@@ -450,7 +451,7 @@ export const COMMAND_SCHEMA: Record<string, CommandInfo> = {
   },
   "invoice.email": {
     summary: "Email an approved/posted invoice through an injected/env-gated MailPort (no SMTP duplication).",
-    flags: [...DB_FLAGS, "id", "from", "to", "subject", "body", "role", "actor", "dry-run"],
+    flags: [...DB_FLAGS, "id", "from", "to", "subject", "body", "include-payment-link", "role", "actor", "dry-run"],
   },
   "bill.create": {
     summary: "Create a draft AP bill or bill credit with exact rational lines, tax and optional dimensions.",

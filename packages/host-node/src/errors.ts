@@ -42,6 +42,8 @@ export type AccountingErrorCode =
   | "E_IMPORT_INVALID"
   | "E_SUBLEDGER_NOT_FOUND"
   | "E_SUBLEDGER_IMMUTABLE"
+  | "E_INVOICE_OVERPAID"
+  | "E_PERIOD_CLOSE_BLOCKED"
   | "E_FX_RATE_MISSING"
   | "E_BANK_IMPORT_INVALID"
   | "E_RECONCILIATION_MISMATCH"
@@ -119,6 +121,8 @@ const ERROR_META: Record<AccountingErrorCode, ErrorMeta> = {
   E_IMPORT_INVALID: { httpStatus: 422, exitCode: 1 },
   E_SUBLEDGER_NOT_FOUND: { httpStatus: 404, exitCode: 1 },
   E_SUBLEDGER_IMMUTABLE: { httpStatus: 409, exitCode: 1 },
+  E_INVOICE_OVERPAID: { httpStatus: 409, exitCode: 1 },
+  E_PERIOD_CLOSE_BLOCKED: { httpStatus: 409, exitCode: 1 },
   E_FX_RATE_MISSING: { httpStatus: 404, exitCode: 1 },
   E_BANK_IMPORT_INVALID: { httpStatus: 422, exitCode: 1 },
   E_RECONCILIATION_MISMATCH: { httpStatus: 409, exitCode: 1 },

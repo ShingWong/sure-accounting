@@ -27,6 +27,27 @@ export interface IndexSpec {
   kind?: "btree" | "partial" | "expression" | "fts";
 }
 
+export interface ForeignKeySpec {
+  name?: string;
+  columns: string[];
+  references: { table: string; columns: string[] };
+  onDelete?: "CASCADE" | "RESTRICT" | "SET NULL";
+}
+
+export interface UniqueConstraintSpec {
+  name?: string;
+  columns: string[];
+}
+
+export type CheckSpec =
+  | string
+  | Readonly<{
+      sqlite?: string;
+      turso?: string;
+      postgres?: string;
+      sql?: string;
+    }>;
+
 export interface TableSpec {
   name: string;
   module: ModuleName;
@@ -34,6 +55,9 @@ export interface TableSpec {
   primaryKey?: string[];
   indexes?: IndexSpec[];
   description: string;
+  foreignKeys?: readonly ForeignKeySpec[];
+  uniqueConstraints?: readonly UniqueConstraintSpec[];
+  checks?: readonly CheckSpec[];
 }
 
 export type ModuleName = "core" | "multi-company" | "auth" | "worm" | "advanced-gl" | "ai" | "subledgers";
@@ -1050,6 +1074,48 @@ export const TABLES: readonly TableSpec[] = [
     indexes: [
       { columns: ["invoice_id"] },
       { columns: ["book_id", "idempotency_key"], unique: true, where: "idempotency_key IS NOT NULL", kind: "partial" },
+    ],
+  },
+  {
+    name: "payment_allocations",
+    module: "subledgers",
+    description: "Immutable payment allocation provenance for invoice, credit, direct-sale and reversal entries.",
+    columns: [
+      PK(),
+      T("company_id", { default: "default" }),
+      T("book_id", { references: { table: "books", column: "id" } }),
+      T("allocation_group_id"),
+      INT("allocation_seq", { default: 0 }),
+      T("allocation_kind", { enumValues: ["invoice_payment", "unapplied_credit", "direct_sale", "reversal"] }),
+      T("invoice_id", { nullable: true, references: { table: "invoices", column: "id" } }),
+      T("invoice_payment_id", { nullable: true, references: { table: "invoice_payments", column: "id" } }),
+      T("reversal_of_allocation_id", { nullable: true, references: { table: "payment_allocations", column: "id" } }),
+      BIG("amount_num"),
+      BIG("amount_denom", { check: "amount_denom > 0" }),
+      T("currency_id", { nullable: true, references: { table: "commodities", column: "id" } }),
+      T("payment_date"),
+      T("external_ref", { nullable: true }),
+      T("idempotency_key", { nullable: true }),
+      T("request_hash", { nullable: true }),
+      T("actor_id", { nullable: true }),
+      T("gl_tx_id", { nullable: true }),
+      T("created_at"),
+    ],
+    indexes: [
+      { columns: ["invoice_id"] },
+      { columns: ["allocation_group_id"] },
+      {
+        columns: ["book_id", "idempotency_key", "allocation_seq"],
+        unique: true,
+        where: "idempotency_key IS NOT NULL",
+        kind: "partial",
+      },
+      {
+        columns: ["company_id", "reversal_of_allocation_id"],
+        unique: true,
+        where: "reversal_of_allocation_id IS NOT NULL",
+        kind: "partial",
+      },
     ],
   },
   {

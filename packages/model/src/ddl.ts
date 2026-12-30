@@ -147,6 +147,29 @@ export function renderCreateTable(engine: SupportedEngine, table: TableSpec): st
       parts.push(`CHECK (${quoteIdentifier(engine, column.name)} IN (${values}))`);
     }
   }
+  for (const constraint of table.uniqueConstraints ?? []) {
+    const prefix = constraint.name ? `CONSTRAINT ${quoteIdentifier(engine, constraint.name)} ` : "";
+    parts.push(`${prefix}UNIQUE (${constraint.columns.map((name) => quoteIdentifier(engine, name)).join(", ")})`);
+  }
+  for (const foreign of table.foreignKeys ?? []) {
+    const prefix = foreign.name ? `CONSTRAINT ${quoteIdentifier(engine, foreign.name)} ` : "";
+    const local = foreign.columns.map((name) => quoteIdentifier(engine, name)).join(", ");
+    const target = foreign.references.columns.map((name) => quoteIdentifier(engine, name)).join(", ");
+    let clause = `${prefix}FOREIGN KEY (${local}) REFERENCES ${quoteIdentifier(engine, foreign.references.table)} (${target})`;
+    if (foreign.onDelete) clause += ` ON DELETE ${foreign.onDelete}`;
+    parts.push(clause);
+  }
+  for (const check of table.checks ?? []) {
+    let sql: string | undefined;
+    if (typeof check === "string") sql = check;
+    else if (check && typeof check === "object") {
+      sql = check[engine] ?? check.sql ?? (engine === "turso" ? check.sqlite : undefined);
+    }
+    if (typeof sql !== "string" || sql.trim().length === 0) {
+      throw new Error(`CHECK constraint for table "${table.name}" has no SQL for engine "${engine}"`);
+    }
+    parts.push(`CHECK (${sql})`);
+  }
   return `CREATE TABLE IF NOT EXISTS ${quoteIdentifier(engine, table.name)} (\n  ${parts.join(",\n  ")}\n)`;
 }
 

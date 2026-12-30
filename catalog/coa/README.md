@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: MIT -->
 # Sample Chart of Accounts Catalog (`catalog/coa/`)
 
-**Status:** Phase 4A populated — 7 clean-room MIT templates verified on SQLite,
+**Status:** Populated — 9 clean-room MIT templates verified on SQLite,
 Turso and PostgreSQL.
 
 All templates in this directory are authored clean-room under the **MIT
@@ -23,3 +23,5 @@ Templates:
 5. `us-freelancer-sole-prop.json` — Independent consultant / Schedule C
 6. `personal-common.json` — Personal / household double-entry accounts
 7. `holding-multi-entity.json` — Holding company + intercompany due-to/due-from
+8. `us-premium-finance-gaap.json` — US premium finance servicing (GAAP)
+9. `us-payment-settlement-gaap.json` — US payment and settlement (GAAP)

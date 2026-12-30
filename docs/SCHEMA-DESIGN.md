@@ -65,7 +65,7 @@ opt-in feature modules** (applied only when enabled):
 | **WORM & Epoch Backups (`worm`)** | Opt-in (`false`) | `worm_archives`, `worm_backup_epochs`, `worm_backup_manifests`, `attachments` |
 | **Prices, Lots & Recurrences (`advanced-gl`)** | Opt-in (`false`) | `prices`, `lots`, `scheduled_transactions`, `recurrences` |
 | **AI Workflows (`ai`)** | Opt-in (`false`) | `ai_proposals` |
-| **Business Subledgers (`subledgers`)** | Opt-in (`false`) | 16 tables: `company_branding`, `customers`, `vendors`, `jobs`, `cost_centers`, `invoices`, `invoice_entries`, `payment_batches`, `invoice_payments`, `bank_statements`, `bank_statement_lines`, `bank_rules`, `reconciliation_sessions`, `budgets`, `budget_amounts`, `scheduled_runs` |
+| **Business Subledgers (`subledgers`)** | Opt-in (`false`) | 16 tables: `company_branding`, `customers`, `vendors`, `jobs`, `cost_centers`, `invoices`, `invoice_entries`, `payment_batches`, `invoice_payments`, `payment_allocations`, `bank_statements`, `bank_statement_lines`, `bank_rules`, `reconciliation_sessions`, `budgets`, `budget_amounts`, `scheduled_runs` |
 
 ### 3.1 Multi-Company (Opt-In) & Books (Core)
 - **`companies`**: `id`, `slug` (unique), `legal_name`, `tax_id_encrypted`,
@@ -343,7 +343,7 @@ DDL and `SchemaInfo`:
 - **Minimal Core GL default (7 tables):** `books`, `commodities`, `accounts`,
   `accounting_periods`, `transactions`, `splits`, `metadata_slots` — applied by
   `sure-accounting init` on embedded SQLite with zero ceremony.
-- **Opt-in modules (49 tables total with core; 7 modules):** `multi-company`
+- **Opt-in modules (50 tables total with core; 7 modules):** `multi-company`
   (1 table), `auth` (`users`, `user_mfa`, `company_memberships`,
   `user_role_scopes`, `vertical_schema_migrations`, `vertical_public_rate_limits`,
   `vertical_public_nonces`, `service_principals`, `service_journal_postings`,
@@ -351,7 +351,7 @@ DDL and `SchemaInfo`:
   `audit_events`), `worm`
   (`worm_archives`, `worm_backup_epochs`, `worm_backup_manifests`,
   `attachments`), `advanced-gl` (`prices`, `lots`, `scheduled_transactions`,
-  `recurrences`), `ai` (`ai_proposals`), and Phase 6B `subledgers` (16 tables
+  `recurrences`), `ai` (`ai_proposals`), and Phase 6B `subledgers` (17 tables
   listed in §5). The minimal default profile remains exactly **7 tables** and
   loads no opt-in module.
 - **DDL rendering:** `renderSchemaDdl(engine, options)` reads identifier
@@ -367,10 +367,10 @@ DDL and `SchemaInfo`:
 
 ## 8. Phase 4A Implementation & Clean-Room GnuCash Bridge Scope
 
-- **COA catalog (`catalog/coa/*.json`):** 8 MIT clean-room templates
+- **COA catalog (`catalog/coa/*.json`):** 9 MIT clean-room templates
   (`us-small-business-gaap`, `us-saas-tech`, `us-retail-inventory`,
   `us-nonprofit-501c3`, `us-freelancer-sole-prop`, `personal-common`,
-  `holding-multi-entity`, `us-premium-finance-gaap`) carrying `id`, name, description, optional currency,
+  `holding-multi-entity`, `us-premium-finance-gaap`, `us-payment-settlement-gaap`) carrying `id`, name, description, optional currency,
   and hierarchical `accounts[]` (`code`, `name`, `accountType`, `parentCode`,
   `normalBalance`, `placeholder`, `hidden`, `description`). Every template is
   validated in `packages/host-node/src/coa.ts` and applied atomically and

@@ -4,11 +4,11 @@
 // process sandbox; embedded plugins are trusted executable code vetted at
 // build/provision time.
 
-import type { ColumnSpec, TableSpec } from "./tables.js";
+import { TABLES, type ColumnSpec, type TableSpec } from "./tables.js";
 
 import { createHash } from "node:crypto";
 
-export const HOST_VERTICAL_API_VERSION = "1.0.0" as const;
+export const HOST_VERTICAL_API_VERSION = "1.1.0" as const;
 
 export const VERTICAL_CAPABILITIES = Object.freeze([
   "ledger.post",
@@ -17,6 +17,8 @@ export const VERTICAL_CAPABILITIES = Object.freeze([
   "subledger.invoice",
   "subledger.bill",
   "subledger.job",
+  "subledger.payment",
+  "subledger.bank",
   "documents.render",
   "vault.seal",
   "audit.append",
@@ -64,7 +66,43 @@ export interface VerticalPublicRouteSpec {
   readonly contentTypes: readonly string[];
   readonly rateLimit: { readonly max: number; readonly windowMs: number };
   readonly antiSpam: boolean;
+  readonly allowedHeaders?: readonly string[];
+  readonly passRawBody?: boolean;
+  readonly responseMode?: "json" | "html";
+  readonly cspPolicy?: string;
+  readonly rateLimitKey?: "ip" | "ip+params";
 }
+
+export interface PeriodCloseBlockerFinding {
+  readonly code: string;
+  readonly severity: "block" | "warn";
+  readonly message: string;
+  readonly count?: number;
+}
+
+export interface PeriodCloseBlockerContext {
+  readonly tx: unknown;
+  readonly companyId: string;
+  readonly bookId: string;
+  readonly actorId?: string | null;
+  readonly actorRoles?: readonly string[];
+  readonly now?: Date;
+}
+
+export interface PeriodCloseBlockerInput {
+  readonly periodId: string;
+  readonly periodName: string;
+  readonly startDate: string;
+  readonly endDate: string;
+  readonly status: "soft_closed" | "hard_closed" | "year_end_close";
+  readonly actor?: string | null;
+  readonly actorRoles?: readonly string[];
+}
+
+export type PeriodCloseBlockerHook = (
+  ctx: PeriodCloseBlockerContext,
+  input: PeriodCloseBlockerInput,
+) => Promise<readonly PeriodCloseBlockerFinding[]> | readonly PeriodCloseBlockerFinding[];
 
 export interface VerticalRoutes {
   readonly apiPrefix: string;
@@ -129,6 +167,8 @@ export interface SureVerticalManifest {
     driver: unknown,
     scope: { readonly companyId: string; readonly bookId: string },
   ) => Promise<string | null> | string | null;
+  readonly checkPeriodCloseBlockers?: PeriodCloseBlockerHook;
+  readonly periodCloseBlockerHook?: PeriodCloseBlockerHook;
   /** Optional additive host ports hook for Mode A compiled vertical routes. */
   readonly createRoutes?: (ports: any) => unknown;
   /** Optional host public-route handler factory for Mode A/B public routes. */
@@ -243,20 +283,170 @@ function validateStringArray(value: unknown, label: string, allowEmpty = true): 
   return Object.freeze(out);
 }
 
+const PUBLIC_PARAM_RE = /^[A-Za-z][A-Za-z0-9_]{0,31}$/;
+
+function validatePublicRoutePath(value: string): void {
+  const normalized = value.length > 1 && value.endsWith("/") ? value.slice(0, -1) : value;
+  if (!normalized.startsWith("/")) fail("public route path must start with /");
+  if (normalized.length > 512 || /[\u0000-\u001f\u007f]/.test(normalized)) {
+    fail("public route path contains invalid characters");
+  }
+  const seen = new Set<string>();
+  for (const segment of normalized.split("/").slice(1)) {
+    if (segment.length === 0) fail("public route path must not contain empty segments");
+    if (segment.startsWith(":")) {
+      const name = segment.slice(1);
+      if (!PUBLIC_PARAM_RE.test(name)) fail(`public route path parameter ":${name}" is invalid`);
+      if (seen.has(name)) fail(`public route path contains duplicate parameter ":${name}"`);
+      seen.add(name);
+    } else if (segment.includes(":")) {
+      fail(`public route path segment "${segment}" mixes static text and parameters`);
+    } else if (!/^[A-Za-z0-9._-]+$/.test(segment) || segment === "." || segment === "..") {
+      fail(`public route path segment "${segment}" is invalid`);
+    }
+  }
+}
+
+function validateCspPolicy(value: string): void {
+  const directives = new Map<string, string[]>();
+  for (const raw of value.split(";")) {
+    const trimmed = raw.trim();
+    if (!trimmed) continue;
+    const parts = trimmed.split(/\s+/);
+    const name = parts.shift()!.toLowerCase();
+    if (!/^[a-z][a-z0-9-]*$/.test(name)) fail(`CSP directive "${name}" is invalid`);
+    directives.set(name, parts.map((token) => token.toLowerCase()));
+  }
+  for (const required of ["frame-ancestors", "object-src", "base-uri"]) {
+    const values = directives.get(required);
+    if (!values || !values.includes("'none'")) {
+      fail(`CSP must contain "${required} 'none'"`);
+    }
+  }
+  for (const [name, values] of directives) {
+    if (values.some((token) => token === "*" || token.includes("*"))) {
+      fail(`CSP directive "${name}" must not contain wildcard "*"`);
+    }
+    if (values.some((token) => token === "'unsafe-eval'" || token.includes("unsafe-eval"))) {
+      fail(`CSP directive "${name}" must not contain 'unsafe-eval'`);
+    }
+  }
+}
+
 function validateTableSpec(value: unknown, label: string): TableSpec {
   if (!isRecord(value)) fail(`${label} must be a TableSpec object`);
   const name = validateString(value.name, `${label}.name`, 128);
   if (!Array.isArray(value.columns) || value.columns.length === 0) {
     fail(`${label}.columns must be a non-empty array`);
   }
+  const columnNames = new Set<string>();
+  for (const [index, column] of value.columns.entries()) {
+    if (!isRecord(column)) fail(`${label}.columns[${index}] must be an object`);
+    if (typeof column.name !== "string" || column.name.trim().length === 0) {
+      fail(`${label}.columns[${index}].name must be a non-empty string`);
+    }
+    if (columnNames.has(column.name)) fail(`${label} has duplicate column "${column.name}"`);
+    columnNames.add(column.name);
+  }
   const indexes = value.indexes;
-  if (indexes !== undefined && !Array.isArray(indexes)) fail(`${label}.indexes must be an array`);
+  if (indexes !== undefined) {
+    if (!Array.isArray(indexes)) fail(`${label}.indexes must be an array`);
+    for (const [index, entry] of indexes.entries()) {
+      if (!isRecord(entry)) fail(`${label}.indexes[${index}] must be an object`);
+      if (!Array.isArray(entry.columns) || entry.columns.length === 0) {
+        fail(`${label}.indexes[${index}].columns must be a non-empty array`);
+      }
+      for (const column of entry.columns) {
+        if (typeof column !== "string" || !columnNames.has(column)) {
+          fail(`${label}.indexes[${index}] references unknown column "${String(column)}"`);
+        }
+      }
+    }
+  }
+  const foreignKeys: unknown[] | undefined = value.foreignKeys as unknown[] | undefined;
+  if (foreignKeys !== undefined) {
+    if (!Array.isArray(foreignKeys)) fail(`${label}.foreignKeys must be an array`);
+    for (const [index, raw] of foreignKeys.entries()) {
+      if (!isRecord(raw)) fail(`${label}.foreignKeys[${index}] must be an object`);
+      if (raw.name !== undefined && (typeof raw.name !== "string" || raw.name.trim().length === 0)) {
+        fail(`${label}.foreignKeys[${index}].name must be a non-empty string`);
+      }
+      if (!Array.isArray(raw.columns) || raw.columns.length === 0) {
+        fail(`${label}.foreignKeys[${index}].columns must be a non-empty array`);
+      }
+      for (const column of raw.columns) {
+        if (typeof column !== "string" || !columnNames.has(column)) {
+          fail(`${label}.foreignKeys[${index}] references unknown local column "${String(column)}"`);
+        }
+      }
+      if (!isRecord(raw.references)) fail(`${label}.foreignKeys[${index}].references is required`);
+      if (typeof raw.references.table !== "string" || raw.references.table.trim().length === 0) {
+        fail(`${label}.foreignKeys[${index}].references.table must be a non-empty string`);
+      }
+      if (
+        !Array.isArray(raw.references.columns) ||
+        raw.references.columns.length !== raw.columns.length ||
+        raw.references.columns.some((column) => typeof column !== "string" || column.trim().length === 0)
+      ) {
+        fail(`${label}.foreignKeys[${index}].references.columns must match local columns length`);
+      }
+      if (
+        raw.onDelete !== undefined &&
+        raw.onDelete !== "CASCADE" &&
+        raw.onDelete !== "RESTRICT" &&
+        raw.onDelete !== "SET NULL"
+      ) {
+        fail(`${label}.foreignKeys[${index}].onDelete must be CASCADE, RESTRICT or SET NULL`);
+      }
+    }
+  }
+  const uniqueConstraints: unknown[] | undefined = value.uniqueConstraints as unknown[] | undefined;
+  if (uniqueConstraints !== undefined) {
+    if (!Array.isArray(uniqueConstraints)) fail(`${label}.uniqueConstraints must be an array`);
+    for (const [index, raw] of uniqueConstraints.entries()) {
+      if (!isRecord(raw)) fail(`${label}.uniqueConstraints[${index}] must be an object`);
+      if (raw.name !== undefined && (typeof raw.name !== "string" || raw.name.trim().length === 0)) {
+        fail(`${label}.uniqueConstraints[${index}].name must be a non-empty string`);
+      }
+      if (!Array.isArray(raw.columns) || raw.columns.length === 0) {
+        fail(`${label}.uniqueConstraints[${index}].columns must be a non-empty array`);
+      }
+      for (const column of raw.columns) {
+        if (typeof column !== "string" || !columnNames.has(column)) {
+          fail(`${label}.uniqueConstraints[${index}] references unknown column "${String(column)}"`);
+        }
+      }
+    }
+  }
+  const checks: unknown[] | undefined = value.checks as unknown[] | undefined;
+  if (checks !== undefined) {
+    if (!Array.isArray(checks)) fail(`${label}.checks must be an array`);
+    for (const [index, raw] of checks.entries()) {
+      if (typeof raw === "string") {
+        if (raw.trim().length === 0) fail(`${label}.checks[${index}] must not be empty`);
+        continue;
+      }
+      if (!isRecord(raw)) fail(`${label}.checks[${index}] must be a string or dialect object`);
+      const allowed = new Set(["sqlite", "turso", "postgres", "sql"]);
+      const keys = Object.keys(raw).filter((key) => raw[key] !== undefined);
+      if (keys.length === 0) fail(`${label}.checks[${index}] must declare at least one SQL dialect`);
+      for (const key of keys) {
+        if (!allowed.has(key)) fail(`${label}.checks[${index}] has unknown dialect "${key}"`);
+        if (typeof raw[key] !== "string" || String(raw[key]).trim().length === 0) {
+          fail(`${label}.checks[${index}].${key} must be a non-empty string`);
+        }
+      }
+    }
+  }
   const description = typeof value.description === "string" ? value.description : "";
   return Object.freeze({
     ...(value as unknown as TableSpec),
     name,
     description,
-  });
+    ...(foreignKeys !== undefined ? { foreignKeys: Object.freeze([...foreignKeys]) } : {}),
+    ...(uniqueConstraints !== undefined ? { uniqueConstraints: Object.freeze([...uniqueConstraints]) } : {}),
+    ...(checks !== undefined ? { checks: Object.freeze([...checks]) } : {}),
+  }) as TableSpec;
 }
 
 export function validateVerticalManifest(manifest: unknown): SureVerticalManifest {
@@ -340,6 +530,28 @@ export function validateVerticalManifest(manifest: unknown): SureVerticalManifes
     }
     if (tableNames.has(table.name)) fail(`duplicate table "${table.name}"`);
     tableNames.add(table.name);
+  }
+  const allTableColumns = new Map<string, Set<string>>();
+  for (const coreTable of TABLES) {
+    allTableColumns.set(coreTable.name, new Set(coreTable.columns.map((column) => column.name)));
+  }
+  for (const table of tables) {
+    allTableColumns.set(table.name, new Set(table.columns.map((column) => column.name)));
+  }
+  for (const table of tables) {
+    for (const foreign of table.foreignKeys ?? []) {
+      const parentColumns = allTableColumns.get(foreign.references.table);
+      if (!parentColumns) {
+        fail(`table "${table.name}" foreign key references unknown table "${foreign.references.table}"`);
+      }
+      for (const column of foreign.references.columns) {
+        if (!parentColumns.has(column)) {
+          fail(
+            `table "${table.name}" foreign key references unknown column "${foreign.references.table}.${column}"`,
+          );
+        }
+      }
+    }
   }
   const migrations = manifest.migrations === undefined
     ? undefined
@@ -462,12 +674,42 @@ export function validateVerticalManifest(manifest: unknown): SureVerticalManifes
       if (!isRecord(route)) fail("routes.publicRoutes entries must be objects");
       if (route.method !== "GET" && route.method !== "POST") fail("public route method must be GET or POST");
       if (typeof route.path !== "string" || !route.path.startsWith("/")) fail("public route path must start with /");
+      validatePublicRoutePath(route.path);
       if (!Number.isInteger(route.maxBodyBytes) || Number(route.maxBodyBytes) < 1) fail("public route maxBodyBytes must be positive integer");
       if (!Array.isArray(route.contentTypes) || route.contentTypes.length === 0) fail("public route contentTypes must be non-empty");
       if (!isRecord(route.rateLimit) || !Number.isInteger(route.rateLimit.max) || !Number.isInteger(route.rateLimit.windowMs)) {
         fail("public route rateLimit requires integer max and windowMs");
       }
       if (typeof route.antiSpam !== "boolean") fail("public route antiSpam must be boolean");
+      if (route.allowedHeaders !== undefined) {
+        if (!Array.isArray(route.allowedHeaders)) fail("public route allowedHeaders must be an array");
+        const forbidden = new Set(["cookie", "authorization", "proxy-authorization", "x-forwarded-for", "x-forwarded-proto", "host"]);
+        const seenHeaders = new Set<string>();
+        for (const raw of route.allowedHeaders) {
+          if (typeof raw !== "string" || !/^[A-Za-z0-9-]+$/.test(raw) || raw.length > 100) {
+            fail("public route allowedHeaders entries must be valid HTTP header names");
+          }
+          const lower = raw.toLowerCase();
+          if (forbidden.has(lower)) fail(`public route allowedHeaders must not include forbidden header "${lower}"`);
+          if (seenHeaders.has(lower)) fail(`public route allowedHeaders contains duplicate header "${lower}"`);
+          seenHeaders.add(lower);
+        }
+      }
+      if (route.passRawBody !== undefined && typeof route.passRawBody !== "boolean") {
+        fail("public route passRawBody must be boolean");
+      }
+      if (route.responseMode !== undefined && route.responseMode !== "json" && route.responseMode !== "html") {
+        fail("public route responseMode must be json or html");
+      }
+      if (route.cspPolicy !== undefined) {
+        if (typeof route.cspPolicy !== "string" || route.cspPolicy.trim().length === 0 || /[\r\n]/.test(route.cspPolicy)) {
+          fail("public route cspPolicy must be a single-line non-empty string");
+        }
+        validateCspPolicy(route.cspPolicy);
+      }
+      if (route.rateLimitKey !== undefined && route.rateLimitKey !== "ip" && route.rateLimitKey !== "ip+params") {
+        fail("public route rateLimitKey must be ip or ip+params");
+      }
     }
   }
 
@@ -495,6 +737,12 @@ export function validateVerticalManifest(manifest: unknown): SureVerticalManifes
   }
   if (manifest.checkDisableBlockers !== undefined && typeof manifest.checkDisableBlockers !== "function") {
     fail("checkDisableBlockers must be a function");
+  }
+  if (manifest.checkPeriodCloseBlockers !== undefined && typeof manifest.checkPeriodCloseBlockers !== "function") {
+    fail("checkPeriodCloseBlockers must be a function");
+  }
+  if (manifest.periodCloseBlockerHook !== undefined && typeof manifest.periodCloseBlockerHook !== "function") {
+    fail("periodCloseBlockerHook must be a function");
   }
   if (manifest.createRoutes !== undefined && typeof manifest.createRoutes !== "function") {
     fail("createRoutes must be a function");
@@ -587,6 +835,40 @@ export function assertNoVerticalCollisions(manifests: readonly unknown[]): reado
         fail(`duplicate publicPrefix "${manifest.routes.publicPrefix}"`);
       }
       publicPrefixes.add(manifest.routes.publicPrefix);
+    }
+    const publicRoutes = manifest.routes.publicRoutes ?? [];
+    for (let leftIndex = 0; leftIndex < publicRoutes.length; leftIndex += 1) {
+      const left = publicRoutes[leftIndex]!;
+      for (let rightIndex = leftIndex + 1; rightIndex < publicRoutes.length; rightIndex += 1) {
+        const right = publicRoutes[rightIndex]!;
+        if (left.method !== right.method) continue;
+        const leftPath = left.path.length > 1 && left.path.endsWith("/") ? left.path.slice(0, -1) : left.path;
+        const rightPath = right.path.length > 1 && right.path.endsWith("/") ? right.path.slice(0, -1) : right.path;
+        if (leftPath === rightPath) {
+          fail(`duplicate public route ${left.method} "${leftPath}"`);
+        }
+        const leftSegments = leftPath.split("/").slice(1);
+        const rightSegments = rightPath.split("/").slice(1);
+        const leftHasParam = leftSegments.some((segment) => segment.startsWith(":"));
+        const rightHasParam = rightSegments.some((segment) => segment.startsWith(":"));
+        if (!leftHasParam || !rightHasParam || leftSegments.length !== rightSegments.length) continue;
+        let compatible = true;
+        for (let index = 0; index < leftSegments.length; index += 1) {
+          const leftSegment = leftSegments[index]!;
+          const rightSegment = rightSegments[index]!;
+          const leftParam = leftSegment.startsWith(":");
+          const rightParam = rightSegment.startsWith(":");
+          if (!leftParam && !rightParam && leftSegment !== rightSegment) {
+            compatible = false;
+            break;
+          }
+        }
+        if (compatible) {
+          fail(
+            `ambiguous parameterized public routes ${left.method} "${leftPath}" and "${rightPath}"`,
+          );
+        }
+      }
     }
     for (const role of manifest.rbac.roles) {
       if (roles.has(role.id)) fail(`duplicate role id "${role.id}"`);

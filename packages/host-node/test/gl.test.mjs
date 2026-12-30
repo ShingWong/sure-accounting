@@ -24,6 +24,7 @@ const EXPECTED_TEMPLATES = [
   "personal-common",
   "us-freelancer-sole-prop",
   "us-nonprofit-501c3",
+  "us-payment-settlement-gaap",
   "us-premium-finance-gaap",
   "us-retail-inventory",
   "us-saas-tech",
@@ -34,7 +35,7 @@ function expectCode(code) {
   return (error) => error instanceof AccountingError && error.code === code;
 }
 
-test("COA catalog: 8 MIT clean-room templates validate and bootstrap on all three engines", async (t) => {
+test("COA catalog: 9 MIT clean-room templates validate and bootstrap on all three engines", async (t) => {
   const summaries = listCoaTemplates();
   assert.deepEqual(summaries.map((summary) => summary.id).sort(), EXPECTED_TEMPLATES);
   for (const id of EXPECTED_TEMPLATES) {
@@ -111,7 +112,7 @@ test("COA catalog: 8 MIT clean-room templates validate and bootstrap on all thre
   }
   if (REQUIRE_ALL) assert.equal(results.length, 3);
   for (const result of results) {
-    assert.equal(Object.keys(result.appliedByTemplate).length, 8);
+    assert.equal(Object.keys(result.appliedByTemplate).length, 9);
   }
 });
 
