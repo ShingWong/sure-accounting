@@ -6,6 +6,14 @@
 import { lstatSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { CliError, flagBool, flagString, type Context, type Flags } from "./framework.js";
+import {
+  assertRollbackTxEligible,
+  currentSchemaSequenceTables,
+  planOnlyEnvelope,
+  readNoopEnvelope,
+  rollbackTxEnvelope,
+} from "./dry-run.js";
+import { DRY_RUN_INVENTORY } from "./dry-run-inventory.js";
 import { assertCliGlobalAdmin, assertCliSession, authorizeGl, openHost, readCliSessionToken, resolveAuthorizedBook } from "./gl.js";
 
 function readRegularFileBounded(path: string, maxBytes: number, label: string): Buffer {
@@ -44,9 +52,60 @@ function optionalPositiveIntFlag(flags: Flags, name: string): number | undefined
 }
 
 export async function runOperationsCommand(name: string, flags: Flags, ctx: Context): Promise<Record<string, unknown>> {
-  const opened = await openHost(flags, ctx);
-  const { host, driver, store } = opened;
+  const dryRun = flagBool(flags, "dry-run");
+  const entry = DRY_RUN_INVENTORY[name];
+  if (!dryRun || !entry) {
+    const opened = await openHost(flags, ctx);
+    try { return await runOperationsCommandInner(name, flags, ctx, opened); }
+    finally { await opened.driver.close(); }
+  }
+  if (entry.dryRunMode === "read_noop") {
+    const opened = await openHost(flags, ctx, { dryRun: true });
+    try {
+      const preview = await runOperationsCommandInner(name, flags, ctx, opened);
+      return readNoopEnvelope(preview);
+    } finally { await opened.driver.close(); }
+  }
+  const eligibility = assertRollbackTxEligible(entry, currentSchemaSequenceTables());
+  const opened = await openHost(flags, ctx, { dryRun: true });
   try {
+    if (entry.dryRunMode === "plan_only") {
+      if ((name === "demo.reset" || name === "demo.remove") && !flagBool(flags, "yes")) {
+        throw new CliError("E_CLI_ARGS", `${name.replace(".", " ")} requires --yes confirmation`, 2);
+      }
+      return planOnlyEnvelope({
+        command: name,
+        planPrecision: "deterministic",
+        planMechanism: "suppressed_exec",
+        actions: [{ action: name, target: "example-company", summary: "validate and plan demo operation without mutation" }],
+        plan: { result: { command: name, companyId: "example-company", wouldMutate: true } },
+        sideEffectsSuppressed: opened.sideEffects ?? [],
+      });
+    }
+    const preview = await opened.driver.withTransaction(async () =>
+      runOperationsCommandInner(name, flags, ctx, opened),
+    );
+    if (eligibility.eligible) {
+      return rollbackTxEnvelope({ preview, sideEffectsSuppressed: opened.sideEffects ?? [] });
+    }
+    return planOnlyEnvelope({
+      command: name,
+      planPrecision: "estimated",
+      planMechanism: "suppressed_exec",
+      actions: [{ action: "simulate_mutation", target: name, summary: eligibility.reason ?? "fail-closed plan_only" }],
+      plan: { preview },
+      sideEffectsSuppressed: opened.sideEffects ?? [],
+    });
+  } finally { await opened.driver.close(); }
+}
+
+async function runOperationsCommandInner(
+  name: string,
+  flags: Flags,
+  ctx: Context,
+  opened: Awaited<ReturnType<typeof openHost>>,
+): Promise<Record<string, unknown>> {
+  const { host, driver, store } = opened;
     await assertCliSession(host, driver, flags, ctx);
     if (name.startsWith("demo.")) {
       const demo = await import("@shing.wong/sure-accounting-host-node/demo");
@@ -165,7 +224,4 @@ export async function runOperationsCommand(name: string, flags: Flags, ctx: Cont
       }
     }
     throw new CliError("E_CLI_UNSUPPORTED", `unknown command '${name}'`, 2);
-  } finally {
-    await driver.close();
-  }
 }

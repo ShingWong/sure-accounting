@@ -284,7 +284,7 @@ for (const engine of ENGINES) {
       const dry = createDryRunDriver(driver);
       const preview = await dry.withTransaction(async (tx) => {
         await tx.execute("INSERT INTO dry_tmp (id) VALUES ('outer')");
-        await tx.withTransaction(async (inner) => {
+        await dry.withTransaction(async (inner) => {
           await inner.execute("INSERT INTO dry_tmp (id) VALUES ('inner')");
           throw new Error("inner failure");
         }).catch(() => undefined);

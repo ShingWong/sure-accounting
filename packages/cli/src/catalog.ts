@@ -5,10 +5,17 @@
 export const CLI_VERSION = "0.1.0-rc.6";
 export const PACKAGE_NAME = "@shing.wong/sure-accounting-cli";
 
+import { DRY_RUN_INVENTORY } from "./dry-run-inventory.js";
+import type { DryRunMode, PlanMechanism, PlanPrecision } from "./dry-run.js";
+
 export interface CommandInfo {
   summary: string;
   flags: readonly string[];
   defaults?: Record<string, string | boolean>;
+  dryRunMode?: DryRunMode;
+  planPrecision?: PlanPrecision;
+  planMechanism?: PlanMechanism;
+  declaredSideEffects?: readonly string[];
 }
 
 const DB_FLAGS = ["data-dir", "db", "engine", "book-id", "company-id"] as const;
@@ -785,6 +792,21 @@ export const COMMAND_SCHEMA: Record<string, CommandInfo> = {
     flags: [],
   },
 };
+
+for (const command of Object.keys(COMMAND_SCHEMA)) {
+  const info = COMMAND_SCHEMA[command]!;
+  const inv = DRY_RUN_INVENTORY[command];
+  if (!inv) throw new Error(`dry-run inventory missing command ${command}`);
+  COMMAND_SCHEMA[command] = Object.freeze({
+    ...info,
+    flags: Object.freeze([...new Set([...info.flags, "dry-run"])]),
+    dryRunMode: inv.dryRunMode,
+    ...(inv.dryRunMode === "plan_only"
+      ? { planPrecision: inv.planPrecision, planMechanism: inv.planMechanism }
+      : {}),
+    declaredSideEffects: inv.declaredSideEffects,
+  });
+}
 
 export const AGENT_ENVELOPE = {
   forms: [

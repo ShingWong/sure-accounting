@@ -13,6 +13,7 @@ import {
   type StoreTransaction,
   type StoreValue,
 } from "@shing.wong/sure-store";
+import { renderSchemaDdl } from "@shing.wong/sure-accounting-model";
 import type { Context, Flags } from "./framework.js";
 import { CliError } from "./framework.js";
 
@@ -126,6 +127,7 @@ export function createDryRunDriver(base: StoreDriver, collector?: DryRunCollecto
   const context = new DryRunTransactionContext(record);
   let txDepth = 0;
   let microSeq = 0;
+  let txHandle: StoreTransaction | null = null;
 
   async function atDepth1<T>(fn: () => Promise<T>): Promise<T> {
     if (base.engineName !== "postgres" || txDepth !== 1) return fn();
@@ -166,7 +168,7 @@ export function createDryRunDriver(base: StoreDriver, collector?: DryRunCollecto
         const sp = await context.savepoint();
         txDepth += 1;
         try {
-          const result = await fn(facade as unknown as StoreTransaction);
+          const result = await fn(txHandle ?? facade as unknown as StoreTransaction);
           await context.releaseSavepoint(sp);
           return result;
         } catch (error) {
@@ -183,11 +185,22 @@ export function createDryRunDriver(base: StoreDriver, collector?: DryRunCollecto
         await base.withTransaction(async (tx) => {
           txDepth = 1;
           context.bind(tx);
+          txHandle = {
+            engineName: base.engineName,
+            bindingName: base.bindingName,
+            async query<T extends Record<string, unknown> = Record<string, unknown>>(sql: string, params: readonly StoreValue[] = []): Promise<T[]> {
+              return facade.query<T>(sql, params);
+            },
+            async execute(sql: string, params: readonly StoreValue[] = []): Promise<StoreExecuteResult> {
+              return facade.execute(sql, params);
+            },
+          };
           try {
-            preview = await fn(facade as unknown as StoreTransaction);
+            preview = await fn(txHandle);
             throw new DryRunRollbackSentinel();
           } finally {
             txDepth = 0;
+            txHandle = null;
             context.unbind();
           }
         });
@@ -456,4 +469,43 @@ export function dryRunHumanPrefix(): string {
 
 export function dryRunContextLabel(_flags: Flags, _ctx: Context): string {
   return "dry-run";
+}
+
+let cachedSequenceTables: ReadonlySet<string> | undefined;
+
+/** Union of sequence-bearing tables across all rendered model dialects. */
+export function currentSchemaSequenceTables(): ReadonlySet<string> {
+  if (!cachedSequenceTables) {
+    const set = new Set<string>();
+    for (const engine of ["sqlite", "turso", "postgres"] as const) {
+      for (const name of sequenceBearingTablesFromDdl(renderSchemaDdl(engine, { profile: "all" }).statements.join("\n"))) {
+        set.add(name);
+      }
+    }
+    cachedSequenceTables = Object.freeze(set);
+  }
+  return cachedSequenceTables;
+}
+
+export function readNoopEnvelope(preview: unknown) {
+  return {
+    ...(preview && typeof preview === "object" && !Array.isArray(preview) ? preview as Record<string, unknown> : { preview }),
+    dryRun: true as const,
+    dryRunMode: "read_noop" as const,
+    wouldMutate: false as const,
+  };
+}
+
+export function preflightEnvelope(input: {
+  readonly command: string;
+  readonly ready: boolean;
+  readonly details?: Record<string, unknown>;
+}) {
+  return {
+    dryRun: true as const,
+    dryRunMode: "preflight" as const,
+    ready: input.ready,
+    command: input.command,
+    ...(input.details ?? {}),
+  };
 }

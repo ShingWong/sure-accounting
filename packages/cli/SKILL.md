@@ -371,3 +371,14 @@ command), `E_CLI_ARGS` (bad flag/unknown key/invalid split), `E_WASM_ABI_MISMATC
 `E_SUBLEDGER_NOT_FOUND`, `E_SUBLEDGER_IMMUTABLE`, `E_FX_RATE_MISSING`,
 `E_BANK_IMPORT_INVALID`, `E_RECONCILIATION_MISMATCH`, `E_BRANDING_INVALID`,
 `E_SVG`, `E_MAIL_DISABLED`, `E_AI_DISABLED`, `E_AI_POLICY_DENIED`.
+
+## Universal `--dry-run` contract
+
+Every command accepts `--dry-run` (and `--agent` accepts `dry-run: true` / `dryRun: true`). Modes:
+
+- `rollback_tx` — single pinned transaction with savepoints; handler preview returned after unconditional rollback (`{ dryRun: true, dryRunMode: "rollback_tx", wouldMutate: true, rolledBack: true, sideEffectsSuppressed, preview }`).
+- `plan_only` — validates inputs/state read-only and returns `{ dryRun: true, dryRunMode: "plan_only", planPrecision: "deterministic" | "estimated", planMechanism: "pure_plan" | "suppressed_exec", wouldMutate: true, sideEffectsSuppressed, plan: { command, actions, ... }, warnings }`.
+- `read_noop` — read-only execution with `{ dryRun: true, dryRunMode: "read_noop", wouldMutate: false }`.
+- `preflight` — daemon preflight (`serve --dry-run`) validates configuration and DB target without binding/listening or creating files (`ready: true`).
+
+Rules: `help.schema` exposes `dryRunMode`, `planPrecision`, `planMechanism`, and `declaredSideEffects` for every command. Missing local SQLite/Turso `--db` paths fail closed with `E_DB_NOT_FOUND` and create zero directories/files. Human mode prefixes `[DRY RUN — no changes written]`. `plan_only` commands never call external sinks or write files; external-system errors are outside parity. `rollback_tx` commands preserve exact error parity for validation errors and leave logical DB state and PostgreSQL sequences unchanged.

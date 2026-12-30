@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
 # Universal CLI `--dry-run` Contract
 
-> **Stage D0 Status (truthful banner):** Stage D0 delivers the dry-run **foundation**, `host-node` sink-suppression hooks, the audited side-effect inventory, and proof tests for four commands (`journal.post`, `invoice.email`, `db.migrate`, `gnucash.import`). **Universal `--dry-run` flags across all CLI commands remain deferred to Stage D1** after Master Control review. No Stage D0 document or `SKILL.md` entry advertises universal dry-run support prematurely.
+> **Stage D1 Active Status:** Universal `--dry-run` is now active across all **116** `sure-accounting` commands in `COMMAND_SCHEMA`, exposed in `help.schema`, and implemented in the standalone `sure-premium-finance` CLI using the same canonical modes and envelopes (`rollback_tx`, `plan_only`, `read_noop`, `preflight`). All commands declare `dryRunMode`, `declaredSideEffects`, and where applicable `planPrecision`/`planMechanism`.
 
 ## Modes
 
@@ -39,6 +39,6 @@ Human mode prints `[DRY RUN — no changes written]`.
 - `errors.ts`: `E_DB_NOT_FOUND` registered with `{ httpStatus: 404, exitCode: 1 }`.
 - `openHost(flags, ctx, { dryRun })`: refuses missing SQLite/Turso file paths (`E_DB_NOT_FOUND`) before `mkdirSync`/`openDriver`; never creates directories or DB files in dry-run.
 
-## Scope Boundary for D0
+## Rollout Status
 
-D0 only enables `"dry-run"` in `COMMAND_SCHEMA` for `journal.post`, `invoice.email`, `db.migrate` (and existing `gnucash.import`). `SKILL.md` and all other commands are unchanged until D1. `sure-premium-finance` receives a read-only inventory audit in D0 and implements its standalone dry-run module only in D1 after explicit D0 GO.
+`--dry-run` is enabled for every `sure-accounting` command and every `sure-premium-finance` CLI route. `sure-accounting` uses `packages/cli/src/dry-run.ts`; `sure-premium-finance` uses its standalone `packages/cli/src/dry-run.ts` with zero dependency on `sure-accounting` runtime packages. Both implement the same modes, envelopes, fail-closed transaction semantics, PostgreSQL depth-1 micro-savepoints, logical DB snapshots, `pg_sequences` checks, and sequence guards.

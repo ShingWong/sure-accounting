@@ -26,7 +26,7 @@ import {
   type Context,
   type Flags,
 } from "./framework.js";
-import { planOnlyEnvelope } from "./dry-run.js";
+import { planOnlyEnvelope, preflightEnvelope, readNoopEnvelope } from "./dry-run.js";
 
 export { AGENT_ENVELOPE, CLI_VERSION, COMMAND_SCHEMA, EXIT_CODES, PACKAGE_NAME };
 export type { CommandInfo } from "./catalog.js";
@@ -897,7 +897,8 @@ async function commandInit(flags: Flags, ctx: Context): Promise<Record<string, u
   if (target.engine !== "sqlite" && target.engine !== "turso" && target.engine !== "postgres") {
     throw new CliError("E_CLI_ARGS", `unsupported engine "${target.engine}"`, 2);
   }
-  if (target.path) {
+  const dryRunInit = flagBool(flags, "dry-run");
+  if (!dryRunInit && target.path) {
     mkdirSync(dirname(target.path), { recursive: true });
   }
   const moduleSelection = selectedModules(flags);
@@ -906,6 +907,31 @@ async function commandInit(flags: Flags, ctx: Context): Promise<Record<string, u
     throw new CliError("E_CLI_ARGS", "--base-currency must be a 3-letter ISO 4217 code", 2);
   }
   const host = await import("@shing.wong/sure-accounting-host-node");
+  if (flagBool(flags, "dry-run")) {
+    const rendered = host.renderSchema(target.engine as "sqlite" | "turso" | "postgres", moduleSelection);
+    const bookNameDry = flagString(flags, "book-name") ?? "Default Book";
+    const warnings = rendered.optionalModules.length > 0
+      ? [`optional-module table DDL is resolved from the module registry at apply time: ${rendered.optionalModules.join(", ")}`]
+      : [];
+    return planOnlyEnvelope({
+      command: "init",
+      planPrecision: "estimated",
+      planMechanism: "pure_plan",
+      actions: [{ action: "initialise_book_plan", target: target.path ?? target.engine, summary: "plan schema init and seed book without creating files or DB" }],
+      plan: {
+        engine: target.engine,
+        dbPath: target.path ?? null,
+        modules: rendered.modules,
+        optionalModules: rendered.optionalModules,
+        tableCount: rendered.tables.length,
+        tables: rendered.tables,
+        statements: rendered.statements.length,
+        bookName: bookNameDry,
+        baseCurrency,
+      },
+      warnings,
+    });
+  }
   const bookName = flagString(flags, "book-name");
   const legalName = flagString(flags, "legal-name");
   const requestedModules =
@@ -1139,6 +1165,29 @@ function defaultUiDir(): string {
   return fileURLToPath(new URL("../../../ui/dist", import.meta.url));
 }
 
+
+async function commandServeDryPreflight(flags: Flags, ctx: Context): Promise<Record<string, unknown>> {
+  const rawHost = flagString(flags, "host") ?? ctx.env.SURE_ACCOUNTING_HOST ?? "127.0.0.1";
+  const rawPort = flagString(flags, "port") ?? ctx.env.SURE_ACCOUNTING_PORT;
+  let port = 0;
+  if (rawPort !== undefined && rawPort !== "") {
+    if (!/^\d+$/.test(rawPort)) throw new CliError("E_CLI_ARGS", "--port must be an integer between 0 and 65535", 2);
+    port = Number(rawPort);
+    if (!Number.isInteger(port) || port < 0 || port > 65535) throw new CliError("E_CLI_ARGS", "--port must be an integer between 0 and 65535", 2);
+  }
+  const uiDir = flagString(flags, "ui-dir") ?? ctx.env.SURE_ACCOUNTING_UI_DIR ?? ctx.env.SURE_APP_UI_DIR ?? defaultUiDir();
+  if (!existsSync(uiDir)) throw new CliError("E_CLI_FAILED", `UI bundle directory does not exist: ${uiDir}`, 1);
+  const target = dbTarget(flags, ctx.env);
+  if (target.engine !== "postgres" && target.path && !target.path.startsWith(":") && !existsSync(target.path)) {
+    throw new CliError("E_DB_NOT_FOUND", `database file does not exist (preflight will not create one): ${target.path}`, 1);
+  }
+  return preflightEnvelope({
+    command: "serve",
+    ready: true,
+    details: { host: rawHost, port, uiDir, engine: target.engine, dbPath: target.path ?? null, bound: false },
+  });
+}
+
 async function commandServe(flags: Flags, ctx: Context, stdout: (text: string) => void): Promise<number> {
   const rawHost = flagString(flags, "host") ?? ctx.env.SURE_ACCOUNTING_HOST ?? "127.0.0.1";
   const rawPort = flagString(flags, "port") ?? ctx.env.SURE_ACCOUNTING_PORT;
@@ -1239,16 +1288,20 @@ async function dispatch(name: string, flags: Flags, ctx: Context): Promise<Recor
   }
   switch (name) {
     case "doctor":
+      if (flagBool(flags, "dry-run")) return readNoopEnvelope(await commandDoctor(flags, ctx));
       return commandDoctor(flags, ctx);
     case "init":
       return commandInit(flags, ctx);
     case "db.migrate":
       return commandDbMigrate(flags, ctx);
     case "db.status":
+      if (flagBool(flags, "dry-run")) return readNoopEnvelope(await commandDbStatus(flags, ctx));
       return commandDbStatus(flags, ctx);
     case "serve":
+      if (flagBool(flags, "dry-run")) return commandServeDryPreflight(flags, ctx);
       throw new CliError("E_CLI_UNSUPPORTED", "serve is a long-running command and is not available under --agent", 2);
     case "help.schema":
+      if (flagBool(flags, "dry-run")) return readNoopEnvelope(await commandHelpSchema());
       return commandHelpSchema();
     default:
       throw new CliError("E_CLI_UNSUPPORTED", `unknown command '${name}'`, 2);
@@ -1261,6 +1314,9 @@ function rationalText(value: unknown): string {
 }
 
 function humanOutput(command: string, data: Record<string, unknown>): string {
+  if (data.dryRun === true) {
+    return jsonStringify(data, 2);
+  }
   if (command === "doctor") {
     const core = data.core as Record<string, unknown>;
     return [
@@ -1613,11 +1669,12 @@ export async function main(argv: string[] = process.argv.slice(2), io: CliIo = {
       return 0;
     }
     assertFlagsAllowed(resolved.name, flags);
-    if (resolved.name === "serve") {
+    if (resolved.name === "serve" && !flagBool(flags, "dry-run")) {
       return await commandServe(flags, { json: false, env, inputs: {} }, stdout);
     }
     const data = await dispatch(resolved.name, flags, { json: false, env, inputs: {} });
-    stdout(`${humanOutput(resolved.name, data)}\n`);
+    const humanPrefix = flagBool(flags, "dry-run") ? "[DRY RUN — no changes written]\n" : "";
+    stdout(`${humanPrefix}${humanOutput(resolved.name, data)}\n`);
     return 0;
   } catch (error) {
     const formatted = formatError(error, false, null, env);

@@ -17,11 +17,15 @@ import {
   type Flags,
 } from "./framework.js";
 import {
+  assertRollbackTxEligible,
   createDryRunDriver,
+  currentSchemaSequenceTables,
   planOnlyEnvelope,
+  readNoopEnvelope,
   rollbackTxEnvelope,
   type DryRunSideEffect,
 } from "./dry-run.js";
+import { DRY_RUN_INVENTORY } from "./dry-run-inventory.js";
 
 type HostModule = typeof import("@shing.wong/sure-accounting-host-node");
 type Store = import("@shing.wong/sure-accounting-host-node").AccountingStore;
@@ -455,12 +459,13 @@ export async function openHost(
   ctx: Context,
   options: { dryRun?: boolean } = {},
 ): Promise<OpenHost> {
+  const effectiveDryRun = options.dryRun ?? flagBool(flags, "dry-run");
   const target = dbTarget(flags, ctx.env);
   if (target.engine !== "sqlite" && target.engine !== "turso" && target.engine !== "postgres") {
     throw new CliError("E_CLI_ARGS", `unsupported engine "${target.engine}"`, 2);
   }
   if (
-    options.dryRun === true &&
+    effectiveDryRun &&
     target.engine !== "postgres" &&
     target.path &&
     !target.path.startsWith(":") &&
@@ -478,7 +483,7 @@ export async function openHost(
     ...(target.path ? { path: target.path } : {}),
     ...(target.connectionString ? { connectionString: target.connectionString } : {}),
   });
-  if (options.dryRun === true) {
+  if (effectiveDryRun) {
     const sideEffects: DryRunSideEffect[] = [];
     const driver = createDryRunDriver(baseDriver, (entry) => { sideEffects.push(entry); });
     const store = host.createAccountingStore(driver, {
@@ -755,50 +760,171 @@ function parsePeriodStatus(raw: string | undefined, fallback: string): "soft_clo
   throw new CliError("E_CLI_ARGS", `period close mode must be soft_closed or hard_closed`, 2);
 }
 
+async function runGlWormPlan(
+  name: string,
+  flags: Flags,
+  ctx: Context,
+): Promise<Record<string, unknown>> {
+  if (name === "worm.keygen-backup") {
+    const outRaw = flagString(flags, "out-dir");
+    if (!outRaw) throw new CliError("E_CLI_ARGS", "worm keygen-backup requires --out-dir <offline-dir>", 2);
+    const outDir = resolve(outRaw);
+    const liveKeyDir = ctx.env.SURE_ACCOUNTING_WORM_KEY_DIR
+      ? resolve(ctx.env.SURE_ACCOUNTING_WORM_KEY_DIR)
+      : ctx.env.SURE_ACCOUNTING_DATA_DIR
+        ? resolve(ctx.env.SURE_ACCOUNTING_DATA_DIR, "worm-keys")
+        : resolve("data", "worm-keys");
+    if (outDir === liveKeyDir) {
+      throw new CliError("E_CLI_ARGS", "worm keygen-backup --out-dir must be an offline directory outside the live WORM key directory", 2);
+    }
+    const publicKeyPath = resolve(outDir, "backup-public-key.json");
+    const secretKeyPath = resolve(outDir, "backup-secret-key.json");
+    if (!flagBool(flags, "force") && (existsSync(publicKeyPath) || existsSync(secretKeyPath))) {
+      throw new CliError("E_CLI_ARGS", "offline backup key files already exist; pass --force to overwrite", 2);
+    }
+    return planOnlyEnvelope({
+      command: name,
+      planPrecision: "deterministic",
+      planMechanism: "pure_plan",
+      actions: [{ action: "generate_backup_key_pair", target: outDir, summary: "plan offline backup key files without writing" }],
+      plan: { outDir, publicKeyPath, secretKeyPath },
+    });
+  }
+  const opened = await openHost(flags, ctx, { dryRun: true });
+  try {
+    await assertCliSession(opened.host, opened.driver, flags, ctx);
+    const target = dbTarget(flags, ctx.env);
+    const wormSchema = await opened.store.hasWormSchema();
+    const action =
+      name === "worm.sync" ? "flush_worm_outbox"
+        : name === "worm.verify" ? "verify_worm_chain"
+          : name === "worm.export-proof" ? "export_worm_proof"
+            : name === "worm.backup" ? "backup_worm_epoch"
+              : "restore_worm_epoch";
+    return planOnlyEnvelope({
+      command: name,
+      planPrecision: "estimated",
+      planMechanism: name === "worm.verify" || name === "worm.export-proof" ? "pure_plan" : "suppressed_exec",
+      actions: [{ action, target: target.path ?? target.engine, summary: "plan WORM operation without S3, filesystem or DB side effects" }],
+      plan: {
+        engine: target.engine,
+        dbExists: target.engine === "postgres" || Boolean(target.path && existsSync(target.path)),
+        wormSchema,
+        mode: flagString(flags, "mode") ?? null,
+        txGuid: flagString(flags, "tx-guid") ?? null,
+        outDir: flagString(flags, "out-dir") ?? null,
+        granularity: flagString(flags, "granularity") ?? null,
+      },
+      sideEffectsSuppressed: opened.sideEffects ?? [],
+    });
+  } finally {
+    await opened.driver.close();
+  }
+}
+
 export async function runGlCommand(
   name: string,
   flags: Flags,
   ctx: Context,
 ): Promise<Record<string, unknown>> {
-  const wantsDryRun = flagBool(flags, "dry-run") && (name === "journal.post" || name === "gnucash.import");
-  if (!wantsDryRun) return runGlCommandInner(name, flags, ctx, { dryRun: false });
-  if (name === "journal.post") {
+  const dryRun = flagBool(flags, "dry-run");
+  const entry = DRY_RUN_INVENTORY[name];
+  if (!dryRun || !entry) return runGlCommandInner(name, flags, ctx, { dryRun: false });
+  if (name === "coa.list") {
+    const preview = await runGlCommandInner(name, flags, ctx, { dryRun: true });
+    return readNoopEnvelope(preview);
+  }
+  if (entry.dryRunMode === "plan_only") {
+    if (name === "gnucash.import") {
+      const opened = await openHost(flags, ctx, { dryRun: true });
+      try {
+        const preview = await opened.driver.withTransaction(async () =>
+          runGlCommandInner(name, flags, ctx, { dryRun: true, opened }),
+        );
+        const previewRecord = (preview ?? {}) as Record<string, unknown>;
+        return {
+          ...previewRecord,
+          ...planOnlyEnvelope({
+            command: "gnucash.import",
+            planPrecision: "deterministic",
+            planMechanism: "pure_plan",
+            actions: [{ action: "validate_and_plan_import", target: flagString(flags, "file") ?? "", summary: "validate GnuCash file and compute import counts without mutation" }],
+            plan: {
+              format: previewRecord.format ?? null,
+              transactionsCreated: previewRecord.transactionsCreated ?? 0,
+              accounts: Array.isArray(previewRecord.accounts) ? previewRecord.accounts.length : undefined,
+              importResult: previewRecord,
+            },
+            sideEffectsSuppressed: opened.sideEffects ?? [],
+          }),
+        };
+      } finally {
+        await opened.driver.close();
+      }
+    }
+    if (name.startsWith("worm.")) return runGlWormPlan(name, flags, ctx);
+    if (name === "gnucash.export" || name === "report") {
+      const opened = await openHost(flags, ctx, { dryRun: true });
+      try {
+        const preview = await runGlCommandInner(name, flags, ctx, { dryRun: true, opened });
+        const previewRecord = (preview ?? {}) as Record<string, unknown>;
+        const isReport = name === "report";
+        return planOnlyEnvelope({
+          command: name,
+          planPrecision: "deterministic",
+          planMechanism: "pure_plan",
+          actions: [{
+            action: isReport ? "generate_report_plan" : "export_gnucash_plan",
+            target: String(isReport ? (previewRecord.out ?? previewRecord.reportType ?? "") : (previewRecord.file ?? flagString(flags, "file") ?? "")),
+            summary: isReport ? "render report read-only and plan output without writing files" : "validate GnuCash export read-only without writing files",
+          }],
+          plan: isReport
+            ? {
+                reportType: previewRecord.reportType,
+                format: previewRecord.format,
+                out: previewRecord.out ?? null,
+                bytes: previewRecord.bytes,
+                sha256: previewRecord.sha256,
+                rowCount: Array.isArray(previewRecord.rows) ? previewRecord.rows.length : undefined,
+              }
+            : {
+                format: previewRecord.format,
+                file: previewRecord.file ?? resolve(flagString(flags, "file") ?? ""),
+                counts: previewRecord.counts ?? previewRecord,
+              },
+          sideEffectsSuppressed: opened.sideEffects ?? [],
+        });
+      } finally {
+        await opened.driver.close();
+      }
+    }
+  }
+  if (entry.dryRunMode === "read_noop") {
     const opened = await openHost(flags, ctx, { dryRun: true });
     try {
-      const preview = await opened.driver.withTransaction(async () =>
-        runGlCommandInner(name, flags, ctx, { dryRun: true, opened }),
-      );
-      return rollbackTxEnvelope({ preview, sideEffectsSuppressed: opened.sideEffects ?? [] });
+      const preview = await runGlCommandInner(name, flags, ctx, { dryRun: true, opened });
+      return readNoopEnvelope(preview);
     } finally {
       await opened.driver.close();
     }
   }
+  const eligibility = assertRollbackTxEligible(entry, currentSchemaSequenceTables());
   const opened = await openHost(flags, ctx, { dryRun: true });
   try {
     const preview = await opened.driver.withTransaction(async () =>
       runGlCommandInner(name, flags, ctx, { dryRun: true, opened }),
     );
-    const previewRecord = (preview ?? {}) as Record<string, unknown>;
-    return {
-      ...previewRecord,
-      ...planOnlyEnvelope({
-        command: "gnucash.import",
-        planPrecision: "deterministic",
-        planMechanism: "pure_plan",
-        actions: [{
-          action: "validate_and_plan_import",
-          target: flagString(flags, "file") ?? "",
-          summary: "validate GnuCash file and compute import counts without mutation",
-        }],
-        plan: {
-          format: previewRecord.format ?? null,
-          transactionsCreated: previewRecord.transactionsCreated ?? 0,
-          accounts: Array.isArray(previewRecord.accounts) ? previewRecord.accounts.length : undefined,
-          importResult: previewRecord,
-        },
-        sideEffectsSuppressed: opened.sideEffects ?? [],
-      }),
-    };
+    if (eligibility.eligible) {
+      return rollbackTxEnvelope({ preview, sideEffectsSuppressed: opened.sideEffects ?? [] });
+    }
+    return planOnlyEnvelope({
+      command: name,
+      planPrecision: "estimated",
+      planMechanism: "suppressed_exec",
+      actions: [{ action: "simulate_mutation", target: name, summary: eligibility.reason ?? "fail-closed plan_only" }],
+      plan: { preview },
+      sideEffectsSuppressed: opened.sideEffects ?? [],
+    });
   } finally {
     await opened.driver.close();
   }
@@ -1047,6 +1173,7 @@ async function runGlCommandInner(
             format,
           });
       const outRaw = flagString(flags, "out");
+      const dryRunReport = flagBool(flags, "dry-run");
       if (outRaw) {
         const outPath = resolve(outRaw);
         try {
@@ -1080,21 +1207,23 @@ async function runGlCommandInner(
           }
         }
         const outDir = dirname(outPath);
-        mkdirSync(outDir, { recursive: true });
-        const tmpPath = join(
-          outDir,
-          `.${basename(outPath)}.tmp-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2)}`,
-        );
-        try {
-          writeFileSync(tmpPath, artifact.content, { encoding: "utf8", mode: 0o600 });
-          renameSync(tmpPath, outPath);
-        } catch (error) {
+        if (!dryRunReport) {
+          mkdirSync(outDir, { recursive: true });
+          const tmpPath = join(
+            outDir,
+            `.${basename(outPath)}.tmp-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2)}`,
+          );
           try {
-            unlinkSync(tmpPath);
-          } catch {
-            // temp file was never created or already renamed
+            writeFileSync(tmpPath, artifact.content, { encoding: "utf8", mode: 0o600 });
+            renameSync(tmpPath, outPath);
+          } catch (error) {
+            try {
+              unlinkSync(tmpPath);
+            } catch {
+              // temp file was never created or already renamed
+            }
+            throw error;
           }
-          throw error;
         }
         return {
           reportType: artifact.reportType,
@@ -1898,7 +2027,7 @@ async function runGlCommandInner(
           2,
         );
       }
-      const dryRun = name === "gnucash.import" && flagBool(flags, "dry-run");
+      const dryRun = flagBool(flags, "dry-run");
       if (!dryRun && target.path) mkdirSync(dirname(target.path), { recursive: true });
       const gnc = await import("@shing.wong/sure-accounting-host-node/gnucash");
       if (name === "gnucash.import") {
@@ -1923,6 +2052,18 @@ async function runGlCommandInner(
         return result as unknown as Record<string, unknown>;
       }
       const exported = await resolveAuthorizedBook(host, opened, flags, ctx, "report:read");
+      if (dryRun) {
+        const accountCount = await opened.driver.query(
+          `SELECT COUNT(*) AS count FROM accounts WHERE company_id = ${opened.driver.engineName === "postgres" ? "$1" : "?"} AND book_id = ${opened.driver.engineName === "postgres" ? "$2" : "?"}`,
+          [exported.companyId, exported.book.id],
+        );
+        return {
+          format: formatRaw,
+          file: resolve(file),
+          planned: true,
+          counts: { accounts: Number(accountCount[0]?.count ?? 0) },
+        };
+      }
       const result = await gnc.exportGnuCashFile(store, {
         path: resolve(file),
         format: formatRaw as "xml" | "sqlite" | "auto",

@@ -21,7 +21,14 @@ import {
   resolveAccountOrThrow,
   resolveAuthorizedBook,
 } from "./gl.js";
-import { planOnlyEnvelope } from "./dry-run.js";
+import {
+  assertRollbackTxEligible,
+  currentSchemaSequenceTables,
+  planOnlyEnvelope,
+  readNoopEnvelope,
+  rollbackTxEnvelope,
+} from "./dry-run.js";
+import { DRY_RUN_INVENTORY } from "./dry-run-inventory.js";
 
 function parseJsonFlag(flags: Flags, name: string): unknown {
   const structured = flags.structured.get(name);
@@ -182,11 +189,196 @@ function preAuthChecks(name: string): Array<{ action: string; extra?: { creatorI
   return [{ action: "report:read" }];
 }
 
-export async function runSubledgerCommand(name: string, flags: Flags, ctx: Context): Promise<Record<string, unknown>> {
-  const dryRunInvoiceEmail = name === "invoice.email" && flagBool(flags, "dry-run");
-  const opened = await openHost(flags, ctx, { dryRun: dryRunInvoiceEmail });
+async function runSubledgerPlanOnly(
+  name: string,
+  flags: Flags,
+  ctx: Context,
+  opened: Awaited<ReturnType<typeof openHost>>,
+): Promise<Record<string, unknown>> {
   const { host, driver, store } = opened;
+  await assertCliSession(host, driver, flags, ctx);
+  if (name === "bank.import") {
+    const checks = preAuthChecks(name);
+    const requestedCompany = flagString(flags, "company-id");
+    if (requestedCompany) {
+      for (const check of checks) await authorizeGl(host, driver, flags, ctx, check.action, requestedCompany, check.extra ?? {});
+    }
+    const { book, companyId } = await resolveAuthorizedBook(host, opened, flags, ctx, checks[0]!.action, checks[0]!.extra ?? {});
+    if (requestedCompany && requestedCompany !== companyId) {
+      for (const check of checks) await authorizeGl(host, driver, flags, ctx, check.action, companyId, check.extra ?? {});
+    }
+    const fileRaw = flagString(flags, "file");
+    let content: string | Uint8Array;
+    if (fileRaw) content = readRegularFileBounded(resolve(fileRaw), 8 * 1024 * 1024, "bank statement file");
+    else {
+      const rawContent = flagString(flags, "content");
+      if (rawContent === undefined) throw new CliError("E_CLI_ARGS", "bank import requires --file <path> or --content <text>", 2);
+      content = flagBool(flags, "base64") ? Buffer.from(rawContent, "base64") : rawContent;
+    }
+    const format = flagString(flags, "format") ?? "csv";
+    const bank = await import("@shing.wong/sure-accounting-host-node/bank-import");
+    const parsed = bank.parseBankStatement(format, content);
+    return planOnlyEnvelope({
+      command: name,
+      planPrecision: "deterministic",
+      planMechanism: "pure_plan",
+      actions: [{ action: "import_bank_statement_plan", target: book.id, summary: `parse ${parsed.lines.length} statement lines without inserting` }],
+      plan: {
+        bookId: book.id,
+        account: flagString(flags, "account") ?? flagString(flags, "account-id") ?? null,
+        filename: flagString(flags, "filename") ?? (fileRaw ? basename(fileRaw) : "statement.txt"),
+        format,
+        parsedLineCount: parsed.lines.length,
+        statementStart: parsed.statementStart ?? null,
+        statementEnd: parsed.statementEnd ?? null,
+      },
+      sideEffectsSuppressed: opened.sideEffects ?? [],
+    });
+  }
+  if (name === "ai.ingest") {
+    const checks = preAuthChecks(name);
+    const requestedCompany = flagString(flags, "company-id");
+    if (requestedCompany) {
+      for (const check of checks) await authorizeGl(host, driver, flags, ctx, check.action, requestedCompany, check.extra ?? {});
+    }
+    const { book } = await resolveAuthorizedBook(host, opened, flags, ctx, checks[0]!.action, checks[0]!.extra ?? {});
+    const fileRaw = flagString(flags, "file");
+    const contentRaw = flagString(flags, "content");
+    if (!fileRaw && contentRaw === undefined) throw new CliError("E_CLI_ARGS", "ai ingest requires --file <path> or --content <text>", 2);
+    let bytes: Buffer;
+    if (fileRaw) bytes = readRegularFileBounded(resolve(fileRaw), 16 * 1024 * 1024, "AI document file");
+    else bytes = Buffer.from(contentRaw!, "utf8");
+    const filename = flagString(flags, "filename") ?? (fileRaw ? basename(fileRaw) : "document.txt");
+    const mimeType = flagString(flags, "format") ?? "text/plain";
+    return planOnlyEnvelope({
+      command: name,
+      planPrecision: "estimated",
+      planMechanism: "suppressed_exec",
+      actions: [{ action: "ingest_document_plan", target: filename, summary: "validate document and plan AI ingest without LLM/WORM/DB calls" }],
+      plan: { bookId: book.id, filename, mimeType, byteLength: bytes.byteLength, sourceSha256: createHash("sha256").update(bytes).digest("hex") },
+      sideEffectsSuppressed: opened.sideEffects ?? [],
+    });
+  }
+  if (name === "ai.mail.ingest") {
+    const fileRaw = flagString(flags, "mail-file");
+    if (!fileRaw && !(flags.values.has("mail-file"))) {
+      const envEnabled = ctx.env.SURE_ACCOUNTING_MAIL_ENABLED === "1" && Boolean(ctx.env.SURE_ACCOUNTING_MAIL_OUTBOX_DIR);
+      if (!envEnabled) throw new CliError("E_CLI_ARGS", "ai mail ingest requires --mail-file or configured mail outbox", 2);
+    }
+    if (fileRaw) readRegularFileBounded(resolve(fileRaw), 16 * 1024 * 1024, "mail fixture file");
+    return planOnlyEnvelope({
+      command: name,
+      planPrecision: "estimated",
+      planMechanism: "suppressed_exec",
+      actions: [{ action: "ingest_mail_plan", target: fileRaw ?? "configured-mail-outbox", summary: "validate mail ingestion plan without mail/LLM/DB calls" }],
+      plan: { mailFile: fileRaw ?? null, mailEnabled: ctx.env.SURE_ACCOUNTING_MAIL_ENABLED === "1" },
+      sideEffectsSuppressed: opened.sideEffects ?? [],
+    });
+  }
+  if (name === "ai.categorize") {
+    const description = flagString(flags, "description");
+    if (!description) throw new CliError("E_CLI_ARGS", "ai categorize requires --description", 2);
+    return planOnlyEnvelope({
+      command: name,
+      planPrecision: "estimated",
+      planMechanism: "suppressed_exec",
+      actions: [{ action: "categorize_plan", target: description.slice(0, 80), summary: "plan categorization without LLM or DB writes" }],
+      plan: { description, contact: flagString(flags, "contact-id") ?? flagString(flags, "name") ?? null, amount: flagString(flags, "amount") ?? null },
+      sideEffectsSuppressed: opened.sideEffects ?? [],
+    });
+  }
+  if (name === "ai.anomalies") {
+    return planOnlyEnvelope({
+      command: name,
+      planPrecision: "estimated",
+      planMechanism: "suppressed_exec",
+      actions: [{ action: "detect_anomalies_plan", target: "active-book", summary: "plan anomaly scan without LLM or DB writes" }],
+      plan: { asOf: flagString(flags, "as-of") ?? null },
+      sideEffectsSuppressed: opened.sideEffects ?? [],
+    });
+  }
+  if (name === "ai.qa") {
+    const question = flagString(flags, "question");
+    if (!question) throw new CliError("E_CLI_ARGS", "ai qa requires --question", 2);
+    return planOnlyEnvelope({
+      command: name,
+      planPrecision: "estimated",
+      planMechanism: "suppressed_exec",
+      actions: [{ action: "qa_plan", target: question.slice(0, 80), summary: "plan read-only financial Q&A without LLM/HTTP calls" }],
+      plan: { question },
+      sideEffectsSuppressed: opened.sideEffects ?? [],
+    });
+  }
+  if (name === "ai.checklist") {
+    return planOnlyEnvelope({
+      command: name,
+      planPrecision: "estimated",
+      planMechanism: "pure_plan",
+      actions: [{ action: "checklist_plan", target: "active-book", summary: "plan month-end checklist without mutations" }],
+      plan: { asOf: flagString(flags, "as-of") ?? null },
+      sideEffectsSuppressed: opened.sideEffects ?? [],
+    });
+  }
+  return planOnlyEnvelope({
+    command: name,
+    planPrecision: "estimated",
+    planMechanism: "suppressed_exec",
+    actions: [{ action: "plan_only", target: name, summary: "plan command without side effects" }],
+    plan: { command: name },
+    sideEffectsSuppressed: opened.sideEffects ?? [],
+  });
+}
+
+export async function runSubledgerCommand(name: string, flags: Flags, ctx: Context): Promise<Record<string, unknown>> {
+  const dryRun = flagBool(flags, "dry-run");
+  const entry = DRY_RUN_INVENTORY[name];
+  if (!dryRun || !entry) {
+    const opened = await openHost(flags, ctx);
+    try { return await runSubledgerCommandInner(name, flags, ctx, opened); }
+    finally { await opened.driver.close().catch(() => undefined); }
+  }
+  if (entry.dryRunMode === "plan_only") {
+    const opened = await openHost(flags, ctx, { dryRun: true });
+    try {
+      if (name === "invoice.email") return await runSubledgerCommandInner(name, flags, ctx, opened);
+      return await runSubledgerPlanOnly(name, flags, ctx, opened);
+    } finally { await opened.driver.close().catch(() => undefined); }
+  }
+  if (entry.dryRunMode === "read_noop") {
+    const opened = await openHost(flags, ctx, { dryRun: true });
+    try {
+      const preview = await runSubledgerCommandInner(name, flags, ctx, opened);
+      return readNoopEnvelope(preview);
+    } finally { await opened.driver.close().catch(() => undefined); }
+  }
+  const eligibility = assertRollbackTxEligible(entry, currentSchemaSequenceTables());
+  const opened = await openHost(flags, ctx, { dryRun: true });
   try {
+    const preview = await opened.driver.withTransaction(async () =>
+      runSubledgerCommandInner(name, flags, ctx, opened),
+    );
+    if (eligibility.eligible) {
+      return rollbackTxEnvelope({ preview, sideEffectsSuppressed: opened.sideEffects ?? [] });
+    }
+    return planOnlyEnvelope({
+      command: name,
+      planPrecision: "estimated",
+      planMechanism: "suppressed_exec",
+      actions: [{ action: "simulate_mutation", target: name, summary: eligibility.reason ?? "fail-closed plan_only" }],
+      plan: { preview },
+      sideEffectsSuppressed: opened.sideEffects ?? [],
+    });
+  } finally { await opened.driver.close().catch(() => undefined); }
+}
+
+async function runSubledgerCommandInner(
+  name: string,
+  flags: Flags,
+  ctx: Context,
+  opened: Awaited<ReturnType<typeof openHost>>,
+): Promise<Record<string, unknown>> {
+  const { host, driver, store } = opened;
+  const dryRunInvoiceEmail = name === "invoice.email" && flagBool(flags, "dry-run");
     // Authenticate before any book/target existence lookup (no 404 oracle).
     await assertCliSession(host, driver, flags, ctx);
     const sub = await import("@shing.wong/sure-accounting-host-node/subledgers");
@@ -1271,7 +1463,4 @@ export async function runSubledgerCommand(name: string, flags: Flags, ctx: Conte
     }
 
     throw new CliError("E_CLI_UNSUPPORTED", `unknown subledger command '${name}'`, 2);
-  } finally {
-    await driver.close().catch(() => undefined);
-  }
 }
