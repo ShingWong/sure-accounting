@@ -170,9 +170,17 @@ export interface StoreScope {
   bookId?: string;
 }
 
+export interface DryRunSideEffectRecord {
+  readonly kind: string;
+  readonly action: string;
+  readonly detail?: string;
+}
+
 export interface AccountingStoreOptions {
   /** Opt-in injected WORM backend/key overrides; env config is used by default. */
   worm?: WormStoreOptions;
+  /** Additive dry-run hook: suppress external WORM archival I/O and record it. */
+  dryRunCollector?: (record: DryRunSideEffectRecord) => void;
 }
 
 export interface WormEventRecordInput {
@@ -643,13 +651,36 @@ export class AccountingStore {
   private corePromise: Promise<LoadedCore> | undefined;
   private wormTablePromise: Promise<boolean> | undefined;
   private readonly wormOptions: WormStoreOptions | undefined;
+  private readonly dryRunCollector: ((record: DryRunSideEffectRecord) => void) | undefined;
+  private dryRunWormRecorded = false;
 
   constructor(driver: StoreDriver, options: AccountingStoreOptions = {}) {
     this.driver = driver;
     this.wormOptions = options.worm;
+    this.dryRunCollector = options.dryRunCollector;
+  }
+
+  private recordDryRunSideEffect(kind: string, action: string, detail?: string): void {
+    this.dryRunCollector?.({ kind, action, ...(detail !== undefined ? { detail } : {}) });
+  }
+
+  private suppressDryRunWormArchival(companyId: string, bookId: string): boolean {
+    if (!this.dryRunCollector) return false;
+    if (!this.dryRunWormRecorded) {
+      this.dryRunWormRecorded = true;
+      this.recordDryRunSideEffect("worm", "archive_suppressed", `company=${companyId} book=${bookId}`);
+    }
+    return true;
   }
 
   private wormRuntime(): WormRuntime {
+    if (this.dryRunCollector) {
+      this.suppressDryRunWormArchival("scope", "scope");
+      return {
+        driver: this.driver,
+        options: { ...(this.wormOptions ?? {}), enabled: false },
+      };
+    }
     return {
       driver: this.driver,
       ...(this.wormOptions !== undefined ? { options: this.wormOptions } : {}),
@@ -682,6 +713,7 @@ export class AccountingStore {
     bookId: string,
     executor?: StoreExecutor,
   ): Promise<{ worm: typeof import("./worm.js"); config: ResolvedWormConfig } | null> {
+    if (this.suppressDryRunWormArchival(companyId, bookId)) return null;
     if (executor) {
       // Callers must have verified worm schema presence outside the
       // transaction; probing a missing table inside PostgreSQL would abort
@@ -744,6 +776,7 @@ export class AccountingStore {
   }
 
   async flushStrictWorm(companyId: string, bookId: string): Promise<void> {
+    if (this.suppressDryRunWormArchival(companyId, bookId)) return;
     const worm = await import("./worm.js");
     await worm.flushPendingWorm(this.wormRuntime(), { companyId, bookId });
   }

@@ -26,6 +26,7 @@ import {
   type Context,
   type Flags,
 } from "./framework.js";
+import { planOnlyEnvelope } from "./dry-run.js";
 
 export { AGENT_ENVELOPE, CLI_VERSION, COMMAND_SCHEMA, EXIT_CODES, PACKAGE_NAME };
 export type { CommandInfo } from "./catalog.js";
@@ -941,9 +942,67 @@ async function commandInit(flags: Flags, ctx: Context): Promise<Record<string, u
 
 async function commandDbMigrate(flags: Flags, ctx: Context): Promise<Record<string, unknown>> {
   const target = dbTarget(flags, ctx.env);
-  if (target.path) mkdirSync(dirname(target.path), { recursive: true });
   const moduleSelection = selectedModules(flags);
   const host = await import("@shing.wong/sure-accounting-host-node");
+  const engine = target.engine as "sqlite" | "turso" | "postgres";
+  if (flagBool(flags, "dry-run")) {
+    const isMemory = Boolean(target.path?.startsWith(":"));
+    const filePath = target.engine === "postgres" || !target.path || isMemory ? null : target.path;
+    const dbExists = filePath ? existsSync(filePath) : target.engine === "postgres";
+    if (!dbExists) {
+      const rendered = host.renderSchema(engine, moduleSelection);
+      return planOnlyEnvelope({
+        command: "db.migrate",
+        planPrecision: "estimated",
+        planMechanism: "pure_plan",
+        actions: [{
+          action: "apply_schema_plan",
+          target: target.path ?? target.engine,
+          summary: "compute pending schema DDL without opening or creating a database file",
+        }],
+        plan: {
+          engine: target.engine,
+          dbExists: false,
+          currentSchemaVersion: 0,
+          pendingTables: rendered.tables,
+          pendingStatements: rendered.statements.length,
+          statements: rendered.statements,
+          modules: rendered.modules,
+        },
+      });
+    }
+    const driver = await host.openDriver({
+      engine: target.engine,
+      ...(target.path && !isMemory ? { path: target.path } : {}),
+      ...(target.connectionString ? { connectionString: target.connectionString } : {}),
+      ...(target.engine === "sqlite" && !isMemory ? { readOnly: true } : {}),
+    });
+    try {
+      const status = await host.schemaStatus(driver, moduleSelection);
+      const rendered = host.renderSchema(engine, moduleSelection);
+      return planOnlyEnvelope({
+        command: "db.migrate",
+        planPrecision: "estimated",
+        planMechanism: "pure_plan",
+        actions: [{
+          action: "apply_schema_plan",
+          target: target.path ?? target.engine,
+          summary: "compute pending schema DDL against existing database without DDL execution",
+        }],
+        plan: {
+          engine: target.engine,
+          dbExists: true,
+          currentSchemaVersion: status.schemaVersion,
+          pendingTables: status.missingTables,
+          pendingStatements: rendered.statements.length,
+          modules: rendered.modules,
+        },
+      });
+    } finally {
+      await driver.close();
+    }
+  }
+  if (target.path) mkdirSync(dirname(target.path), { recursive: true });
   const driver = await host.openDriver({
     engine: target.engine,
     ...(target.path ? { path: target.path } : {}),

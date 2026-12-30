@@ -21,6 +21,7 @@ import {
   resolveAccountOrThrow,
   resolveAuthorizedBook,
 } from "./gl.js";
+import { planOnlyEnvelope } from "./dry-run.js";
 
 function parseJsonFlag(flags: Flags, name: string): unknown {
   const structured = flags.structured.get(name);
@@ -182,7 +183,8 @@ function preAuthChecks(name: string): Array<{ action: string; extra?: { creatorI
 }
 
 export async function runSubledgerCommand(name: string, flags: Flags, ctx: Context): Promise<Record<string, unknown>> {
-  const opened = await openHost(flags, ctx);
+  const dryRunInvoiceEmail = name === "invoice.email" && flagBool(flags, "dry-run");
+  const opened = await openHost(flags, ctx, { dryRun: dryRunInvoiceEmail });
   const { host, driver, store } = opened;
   try {
     // Authenticate before any book/target existence lookup (no 404 oracle).
@@ -536,7 +538,7 @@ export async function runSubledgerCommand(name: string, flags: Flags, ctx: Conte
     if (name === "invoice.email") {
       const auth = await authorize("invoice:manage");
       if (!ai) throw new CliError("E_MAIL_DISABLED", "mail module is unavailable", 1);
-      const result = await ai.emailInvoice(driver, store, {
+      const emailInput = {
         ...scope,
         invoiceId: requiredFlag(flags, "id", "--id"),
         from: requiredFlag(flags, "from", "--from"),
@@ -544,7 +546,23 @@ export async function runSubledgerCommand(name: string, flags: Flags, ctx: Conte
         ...(flagString(flags, "subject") ? { subject: flagString(flags, "subject")! } : {}),
         ...(flagString(flags, "body") ? { body: flagString(flags, "body")! } : {}),
         ...(auth ? { actorRoles: auth.roles } : {}),
-      });
+      };
+      if (dryRunInvoiceEmail) {
+        const plan = await ai.planEmailInvoice(store, emailInput);
+        return planOnlyEnvelope({
+          command: "invoice.email",
+          planPrecision: "estimated",
+          planMechanism: "pure_plan",
+          actions: [{
+            action: "email_invoice",
+            target: String(plan.invoiceId),
+            summary: `would email invoice ${String(plan.invoiceNumber)} to ${String(plan.to)}`,
+          }],
+          plan: plan as unknown as Record<string, unknown>,
+          sideEffectsSuppressed: opened.sideEffects ?? [],
+        });
+      }
+      const result = await ai.emailInvoice(driver, store, emailInput);
       return result as unknown as Record<string, unknown>;
     }
 

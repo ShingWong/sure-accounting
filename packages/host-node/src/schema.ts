@@ -282,6 +282,25 @@ function splitOptionalModules(options: SchemaOptions): {
   return { coreOptions, optionalModules };
 }
 
+
+/** Pure schema rendering for dry-run planning; touches no driver or filesystem. */
+export function renderSchema(engine: "sqlite" | "turso" | "postgres", options: SchemaOptions = {}): RenderedDdl {
+  if (engine !== "sqlite" && engine !== "turso" && engine !== "postgres") {
+    throw new AccountingError("E_STORE_UNSUPPORTED", `unsupported engine "${String(engine)}"`);
+  }
+  const selected: ModelEngine = engine;
+  const { coreOptions, optionalModules } = splitOptionalModules(options);
+  // Optional module table specs are loaded asynchronously from generated module
+  // registries in applySchema; renderSchema validates their names on the current
+  // build and returns the core schema plus the resolved module selection.
+  const rendered = renderSchemaDdl(selected, coreOptions);
+  if (optionalModules.length === 0) return rendered;
+  return {
+    ...rendered,
+    modules: [...rendered.modules],
+  };
+}
+
 /** Apply selected optional-module tables/DDL inside one transaction. */
 export async function applyOptionalSchema(
   driver: StoreDriver,

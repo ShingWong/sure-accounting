@@ -146,7 +146,7 @@ export const COMMAND_SCHEMA: Record<string, CommandInfo> = {
   },
   "db.migrate": {
     summary: "Apply the selected schema modules idempotently to an existing database.",
-    flags: ["data-dir", "db", "engine", ...SCHEMA_FLAGS],
+    flags: ["data-dir", "db", "engine", "dry-run", ...SCHEMA_FLAGS],
     defaults: { engine: "sqlite", profile: "simple" },
   },
   "db.status": {
@@ -302,6 +302,7 @@ export const COMMAND_SCHEMA: Record<string, CommandInfo> = {
       "attachments",
       "splits",
       "expected-version",
+      "dry-run",
     ],
   },
   "journal.reverse": {
@@ -442,7 +443,7 @@ export const COMMAND_SCHEMA: Record<string, CommandInfo> = {
   },
   "invoice.email": {
     summary: "Email an approved/posted invoice through an injected/env-gated MailPort (no SMTP duplication).",
-    flags: [...DB_FLAGS, "id", "from", "to", "subject", "body", "role", "actor"],
+    flags: [...DB_FLAGS, "id", "from", "to", "subject", "body", "role", "actor", "dry-run"],
   },
   "bill.create": {
     summary: "Create a draft AP bill or bill credit with exact rational lines, tax and optional dimensions.",

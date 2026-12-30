@@ -16,6 +16,12 @@ import {
   type Context,
   type Flags,
 } from "./framework.js";
+import {
+  createDryRunDriver,
+  planOnlyEnvelope,
+  rollbackTxEnvelope,
+  type DryRunSideEffect,
+} from "./dry-run.js";
 
 type HostModule = typeof import("@shing.wong/sure-accounting-host-node");
 type Store = import("@shing.wong/sure-accounting-host-node").AccountingStore;
@@ -272,6 +278,7 @@ interface OpenHost {
   host: HostModule;
   driver: import("@shing.wong/sure-store").StoreDriver;
   store: Store;
+  sideEffects?: DryRunSideEffect[];
 }
 
 function gcdBig(left: bigint, right: bigint): bigint {
@@ -443,19 +450,48 @@ function wirePeriod(period: import("@shing.wong/sure-accounting-host-node").Peri
   };
 }
 
-export async function openHost(flags: Flags, ctx: Context): Promise<OpenHost> {
+export async function openHost(
+  flags: Flags,
+  ctx: Context,
+  options: { dryRun?: boolean } = {},
+): Promise<OpenHost> {
   const target = dbTarget(flags, ctx.env);
   if (target.engine !== "sqlite" && target.engine !== "turso" && target.engine !== "postgres") {
     throw new CliError("E_CLI_ARGS", `unsupported engine "${target.engine}"`, 2);
   }
+  if (
+    options.dryRun === true &&
+    target.engine !== "postgres" &&
+    target.path &&
+    !target.path.startsWith(":") &&
+    !existsSync(target.path)
+  ) {
+    throw new CliError(
+      "E_DB_NOT_FOUND",
+      `database file does not exist (dry-run will not create one): ${target.path}`,
+      1,
+    );
+  }
   const host = await import("@shing.wong/sure-accounting-host-node");
-  const driver = await host.openDriver({
+  const baseDriver = await host.openDriver({
     engine: target.engine,
     ...(target.path ? { path: target.path } : {}),
     ...(target.connectionString ? { connectionString: target.connectionString } : {}),
   });
-  const store = host.createAccountingStore(driver);
-  return { host, driver, store };
+  if (options.dryRun === true) {
+    const sideEffects: DryRunSideEffect[] = [];
+    const driver = createDryRunDriver(baseDriver, (entry) => { sideEffects.push(entry); });
+    const store = host.createAccountingStore(driver, {
+      dryRunCollector: (entry) => {
+        if (!sideEffects.some((existing) => existing.kind === entry.kind && existing.action === entry.action)) {
+          sideEffects.push(entry);
+        }
+      },
+    });
+    return { host, driver, store, sideEffects };
+  }
+  const store = host.createAccountingStore(baseDriver);
+  return { host, driver: baseDriver, store, sideEffects: [] };
 }
 
 export async function resolveBook(
@@ -724,6 +760,56 @@ export async function runGlCommand(
   flags: Flags,
   ctx: Context,
 ): Promise<Record<string, unknown>> {
+  const wantsDryRun = flagBool(flags, "dry-run") && (name === "journal.post" || name === "gnucash.import");
+  if (!wantsDryRun) return runGlCommandInner(name, flags, ctx, { dryRun: false });
+  if (name === "journal.post") {
+    const opened = await openHost(flags, ctx, { dryRun: true });
+    try {
+      const preview = await opened.driver.withTransaction(async () =>
+        runGlCommandInner(name, flags, ctx, { dryRun: true, opened }),
+      );
+      return rollbackTxEnvelope({ preview, sideEffectsSuppressed: opened.sideEffects ?? [] });
+    } finally {
+      await opened.driver.close();
+    }
+  }
+  const opened = await openHost(flags, ctx, { dryRun: true });
+  try {
+    const preview = await opened.driver.withTransaction(async () =>
+      runGlCommandInner(name, flags, ctx, { dryRun: true, opened }),
+    );
+    const previewRecord = (preview ?? {}) as Record<string, unknown>;
+    return {
+      ...previewRecord,
+      ...planOnlyEnvelope({
+        command: "gnucash.import",
+        planPrecision: "deterministic",
+        planMechanism: "pure_plan",
+        actions: [{
+          action: "validate_and_plan_import",
+          target: flagString(flags, "file") ?? "",
+          summary: "validate GnuCash file and compute import counts without mutation",
+        }],
+        plan: {
+          format: previewRecord.format ?? null,
+          transactionsCreated: previewRecord.transactionsCreated ?? 0,
+          accounts: Array.isArray(previewRecord.accounts) ? previewRecord.accounts.length : undefined,
+          importResult: previewRecord,
+        },
+        sideEffectsSuppressed: opened.sideEffects ?? [],
+      }),
+    };
+  } finally {
+    await opened.driver.close();
+  }
+}
+
+async function runGlCommandInner(
+  name: string,
+  flags: Flags,
+  ctx: Context,
+  options: { dryRun: boolean; opened?: OpenHost } = { dryRun: false },
+): Promise<Record<string, unknown>> {
   if (name === "coa.list") {
     const host = await import("@shing.wong/sure-accounting-host-node");
     const templates = host.listCoaTemplates();
@@ -768,7 +854,7 @@ export async function runGlCommand(
       mlKem768KeyId: pair.publicKey.mlKem768.keyId,
     };
   }
-  const opened = await openHost(flags, ctx);
+  const opened = options.opened ?? await openHost(flags, ctx, { dryRun: options.dryRun });
   try {
     const { host, store } = opened;
     await assertCliSession(host, opened.driver, flags, ctx);
@@ -1812,10 +1898,10 @@ export async function runGlCommand(
           2,
         );
       }
-      if (target.path) mkdirSync(dirname(target.path), { recursive: true });
+      const dryRun = name === "gnucash.import" && flagBool(flags, "dry-run");
+      if (!dryRun && target.path) mkdirSync(dirname(target.path), { recursive: true });
       const gnc = await import("@shing.wong/sure-accounting-host-node/gnucash");
       if (name === "gnucash.import") {
-        const dryRun = flagBool(flags, "dry-run");
         const { book: resolvedBookBook, companyId, auth } = await resolveAuthorizedBook(host, opened, flags, ctx, "account:manage");
         const bookId = resolvedBookBook.id;
         await authorizeGl(host, opened.driver, flags, ctx, "journal:post", companyId, {
@@ -1849,6 +1935,6 @@ export async function runGlCommand(
 
     throw new CliError("E_CLI_UNSUPPORTED", `unknown GL command '${name}'`, 2);
   } finally {
-    await opened.driver.close();
+    if (!options.opened) await opened.driver.close();
   }
 }

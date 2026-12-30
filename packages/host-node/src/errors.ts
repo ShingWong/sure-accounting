@@ -14,6 +14,7 @@ export type AccountingErrorCode =
   | "E_TX_IMMUTABLE"
   | "E_PERIOD_CLOSED"
   | "E_TX_NOT_FOUND"
+  | "E_DB_NOT_FOUND"
   | "E_PERIOD_NOT_FOUND"
   | "E_COA_TEMPLATE_NOT_FOUND"
   | "E_COA_INVALID"
@@ -90,6 +91,7 @@ const ERROR_META: Record<AccountingErrorCode, ErrorMeta> = {
   E_TX_IMMUTABLE: { httpStatus: 409, exitCode: 1 },
   E_PERIOD_CLOSED: { httpStatus: 409, exitCode: 1 },
   E_TX_NOT_FOUND: { httpStatus: 404, exitCode: 1 },
+  E_DB_NOT_FOUND: { httpStatus: 404, exitCode: 1 },
   E_PERIOD_NOT_FOUND: { httpStatus: 404, exitCode: 1 },
   E_COA_TEMPLATE_NOT_FOUND: { httpStatus: 404, exitCode: 1 },
   E_COA_INVALID: { httpStatus: 422, exitCode: 1 },

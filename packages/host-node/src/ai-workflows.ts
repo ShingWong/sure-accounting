@@ -1264,21 +1264,43 @@ export async function ingestMailInbox(
   return { messages: messageCount, proposals };
 }
 
-export async function emailInvoice(
+interface EmailInvoiceInput {
+  companyId?: string;
+  bookId: string;
+  invoiceId: string;
+  from: string;
+  to: string;
+  subject?: string;
+  body?: string;
+  mailPort?: MailPort | null;
+  actorRoles?: readonly string[];
+}
+
+interface PreparedEmailInvoice {
+  readonly mailPort: MailPort | undefined;
+  readonly invoiceId: string;
+  readonly invoiceNumber: string;
+  readonly invoiceStatus: string;
+  readonly from: string;
+  readonly to: string;
+  readonly subject: string;
+  readonly text: string;
+  readonly attachmentFilename: string;
+  readonly attachmentBytes: Buffer;
+  readonly attachmentSha256: string;
+  readonly recipientCount: number;
+  readonly customerName: string;
+  readonly companyId: string;
+  readonly bookId: string;
+}
+
+async function prepareEmailInvoice(
   driver: StoreDriver,
   store: AccountingStore,
-  input: {
-    companyId?: string;
-    bookId: string;
-    invoiceId: string;
-    from: string;
-    to: string;
-    subject?: string;
-    body?: string;
-    mailPort?: MailPort | null;
-    actorRoles?: readonly string[];
-  },
-): Promise<{ messageId: string; to: string; subject: string; attachmentSha256: string; invoiceStatus: string }> {
+  input: EmailInvoiceInput,
+  planOnly = false,
+): Promise<PreparedEmailInvoice> {
+  void store;
   const companyId = input.companyId ?? "default";
   const scope = { companyId, bookId: input.bookId };
   const invoice = await getInvoice(driver, { ...scope, id: input.invoiceId });
@@ -1288,12 +1310,27 @@ export async function emailInvoice(
   if (invoice.status === "draft" || invoice.status === "voided" || invoice.status === "pending_approval") {
     throw new AccountingError("E_CLI_ARGS", `invoice "${invoice.number}" must be approved or posted before emailing`);
   }
-  const mailPort = input.mailPort ?? mailPortFromEnv();
-  if (!mailPort) {
-    throw new AccountingError(
-      "E_MAIL_DISABLED",
-      "invoice emailing requires an injected MailPort or SURE_ACCOUNTING_MAIL_ENABLED=1 with SURE_ACCOUNTING_MAIL_OUTBOX_DIR configured",
-    );
+  let mailPort: MailPort | undefined;
+  if (planOnly) {
+    const configured = Boolean(input.mailPort) ||
+      (process.env.SURE_ACCOUNTING_MAIL_ENABLED === "1" &&
+        typeof process.env.SURE_ACCOUNTING_MAIL_OUTBOX_DIR === "string" &&
+        process.env.SURE_ACCOUNTING_MAIL_OUTBOX_DIR.trim().length > 0);
+    if (!configured) {
+      throw new AccountingError(
+        "E_MAIL_DISABLED",
+        "invoice emailing requires an injected MailPort or SURE_ACCOUNTING_MAIL_ENABLED=1 with SURE_ACCOUNTING_MAIL_OUTBOX_DIR configured",
+      );
+    }
+    mailPort = input.mailPort ?? undefined;
+  } else {
+    mailPort = input.mailPort ?? mailPortFromEnv() ?? undefined;
+    if (!mailPort) {
+      throw new AccountingError(
+        "E_MAIL_DISABLED",
+        "invoice emailing requires an injected MailPort or SURE_ACCOUNTING_MAIL_ENABLED=1 with SURE_ACCOUNTING_MAIL_OUTBOX_DIR configured",
+      );
+    }
   }
   const from = assertSafeMailHeader(input.from, "from", 254);
   const to = assertSafeMailHeader(input.to, "to", 1000);
@@ -1339,16 +1376,73 @@ export async function emailInvoice(
   const attachmentText = `Invoice ${invoice.number}\nCustomer: ${customerName}\nIssue date: ${invoice.issueDate}\nDue date: ${invoice.dueDate}\n\n${lines}\n\nSubtotal: ${invoice.subtotal.num}/${invoice.subtotal.denom}\nTax: ${invoice.tax.num}/${invoice.tax.denom}\nTotal: ${invoice.total.num}/${invoice.total.denom}\n`;
   const attachmentBytes = Buffer.from(attachmentText, "utf8");
   const attachmentSha256 = sha256Bytes(attachmentBytes);
-  const result = await mailPort.send({
+  return {
+    mailPort,
+    invoiceId: invoice.id,
+    invoiceNumber: invoice.number,
+    invoiceStatus: invoice.status,
     from,
     to,
     subject,
     text,
+    attachmentFilename,
+    attachmentBytes,
+    attachmentSha256,
+    recipientCount: recipients.length,
+    customerName,
+    companyId,
+    bookId: input.bookId,
+  };
+}
+
+/** Pure plan builder for invoice.email --dry-run (never sends mail or writes WORM). */
+export async function planEmailInvoice(
+  store: AccountingStore,
+  input: EmailInvoiceInput,
+): Promise<{
+  invoiceId: string;
+  invoiceNumber: string;
+  invoiceStatus: string;
+  from: string;
+  to: string;
+  subject: string;
+  text: string;
+  attachmentFilename: string;
+  attachmentSha256: string;
+  recipientCount: number;
+}> {
+  const prepared = await prepareEmailInvoice(store.driver, store, input, true);
+  return {
+    invoiceId: prepared.invoiceId,
+    invoiceNumber: prepared.invoiceNumber,
+    invoiceStatus: prepared.invoiceStatus,
+    from: prepared.from,
+    to: prepared.to,
+    subject: prepared.subject,
+    text: prepared.text,
+    attachmentFilename: prepared.attachmentFilename,
+    attachmentSha256: prepared.attachmentSha256,
+    recipientCount: prepared.recipientCount,
+  };
+}
+
+export async function emailInvoice(
+  driver: StoreDriver,
+  store: AccountingStore,
+  input: EmailInvoiceInput,
+): Promise<{ messageId: string; to: string; subject: string; attachmentSha256: string; invoiceStatus: string }> {
+  const prepared = await prepareEmailInvoice(driver, store, input);
+  if (!prepared.mailPort) throw new AccountingError("E_MAIL_DISABLED", "invoice mail port is not available");
+  const result = await prepared.mailPort.send({
+    from: prepared.from,
+    to: prepared.to,
+    subject: prepared.subject,
+    text: prepared.text,
     attachments: [
       {
-        filename: attachmentFilename,
+        filename: prepared.attachmentFilename,
         mimeType: "text/plain; charset=utf-8",
-        contentBase64: attachmentBytes.toString("base64"),
+        contentBase64: prepared.attachmentBytes.toString("base64"),
       },
     ],
   });
@@ -1357,19 +1451,19 @@ export async function emailInvoice(
     let strict = false;
     await driver.withTransaction(async (tx) => {
       const ev = await appendWormEventSafe(store, tx, {
-        companyId,
-        bookId: input.bookId,
+        companyId: prepared.companyId,
+        bookId: prepared.bookId,
         eventType: "subledger.invoice.emailed",
-        objId: invoice.id,
+        objId: prepared.invoiceId,
         payload: {
-          invoiceId: invoice.id,
-          invoiceNumber: invoice.number,
+          invoiceId: prepared.invoiceId,
+          invoiceNumber: prepared.invoiceNumber,
           messageId: result.messageId,
-          from,
-          to,
-          subject,
-          attachmentFilename,
-          attachmentSha256,
+          from: prepared.from,
+          to: prepared.to,
+          subject: prepared.subject,
+          attachmentFilename: prepared.attachmentFilename,
+          attachmentSha256: prepared.attachmentSha256,
           actorRoles: input.actorRoles ? [...input.actorRoles] : [],
         },
         actor: null,
@@ -1377,9 +1471,15 @@ export async function emailInvoice(
       }, hasWorm);
       if (ev?.strict) strict = true;
     });
-    if (strict) await flushIfStrict(store, strict, companyId, input.bookId);
+    if (strict) await flushIfStrict(store, strict, prepared.companyId, prepared.bookId);
   }
-  return { messageId: result.messageId, to, subject, attachmentSha256, invoiceStatus: invoice.status };
+  return {
+    messageId: result.messageId,
+    to: prepared.to,
+    subject: prepared.subject,
+    attachmentSha256: prepared.attachmentSha256,
+    invoiceStatus: prepared.invoiceStatus,
+  };
 }
 
 // --------------------------------------------------------------- Q&A/checklist
