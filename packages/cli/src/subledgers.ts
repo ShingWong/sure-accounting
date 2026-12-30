@@ -197,16 +197,16 @@ async function runSubledgerPlanOnly(
 ): Promise<Record<string, unknown>> {
   const { host, driver, store } = opened;
   await assertCliSession(host, driver, flags, ctx);
+  const checks = preAuthChecks(name);
+  const requestedCompany = flagString(flags, "company-id");
+  if (requestedCompany) {
+    for (const check of checks) await authorizeGl(host, driver, flags, ctx, check.action, requestedCompany, check.extra ?? {});
+  }
+  const { book, companyId } = await resolveAuthorizedBook(host, opened, flags, ctx, checks[0]!.action, checks[0]!.extra ?? {});
+  if (requestedCompany && requestedCompany !== companyId) {
+    for (const check of checks) await authorizeGl(host, driver, flags, ctx, check.action, companyId, check.extra ?? {});
+  }
   if (name === "bank.import") {
-    const checks = preAuthChecks(name);
-    const requestedCompany = flagString(flags, "company-id");
-    if (requestedCompany) {
-      for (const check of checks) await authorizeGl(host, driver, flags, ctx, check.action, requestedCompany, check.extra ?? {});
-    }
-    const { book, companyId } = await resolveAuthorizedBook(host, opened, flags, ctx, checks[0]!.action, checks[0]!.extra ?? {});
-    if (requestedCompany && requestedCompany !== companyId) {
-      for (const check of checks) await authorizeGl(host, driver, flags, ctx, check.action, companyId, check.extra ?? {});
-    }
     const fileRaw = flagString(flags, "file");
     let content: string | Uint8Array;
     if (fileRaw) content = readRegularFileBounded(resolve(fileRaw), 8 * 1024 * 1024, "bank statement file");
@@ -236,12 +236,6 @@ async function runSubledgerPlanOnly(
     });
   }
   if (name === "ai.ingest") {
-    const checks = preAuthChecks(name);
-    const requestedCompany = flagString(flags, "company-id");
-    if (requestedCompany) {
-      for (const check of checks) await authorizeGl(host, driver, flags, ctx, check.action, requestedCompany, check.extra ?? {});
-    }
-    const { book } = await resolveAuthorizedBook(host, opened, flags, ctx, checks[0]!.action, checks[0]!.extra ?? {});
     const fileRaw = flagString(flags, "file");
     const contentRaw = flagString(flags, "content");
     if (!fileRaw && contentRaw === undefined) throw new CliError("E_CLI_ARGS", "ai ingest requires --file <path> or --content <text>", 2);
@@ -340,8 +334,11 @@ export async function runSubledgerCommand(name: string, flags: Flags, ctx: Conte
   if (entry.dryRunMode === "plan_only") {
     const opened = await openHost(flags, ctx, { dryRun: true });
     try {
-      if (name === "invoice.email") return await runSubledgerCommandInner(name, flags, ctx, opened);
-      return await runSubledgerPlanOnly(name, flags, ctx, opened);
+      return await opened.driver.withTransaction(async () =>
+        name === "invoice.email"
+          ? runSubledgerCommandInner(name, flags, ctx, opened)
+          : runSubledgerPlanOnly(name, flags, ctx, opened),
+      );
     } finally { await opened.driver.close().catch(() => undefined); }
   }
   if (entry.dryRunMode === "read_noop") {

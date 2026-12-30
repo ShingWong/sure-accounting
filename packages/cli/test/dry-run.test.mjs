@@ -2,11 +2,13 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { initCoreBook, createAccountingStore, openDriver } from "@shing.wong/sure-accounting-host-node";
+import { initCoreBook, createAccountingStore, createAccountingAuth, openDriver } from "@shing.wong/sure-accounting-host-node";
+import { generateTotp } from "@shing.wong/sure-state";
 import { COMMAND_SCHEMA } from "../dist/index.js";
 import { DRY_RUN_INVENTORY, assertInventoryCoversSchema } from "../dist/dry-run-inventory.js";
 import { snapshotLogicalDbState, snapshotPgSequences } from "../dist/dry-run.js";
@@ -200,3 +202,70 @@ for (const engine of ENGINES) {
     });
   });
 }
+
+test("auth-enabled plan_only paths enforce session, RBAC, company scope and MFA parity", async (t) => {
+  if (!process.env.SURE_ACCOUNTING_MFA_KEY) process.env.SURE_ACCOUNTING_MFA_KEY = randomBytes(32).toString("hex");
+  const dir = mkdtempSync(join(tmpdir(), "sure-acc-dryrun-auth-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const db = join(dir, "auth.db");
+  const envBase = { SURE_ACCOUNTING_DATA_DIR: join(dir, "data"), SURE_ACCOUNTING_MFA_KEY: process.env.SURE_ACCOUNTING_MFA_KEY };
+  const setupDriver = await openDriver({ engine: "sqlite", path: db });
+  let adminToken;
+  let viewerToken;
+  try {
+    await initCoreBook(setupDriver, {
+      modules: ["auth", "multi-company", "worm", "subledgers", "advanced-gl", "ai"],
+      companyId: "auth-co",
+      legalName: "Auth Co",
+      wormEnabled: true,
+      wormMode: "outbox",
+    });
+    const auth = await createAccountingAuth({ driver: setupDriver });
+    const admin = await auth.register("admin-dry@example.test", "C-AdminPass1");
+    const viewer = await auth.register("viewer-dry@example.test", "C-ViewerPass1");
+    await setupDriver.execute("UPDATE users SET is_system_admin = 1 WHERE id = ?", [admin.identity.id]);
+    const enroll = await auth.enrollMfa(admin.token);
+    await auth.confirmMfa(admin.token, generateTotp(enroll.secret, { time: Date.now() }));
+    adminToken = (await auth.login("admin-dry@example.test", "C-AdminPass1", { code: generateTotp(enroll.secret, { time: Date.now() + 30_000 }) })).token;
+    await auth.assignRole({ companyId: "auth-co", userId: viewer.identity.id, role: "auditor" });
+    viewerToken = (await auth.login("viewer-dry@example.test", "C-ViewerPass1")).token;
+  } finally {
+    await setupDriver.close().catch(() => {});
+  }
+  const reads = async () => {
+    const d = await openDriver({ engine: "sqlite", path: db });
+    try { return { state: await snapshotLogicalDbState(d), seq: await snapshotPgSequences(d) }; }
+    finally { await d.close().catch(() => {}); }
+  };
+  const before = await reads();
+  const cases = [
+    { command: "demo.create", args: { db, "company-id": "auth-co" } },
+    { command: "worm.backup", args: { db, "company-id": "auth-co", mode: "full" } },
+    { command: "ai.categorize", args: { db, "company-id": "auth-co", description: "test" } },
+  ];
+  for (const entry of cases) {
+    // Unauthenticated live/dry parity.
+    const unauthDry = agentCli({ command: entry.command, args: { ...entry.args, "dry-run": true } }, envBase);
+    const unauthLive = agentCli({ command: entry.command, args: entry.args }, envBase);
+    assert.equal(unauthDry.code, 3, `${entry.command} unauth dry ${unauthDry.stdout}${unauthDry.stderr}`);
+    assert.equal(unauthDry.body.code, "E_AUTH_UNAUTHENTICATED");
+    assert.equal(unauthDry.code, unauthLive.code);
+    assert.equal(unauthDry.body.code, unauthLive.body.code);
+    // Viewer unauthorized live/dry parity.
+    const viewerEnv = { ...envBase, SURE_ACCOUNTING_SESSION_TOKEN: viewerToken };
+    const viewerDry = agentCli({ command: entry.command, args: { ...entry.args, "dry-run": true } }, viewerEnv);
+    const viewerLive = agentCli({ command: entry.command, args: entry.args }, viewerEnv);
+    assert.equal(viewerDry.code, 3, `${entry.command} viewer dry ${viewerDry.stdout}${viewerDry.stderr}`);
+    assert.equal(viewerDry.body.code, "E_AUTH_DENIED");
+    assert.equal(viewerDry.code, viewerLive.code);
+    assert.equal(viewerDry.body.code, viewerLive.body.code);
+    // Authorized system_admin with MFA succeeds dry-run.
+    const adminEnv = { ...envBase, SURE_ACCOUNTING_SESSION_TOKEN: adminToken };
+    const adminDry = agentCli({ command: entry.command, args: { ...entry.args, "dry-run": true } }, adminEnv);
+    assert.equal(adminDry.code, 0, `${entry.command} admin dry ${adminDry.stdout}${adminDry.stderr}`);
+    assert.equal(adminDry.body.data.dryRun, true);
+    assert.equal(adminDry.body.data.dryRunMode, "plan_only");
+  }
+  const after = await reads();
+  assert.deepEqual(after, before);
+});

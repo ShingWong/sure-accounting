@@ -792,15 +792,57 @@ async function runGlWormPlan(
   }
   const opened = await openHost(flags, ctx, { dryRun: true });
   try {
+    return await opened.driver.withTransaction(async () => {
     await assertCliSession(opened.host, opened.driver, flags, ctx);
     const target = dbTarget(flags, ctx.env);
     const wormSchema = await opened.store.hasWormSchema();
+    if (name === "worm.restore") {
+      if (flags.positional.length > 1) {
+        throw new CliError("E_CLI_ARGS", "worm restore accepts at most one manifest id positional", 2);
+      }
+      const manifestId = flagString(flags, "manifest-id") ?? flags.positional[0];
+      if (!manifestId) throw new CliError("E_CLI_ARGS", "worm restore requires a manifest id", 2);
+      const requestedBookId = flagString(flags, "book-id");
+      const requestedCompanyId = flagString(flags, "company-id");
+      const existingBook = await opened.store.getBook(requestedBookId, requestedCompanyId).catch(() => null);
+      const adminCompanyId = existingBook?.companyId ?? requestedCompanyId ?? "default";
+      await authorizeGl(opened.host, opened.driver, flags, ctx, "backup:run", adminCompanyId);
+      return planOnlyEnvelope({
+        command: name,
+        planPrecision: "estimated",
+        planMechanism: "suppressed_exec",
+        actions: [{ action: "restore_worm_epoch", target: manifestId, summary: "plan WORM restore without S3, filesystem or DB side effects" }],
+        plan: {
+          engine: target.engine,
+          manifestId,
+          companyId: adminCompanyId,
+          bookId: existingBook?.id ?? requestedBookId ?? null,
+          wormSchema,
+          replay: flagBool(flags, "replay"),
+        },
+        sideEffectsSuppressed: opened.sideEffects ?? [],
+      });
+    }
+    const wormAction = name === "worm.verify" || name === "worm.export-proof"
+      ? "worm:verify"
+      : name === "worm.backup"
+        ? "backup:run"
+        : "worm:configure";
+    const { book, companyId } = await resolveAuthorizedBook(opened.host, opened, flags, ctx, wormAction);
+    if (name === "worm.sync") {
+      await authorizeGl(opened.host, opened.driver, flags, ctx, "worm:configure", companyId);
+    }
+    if (name === "worm.verify") {
+      const modeRaw = flagString(flags, "mode");
+      if (modeRaw && modeRaw !== "s3-only" && modeRaw !== "db-vs-s3") {
+        throw new CliError("E_CLI_ARGS", "worm verify --mode must be s3-only or db-vs-s3", 2);
+      }
+    }
     const action =
       name === "worm.sync" ? "flush_worm_outbox"
         : name === "worm.verify" ? "verify_worm_chain"
           : name === "worm.export-proof" ? "export_worm_proof"
-            : name === "worm.backup" ? "backup_worm_epoch"
-              : "restore_worm_epoch";
+            : "backup_worm_epoch";
     return planOnlyEnvelope({
       command: name,
       planPrecision: "estimated",
@@ -810,12 +852,15 @@ async function runGlWormPlan(
         engine: target.engine,
         dbExists: target.engine === "postgres" || Boolean(target.path && existsSync(target.path)),
         wormSchema,
+        companyId,
+        bookId: book.id,
         mode: flagString(flags, "mode") ?? null,
         txGuid: flagString(flags, "tx-guid") ?? null,
         outDir: flagString(flags, "out-dir") ?? null,
         granularity: flagString(flags, "granularity") ?? null,
       },
       sideEffectsSuppressed: opened.sideEffects ?? [],
+    });
     });
   } finally {
     await opened.driver.close();

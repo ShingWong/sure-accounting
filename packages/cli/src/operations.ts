@@ -70,17 +70,25 @@ export async function runOperationsCommand(name: string, flags: Flags, ctx: Cont
   const opened = await openHost(flags, ctx, { dryRun: true });
   try {
     if (entry.dryRunMode === "plan_only") {
-      if ((name === "demo.reset" || name === "demo.remove") && !flagBool(flags, "yes")) {
-        throw new CliError("E_CLI_ARGS", `${name.replace(".", " ")} requires --yes confirmation`, 2);
-      }
-      return planOnlyEnvelope({
-        command: name,
-        planPrecision: "deterministic",
-        planMechanism: "suppressed_exec",
-        actions: [{ action: name, target: "example-company", summary: "validate and plan demo operation without mutation" }],
-        plan: { result: { command: name, companyId: "example-company", wouldMutate: true } },
-        sideEffectsSuppressed: opened.sideEffects ?? [],
+      const envelope = await opened.driver.withTransaction(async () => {
+        await assertCliSession(opened.host, opened.driver, flags, ctx);
+        const adminAuth = await assertCliGlobalAdmin(opened.host, opened.driver, flags, ctx, "demo administration");
+        if ((name === "demo.reset" || name === "demo.remove") && !flagBool(flags, "yes")) {
+          throw new CliError("E_CLI_ARGS", `${name.replace(".", " ")} requires --yes confirmation`, 2);
+        }
+        return planOnlyEnvelope({
+          command: name,
+          planPrecision: "deterministic",
+          planMechanism: "suppressed_exec",
+          actions: [{ action: name, target: "example-company", summary: "validate and plan demo operation without mutation" }],
+          plan: {
+            result: { command: name, companyId: "example-company", wouldMutate: true },
+            actorId: adminAuth?.identity.id ?? null,
+          },
+          sideEffectsSuppressed: opened.sideEffects ?? [],
+        });
       });
+      return envelope;
     }
     const preview = await opened.driver.withTransaction(async () =>
       runOperationsCommandInner(name, flags, ctx, opened),
