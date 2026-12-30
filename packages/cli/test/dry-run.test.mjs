@@ -44,7 +44,18 @@ function agentCli(envelope, env = {}) {
 function cliTarget(engine, pathOrSchema) {
   if (engine === "postgres") {
     const base = process.env.SURE_ACCOUNTING_TEST_PGURL ?? process.env.PGURL ?? process.env.DATABASE_URL;
-    const url = new URL(base);
+    let url;
+    if (base) {
+      url = new URL(base);
+    } else {
+      const host = process.env.PGHOST ?? "localhost";
+      const port = process.env.PGPORT ?? "5432";
+      const db = process.env.PGDATABASE ?? "postgres";
+      const user = process.env.PGUSER ? encodeURIComponent(process.env.PGUSER) : "";
+      const pass = process.env.PGPASSWORD ? `:${encodeURIComponent(process.env.PGPASSWORD)}` : "";
+      const auth = user ? `${user}${pass}@` : "";
+      url = new URL(`postgres://${auth}${host}:${port}/${encodeURIComponent(db)}`);
+    }
     url.searchParams.set("options", `-c search_path=${pathOrSchema}`);
     return { args: { engine: "postgres" }, env: { SURE_ACCOUNTING_DB_URL: url.toString() } };
   }
