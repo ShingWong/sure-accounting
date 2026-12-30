@@ -664,18 +664,14 @@ export class AccountingStore {
     this.dryRunCollector?.({ kind, action, ...(detail !== undefined ? { detail } : {}) });
   }
 
-  private suppressDryRunWormArchival(companyId: string, bookId: string): boolean {
-    if (!this.dryRunCollector) return false;
-    if (!this.dryRunWormRecorded) {
-      this.dryRunWormRecorded = true;
-      this.recordDryRunSideEffect("worm", "archive_suppressed", `company=${companyId} book=${bookId}`);
-    }
-    return true;
+  private recordDryRunWormSuppressed(companyId: string, bookId: string): void {
+    if (!this.dryRunCollector || this.dryRunWormRecorded) return;
+    this.dryRunWormRecorded = true;
+    this.recordDryRunSideEffect("worm", "archive_suppressed", `company=${companyId} book=${bookId}`);
   }
 
-  private wormRuntime(): WormRuntime {
-    if (this.dryRunCollector) {
-      this.suppressDryRunWormArchival("scope", "scope");
+  private wormRuntime(readOnlyInspection = false): WormRuntime {
+    if (this.dryRunCollector && !readOnlyInspection) {
       return {
         driver: this.driver,
         options: { ...(this.wormOptions ?? {}), enabled: false },
@@ -713,7 +709,18 @@ export class AccountingStore {
     bookId: string,
     executor?: StoreExecutor,
   ): Promise<{ worm: typeof import("./worm.js"); config: ResolvedWormConfig } | null> {
-    if (this.suppressDryRunWormArchival(companyId, bookId)) return null;
+    if (this.dryRunCollector) {
+      if (!executor && !(await this.hasWormTables())) return null;
+      const worm = await import("./worm.js");
+      // Inspect configuration with an inert read-only runtime; no keys, store
+      // or archive I/O occurs in buildResolvedConfig.
+      const config = executor
+        ? await worm.resolveWormConfigWithExecutor(executor, this.wormRuntime(true), companyId, bookId)
+        : await worm.resolveWormConfig(this.wormRuntime(true), companyId, bookId);
+      if (!config.enabled) return null;
+      this.recordDryRunWormSuppressed(companyId, bookId);
+      return null;
+    }
     if (executor) {
       // Callers must have verified worm schema presence outside the
       // transaction; probing a missing table inside PostgreSQL would abort
@@ -729,8 +736,45 @@ export class AccountingStore {
     }
     if (!(await this.hasWormTables())) return null;
     const worm = await import("./worm.js");
-    const config = await worm.resolveWormConfig(this.wormRuntime(), companyId, bookId);
+    const config = await this.resolveWormConfigPlain(worm, this.wormRuntime(), companyId, bookId);
     return { worm, config };
+  }
+
+  /** Dry-run-aware wrapper used by store methods that resolve WORM config directly. */
+  private async resolveWormConfigWithExecutor(
+    worm: typeof import("./worm.js"),
+    executor: StoreExecutor,
+    runtime: WormRuntime,
+    companyId: string,
+    bookId: string,
+  ): Promise<ResolvedWormConfig> {
+    if (!this.dryRunCollector) {
+      return worm.resolveWormConfigWithExecutor(executor, runtime, companyId, bookId);
+    }
+    const config = await worm.resolveWormConfigWithExecutor(executor, this.wormRuntime(true), companyId, bookId);
+    if (config.enabled) {
+      this.recordDryRunWormSuppressed(companyId, bookId);
+      return { ...config, enabled: false };
+    }
+    return config;
+  }
+
+  /** Dry-run-aware wrapper for direct resolveWormConfig calls. */
+  private async resolveWormConfigPlain(
+    worm: typeof import("./worm.js"),
+    runtime: WormRuntime,
+    companyId: string,
+    bookId: string,
+  ): Promise<ResolvedWormConfig> {
+    if (!this.dryRunCollector) {
+      return worm.resolveWormConfig(runtime, companyId, bookId);
+    }
+    const config = await worm.resolveWormConfig(this.wormRuntime(true), companyId, bookId);
+    if (config.enabled) {
+      this.recordDryRunWormSuppressed(companyId, bookId);
+      return { ...config, enabled: false };
+    }
+    return config;
   }
 
   /** @internal Used by companion modules (COA) to append an event inside their transaction. */
@@ -776,7 +820,22 @@ export class AccountingStore {
   }
 
   async flushStrictWorm(companyId: string, bookId: string): Promise<void> {
-    if (this.suppressDryRunWormArchival(companyId, bookId)) return;
+    if (this.dryRunCollector) {
+      if (await this.hasWormTables()) {
+        const worm = await import("./worm.js");
+        const config = await this.resolveWormConfigWithExecutor(worm, 
+          this.driver,
+          this.wormRuntime(true),
+          companyId,
+          bookId,
+        );
+        if (config.enabled) {
+          this.recordDryRunWormSuppressed(companyId, bookId);
+          return;
+        }
+      }
+      return;
+    }
     const worm = await import("./worm.js");
     await worm.flushPendingWorm(this.wormRuntime(), { companyId, bookId });
   }
@@ -2220,7 +2279,7 @@ export class AccountingStore {
         let wormContext: { worm: typeof import("./worm.js"); config: ResolvedWormConfig } | null = null;
         if (hasWorm) {
           const worm = await import("./worm.js");
-          const config = await worm.resolveWormConfigWithExecutor(
+          const config = await this.resolveWormConfigWithExecutor(worm, 
             tx,
             this.wormRuntime(),
             companyId,
@@ -2329,7 +2388,7 @@ export class AccountingStore {
     let wormContext: { worm: typeof import("./worm.js"); config: ResolvedWormConfig } | null = null;
     if (options.wormSchema) {
       const worm = await import("./worm.js");
-      const config = await worm.resolveWormConfigWithExecutor(
+      const config = await this.resolveWormConfigWithExecutor(worm, 
         tx,
         this.wormRuntime(),
         companyId,
@@ -2736,7 +2795,7 @@ export class AccountingStore {
       let wormContext: { worm: typeof import("./worm.js"); config: ResolvedWormConfig } | null = null;
       if (hasWorm) {
         const worm = await import("./worm.js");
-        const config = await worm.resolveWormConfigWithExecutor(
+        const config = await this.resolveWormConfigWithExecutor(worm, 
           tx,
           this.wormRuntime(),
           existing.companyId,
@@ -2938,7 +2997,7 @@ export class AccountingStore {
         let wormContext: { worm: typeof import("./worm.js"); config: ResolvedWormConfig } | null = null;
         if (hasWorm) {
           const worm = await import("./worm.js");
-          const config = await worm.resolveWormConfigWithExecutor(
+          const config = await this.resolveWormConfigWithExecutor(worm, 
             tx,
             this.wormRuntime(),
             original.companyId,
@@ -3033,7 +3092,7 @@ export class AccountingStore {
     let strictWorm = false;
     if (hasWorm) {
       const worm = await import("./worm.js");
-      const config = await worm.resolveWormConfig(this.wormRuntime(), existing.companyId, existing.bookId);
+      const config = await this.resolveWormConfigPlain(worm, this.wormRuntime(), existing.companyId, existing.bookId);
       if (config.enabled) {
         await this.driver.withTransaction(async (tx) => {
           const ph = (index: number) => placeholderFor(tx as never, index);
@@ -3474,7 +3533,7 @@ export class AccountingStore {
               wormContext = null;
             } else {
               const worm = await import("./worm.js");
-              const config = await worm.resolveWormConfigWithExecutor(
+              const config = await this.resolveWormConfigWithExecutor(worm, 
                 tx,
                 this.wormRuntime(),
                 bookCompanyId,
@@ -3743,7 +3802,7 @@ export class AccountingStore {
       let wormContext: { worm: typeof import("./worm.js"); config: ResolvedWormConfig } | null = null;
       if (hasWorm) {
         const worm = await import("./worm.js");
-        const config = await worm.resolveWormConfigWithExecutor(
+        const config = await this.resolveWormConfigWithExecutor(worm, 
           tx,
           this.wormRuntime(),
           currentPeriod.companyId,
@@ -3865,7 +3924,7 @@ export class AccountingStore {
       let wormContext: { worm: typeof import("./worm.js"); config: ResolvedWormConfig } | null = null;
       if (hasWorm) {
         const worm = await import("./worm.js");
-        const config = await worm.resolveWormConfigWithExecutor(
+        const config = await this.resolveWormConfigWithExecutor(worm, 
           tx,
           this.wormRuntime(),
           period.companyId,
@@ -4703,7 +4762,7 @@ export class AccountingStore {
           "WORM policy requires the multi-company module and an existing companies row",
         );
       }
-      previous = await worm.resolveWormConfigWithExecutor(tx, this.wormRuntime(), companyId, book.id);
+      previous = await this.resolveWormConfigWithExecutor(worm, tx, this.wormRuntime(), companyId, book.id);
       const columns: string[] = [];
       const params: Array<string | number | boolean | null> = [];
       const set = (column: string, value: string | number | boolean | null): void => {
@@ -4759,7 +4818,7 @@ export class AccountingStore {
           );
         }
       }
-      updated = await worm.resolveWormConfigWithExecutor(tx, this.wormRuntime(), companyId, book.id);
+      updated = await this.resolveWormConfigWithExecutor(worm, tx, this.wormRuntime(), companyId, book.id);
       const summary = (config: ResolvedWormConfig) => ({
         enabled: config.enabled,
         mode: config.mode,
@@ -4808,7 +4867,7 @@ export class AccountingStore {
   async rotateWormSigningKey(scope: { companyId?: string; bookId?: string } = {}): Promise<Record<string, unknown>> {
     const resolved = await this.resolveWormBookScope(scope);
     const worm = await import("./worm.js");
-    const config = await worm.resolveWormConfig(this.wormRuntime(), resolved.companyId, resolved.bookId);
+    const config = await this.resolveWormConfigPlain(worm, this.wormRuntime(), resolved.companyId, resolved.bookId);
     if (!config.enabled) throw new AccountingError("E_WORM_BACKUP_FAILED", "WORM is not enabled for this company");
     let event: { id: string; seqNo: number; entryHash: string } | null = null;
     let strictFlush = false;

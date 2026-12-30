@@ -951,6 +951,9 @@ async function commandDbMigrate(flags: Flags, ctx: Context): Promise<Record<stri
     const dbExists = filePath ? existsSync(filePath) : target.engine === "postgres";
     if (!dbExists) {
       const rendered = host.renderSchema(engine, moduleSelection);
+      const warnings = rendered.optionalModules.length > 0
+        ? [`optional-module table DDL is resolved from the module registry at apply time: ${rendered.optionalModules.join(", ")}`]
+        : [];
       return planOnlyEnvelope({
         command: "db.migrate",
         planPrecision: "estimated",
@@ -968,7 +971,9 @@ async function commandDbMigrate(flags: Flags, ctx: Context): Promise<Record<stri
           pendingStatements: rendered.statements.length,
           statements: rendered.statements,
           modules: rendered.modules,
+          optionalModules: rendered.optionalModules,
         },
+        warnings,
       });
     }
     const driver = await host.openDriver({
@@ -980,6 +985,9 @@ async function commandDbMigrate(flags: Flags, ctx: Context): Promise<Record<stri
     try {
       const status = await host.schemaStatus(driver, moduleSelection);
       const rendered = host.renderSchema(engine, moduleSelection);
+      const warnings = rendered.optionalModules.length > 0
+        ? [`optional-module table DDL is resolved from the module registry at apply time: ${rendered.optionalModules.join(", ")}`]
+        : [];
       return planOnlyEnvelope({
         command: "db.migrate",
         planPrecision: "estimated",
@@ -996,7 +1004,9 @@ async function commandDbMigrate(flags: Flags, ctx: Context): Promise<Record<stri
           pendingTables: status.missingTables,
           pendingStatements: rendered.statements.length,
           modules: rendered.modules,
+          optionalModules: rendered.optionalModules,
         },
+        warnings,
       });
     } finally {
       await driver.close();

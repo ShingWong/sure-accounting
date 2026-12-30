@@ -126,10 +126,8 @@ const planOnly: Record<string, PlanSpec> = {
   "demo.reset": { planPrecision: "deterministic", planMechanism: "suppressed_exec", declaredSideEffects: ["db.delete", "db.write", "audit.write"] },
   "demo.remove": { planPrecision: "deterministic", planMechanism: "suppressed_exec", declaredSideEffects: ["db.delete", "audit.write"] },
   "invoice.email": { planPrecision: "estimated", planMechanism: "pure_plan", declaredSideEffects: ["mail.smtp", "worm.archive", "audit.write"] },
-  "js-not-used": { planPrecision: "deterministic", planMechanism: "pure_plan", declaredSideEffects: [] },
   "gnucash.import": { planPrecision: "deterministic", planMechanism: "pure_plan", declaredSideEffects: ["filesystem.read", "db.write", "transactions.import"] },
   "gnucash.export": { planPrecision: "deterministic", planMechanism: "pure_plan", declaredSideEffects: ["filesystem.write", "filesystem.read"] },
-  "report.write": { planPrecision: "deterministic", planMechanism: "pure_plan", declaredSideEffects: ["filesystem.write", "documents.render"] },
   "bank.import": { planPrecision: "deterministic", planMechanism: "pure_plan", declaredSideEffects: ["filesystem.read", "db.write"] },
   "worm.sync": { planPrecision: "estimated", planMechanism: "suppressed_exec", declaredSideEffects: ["worm.archive", "s3.write", "db.write"] },
   "worm.verify": { planPrecision: "estimated", planMechanism: "pure_plan", declaredSideEffects: ["s3.read", "worm.verify"] },
@@ -143,11 +141,10 @@ const planOnly: Record<string, PlanSpec> = {
   "ai.anomalies": { planPrecision: "estimated", planMechanism: "suppressed_exec", declaredSideEffects: ["llm.call", "db.write"] },
   "ai.qa": { planPrecision: "estimated", planMechanism: "suppressed_exec", declaredSideEffects: ["llm.call", "http.call"] },
   "ai.checklist": { planPrecision: "estimated", planMechanism: "pure_plan", declaredSideEffects: ["db.read"] },
-  serve: { planPrecision: "estimated", planMechanism: "pure_plan", declaredSideEffects: ["http.listen", "db.read", "schema.check"] },
 };
 
 // Commands whose flags/paths can write output files or read untrusted files.
-const planOnlyNames = Object.keys(planOnly).filter((name) => name !== "js-not-used" && name !== "report.write");
+const planOnlyNames = Object.keys(planOnly);
 // `report --out` writes a document file; planner must not write it.
 planOnlyNames.push("report");
 
@@ -156,35 +153,50 @@ for (const command of readNoop) {
   entries[command] = Object.freeze({
     command,
     dryRunMode: "read_noop",
-    declaredSideEffects: command === "doctor" ? ["db.read", "schema.check"] : command.startsWith("report") ? ["documents.render"] : ["db.read"],
+    declaredSideEffects: command === "help.schema" ? [] : command === "doctor" ? ["db.read", "schema.check"] : ["db.read"],
   });
 }
+const auditWriteCommands = new Set([
+  "company.create", "branding.set", "branding.logo", "branding.clear-logo", "coa.apply",
+  "account.add", "account.update", "account.archive", "journal.draft", "journal.update", "journal.approve",
+  "journal.post", "journal.reverse", "journal.void", "customer.add", "customer.update", "customer.archive",
+  "vendor.add", "vendor.update", "vendor.archive", "invoice.create", "invoice.update", "invoice.approve",
+  "invoice.post", "invoice.void", "bill.create", "bill.update", "bill.approve", "bill.post", "bill.void",
+  "payment.apply", "payment-batch.create", "payment-batch.approve", "payment-batch.post", "bank.rule.add",
+  "bank.match", "bank.reconcile", "bank.session.start", "bank.session.complete", "fx.rate.set", "fx.revalue",
+  "fx.realized", "dimension.cost-center.add", "dimension.job.add", "dimension.tag", "budget.create",
+  "budget.amount.set", "scheduled.create", "scheduled.run", "scheduled.pause", "scheduled.resume",
+  "period.open", "period.close", "period.soft-close", "period.hard-close", "period.year-end-close",
+  "ai.approve", "ai.reject",
+]);
+const wormArchiveCommands = new Set([
+  "journal.post", "journal.reverse", "invoice.post", "bill.post", "payment.apply", "payment-batch.post",
+  "period.open", "period.close", "period.soft-close", "period.hard-close", "period.year-end-close",
+  "coa.apply", "company.create", "account.add", "account.update", "account.archive",
+]);
 for (const [command, tables] of Object.entries(rollbackTx)) {
+  const effects = ["db.write"];
+  if (auditWriteCommands.has(command)) effects.push("audit.write");
+  if (wormArchiveCommands.has(command)) effects.push("worm.archive");
+  if (command === "branding.logo") effects.push("filesystem.read");
   entries[command] = Object.freeze({
     command,
     dryRunMode: "rollback_tx",
-    declaredSideEffects: command === "journal.post" ? ["db.write", "worm.archive", "audit.write"] : ["db.write"],
+    declaredSideEffects: effects,
     targetTables: tables,
   });
 }
 for (const command of planOnlyNames) {
-  const spec = planOnly[command] ?? planOnly["report.write"]!;
+  const spec = command === "report"
+    ? { planPrecision: "deterministic" as const, planMechanism: "pure_plan" as const, declaredSideEffects: ["filesystem.write", "documents.render"] }
+    : planOnly[command]!;
   entries[command] = Object.freeze({ command, dryRunMode: "plan_only", ...spec });
 }
-// bank.import is in rollback list? ensure plan_only wins
-entries["bank.import"] = Object.freeze({ command: "bank.import", dryRunMode: "plan_only", ...planOnly["bank.import"]! });
-entries["report"] = Object.freeze({ command: "report", dryRunMode: "plan_only", ...planOnly["report.write"]! });
-entries["serve"] = Object.freeze({ command: "serve", dryRunMode: "preflight", ...planOnly.serve! });
-
-// Explicitly audit the remaining scheduled/ai/misc commands that are not in
-// the compact lists above (kept explicit for reviewer traceability).
-const explicitPlanOnly: Record<string, PlanSpec> = {
-  "ai.mail.ingest": { planPrecision: "estimated", planMechanism: "suppressed_exec", declaredSideEffects: ["filesystem.read", "mail.read", "llm.call", "db.write"] },
-  "bank.import": { planPrecision: "deterministic", planMechanism: "pure_plan", declaredSideEffects: ["filesystem.read", "db.write"] },
-};
-for (const [command, spec] of Object.entries(explicitPlanOnly)) {
-  entries[command] = Object.freeze({ command, dryRunMode: "plan_only", ...spec });
-}
+entries["serve"] = Object.freeze({
+  command: "serve",
+  dryRunMode: "preflight",
+  declaredSideEffects: ["http.listen", "db.read", "schema.check"],
+});
 
 export const DRY_RUN_INVENTORY: Readonly<Record<string, DryRunInventoryEntry>> = Object.freeze(entries);
 

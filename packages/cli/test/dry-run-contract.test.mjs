@@ -2,12 +2,11 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { randomBytes, randomUUID } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { DatabaseSync } from "node:sqlite";
 import {
   openDriver,
   initCoreBook,
@@ -26,12 +25,6 @@ import {
   assertRollbackTxEligible,
   DryRunRollbackSentinel,
 } from "../dist/dry-run.js";
-
-if (!process.env.SURE_ACCOUNTING_WORM_SIMULATOR) process.env.SURE_ACCOUNTING_WORM_SIMULATOR = "memory";
-if (!process.env.SURE_ACCOUNTING_WORM_BUCKET) process.env.SURE_ACCOUNTING_WORM_BUCKET = "dry-run-test-bucket";
-if (!process.env.SURE_ACCOUNTING_WORM_KEY_DIR) {
-  process.env.SURE_ACCOUNTING_WORM_KEY_DIR = join(mkdtempSync(join(tmpdir(), "sure-acc-dryrun-keys-")), "keys");
-}
 
 const here = dirname(fileURLToPath(import.meta.url));
 const pkg = resolve(here, "..");
@@ -65,6 +58,9 @@ function pgUrlForSchema(schema) {
 
 async function createTarget(engine, t) {
   const dir = mkdtempSync(join(tmpdir(), `sure-acc-dryrun-${engine}-`));
+  process.env.SURE_ACCOUNTING_WORM_SIMULATOR = "memory";
+  process.env.SURE_ACCOUNTING_WORM_BUCKET = "dry-run-test-bucket";
+  process.env.SURE_ACCOUNTING_WORM_KEY_DIR = join(dir, "keys");
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   let admin;
   let schema;
@@ -229,6 +225,53 @@ test("sequence guard detects synthetic sequence tables and rejects rollback_tx",
   }
 });
 
+test("createDryRunDriver fails closed outside transactions and when outer rollback is swallowed", async (t) => {
+  const target = await createTarget("sqlite", t);
+  const driver = await target.open();
+  try {
+    await driver.execute("CREATE TABLE dry_guard (id TEXT PRIMARY KEY)");
+    const dry = createDryRunDriver(driver);
+    const before = await snapshotLogicalDbState(driver);
+    await assert.rejects(
+      () => dry.execute("INSERT INTO dry_guard (id) VALUES ('forbidden')"),
+      (error) => error?.code === "E_CLI_FAILED",
+    );
+    await assert.rejects(
+      () => dry.schemaVersion(99),
+      (error) => error?.code === "E_CLI_FAILED",
+    );
+    assert.equal(typeof (await dry.schemaVersion()), "number");
+    assert.deepEqual(await snapshotLogicalDbState(driver), before);
+  } finally {
+    await driver.close().catch(() => {});
+  }
+  let positional = 0;
+  const fakeBase = {
+    engineName: "sqlite",
+    bindingName: "fake-swallow",
+    async query() { return []; },
+    async execute() { return { affectedRows: 0, insertId: null }; },
+    async withTransaction(fn) {
+      const tx = {
+        engineName: "sqlite",
+        bindingName: "fake-swallow",
+        async query() { return []; },
+        async execute() { return { affectedRows: 0, insertId: null }; },
+      };
+      try { await fn(tx); } catch { /* deliberately swallow rollback sentinel */ }
+      positional += 1;
+    },
+    async schemaVersion() { return 0; },
+    async close() { /* no-op */ },
+  };
+  const swallowed = createDryRunDriver(fakeBase);
+  await assert.rejects(
+    () => swallowed.withTransaction(async () => "preview"),
+    (error) => error?.code === "E_CLI_FAILED",
+  );
+  assert.equal(positional, 1);
+});
+
 for (const engine of ENGINES) {
   test(`${engine}: createDryRunDriver nested savepoints roll back outer transaction and preserve logical state/sequences`, async (t) => {
     const target = await createTarget(engine, t);
@@ -286,7 +329,8 @@ for (const engine of ENGINES) {
     assert.equal(dry.rolledBack, true);
     assert.ok(Array.isArray(dry.sideEffectsSuppressed));
     assert.ok(dry.sideEffectsSuppressed.some((entry) => entry.kind === "worm" && entry.action === "archive_suppressed"));
-    assert.ok(dry.preview?.transaction?.id === draft.id || dry.preview?.transaction?.status === "posting_pending_worm" || dry.preview?.transaction?.status === "posted");
+    assert.equal(dry.preview?.transaction?.id, draft.id);
+    assert.ok(dry.preview?.transaction?.status === "posted" || dry.preview?.transaction?.status === "posting_pending_worm");
     const after = await snapshot(target);
     assert.deepEqual(after, before);
 
@@ -477,6 +521,42 @@ for (const engine of ENGINES) {
     assert.equal(dry.plan.command, "gnucash.import");
     assert.ok(Array.isArray(dry.plan.actions) && dry.plan.actions.length > 0);
     assert.equal(dry.plan.format, "xml");
+    const after = await snapshot(target);
+    assert.deepEqual(after, before);
+  });
+}
+
+for (const engine of ENGINES) {
+  test(`${engine}: journal.post --dry-run works on profile simple with no WORM false positive`, async (t) => {
+    const target = await createTarget(engine, t);
+    if (!target) return;
+    const seeded = await withDriverOpened(target, async (driver) => {
+      const init = await initCoreBook(driver, { bookName: "Simple Dry Run", baseCurrency: "USD" });
+      const store = createAccountingStore(driver);
+      const cash = await store.createAccount({ bookId: init.bookId, companyId: init.companyId, code: "1010", name: "Cash", accountType: "BANK", commodityId: init.baseCurrencyId });
+      const revenue = await store.createAccount({ bookId: init.bookId, companyId: init.companyId, code: "4020", name: "Revenue", accountType: "INCOME", commodityId: init.baseCurrencyId });
+      const draft = await store.createTransaction({
+        bookId: init.bookId,
+        companyId: init.companyId,
+        currencyId: init.baseCurrencyId,
+        postDate: "2026-01-15",
+        description: "Simple dry-run draft",
+        status: "draft",
+        createdBy: "maker",
+        splits: [
+          { accountId: cash.id, valueNum: 100n, valueDenom: 100n },
+          { accountId: revenue.id, valueNum: -100n, valueDenom: 100n },
+        ],
+      });
+      return { draftId: draft.id };
+    });
+    const before = await snapshot(target);
+    const dry = ok(runAgent(target, "journal.post", { id: seeded.draftId, "dry-run": true }), "simple journal.post --dry-run");
+    assert.equal(dry.dryRun, true);
+    assert.equal(dry.dryRunMode, "rollback_tx");
+    assert.equal(dry.rolledBack, true);
+    assert.equal(dry.preview?.transaction?.id, seeded.draftId);
+    assert.ok(!dry.sideEffectsSuppressed.some((entry) => entry.kind === "worm"));
     const after = await snapshot(target);
     assert.deepEqual(after, before);
   });

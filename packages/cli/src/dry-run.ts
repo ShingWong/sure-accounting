@@ -124,7 +124,27 @@ export function createDryRunDriver(base: StoreDriver, collector?: DryRunCollecto
     collector?.(entry);
   };
   const context = new DryRunTransactionContext(record);
-  let outer = false;
+  let txDepth = 0;
+  let microSeq = 0;
+
+  async function atDepth1<T>(fn: () => Promise<T>): Promise<T> {
+    if (base.engineName !== "postgres" || txDepth !== 1) return fn();
+    const sp = `dry_micro_${++microSeq}`;
+    await context.execute(`SAVEPOINT ${sp}`);
+    try {
+      const result = await fn();
+      await context.execute(`RELEASE SAVEPOINT ${sp}`);
+      return result;
+    } catch (error) {
+      try {
+        await context.execute(`ROLLBACK TO SAVEPOINT ${sp}`);
+        await context.execute(`RELEASE SAVEPOINT ${sp}`);
+      } catch {
+        // Preserve the original statement error.
+      }
+      throw error;
+    }
+  }
 
   const facade: DryRunDriver = {
     engineName: base.engineName,
@@ -132,16 +152,19 @@ export function createDryRunDriver(base: StoreDriver, collector?: DryRunCollecto
     context,
     get sideEffects() { return sideEffects; },
     async query<T extends Record<string, unknown> = Record<string, unknown>>(sql: string, params: readonly StoreValue[] = []): Promise<T[]> {
-      if (outer) return context.query<T>(sql, params);
-      return base.query<T>(sql, params);
+      if (txDepth === 0) return base.query<T>(sql, params);
+      return atDepth1(() => context.query<T>(sql, params));
     },
     async execute(sql: string, params: readonly StoreValue[] = []): Promise<StoreExecuteResult> {
-      if (outer) return context.execute(sql, params);
-      return base.execute(sql, params);
+      if (txDepth === 0) {
+        throw new CliError("E_CLI_FAILED", "dry-run driver forbids execute() outside an active rollback transaction", 1);
+      }
+      return atDepth1(() => context.execute(sql, params));
     },
     async withTransaction<T>(fn: (tx: StoreTransaction) => Promise<T> | T): Promise<T> {
-      if (outer) {
+      if (txDepth >= 1) {
         const sp = await context.savepoint();
+        txDepth += 1;
         try {
           const result = await fn(facade as unknown as StoreTransaction);
           await context.releaseSavepoint(sp);
@@ -150,47 +173,57 @@ export function createDryRunDriver(base: StoreDriver, collector?: DryRunCollecto
           await context.rollbackToSavepoint(sp);
           await context.releaseSavepoint(sp).catch(() => undefined);
           throw error;
+        } finally {
+          txDepth -= 1;
         }
       }
       let preview: T | undefined;
       let sentinel = false;
       try {
         await base.withTransaction(async (tx) => {
-          outer = true;
+          txDepth = 1;
           context.bind(tx);
           try {
             preview = await fn(facade as unknown as StoreTransaction);
             throw new DryRunRollbackSentinel();
           } finally {
-            // Keep the transaction bound until base.withTransaction handles the
-            // sentinel/error and rolls back.
+            txDepth = 0;
+            context.unbind();
           }
         });
       } catch (error) {
         if (error instanceof DryRunRollbackSentinel) sentinel = true;
         else throw error;
-      } finally {
-        outer = false;
-        context.unbind();
       }
-      if (sentinel) return preview as T;
+      if (!sentinel) {
+        throw new CliError("E_CLI_FAILED", "dry-run outer transaction did not roll back", 1);
+      }
       return preview as T;
     },
     async schemaVersion(version?: number): Promise<number> {
-      if (outer) {
-        const doc = loadDocument();
-        if (version === undefined) {
-          return readSchemaVersion(context as unknown as StoreTransaction, base.engineName, doc);
+      if (txDepth === 0) {
+        if (version !== undefined) {
+          throw new CliError(
+            "E_CLI_FAILED",
+            "dry-run driver forbids schemaVersion() writes outside an active rollback transaction",
+            1,
+          );
         }
-        return writeSchemaVersion(
+        return base.schemaVersion();
+      }
+      const doc = loadDocument();
+      if (version === undefined) {
+        return atDepth1(() => readSchemaVersion(context as unknown as StoreTransaction, base.engineName, doc));
+      }
+      return atDepth1(() =>
+        writeSchemaVersion(
           context as unknown as StoreTransaction,
           base.engineName,
           base.bindingName,
           version,
           doc,
-        );
-      }
-      return version === undefined ? base.schemaVersion() : base.schemaVersion(version);
+        ),
+      );
     },
     close: () => base.close(),
   };

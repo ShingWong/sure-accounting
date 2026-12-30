@@ -23,115 +23,115 @@ It is the Stage D0 planning baseline only; universal CLI flag wiring is D1.
 
 | Command | dryRunMode | planPrecision | planMechanism | declaredSideEffects |
 |---|---|---|---|---|
-| `account.add` | rollback_tx | — | — | db.write |
-| `account.archive` | rollback_tx | — | — | db.write |
+| `account.add` | rollback_tx | — | — | db.write, audit.write, worm.archive |
+| `account.archive` | rollback_tx | — | — | db.write, audit.write, worm.archive |
 | `account.list` | read_noop | — | — | db.read |
 | `account.tree` | read_noop | — | — | db.read |
-| `account.update` | rollback_tx | — | — | db.write |
+| `account.update` | rollback_tx | — | — | db.write, audit.write, worm.archive |
 | `ai.anomalies` | plan_only | estimated | suppressed_exec | llm.call, db.write |
-| `ai.approve` | rollback_tx | — | — | db.write |
+| `ai.approve` | rollback_tx | — | — | db.write, audit.write |
 | `ai.categorize` | plan_only | estimated | suppressed_exec | llm.call, db.write |
 | `ai.checklist` | plan_only | estimated | pure_plan | db.read |
 | `ai.ingest` | plan_only | estimated | suppressed_exec | filesystem.read, llm.call, db.write, worm.archive |
 | `ai.mail.ingest` | plan_only | estimated | suppressed_exec | filesystem.read, mail.read, llm.call, db.write |
 | `ai.proposals` | read_noop | — | — | db.read |
 | `ai.qa` | plan_only | estimated | suppressed_exec | llm.call, http.call |
-| `ai.reject` | rollback_tx | — | — | db.write |
+| `ai.reject` | rollback_tx | — | — | db.write, audit.write |
 | `bank.import` | plan_only | deterministic | pure_plan | filesystem.read, db.write |
-| `bank.match` | rollback_tx | — | — | db.write |
-| `bank.reconcile` | rollback_tx | — | — | db.write |
-| `bank.rule.add` | rollback_tx | — | — | db.write |
+| `bank.match` | rollback_tx | — | — | db.write, audit.write |
+| `bank.reconcile` | rollback_tx | — | — | db.write, audit.write |
+| `bank.rule.add` | rollback_tx | — | — | db.write, audit.write |
 | `bank.rule.list` | read_noop | — | — | db.read |
-| `bank.session.complete` | rollback_tx | — | — | db.write |
-| `bank.session.start` | rollback_tx | — | — | db.write |
+| `bank.session.complete` | rollback_tx | — | — | db.write, audit.write |
+| `bank.session.start` | rollback_tx | — | — | db.write, audit.write |
 | `bank.statement.get` | read_noop | — | — | db.read |
 | `bank.statement.list` | read_noop | — | — | db.read |
-| `bill.approve` | rollback_tx | — | — | db.write |
-| `bill.create` | rollback_tx | — | — | db.write |
+| `bill.approve` | rollback_tx | — | — | db.write, audit.write |
+| `bill.create` | rollback_tx | — | — | db.write, audit.write |
 | `bill.list` | read_noop | — | — | db.read |
-| `bill.post` | rollback_tx | — | — | db.write |
-| `bill.update` | rollback_tx | — | — | db.write |
-| `bill.void` | rollback_tx | — | — | db.write |
-| `branding.clear-logo` | rollback_tx | — | — | db.write |
-| `branding.logo` | rollback_tx | — | — | db.write |
-| `branding.set` | rollback_tx | — | — | db.write |
+| `bill.post` | rollback_tx | — | — | db.write, audit.write, worm.archive |
+| `bill.update` | rollback_tx | — | — | db.write, audit.write |
+| `bill.void` | rollback_tx | — | — | db.write, audit.write |
+| `branding.clear-logo` | rollback_tx | — | — | db.write, audit.write |
+| `branding.logo` | rollback_tx | — | — | db.write, audit.write, filesystem.read |
+| `branding.set` | rollback_tx | — | — | db.write, audit.write |
 | `branding.show` | read_noop | — | — | db.read |
-| `budget.amount.set` | rollback_tx | — | — | db.write |
-| `budget.create` | rollback_tx | — | — | db.write |
+| `budget.amount.set` | rollback_tx | — | — | db.write, audit.write |
+| `budget.create` | rollback_tx | — | — | db.write, audit.write |
 | `budget.list` | read_noop | — | — | db.read |
 | `budget.variance` | read_noop | — | — | db.read |
-| `coa.apply` | rollback_tx | — | — | db.write |
+| `coa.apply` | rollback_tx | — | — | db.write, audit.write, worm.archive |
 | `coa.list` | read_noop | — | — | db.read |
-| `company.create` | rollback_tx | — | — | db.write |
+| `company.create` | rollback_tx | — | — | db.write, audit.write, worm.archive |
 | `company.list` | read_noop | — | — | db.read |
-| `customer.add` | rollback_tx | — | — | db.write |
-| `customer.archive` | rollback_tx | — | — | db.write |
+| `customer.add` | rollback_tx | — | — | db.write, audit.write |
+| `customer.archive` | rollback_tx | — | — | db.write, audit.write |
 | `customer.list` | read_noop | — | — | db.read |
-| `customer.update` | rollback_tx | — | — | db.write |
+| `customer.update` | rollback_tx | — | — | db.write, audit.write |
 | `db.migrate` | plan_only | estimated | pure_plan | db.ddl, filesystem.create |
 | `db.status` | read_noop | — | — | db.read |
 | `demo.create` | plan_only | deterministic | suppressed_exec | db.write, audit.write |
 | `demo.remove` | plan_only | deterministic | suppressed_exec | db.delete, audit.write |
 | `demo.reset` | plan_only | deterministic | suppressed_exec | db.delete, db.write, audit.write |
 | `demo.status` | read_noop | — | — | db.read |
-| `dimension.cost-center.add` | rollback_tx | — | — | db.write |
+| `dimension.cost-center.add` | rollback_tx | — | — | db.write, audit.write |
 | `dimension.cost-center.list` | read_noop | — | — | db.read |
-| `dimension.job.add` | rollback_tx | — | — | db.write |
+| `dimension.job.add` | rollback_tx | — | — | db.write, audit.write |
 | `dimension.job.list` | read_noop | — | — | db.read |
-| `dimension.tag` | rollback_tx | — | — | db.write |
+| `dimension.tag` | rollback_tx | — | — | db.write, audit.write |
 | `doctor` | read_noop | — | — | db.read, schema.check |
 | `fx.consolidation` | read_noop | — | — | db.read |
 | `fx.rate.get` | read_noop | — | — | db.read |
-| `fx.rate.set` | rollback_tx | — | — | db.write |
-| `fx.realized` | rollback_tx | — | — | db.write |
-| `fx.revalue` | rollback_tx | — | — | db.write |
+| `fx.rate.set` | rollback_tx | — | — | db.write, audit.write |
+| `fx.realized` | rollback_tx | — | — | db.write, audit.write |
+| `fx.revalue` | rollback_tx | — | — | db.write, audit.write |
 | `gnucash.export` | plan_only | deterministic | pure_plan | filesystem.write, filesystem.read |
 | `gnucash.import` | plan_only | deterministic | pure_plan | filesystem.read, db.write, transactions.import |
-| `help.schema` | read_noop | — | — | db.read |
+| `help.schema` | read_noop | — | — | — |
 | `init` | plan_only | estimated | pure_plan | db.ddl, db.write, filesystem.create |
-| `invoice.approve` | rollback_tx | — | — | db.write |
-| `invoice.create` | rollback_tx | — | — | db.write |
+| `invoice.approve` | rollback_tx | — | — | db.write, audit.write |
+| `invoice.create` | rollback_tx | — | — | db.write, audit.write |
 | `invoice.email` | plan_only | estimated | pure_plan | mail.smtp, worm.archive, audit.write |
 | `invoice.get` | read_noop | — | — | db.read |
 | `invoice.list` | read_noop | — | — | db.read |
-| `invoice.post` | rollback_tx | — | — | db.write |
-| `invoice.update` | rollback_tx | — | — | db.write |
-| `invoice.void` | rollback_tx | — | — | db.write |
-| `journal.approve` | rollback_tx | — | — | db.write |
-| `journal.draft` | rollback_tx | — | — | db.write |
+| `invoice.post` | rollback_tx | — | — | db.write, audit.write, worm.archive |
+| `invoice.update` | rollback_tx | — | — | db.write, audit.write |
+| `invoice.void` | rollback_tx | — | — | db.write, audit.write |
+| `journal.approve` | rollback_tx | — | — | db.write, audit.write |
+| `journal.draft` | rollback_tx | — | — | db.write, audit.write |
 | `journal.get` | read_noop | — | — | db.read |
 | `journal.list` | read_noop | — | — | db.read |
-| `journal.post` | rollback_tx | — | — | db.write, worm.archive, audit.write |
-| `journal.reverse` | rollback_tx | — | — | db.write |
-| `journal.update` | rollback_tx | — | — | db.write |
-| `journal.void` | rollback_tx | — | — | db.write |
-| `payment-batch.approve` | rollback_tx | — | — | db.write |
-| `payment-batch.create` | rollback_tx | — | — | db.write |
+| `journal.post` | rollback_tx | — | — | db.write, audit.write, worm.archive |
+| `journal.reverse` | rollback_tx | — | — | db.write, audit.write, worm.archive |
+| `journal.update` | rollback_tx | — | — | db.write, audit.write |
+| `journal.void` | rollback_tx | — | — | db.write, audit.write |
+| `payment-batch.approve` | rollback_tx | — | — | db.write, audit.write |
+| `payment-batch.create` | rollback_tx | — | — | db.write, audit.write |
 | `payment-batch.get` | read_noop | — | — | db.read |
 | `payment-batch.list` | read_noop | — | — | db.read |
-| `payment-batch.post` | rollback_tx | — | — | db.write |
-| `payment.apply` | rollback_tx | — | — | db.write |
+| `payment-batch.post` | rollback_tx | — | — | db.write, audit.write, worm.archive |
+| `payment.apply` | rollback_tx | — | — | db.write, audit.write, worm.archive |
 | `payment.list` | read_noop | — | — | db.read |
-| `period.close` | rollback_tx | — | — | db.write |
-| `period.hard-close` | rollback_tx | — | — | db.write |
+| `period.close` | rollback_tx | — | — | db.write, audit.write, worm.archive |
+| `period.hard-close` | rollback_tx | — | — | db.write, audit.write, worm.archive |
 | `period.list` | read_noop | — | — | db.read |
-| `period.open` | rollback_tx | — | — | db.write |
-| `period.soft-close` | rollback_tx | — | — | db.write |
-| `period.year-end-close` | rollback_tx | — | — | db.write |
+| `period.open` | rollback_tx | — | — | db.write, audit.write, worm.archive |
+| `period.soft-close` | rollback_tx | — | — | db.write, audit.write, worm.archive |
+| `period.year-end-close` | rollback_tx | — | — | db.write, audit.write, worm.archive |
 | `register` | read_noop | — | — | db.read |
 | `report` | plan_only | deterministic | pure_plan | filesystem.write, documents.render |
-| `scheduled.create` | rollback_tx | — | — | db.write |
+| `scheduled.create` | rollback_tx | — | — | db.write, audit.write |
 | `scheduled.list` | read_noop | — | — | db.read |
-| `scheduled.pause` | rollback_tx | — | — | db.write |
-| `scheduled.resume` | rollback_tx | — | — | db.write |
-| `scheduled.run` | rollback_tx | — | — | db.write |
+| `scheduled.pause` | rollback_tx | — | — | db.write, audit.write |
+| `scheduled.resume` | rollback_tx | — | — | db.write, audit.write |
+| `scheduled.run` | rollback_tx | — | — | db.write, audit.write |
 | `scheduled.runs` | read_noop | — | — | db.read |
-| `serve` | preflight | estimated | pure_plan | http.listen, db.read, schema.check |
+| `serve` | preflight | — | — | http.listen, db.read, schema.check |
 | `trial-balance` | read_noop | — | — | db.read |
-| `vendor.add` | rollback_tx | — | — | db.write |
-| `vendor.archive` | rollback_tx | — | — | db.write |
+| `vendor.add` | rollback_tx | — | — | db.write, audit.write |
+| `vendor.archive` | rollback_tx | — | — | db.write, audit.write |
 | `vendor.list` | read_noop | — | — | db.read |
-| `vendor.update` | rollback_tx | — | — | db.write |
+| `vendor.update` | rollback_tx | — | — | db.write, audit.write |
 | `worm.backup` | plan_only | estimated | suppressed_exec | filesystem.write, s3.write, worm.backup |
 | `worm.export-proof` | plan_only | estimated | pure_plan | s3.read, filesystem.write |
 | `worm.keygen-backup` | plan_only | deterministic | pure_plan | filesystem.write, key.generate |
