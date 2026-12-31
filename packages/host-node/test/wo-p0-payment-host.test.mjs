@@ -23,6 +23,7 @@ import {
   getCoaTemplate,
   initCoreBook,
   requireCapability,
+  resolveInvoicePaymentLinkFromProviders,
   runInExecutionContext,
 } from "../dist/index.js";
 import { generateInvoiceDocument } from "@shing.wong/sure-accounting-reports";
@@ -138,7 +139,12 @@ function makePublicManifest(overrides = {}) {
       "POST /html": async () => ({
         status: 200,
         html: "<!doctype html><p>Hello &lt;safe&gt;</p>",
-        headers: { "set-cookie": "bad=1", "content-security-policy": "default-src *", "x-safe": "yes" },
+        headers: {
+          "set-cookie": "bad=1",
+          "content-security-policy": "default-src *",
+          "access-control-allow-origin": "https://evil.example",
+          "x-safe": "yes",
+        },
       }),
       "GET /pay/:token": async (req) => ({ status: 200, data: { token: req.params.token } }),
       "GET /pay/status": async () => ({ status: 200, data: { static: true } }),
@@ -295,6 +301,35 @@ test("WO-P0.1/P0.5: Host API 1.1.0, capability gating, manifest compatibility an
     }),
     /frame-ancestors/,
   );
+  for (const cspPolicy of [
+    "frame-ancestors 'none'; object-src 'none'; base-uri 'none'",
+    "default-src data:; frame-ancestors 'none'; object-src 'none'; base-uri 'none'",
+    "default-src 'unsafe-inline'; frame-ancestors 'none'; object-src 'none'; base-uri 'none'",
+    "default-src http:; frame-ancestors 'none'; object-src 'none'; base-uri 'none'",
+  ]) {
+    assert.throws(
+      () =>
+        validateVerticalManifest({
+          ...badHtml,
+          routes: { apiPrefix: "/api/v/p0test", publicRoutes: [{ method: "POST", path: "/x", maxBodyBytes: 1, contentTypes: ["application/json"], rateLimit: { max: 1, windowMs: 1 }, antiSpam: false, responseMode: "html", cspPolicy }] },
+        }),
+      /CSP|default-src/,
+    );
+  }
+  for (const header of ["Set-Cookie", "X-Real-Ip"]) {
+    assert.throws(
+      () =>
+        validateVerticalManifest(
+          makeManifest({
+            routes: {
+              apiPrefix: "/api/v/p0test",
+              publicRoutes: [{ method: "POST", path: "/x", maxBodyBytes: 1, contentTypes: ["application/json"], rateLimit: { max: 1, windowMs: 1 }, antiSpam: false, allowedHeaders: [header] }],
+            },
+          }),
+        ),
+      /forbidden header/,
+    );
+  }
   const ambiguous = makeManifest({
     publicRoutes: undefined,
     routes: {
@@ -437,7 +472,61 @@ for (const engine of ENGINES) {
       assert.deepEqual(wire(direct.directSaleAmount), { num: "25", denom: "1" });
       assert.equal(direct.invoiceAllocations.length, 0);
 
-      assert.equal(direct.invoiceAllocations.length, 0);
+      // Rev 2.0 allocation modes/aliases: single_invoice + invoice_basket + unapplied_credit.
+      const inv4 = await createPostedInvoice(driver, store, scenario, { number: "INV-1004", customerId: customer.id, amount: "100", issueDate: "2026-01-08", dueDate: "2026-01-16" });
+      const single = await runInExecutionContext(driver, { companyId: scope.companyId, bookId: scope.bookId, actorId: "actor-single" }, (ctx) =>
+        payment.allocatePayment(ctx, {
+          allocationMode: "single_invoice",
+          paymentDate: "2026-02-01",
+          amount: { num: "60", denom: "1" },
+          currencyCode: "USD",
+          targets: [{ invoiceId: inv4.id, amount: { num: "50", denom: "1" } }],
+          overpaymentPolicy: "unapplied_credit",
+          idempotencyKey: "alloc-single-1",
+          externalRef: "ext-single",
+          method: "card",
+          reference: "ref-single",
+        }),
+      );
+      assert.equal(single.replayed, false);
+      assert.equal(single.allocationBatchId, single.allocationGroupId);
+      assert.equal(single.invoiceAllocations[0].hostInvoicePaymentId.length > 0, true);
+      assert.deepEqual(wire(single.totalAppliedToInvoices), { num: "50", denom: "1" });
+      assert.deepEqual(wire(single.unappliedCreditAmount), { num: "10", denom: "1" });
+      const inv5 = await createPostedInvoice(driver, store, scenario, { number: "INV-1005", customerId: customer.id, amount: "30", issueDate: "2026-01-09", dueDate: "2026-01-17" });
+      const inv6 = await createPostedInvoice(driver, store, scenario, { number: "INV-1006", customerId: customer.id, amount: "40", issueDate: "2026-01-10", dueDate: "2026-01-18" });
+      const basket = await runInExecutionContext(driver, { companyId: scope.companyId, bookId: scope.bookId, actorId: "actor-basket" }, (ctx) =>
+        payment.allocatePayment(ctx, {
+          allocationMode: "invoice_basket",
+          paymentDate: "2026-02-01",
+          amount: { num: "50", denom: "1" },
+          targets: [
+            { invoiceId: inv5.id, amount: { num: "20", denom: "1" } },
+            { invoiceId: inv6.id, amount: { num: "20", denom: "1" } },
+          ],
+          overpaymentPolicy: "unapplied_credit",
+          idempotencyKey: "alloc-basket-1",
+        }),
+      );
+      assert.equal(basket.allocationBatchId, basket.allocationGroupId);
+      assert.equal(basket.invoiceAllocations.length, 2);
+      assert.ok(basket.invoiceAllocations.every((item) => typeof item.hostInvoicePaymentId === "string" && item.hostInvoicePaymentId.length > 0));
+      assert.deepEqual(wire(basket.totalAppliedToInvoices), { num: "40", denom: "1" });
+      assert.deepEqual(wire(basket.unappliedCreditAmount), { num: "10", denom: "1" });
+      await assert.rejects(
+        () =>
+          runInExecutionContext(driver, { companyId: scope.companyId, bookId: scope.bookId }, (ctx) =>
+            payment.allocatePayment(ctx, {
+              allocationMode: "single_invoice",
+              amount: "1",
+              targets: [
+                { invoiceId: inv5.id, amount: "1" },
+                { invoiceId: inv6.id, amount: "1" },
+              ],
+            }),
+          ),
+        expectCode("E_CLI_ARGS"),
+      );
 
       // Concurrent double-allocation must allow at most one winner.
       const concurrent = await Promise.allSettled([
@@ -460,6 +549,10 @@ for (const engine of ENGINES) {
         payment.reversePaymentAllocation(ctx, { allocationId: targetAllocation.allocationId, reason: "duplicate" }),
       );
       assert.deepEqual(wire(reversed.restoredInvoiceBalance), { num: "100", denom: "1" });
+      assert.ok(reversed.reversalPaymentId);
+      assert.equal(reversed.invoiceId, inv1.id);
+      assert.deepEqual(wire(reversed.reversedAmount), { num: "100", denom: "1" });
+      assert.equal(reversed.invoiceStatus, "posted");
       await assert.rejects(
         () =>
           runInExecutionContext(driver, { companyId: scope.companyId, bookId: scope.bookId }, (ctx) =>
@@ -467,6 +560,18 @@ for (const engine of ENGINES) {
           ),
         expectCode("E_CONFLICT"),
       );
+      const inv2Allocation = allocated.invoiceAllocations.find((entry) => entry.invoiceId === inv2.id);
+      const reversedByHostId = await runInExecutionContext(driver, { companyId: scope.companyId, bookId: scope.bookId, actorId: "actor-host-rev" }, (ctx) =>
+        payment.reversePaymentAllocation(ctx, {
+          hostInvoicePaymentId: inv2Allocation.hostInvoicePaymentId,
+          reversalDate: "2026-02-02",
+          reason: "host alias",
+          idempotencyKey: "rev-host-1",
+        }),
+      );
+      assert.equal(reversedByHostId.invoiceId, inv2.id);
+      assert.deepEqual(wire(reversedByHostId.reversedAmount), { num: "20", denom: "1" });
+      assert.deepEqual(wire(reversedByHostId.restoredBalance), { num: "20", denom: "1" });
 
       // Credit note exact principal/tax/tip split.
       const creditNote = await runInExecutionContext(driver, { companyId: scope.companyId, bookId: scope.bookId, actorId: "cn-actor" }, (ctx) =>
@@ -481,7 +586,43 @@ for (const engine of ENGINES) {
       );
       assert.equal(creditNote.creditNote.docType, "credit_note");
       assert.equal(creditNote.creditNote.status, "posted");
+      assert.equal(creditNote.number, creditNote.creditNote.number);
+      assert.equal(creditNote.status, "posted");
+      assert.equal(creditNote.glTxId, creditNote.creditNote.glTxId);
       assert.deepEqual(wire(creditNote.total), { num: "13", denom: "1" });
+
+      // Recovery invoice (post + idempotent replay + payload conflict).
+      const recoveryInput = {
+        customerId: customer.id,
+        issueDate: "2026-02-01",
+        dueDate: "2026-02-15",
+        amount: "15",
+        description: "Chargeback recovery",
+        revenueOrRecoveryAccountId: revenue.id,
+        reference: "RC-1",
+        post: true,
+        idempotencyKey: "recovery-1",
+      };
+      const recovery = await runInExecutionContext(driver, { companyId: scope.companyId, bookId: scope.bookId, actorId: "recovery-actor" }, (ctx) =>
+        payment.createRecoveryInvoiceInTransaction(ctx, recoveryInput),
+      );
+      assert.equal(recovery.status, "posted");
+      assert.equal(recovery.replayed, false);
+      assert.ok(recovery.invoiceId);
+      assert.ok(recovery.glTxId);
+      assert.deepEqual(wire(recovery.total), { num: "15", denom: "1" });
+      const recoveryReplay = await runInExecutionContext(driver, { companyId: scope.companyId, bookId: scope.bookId, actorId: "recovery-actor" }, (ctx) =>
+        payment.createRecoveryInvoiceInTransaction(ctx, recoveryInput),
+      );
+      assert.equal(recoveryReplay.replayed, true);
+      assert.equal(recoveryReplay.invoiceId, recovery.invoiceId);
+      await assert.rejects(
+        () =>
+          runInExecutionContext(driver, { companyId: scope.companyId, bookId: scope.bookId, actorId: "recovery-actor" }, (ctx) =>
+            payment.createRecoveryInvoiceInTransaction(ctx, { ...recoveryInput, amount: "16" }),
+          ),
+        expectCode("E_CONFLICT"),
+      );
 
       // Read helpers + portal isolation.
       const balance = await runInExecutionContext(driver, { companyId: scope.companyId, bookId: scope.bookId }, (ctx) =>
@@ -507,6 +648,71 @@ for (const engine of ENGINES) {
         (ctx) => payment.getCustomerOpenBalance(ctx, { customerId: customer.id }),
       );
       assert.equal(portalOwn.customerId, customer.id);
+      assert.equal(portalOwn.openInvoiceCount, portalOwn.invoiceCount);
+
+      // Portal mutation denial.
+      for (const [method, input] of [
+        ["allocatePayment", {}],
+        ["reversePaymentAllocation", {}],
+        ["createCreditNoteInTransaction", {}],
+        ["createRecoveryInvoiceInTransaction", {}],
+      ]) {
+        await assert.rejects(
+          () =>
+            runInExecutionContext(
+              driver,
+              { companyId: scope.companyId, bookId: scope.bookId, portalOnly: true, hostCustomerId: customer.id },
+              (ctx) => payment[method](ctx, input),
+            ),
+          (error) =>
+            error instanceof AccountingError &&
+            error.code === "E_AUTH_DENIED" &&
+            /portal context cannot invoke mutating subledger\.payment operations/.test(error.message),
+        );
+      }
+      // Portal actor scope must resolve exactly one host_customer_id.
+      await assert.rejects(
+        () =>
+          runInExecutionContext(
+            driver,
+            { companyId: scope.companyId, bookId: scope.bookId, portalOnly: true, actorScopes: { host_customer_id: [] } },
+            (ctx) => payment.getCustomerOpenBalance(ctx, { customerId: customer.id }),
+          ),
+        (error) =>
+          error instanceof AccountingError &&
+          error.code === "E_AUTH_DENIED" &&
+          /portal scope requires exactly one host_customer_id/.test(error.message),
+      );
+      await assert.rejects(
+        () =>
+          runInExecutionContext(
+            driver,
+            { companyId: scope.companyId, bookId: scope.bookId, portalOnly: true, actorScopes: { host_customer_id: [customer.id, otherCustomer.id] } },
+            (ctx) => payment.getCustomerOpenBalance(ctx, { customerId: customer.id }),
+          ),
+        (error) =>
+          error instanceof AccountingError &&
+          error.code === "E_AUTH_DENIED" &&
+          /portal scope requires exactly one host_customer_id/.test(error.message),
+      );
+      await assert.rejects(
+        () =>
+          runInExecutionContext(
+            driver,
+            { companyId: scope.companyId, bookId: scope.bookId, portalOnly: true, actorScopes: { host_customer_id: [customer.id] } },
+            (ctx) => payment.listOpenInvoicesForCustomer(ctx, { customerId: otherCustomer.id }),
+          ),
+        (error) =>
+          error instanceof AccountingError &&
+          error.code === "E_AUTH_DENIED" &&
+          /cross-customer portal access denied/.test(error.message),
+      );
+      const scopedRead = await runInExecutionContext(
+        driver,
+        { companyId: scope.companyId, bookId: scope.bookId, portalOnly: true, actorScopes: { host_customer_id: [customer.id] } },
+        (ctx) => payment.listOpenInvoicesForCustomer(ctx, { customerId: customer.id }),
+      );
+      assert.ok(Array.isArray(scopedRead));
 
       // Bank capability: import line, query, match with and without variance, cross-company denial.
       const bankTx = await store.createTransaction({
@@ -521,7 +727,7 @@ for (const engine of ENGINES) {
           { accountId: revenue.id, valueNum: -10000n, valueDenom: 100n },
         ],
       });
-      const csv = "Date,Description,Amount,Reference,FITID\n2026-01-15,Deposit,100.00,D1,F1\n2026-01-16,Deposit,99.00,D2,F2\n";
+      const csv = "Date,Description,Amount,Reference,FITID\n2026-01-15,Deposit,100.00,D1,F1\n2026-01-16,Deposit,99.00,D2,F2\n2026-01-17,Deposit,50.00,D3,F3\n2026-01-18,Deposit,20.00,D4,F4\n";
       await sub.importBankStatement(driver, store, {
         ...scope,
         accountId: bank.id,
@@ -531,11 +737,14 @@ for (const engine of ENGINES) {
         importedBy: "actor-1",
       });
       const unmatched = await runInExecutionContext(driver, { companyId: scope.companyId, bookId: scope.bookId }, (ctx) =>
-        bankPort.listUnmatchedBankLines(ctx, { bankAccountId: bank.id, fromDate: "2026-01-01", toDate: "2026-01-31", limit: 10 }),
+        bankPort.listUnmatchedBankLines(ctx, { accountId: bank.id, fromDate: "2026-01-01", toDate: "2026-01-31", limit: 10 }),
       );
-      assert.equal(unmatched.length, 2);
+      assert.equal(unmatched.length, 4);
+      assert.ok(unmatched.every((line) => typeof line.bankLineId === "string" && line.bankLineId === line.id));
       const line1 = unmatched.find((line) => line.fitid === "F1");
       const line2 = unmatched.find((line) => line.fitid === "F2");
+      const line3 = unmatched.find((line) => line.fitid === "F3");
+      const line4 = unmatched.find((line) => line.fitid === "F4");
       const gotLine = await runInExecutionContext(driver, { companyId: scope.companyId, bookId: scope.bookId }, (ctx) =>
         bankPort.getBankLine(ctx, { bankLineId: line1.id }),
       );
@@ -558,10 +767,89 @@ for (const engine of ENGINES) {
         ],
       });
       const matchedVariance = await runInExecutionContext(driver, { companyId: scope.companyId, bookId: scope.bookId, actorId: "actor-bank" }, (ctx) =>
-        bankPort.matchBankLineToJournal(ctx, { bankLineId: line2.id, journalTxId: bankTx2.id, varianceReason: "bank fee timing" }),
+        bankPort.matchBankLineToJournal(ctx, {
+          bankLineId: line2.id,
+          journalTxId: bankTx2.id,
+          allowVariance: true,
+          varianceReason: "bank fee timing",
+        }),
       );
       assert.ok(matchedVariance.variance);
       assert.equal(matchedVariance.variance.reason, "bank fee timing");
+      assert.equal(matchedVariance.auditRecorded, true);
+
+      // Mismatch without allowVariance must fail closed; allowVariance requires a non-empty reason.
+      const bankTx3 = await store.createTransaction({
+        companyId: scope.companyId,
+        bookId: scope.bookId,
+        currencyId: scope.currencyId,
+        postDate: "2026-01-17",
+        description: "Third deposit",
+        status: "posted",
+        splits: [
+          { accountId: bank.id, valueNum: 4900n, valueDenom: 100n },
+          { accountId: revenue.id, valueNum: -4900n, valueDenom: 100n },
+        ],
+      });
+      await assert.rejects(
+        () =>
+          runInExecutionContext(driver, { companyId: scope.companyId, bookId: scope.bookId }, (ctx) =>
+            bankPort.matchBankLineToJournal(ctx, { bankLineId: line3.id, journalTxId: bankTx3.id }),
+          ),
+        expectCode("E_RECONCILIATION_MISMATCH"),
+      );
+      await assert.rejects(
+        () =>
+          runInExecutionContext(driver, { companyId: scope.companyId, bookId: scope.bookId }, (ctx) =>
+            bankPort.matchBankLineToJournal(ctx, { bankLineId: line3.id, journalTxId: bankTx3.id, allowVariance: true, varianceReason: "   " }),
+          ),
+        expectCode("E_CLI_ARGS"),
+      );
+      const explicitVariance = await runInExecutionContext(driver, { companyId: scope.companyId, bookId: scope.bookId, actorId: "actor-bank" }, (ctx) =>
+        bankPort.matchBankLineToJournal(ctx, {
+          bankLineId: line3.id,
+          journalTxId: bankTx3.id,
+          allowVariance: true,
+          varianceReason: "timing difference",
+        }),
+      );
+      assert.deepEqual(wire(explicitVariance.variance.amount), { num: "1", denom: "1" });
+      assert.equal(explicitVariance.auditRecorded, true);
+      const auditParam = driver.engineName === "postgres" ? "$1" : "?";
+      const auditRows = await driver.query(
+        `SELECT summary_json FROM audit_events WHERE obj_id = ${auditParam} AND event_type = ${driver.engineName === "postgres" ? "$2" : "?"} ORDER BY created_at DESC`,
+        [line3.id, "subledger.bank_line.matched"],
+      );
+      assert.ok(auditRows.some((row) => JSON.stringify(row.summary_json ?? "").includes("timing difference")));
+
+      // Ambiguous multi-split transaction requires explicit splitId.
+      const bankTx4 = await store.createTransaction({
+        companyId: scope.companyId,
+        bookId: scope.bookId,
+        currencyId: scope.currencyId,
+        postDate: "2026-01-18",
+        description: "Split deposit",
+        status: "posted",
+        splits: [
+          { accountId: bank.id, valueNum: 2000n, valueDenom: 100n },
+          { accountId: bank.id, valueNum: 2000n, valueDenom: 100n },
+          { accountId: revenue.id, valueNum: -4000n, valueDenom: 100n },
+        ],
+      });
+      await assert.rejects(
+        () =>
+          runInExecutionContext(driver, { companyId: scope.companyId, bookId: scope.bookId }, (ctx) =>
+            bankPort.matchBankLineToJournal(ctx, { bankLineId: line4.id, journalTxId: bankTx4.id }),
+          ),
+        expectCode("E_CLI_ARGS"),
+      );
+      const fetchedTx4 = await store.getTransaction(bankTx4.id, { companyId: scope.companyId, bookId: scope.bookId });
+      const bankSplitIds = fetchedTx4.splits.filter((split) => split.accountId === bank.id).map((split) => split.id);
+      assert.equal(bankSplitIds.length, 2);
+      const splitMatched = await runInExecutionContext(driver, { companyId: scope.companyId, bookId: scope.bookId }, (ctx) =>
+        bankPort.matchBankLineToJournal(ctx, { bankLineId: line4.id, journalTxId: bankTx4.id, splitId: bankSplitIds[0] }),
+      );
+      assert.equal(splitMatched.line.reconcileState, "matched");
       const otherScenario = await seedScenario(t, driver, `p0-other-${engine}`);
       const otherPorts = createVerticalHostPorts({
         manifest,
@@ -611,6 +899,7 @@ for (const engine of ENGINES) {
       assert.match(htmlResponse.headers.get("content-security-policy") ?? "", /default-src 'none'/);
       assert.equal(htmlResponse.headers.get("x-safe"), "yes");
       assert.equal(htmlResponse.headers.get("set-cookie"), null);
+      assert.equal(htmlResponse.headers.get("access-control-allow-origin"), null);
       const staticResponse = await fetch(`${publicServer.base}/public/p0pub/pay/status`);
       assert.deepEqual(await staticResponse.json(), { ok: true, data: { static: true } });
       const traversalResponse = await fetch(`${publicServer.base}/public/p0pub/pay/%2e%2e`);
@@ -642,12 +931,17 @@ for (const engine of ENGINES) {
       assert.equal(limB.status, 200);
       assert.equal(limA2.status, 429);
 
-      // Invoice document + email payment-link hook, byte parity when absent, QR payload and URL rejection.
+      // Invoice document + email payment-link hook, byte parity when absent, QR text/SVG and URL rejection.
+      const validQrSvg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect width="10" height="10" fill="#000"/></svg>';
       const provider = {
+        verticalId: "z-provider",
+        priority: 20,
         resolveInvoicePaymentLink: async (input) => ({
           url: `https://pay.example.test/invoice/${input.invoiceNumber}`,
           label: "Pay Online",
           qrPayload: `pay://${input.invoiceNumber}`,
+          qrText: `scan <${input.invoiceNumber}>`,
+          qrSvg: validQrSvg,
         }),
       };
       const docWithout = await generateInvoiceDocument({
@@ -656,6 +950,13 @@ for (const engine of ENGINES) {
         invoiceId: inv1.id,
         generatedAt: "2026-02-01",
         format: "json",
+      });
+      const docWithoutHtml = await generateInvoiceDocument({
+        driver,
+        scope: { companyId: scope.companyId, bookId: scope.bookId },
+        invoiceId: inv1.id,
+        generatedAt: "2026-02-01",
+        format: "html",
       });
       const docWithoutLink = await generateInvoiceDocument({
         driver,
@@ -666,7 +967,17 @@ for (const engine of ENGINES) {
         includePaymentLink: true,
         paymentLinkProvider: { resolveInvoicePaymentLink: () => null },
       });
+      const docWithoutLinkHtml = await generateInvoiceDocument({
+        driver,
+        scope: { companyId: scope.companyId, bookId: scope.bookId },
+        invoiceId: inv1.id,
+        generatedAt: "2026-02-01",
+        format: "html",
+        includePaymentLink: true,
+        paymentLinkProvider: { resolveInvoicePaymentLink: () => null },
+      });
       assert.equal(docWithoutLink.content, docWithout.content);
+      assert.equal(docWithoutLinkHtml.content, docWithoutHtml.content);
       const docWith = await generateInvoiceDocument({
         driver,
         scope: { companyId: scope.companyId, bookId: scope.bookId },
@@ -679,6 +990,9 @@ for (const engine of ENGINES) {
       assert.match(docWith.content, /Pay Online/);
       assert.match(docWith.content, /pay\.example\.test/);
       assert.match(docWith.content, /Payment QR/);
+      assert.match(docWith.content, /scan &lt;INV-1001&gt;/);
+      assert.equal(docWith.content.includes("scan <INV-1001>"), false);
+      assert.match(docWith.payload.paymentLink.qrSvg, /<svg/);
       await assert.rejects(
         () =>
           generateInvoiceDocument({
@@ -688,8 +1002,65 @@ for (const engine of ENGINES) {
             includePaymentLink: true,
             paymentLinkProvider: { resolveInvoicePaymentLink: () => ({ url: "javascript:alert(1)" }) },
           }),
-        /invoice payment link URL/,
+        (error) => error?.code === "E_REPORT_GUARD" && /invoice payment link URL/.test(error.message),
       );
+      await assert.rejects(
+        () =>
+          generateInvoiceDocument({
+            driver,
+            scope: { companyId: scope.companyId, bookId: scope.bookId },
+            invoiceId: inv1.id,
+            includePaymentLink: true,
+            paymentLinkProvider: { resolveInvoicePaymentLink: () => ({ url: "https://pay.example.test/x", qrSvg: '<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>' }) },
+          }),
+        (error) => error?.code === "E_REPORT_GUARD" && /QR SVG/.test(error.message),
+      );
+
+      // Multi-provider deterministic precedence and store-level provider registration.
+      const callOrder = [];
+      const nullProvider = {
+        verticalId: "alpha",
+        priority: 10,
+        resolveInvoicePaymentLink: () => {
+          callOrder.push("alpha");
+          return null;
+        },
+      };
+      const winningProvider = {
+        verticalId: "beta",
+        priority: 10,
+        resolveInvoicePaymentLink: () => {
+          callOrder.push("beta");
+          return { url: "https://pay.example.test/precedence" };
+        },
+      };
+      const higherPriorityProvider = {
+        verticalId: "gamma",
+        priority: 20,
+        resolveInvoicePaymentLink: () => {
+          callOrder.push("gamma");
+          return { url: "https://pay.example.test/wrong" };
+        },
+      };
+      const linkInput = {
+        companyId: scope.companyId,
+        bookId: scope.bookId,
+        invoiceId: inv1.id,
+        invoiceNumber: inv1.number,
+        customerId: customer.id,
+        amountDue: { num: 100n, denom: 1n },
+        currency: "USD",
+      };
+      const precedence = await resolveInvoicePaymentLinkFromProviders(
+        [higherPriorityProvider, winningProvider, nullProvider],
+        linkInput,
+      );
+      assert.equal(precedence.url, "https://pay.example.test/precedence");
+      assert.deepEqual(callOrder, ["alpha", "beta"]);
+      const providerStore = createAccountingStore(driver, { paymentLinkProviders: [provider] });
+      const storeResolved = await providerStore.resolveInvoicePaymentLink(linkInput);
+      assert.match(storeResolved.url, /pay\.example\.test/);
+
       const mailPort = createFakeMailPort();
       const emailInput = {
         companyId: scope.companyId,
@@ -701,12 +1072,36 @@ for (const engine of ENGINES) {
         includePaymentLink: true,
         paymentLinkProvider: provider,
       };
-      const plan = await ai.planEmailInvoice(store, emailInput);
+      let throwingProviderCalls = 0;
+      const throwingProvider = {
+        resolveInvoicePaymentLink: () => {
+          throwingProviderCalls += 1;
+          throw new Error("plan must never invoke payment link provider");
+        },
+      };
+      const planPure = await ai.planEmailInvoice(store, { ...emailInput, paymentLinkProvider: throwingProvider });
+      assert.equal(throwingProviderCalls, 0);
+      assert.equal(planPure.includePaymentLink, true);
+      assert.equal(planPure.paymentLinkProviderConfigured, true);
+      assert.equal(planPure.paymentLink, null);
+      assert.doesNotMatch(planPure.text, /pay\.example\.test/);
       const live = await ai.emailInvoice(driver, store, emailInput);
-      assert.match(plan.text, /https:\/\/pay\.example\.test\/invoice\//);
-      assert.equal(live.attachmentSha256, plan.attachmentSha256);
+      assert.match(mailPort.sent[0].text, /https:\/\/pay\.example\.test\/invoice\//);
+      assert.match(mailPort.sent[0].text, /Payment QR: scan <INV-1001>/);
+      assert.equal(live.invoiceStatus, "posted");
       const planNoLink = await ai.planEmailInvoice(store, { ...emailInput, includePaymentLink: false });
+      const liveNoLink = await ai.emailInvoice(driver, store, { ...emailInput, includePaymentLink: false });
+      assert.equal(planNoLink.includePaymentLink, false);
+      assert.equal(planNoLink.paymentLink, null);
       assert.doesNotMatch(planNoLink.text, /pay\.example\.test/);
+      assert.equal(liveNoLink.attachmentSha256, planNoLink.attachmentSha256);
+      const missingProviderInput = { ...emailInput, paymentLinkProvider: undefined };
+      const missingProviderMatcher = (error) =>
+        error instanceof AccountingError &&
+        error.code === "E_CLI_ARGS" &&
+        error.message === "invoice email --include-payment-link requires a configured paymentLinkProvider";
+      await assert.rejects(() => ai.planEmailInvoice(store, missingProviderInput), missingProviderMatcher);
+      await assert.rejects(() => ai.emailInvoice(driver, store, missingProviderInput), missingProviderMatcher);
 
       // Period-close blocker hook: hard block rolls back, soft warning attaches, clear succeeds.
       let blocked = true;
@@ -738,6 +1133,23 @@ for (const engine of ENGINES) {
       const template = getCoaTemplate("us-payment-settlement-gaap");
       assert.equal(template.accounts.some((account) => account.code === "0000" && account.accountType === "ROOT"), true);
       assert.equal(template.accounts.some((account) => account.code === "2030" && account.parentCode === "2000"), true);
+      const expectedLeafCodes = [
+        "1010", "1030", "1040", "1045", "1050", "1100",
+        "2030", "2035", "2040", "2050", "2060", "2210",
+        "3010", "3020",
+        "4010", "4020", "4030",
+        "5210", "5220", "5230", "5240", "5250", "5260",
+      ];
+      const accountByCode = new Map(template.accounts.map((account) => [account.code, account]));
+      assert.equal(expectedLeafCodes.length, 23);
+      for (const code of expectedLeafCodes) {
+        const account = accountByCode.get(code);
+        assert.ok(account, `missing COA leaf account ${code}`);
+        assert.equal(Boolean(account.placeholder), false, `${code} must be a leaf account`);
+      }
+      assert.equal(accountByCode.get("1030").accountType, "ASSET");
+      assert.equal(accountByCode.get("4020").normalBalance, "DEBIT");
+      assert.equal(accountByCode.get("5260").accountType, "EXPENSE");
       const coaInit = await initCoreBook(driver, {
         companyId: `p0-coa-${engine}`,
         bookName: `COA ${engine}`,
@@ -817,6 +1229,51 @@ test("WO-P0.5: composite FK/UNIQUE/CHECK DDL is portable and core DDL remains un
       const rows = await driver.query("SELECT COUNT(*) AS n FROM p0ddl_parents");
       assert.equal(Number(rows[0].n), 0);
     });
+  }
+  // Non-self FK cycles fail closed; self-FKs are covered by pay_accounting_links in test 1.
+  const cycleManifest = validateVerticalManifest({
+    ...manifest,
+    id: "p0cyc",
+    tablePrefix: "p0cyc_",
+    packageName: "@example/p0cyc",
+    sourceUrl: "https://example.com/p0cyc",
+    requiredCoreModules: [],
+    tables: [
+      {
+        name: "p0cyc_a",
+        module: "subledgers",
+        description: "Cycle A",
+        columns: [
+          { name: "id", type: "text", primaryKey: true },
+          { name: "b_id", type: "text" },
+        ],
+        foreignKeys: [{ columns: ["b_id"], references: { table: "p0cyc_b", columns: ["id"] } }],
+      },
+      {
+        name: "p0cyc_b",
+        module: "subledgers",
+        description: "Cycle B",
+        columns: [
+          { name: "id", type: "text", primaryKey: true },
+          { name: "a_id", type: "text" },
+        ],
+        foreignKeys: [{ columns: ["a_id"], references: { table: "p0cyc_a", columns: ["id"] } }],
+      },
+    ],
+    rbac: {
+      actions: ["p0cyc:read"],
+      roles: [{ id: "p0cyc_admin", audience: "internal", actions: ["p0cyc:read"], unscopedInternal: true, sodPairs: [], mfaStepUpActions: [] }],
+    },
+    routes: { apiPrefix: "/api/v/p0cyc" },
+  });
+  const cycleDriver = await import("../dist/index.js").then((m) => m.openDriver({ engine: "sqlite", path: ":memory:" }));
+  try {
+    await assert.rejects(
+      () => applyVerticalMigrations(cycleDriver, [cycleManifest]),
+      (error) => error instanceof AccountingError && error.code === "E_VERTICAL_MANIFEST" && /cyclic foreign key dependency/.test(error.message),
+    );
+  } finally {
+    await cycleDriver.close().catch(() => {});
   }
   // The sure-payments live manifest is covered in the first test; this test also
   // proves deterministic checksum independence from engine.

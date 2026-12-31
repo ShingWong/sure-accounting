@@ -18,6 +18,12 @@ import type {
   PeriodCloseBlockerInput,
 } from "@shing.wong/sure-accounting-model/plugin";
 import { AccountingError } from "./errors.js";
+import type {
+  InvoicePaymentLinkInput,
+  InvoicePaymentLinkProvider,
+  InvoicePaymentLinkResult,
+  ValidatePaymentLinkOptions,
+} from "./payment-link.js";
 import { placeholderFor } from "./driver.js";
 import { boolParam, newId, readBool } from "./schema.js";
 import { createHash } from "node:crypto";
@@ -189,6 +195,8 @@ export interface AccountingStoreOptions {
   /** Optional generic period-close blocker hooks (vertical neutral). */
   periodCloseBlockerHook?: PeriodCloseBlockerHook;
   periodCloseBlockerHooks?: readonly PeriodCloseBlockerHook[];
+  /** Optional generic invoice payment-link providers (deterministic priority order). */
+  paymentLinkProviders?: readonly InvoicePaymentLinkProvider[];
 }
 
 export interface WormEventRecordInput {
@@ -658,6 +666,7 @@ interface PreparedSplit {
 
 export class AccountingStore {
   readonly driver: StoreDriver;
+  readonly paymentLinkProviders: readonly InvoicePaymentLinkProvider[];
   private corePromise: Promise<LoadedCore> | undefined;
   private wormTablePromise: Promise<boolean> | undefined;
   private readonly wormOptions: WormStoreOptions | undefined;
@@ -673,6 +682,33 @@ export class AccountingStore {
       ...(options.periodCloseBlockerHook ? [options.periodCloseBlockerHook] : []),
       ...(options.periodCloseBlockerHooks ?? []),
     ]);
+    this.paymentLinkProviders = Object.freeze([...(options.paymentLinkProviders ?? [])]);
+  }
+
+  async collectInvoicePaymentLinkProviders(): Promise<readonly InvoicePaymentLinkProvider[]> {
+    const providers = [...this.paymentLinkProviders];
+    try {
+      const kernel = await import("./vertical-kernel.js");
+      const registry = await kernel.loadVerticalRegistry();
+      for (const manifest of registry.manifests) {
+        const manifestProvider = manifest.paymentLinkProvider;
+        if (manifestProvider && typeof manifestProvider === "object" && typeof manifestProvider.resolveInvoicePaymentLink === "function") {
+          providers.push(manifestProvider);
+        }
+      }
+    } catch {
+      // Optional compiled vertical providers are best-effort discovery only.
+    }
+    return providers;
+  }
+
+  async resolveInvoicePaymentLink(
+    input: InvoicePaymentLinkInput,
+    options: ValidatePaymentLinkOptions = {},
+  ): Promise<InvoicePaymentLinkResult | null> {
+    const providers = await this.collectInvoicePaymentLinkProviders();
+    const { resolveInvoicePaymentLinkFromProviders } = await import("./payment-link.js");
+    return resolveInvoicePaymentLinkFromProviders(providers, input, options);
   }
 
   private async collectPeriodCloseBlockerHooks(): Promise<readonly PeriodCloseBlockerHook[]> {

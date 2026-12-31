@@ -69,6 +69,7 @@ export interface VerticalHostPortsOptions {
   readonly mfaState?: VerticalAuthorizationInput["mfaState"];
   readonly portalOnly?: boolean;
   readonly hostCustomerId?: string | null;
+  readonly actorScopes?: Readonly<Record<string, readonly string[]>>;
   /** Optional transaction-bound executor for in-route ledger reads. */
   readonly executor?: StoreExecutor;
 }
@@ -556,32 +557,94 @@ export function createVerticalHostPorts(options: VerticalHostPortsOptions): Read
         ctx.hostCustomerId !== undefined && ctx.hostCustomerId !== null
           ? ctx.hostCustomerId
           : options.hostCustomerId ?? null;
+      const mergedScopes: Record<string, readonly string[]> = {
+        ...(options.actorScopes ?? {}),
+        ...(ctx.actorScopes ?? {}),
+      };
+      const actorScopes = Object.keys(mergedScopes).length > 0
+        ? Object.freeze(
+            Object.fromEntries(
+              Object.entries(mergedScopes).map(([key, values]) => [
+                key,
+                Object.freeze([...values].map((value) => String(value))),
+              ]),
+            ),
+          )
+        : undefined;
       return Object.freeze({
         ...ctx,
         ...(portalOnly ? { portalOnly: true } : {}),
         ...(hostCustomerId !== null ? { hostCustomerId } : {}),
+        ...(actorScopes !== undefined ? { actorScopes } : {}),
       });
+    };
+    const denyPortalMutation = (scoped: ExecutionContext): void => {
+      if (scoped.portalOnly === true) {
+        throw new AccountingError("E_AUTH_DENIED", "portal context cannot invoke mutating subledger.payment operations");
+      }
+    };
+    const resolvePortalReadCustomer = (scoped: ExecutionContext, requested: unknown): string | undefined => {
+      if (scoped.portalOnly !== true) return requested === undefined ? undefined : String(requested);
+      const scopeValues = scoped.actorScopes?.host_customer_id;
+      let allowed: string[];
+      if (Array.isArray(scopeValues) && scopeValues.length > 0) {
+        allowed = [...new Set(scopeValues.map((value) => String(value).trim()).filter(Boolean))];
+      } else if (typeof scoped.hostCustomerId === "string" && scoped.hostCustomerId.trim() !== "") {
+        allowed = [scoped.hostCustomerId.trim()];
+      } else {
+        allowed = [];
+      }
+      if (allowed.length !== 1) {
+        throw new AccountingError("E_AUTH_DENIED", "portal scope requires exactly one host_customer_id");
+      }
+      const requestedText = requested === undefined || requested === null ? "" : String(requested).trim();
+      if (requestedText !== "" && requestedText !== allowed[0]) {
+        throw new AccountingError("E_AUTH_DENIED", "cross-customer portal access denied");
+      }
+      return allowed[0];
     };
     bindings.subledgerPayment = Object.freeze({
       async allocatePayment(ctx: ExecutionContext, input: Record<string, unknown>) {
         const scoped = scopedContext(ctx);
+        denyPortalMutation(scoped);
         return subledgers.allocatePaymentInTransaction(scoped.tx, store, scoped, input as Record<string, any>);
       },
       async reversePaymentAllocation(ctx: ExecutionContext, input: Record<string, unknown>) {
         const scoped = scopedContext(ctx);
+        denyPortalMutation(scoped);
         return subledgers.reversePaymentAllocationInTransaction(scoped.tx, store, scoped, input as Record<string, any>);
       },
       async createCreditNoteInTransaction(ctx: ExecutionContext, input: Record<string, unknown>) {
         const scoped = scopedContext(ctx);
+        denyPortalMutation(scoped);
         return subledgers.createCreditNoteInTransactionCapability(scoped.tx, store, scoped, input as Record<string, any>);
+      },
+      async createRecoveryInvoiceInTransaction(ctx: ExecutionContext, input: Record<string, unknown>) {
+        const scoped = scopedContext(ctx);
+        denyPortalMutation(scoped);
+        return subledgers.createRecoveryInvoiceInTransaction(scoped.tx, store, scoped, input as Record<string, any>);
       },
       async getCustomerOpenBalance(ctx: ExecutionContext, input: Record<string, unknown> = {}) {
         const scoped = scopedContext(ctx);
-        return subledgers.getCustomerOpenBalanceInTransaction(scoped.tx, scoped, input as { customerId?: string });
+        const customerId = resolvePortalReadCustomer(scoped, input.customerId);
+        const readContext =
+          customerId !== undefined ? Object.freeze({ ...scoped, hostCustomerId: customerId }) : scoped;
+        return subledgers.getCustomerOpenBalanceInTransaction(
+          readContext.tx,
+          readContext,
+          { ...input, ...(customerId !== undefined ? { customerId } : {}) } as { customerId?: string },
+        );
       },
       async listOpenInvoicesForCustomer(ctx: ExecutionContext, input: Record<string, unknown> = {}) {
         const scoped = scopedContext(ctx);
-        return subledgers.listOpenInvoicesForCustomerInTransaction(scoped.tx, scoped, input as { customerId?: string });
+        const customerId = resolvePortalReadCustomer(scoped, input.customerId);
+        const readContext =
+          customerId !== undefined ? Object.freeze({ ...scoped, hostCustomerId: customerId }) : scoped;
+        return subledgers.listOpenInvoicesForCustomerInTransaction(
+          readContext.tx,
+          readContext,
+          { ...input, ...(customerId !== undefined ? { customerId } : {}) } as { customerId?: string },
+        );
       },
     });
   }

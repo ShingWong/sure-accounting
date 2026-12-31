@@ -5,6 +5,8 @@
 
 import { AccountingError } from "./errors.js";
 
+const MAX_QR_SVG_BYTES = 64 * 1024;
+
 export interface InvoicePaymentLinkInput {
   readonly companyId: string;
   readonly bookId: string;
@@ -19,10 +21,14 @@ export interface InvoicePaymentLinkResult {
   readonly url: string;
   readonly label?: string;
   readonly qrPayload?: string;
+  readonly qrText?: string;
+  readonly qrSvg?: string;
   readonly expiresAt?: string;
 }
 
 export interface InvoicePaymentLinkProvider {
+  readonly verticalId?: string;
+  readonly priority?: number;
   resolveInvoicePaymentLink(input: InvoicePaymentLinkInput): Promise<InvoicePaymentLinkResult | null> | InvoicePaymentLinkResult | null;
 }
 
@@ -32,6 +38,14 @@ export interface ValidatePaymentLinkOptions {
 
 function containsControl(value: string): boolean {
   return /[\u0000-\u001f\u007f]/.test(value);
+}
+
+function optionalBoundedText(value: unknown, label: string, max: number): string | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== "string" || value.length > max || containsControl(value)) {
+    throw new AccountingError("E_REPORT_GUARD", `invoice payment ${label} is invalid`);
+  }
+  return value;
 }
 
 export function validateInvoicePaymentLinkResult(
@@ -84,13 +98,28 @@ export function validateInvoicePaymentLinkResult(
   if (!valid) {
     throw new AccountingError("E_REPORT_GUARD", "invoice payment link URL must be https:// or /public/...");
   }
-  const label = record.label === undefined ? undefined : String(record.label);
-  if (label !== undefined && (label.length > 120 || containsControl(label))) {
-    throw new AccountingError("E_REPORT_GUARD", "invoice payment link label is invalid");
-  }
-  const qrPayload = record.qrPayload === undefined ? undefined : String(record.qrPayload);
-  if (qrPayload !== undefined && (qrPayload.length > 2048 || containsControl(qrPayload))) {
-    throw new AccountingError("E_REPORT_GUARD", "invoice payment QR payload is invalid");
+  const label = optionalBoundedText(record.label, "link label", 120);
+  const qrPayload = optionalBoundedText(record.qrPayload, "QR payload", 2048);
+  const qrText = optionalBoundedText(record.qrText, "QR text", 2048);
+  let qrSvg: string | undefined;
+  if (record.qrSvg !== undefined) {
+    if (typeof record.qrSvg !== "string") {
+      throw new AccountingError("E_REPORT_GUARD", "invoice payment QR SVG must be a string");
+    }
+    const raw = record.qrSvg.trim();
+    if (!raw.startsWith("<svg") || !raw.endsWith("</svg>")) {
+      throw new AccountingError("E_REPORT_GUARD", "invoice payment QR SVG must be inline <svg> markup");
+    }
+    if (Buffer.byteLength(raw, "utf8") > MAX_QR_SVG_BYTES) {
+      throw new AccountingError("E_REPORT_GUARD", `invoice payment QR SVG exceeds the ${MAX_QR_SVG_BYTES}-byte limit`);
+    }
+    if (
+      /<!doctype|<!entity|<script\b|<foreignObject\b|<iframe\b|<object\b|<embed\b|\bon[a-z]+\s*=|javascript:|data:|@import|url\s*\(/i.test(raw) ||
+      /(?:href|xlink:href|src)\s*=\s*["'](?!\s*#)/i.test(raw)
+    ) {
+      throw new AccountingError("E_REPORT_GUARD", "invoice payment QR SVG contains forbidden active content or external references");
+    }
+    qrSvg = raw;
   }
   let expiresAt: string | undefined;
   if (record.expiresAt !== undefined) {
@@ -103,6 +132,8 @@ export function validateInvoicePaymentLinkResult(
     url,
     ...(label !== undefined && label.length > 0 ? { label } : {}),
     ...(qrPayload !== undefined && qrPayload.length > 0 ? { qrPayload } : {}),
+    ...(qrText !== undefined && qrText.length > 0 ? { qrText } : {}),
+    ...(qrSvg !== undefined && qrSvg.length > 0 ? { qrSvg } : {}),
     ...(expiresAt !== undefined ? { expiresAt } : {}),
   });
 }
@@ -116,4 +147,26 @@ export async function resolveInvoicePaymentLink(
   const result = await provider.resolveInvoicePaymentLink(input);
   if (result === null || result === undefined) return null;
   return validateInvoicePaymentLinkResult(result, options);
+}
+
+export async function resolveInvoicePaymentLinkFromProviders(
+  providers: readonly InvoicePaymentLinkProvider[] | null | undefined,
+  input: InvoicePaymentLinkInput,
+  options: ValidatePaymentLinkOptions = {},
+): Promise<InvoicePaymentLinkResult | null> {
+  if (!providers || providers.length === 0) return null;
+  const sorted = [...providers].sort((left, right) => {
+    const leftPriority = typeof left.priority === "number" && Number.isFinite(left.priority) ? left.priority : 100;
+    const rightPriority = typeof right.priority === "number" && Number.isFinite(right.priority) ? right.priority : 100;
+    if (leftPriority !== rightPriority) return leftPriority - rightPriority;
+    const leftId = left.verticalId ?? "";
+    const rightId = right.verticalId ?? "";
+    return leftId < rightId ? -1 : leftId > rightId ? 1 : 0;
+  });
+  for (const provider of sorted) {
+    const result = await provider.resolveInvoicePaymentLink(input);
+    if (result === null || result === undefined) continue;
+    return validateInvoicePaymentLinkResult(result, options);
+  }
+  return null;
 }

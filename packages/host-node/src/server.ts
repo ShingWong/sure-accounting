@@ -50,6 +50,7 @@ import {
   type CompanySummary,
 } from "./schema.js";
 import { createAccountingStore, type AccountRecord, type PeriodRecord, type TransactionRecord, type SplitRecordInput } from "./store.js";
+import { resolveInvoicePaymentLinkFromProviders, type InvoicePaymentLinkProvider } from "./payment-link.js";
 import { createVerticalHostPorts } from "./vertical-ports.js";
 import {
   findServiceJournalByKey,
@@ -161,8 +162,11 @@ export interface AccountingServerOptions extends OpenDriverOptions {
     | readonly SsoRevocationTarget[]
     | ((event: SsoRevocationEventInput) => readonly SsoRevocationTarget[]);
   publicRouteAllowedOrigins?: readonly string[];
+  paymentLinkProviders?: readonly InvoicePaymentLinkProvider[];
   log?: (message: string) => void;
 }
+
+export type StartAccountingServerOptions = AccountingServerOptions;
 
 export interface AccountingServerHandle {
   uiUrl: string;
@@ -245,7 +249,17 @@ interface ServerState {
   wormAppendHook?: (info: any) => Promise<unknown> | unknown;
   sso?: ServerSsoRuntime;
   publicRouteAllowedOrigins: readonly string[];
+  paymentLinkProviders: readonly InvoicePaymentLinkProvider[];
   log: (message: string) => void;
+}
+
+function serverPaymentLinkResolver(
+  state: Pick<ServerState, "paymentLinkProviders">,
+): { resolveInvoicePaymentLink: (input: Parameters<typeof resolveInvoicePaymentLinkFromProviders>[1]) => Promise<import("./payment-link.js").InvoicePaymentLinkResult | null> } | null {
+  if (state.paymentLinkProviders.length === 0) return null;
+  return {
+    resolveInvoicePaymentLink: (input) => resolveInvoicePaymentLinkFromProviders(state.paymentLinkProviders, input),
+  };
 }
 
 function normalizeServerEpochMs(value: number | Date | string): number {
@@ -4323,6 +4337,7 @@ async function handleRequest(state: ServerState, req: IncomingMessage, res: Serv
       }
       const download = downloadRaw === "1" || downloadRaw === "true";
       const reports = await import("@shing.wong/sure-accounting-reports");
+      const linkResolver = serverPaymentLinkResolver(state);
       const artifact = await reports.generateInvoiceDocument({
         driver: state.driver,
         scope: { companyId: scope.companyId, bookId: scope.bookId },
@@ -4332,6 +4347,7 @@ async function handleRequest(state: ServerState, req: IncomingMessage, res: Serv
           ? { generatedAt: (url.searchParams.get("generatedAt") ?? url.searchParams.get("generated-at"))! }
           : {}),
         ...(url.searchParams.get("title") ? { title: url.searchParams.get("title")! } : {}),
+        ...(linkResolver ? { paymentLinkProvider: linkResolver } : {}),
       });
       sendInvoiceArtifact(res, artifact, download);
       return true;
@@ -4351,6 +4367,7 @@ async function handleRequest(state: ServerState, req: IncomingMessage, res: Serv
       }
       const download = downloadRaw === "1" || downloadRaw === "true";
       const reports = await import("@shing.wong/sure-accounting-reports");
+      const linkResolver = serverPaymentLinkResolver(state);
       const artifact = await reports.generateInvoiceDocument({
         driver: state.driver,
         scope: { companyId: scope.companyId, bookId: scope.bookId },
@@ -4360,6 +4377,7 @@ async function handleRequest(state: ServerState, req: IncomingMessage, res: Serv
           ? { generatedAt: (url.searchParams.get("generatedAt") ?? url.searchParams.get("generated-at"))! }
           : {}),
         ...(url.searchParams.get("title") ? { title: url.searchParams.get("title")! } : {}),
+        ...(linkResolver ? { paymentLinkProvider: linkResolver } : {}),
       });
       const docType = artifact.payload.documentType;
       const valid = kind === "bill" ? ["bill", "bill_credit"] : ["invoice", "credit_note"];
@@ -5662,6 +5680,8 @@ async function handleRequest(state: ServerState, req: IncomingMessage, res: Serv
             await requireAuthorized(state, ctx, "invoice:manage", scope.companyId);
             const existingInvoice = await sub.getInvoice(state.driver, { ...scopeOpts, id });
             requiresDocKind(existingInvoice, documentKind);
+            const includePaymentLink = body.includePaymentLink === true || body.include_payment_link === true;
+            const linkProvider = serverPaymentLinkResolver(state);
             const result = await ai.emailInvoice(state.driver, state.store, {
               ...scopeOpts,
               invoiceId: id,
@@ -5669,6 +5689,8 @@ async function handleRequest(state: ServerState, req: IncomingMessage, res: Serv
               to: asString(body.to, "to")!,
               ...(optionalString(body.subject) ? { subject: optionalString(body.subject)! } : {}),
               ...(optionalString(body.body) ? { body: optionalString(body.body)! } : {}),
+              ...(includePaymentLink ? { includePaymentLink: true } : {}),
+              ...(includePaymentLink && linkProvider ? { paymentLinkProvider: linkProvider } : {}),
               ...(state.authActive ? { actorRoles: scope.roles } : {}),
             });
             sendJson(res, 200, { ok: true, data: result });
@@ -6466,7 +6488,6 @@ export async function startAccountingServer(options: AccountingServerOptions): P
       ...(options.worm ?? {}),
       ...(options.worm?.defaultMode ? {} : { defaultMode: "strict" }),
     };
-    const store = createAccountingStore(driver, { worm: wormOptions });
     let needsInit = false;
     try {
       const rows = await driver.query("SELECT id FROM books LIMIT 1");
@@ -6509,6 +6530,17 @@ export async function startAccountingServer(options: AccountingServerOptions): P
         appVersion: "0.1.0-rc.6",
       });
     }
+    const manifestPaymentLinkProviders = verticalRegistry.manifests
+      .map((manifest) => manifest.paymentLinkProvider)
+      .filter((provider): provider is NonNullable<typeof provider> => Boolean(provider)) as unknown as InvoicePaymentLinkProvider[];
+    const paymentLinkProviders = Object.freeze([
+      ...(options.paymentLinkProviders ?? []),
+      ...manifestPaymentLinkProviders,
+    ]);
+    const store = createAccountingStore(driver, {
+      worm: wormOptions,
+      ...(paymentLinkProviders.length > 0 ? { paymentLinkProviders } : {}),
+    });
     if (verticalRegistry.hasCopyleft && !indexHtml.includes("/legal/license")) {
       indexHtml = indexHtml.replace(
         "</body>",
@@ -6635,6 +6667,7 @@ export async function startAccountingServer(options: AccountingServerOptions): P
           ...(ssoRuntime?.allowedOrigins ?? []),
         ]),
       ]),
+      paymentLinkProviders,
       log,
     };
     const helper = await import("@shing.wong/sure-wasm-helper/loopback-host");

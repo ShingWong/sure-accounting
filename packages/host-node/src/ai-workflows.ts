@@ -1295,6 +1295,8 @@ interface PreparedEmailInvoice {
   readonly customerName: string;
   readonly companyId: string;
   readonly bookId: string;
+  readonly includePaymentLink: boolean;
+  readonly paymentLinkProviderConfigured: boolean;
   readonly paymentLink: InvoicePaymentLinkResult | null;
 }
 
@@ -1313,6 +1315,12 @@ async function prepareEmailInvoice(
   }
   if (invoice.status === "draft" || invoice.status === "voided" || invoice.status === "pending_approval") {
     throw new AccountingError("E_CLI_ARGS", `invoice "${invoice.number}" must be approved or posted before emailing`);
+  }
+  if (input.includePaymentLink === true && !input.paymentLinkProvider) {
+    throw new AccountingError(
+      "E_CLI_ARGS",
+      "invoice email --include-payment-link requires a configured paymentLinkProvider",
+    );
   }
   let mailPort: MailPort | undefined;
   if (planOnly) {
@@ -1372,41 +1380,51 @@ async function prepareEmailInvoice(
   const lines = invoice.entries
     .map((line) => `- ${line.description}: ${line.amount.num}/${line.amount.denom}`)
     .join("\n");
+  const includePaymentLink = input.includePaymentLink === true;
+  const paymentLinkProviderConfigured = Boolean(input.paymentLinkProvider);
   let paymentLink: InvoicePaymentLinkResult | null = null;
-  if (input.includePaymentLink === true && input.paymentLinkProvider) {
-    const currencyRows = await driver.query(
-      `SELECT mnemonic FROM commodities WHERE id = ${ph(driver, 1)} AND company_id = ${ph(driver, 2)} LIMIT 1`,
-      [invoice.currencyId, companyId],
-    );
-    const currencyMnemonic = String(currencyRows[0]?.mnemonic ?? "USD").toUpperCase();
-    const paymentRows = await driver.query(
-      `SELECT p.amount_num, p.amount_denom FROM invoice_payments p JOIN transactions t ON t.id = p.gl_tx_id AND t.company_id = p.company_id AND t.book_id = p.book_id AND t.status = 'posted' WHERE p.invoice_id = ${ph(driver, 1)} AND p.company_id = ${ph(driver, 2)} AND p.book_id = ${ph(driver, 3)}`,
-      [invoice.id, companyId, input.bookId],
-    );
-    let paid = { num: 0n, denom: 1n };
-    for (const row of paymentRows) {
-      paid = rationalAdd(paid, {
-        num: BigInt(String(row.amount_num ?? 0)),
-        denom: BigInt(String(row.amount_denom ?? 1)),
-      });
+  if (includePaymentLink) {
+    if (!input.paymentLinkProvider) {
+      throw new AccountingError(
+        "E_CLI_ARGS",
+        "invoice email --include-payment-link requires a configured paymentLinkProvider",
+      );
     }
-    const balanceDue = rationalSub(invoice.total, paid);
-    const amountDue = balanceDue.num > 0n ? balanceDue : { num: 0n, denom: 1n };
-    const rawLink = await input.paymentLinkProvider.resolveInvoicePaymentLink({
-      companyId,
-      bookId: input.bookId,
-      invoiceId: invoice.id,
-      invoiceNumber: invoice.number,
-      customerId: invoice.contactId,
-      amountDue: { num: amountDue.num, denom: amountDue.denom },
-      currency: currencyMnemonic,
-    });
-    if (rawLink !== null && rawLink !== undefined) {
-      try {
-        paymentLink = validateInvoicePaymentLinkResult(rawLink);
-      } catch (error) {
-        const message = error instanceof Error ? error.message.replace(/^E_REPORT_GUARD:\s*/, "") : "invalid payment link";
-        throw new AccountingError("E_REPORT_GUARD", message);
+    if (!planOnly) {
+      const currencyRows = await driver.query(
+        `SELECT mnemonic FROM commodities WHERE id = ${ph(driver, 1)} AND company_id = ${ph(driver, 2)} LIMIT 1`,
+        [invoice.currencyId, companyId],
+      );
+      const currencyMnemonic = String(currencyRows[0]?.mnemonic ?? "USD").toUpperCase();
+      const paymentRows = await driver.query(
+        `SELECT p.amount_num, p.amount_denom FROM invoice_payments p JOIN transactions t ON t.id = p.gl_tx_id AND t.company_id = p.company_id AND t.book_id = p.book_id AND t.status = 'posted' WHERE p.invoice_id = ${ph(driver, 1)} AND p.company_id = ${ph(driver, 2)} AND p.book_id = ${ph(driver, 3)}`,
+        [invoice.id, companyId, input.bookId],
+      );
+      let paid = { num: 0n, denom: 1n };
+      for (const row of paymentRows) {
+        paid = rationalAdd(paid, {
+          num: BigInt(String(row.amount_num ?? 0)),
+          denom: BigInt(String(row.amount_denom ?? 1)),
+        });
+      }
+      const balanceDue = rationalSub(invoice.total, paid);
+      const amountDue = balanceDue.num > 0n ? balanceDue : { num: 0n, denom: 1n };
+      const rawLink = await input.paymentLinkProvider.resolveInvoicePaymentLink({
+        companyId,
+        bookId: input.bookId,
+        invoiceId: invoice.id,
+        invoiceNumber: invoice.number,
+        customerId: invoice.contactId,
+        amountDue: { num: amountDue.num, denom: amountDue.denom },
+        currency: currencyMnemonic,
+      });
+      if (rawLink !== null && rawLink !== undefined) {
+        try {
+          paymentLink = validateInvoicePaymentLinkResult(rawLink);
+        } catch (error) {
+          const message = error instanceof Error ? error.message.replace(/^E_REPORT_GUARD:\s*/, "") : "invalid payment link";
+          throw new AccountingError("E_REPORT_GUARD", message);
+        }
       }
     }
   }
@@ -1414,7 +1432,8 @@ async function prepareEmailInvoice(
     input.body ??
     `Dear ${customerName},\n\nPlease find invoice ${invoice.number} dated ${invoice.issueDate}, due ${invoice.dueDate}.\n\n${lines}\n\nTotal: ${invoice.total.num}/${invoice.total.denom} (tax ${invoice.tax.num}/${invoice.tax.denom})\n\nThank you.`;
   if (typeof baseText !== "string") throw new AccountingError("E_CLI_ARGS", "email body must be text");
-  const linkText = paymentLink ? `\n\n${paymentLink.label ?? "Pay Online"}: ${paymentLink.url}${paymentLink.qrPayload ? `\nPayment QR: ${paymentLink.qrPayload}` : ""}` : "";
+  const qrDisplay = paymentLink ? (paymentLink.qrText ?? paymentLink.qrPayload ?? null) : null;
+  const linkText = paymentLink ? `\n\n${paymentLink.label ?? "Pay Online"}: ${paymentLink.url}${qrDisplay ? `\nPayment QR: ${qrDisplay}` : ""}` : "";
   const text = `${baseText}${linkText}`;
   const attachmentFilename = `invoice-${invoice.number.replace(/[^A-Za-z0-9._-]/g, "_")}.txt`;
   const attachmentText = `Invoice ${invoice.number}\nCustomer: ${customerName}\nIssue date: ${invoice.issueDate}\nDue date: ${invoice.dueDate}\n\n${lines}\n\nSubtotal: ${invoice.subtotal.num}/${invoice.subtotal.denom}\nTax: ${invoice.tax.num}/${invoice.tax.denom}\nTotal: ${invoice.total.num}/${invoice.total.denom}\n${linkText ? `${linkText}\n` : ""}`;
@@ -1436,6 +1455,8 @@ async function prepareEmailInvoice(
     customerName,
     companyId,
     bookId: input.bookId,
+    includePaymentLink,
+    paymentLinkProviderConfigured,
     paymentLink,
   };
 }
@@ -1455,7 +1476,9 @@ export async function planEmailInvoice(
   attachmentFilename: string;
   attachmentSha256: string;
   recipientCount: number;
-  paymentLink?: InvoicePaymentLinkResult;
+  includePaymentLink: boolean;
+  paymentLinkProviderConfigured: boolean;
+  paymentLink: InvoicePaymentLinkResult | null;
 }> {
   const prepared = await prepareEmailInvoice(store.driver, store, input, true);
   return {
@@ -1469,7 +1492,9 @@ export async function planEmailInvoice(
     attachmentFilename: prepared.attachmentFilename,
     attachmentSha256: prepared.attachmentSha256,
     recipientCount: prepared.recipientCount,
-    ...(prepared.paymentLink ? { paymentLink: prepared.paymentLink } : {}),
+    includePaymentLink: prepared.includePaymentLink,
+    paymentLinkProviderConfigured: prepared.paymentLinkProviderConfigured,
+    paymentLink: null,
   };
 }
 

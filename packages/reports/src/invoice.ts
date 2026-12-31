@@ -6,7 +6,7 @@
 // fallback, no src/network) and closed-grammar E_GUARD checks.
 
 import { createHash } from "node:crypto";
-import { DocumentError, evaluateGuard, renderDocument } from "@shing.wong/sure-document";
+import { DocumentError, SVG_LIMITS, evaluateGuard, renderDocument, sanitizeInlineSvg } from "@shing.wong/sure-document";
 import type { StoreDriver } from "@shing.wong/sure-store";
 import { ReportError, reportGuardError } from "./errors.js";
 import { attachReportStylesheet, createGuardScaler, currencyDecimals, moneyDisplay } from "./format.js";
@@ -49,6 +49,8 @@ export interface InvoicePaymentLink {
   readonly url: string;
   readonly label?: string;
   readonly qrPayload?: string;
+  readonly qrText?: string;
+  readonly qrSvg?: string;
   readonly expiresAt?: string;
 }
 
@@ -360,7 +362,7 @@ export async function buildInvoiceDocumentPayload(
       paid: { num: paid.num.toString(), denom: paid.denom.toString() },
       balanceDue: { num: balanceDue.num.toString(), denom: balanceDue.denom.toString() },
     },
-    ...(options.paymentLink ? { paymentLink: options.paymentLink } : {}),
+    ...(options.paymentLink ? { paymentLink: validateInvoicePaymentLink(options.paymentLink) } : {}),
   };
 }
 
@@ -743,10 +745,12 @@ function buildInvoiceLayoutAndData(payload: InvoiceDocumentPayload): {
     ],
   ];
   const paymentLinkLabel = payload.paymentLink?.label ?? "Pay Online";
+  const paymentQrText = payload.paymentLink ? (payload.paymentLink.qrText ?? payload.paymentLink.qrPayload ?? null) : null;
+  const paymentQrSvg = payload.paymentLink?.qrSvg ?? null;
   const rawNoteBlocks: Array<[string, string]> = (
     [
       ["invoice-payment-link", payload.paymentLink ? `${paymentLinkLabel}: ${payload.paymentLink.url}` : null],
-      ["invoice-payment-qr", payload.paymentLink?.qrPayload ? `Payment QR: ${payload.paymentLink.qrPayload}` : null],
+      ["invoice-payment-qr", paymentQrText ? `Payment QR: ${paymentQrText}` : null],
       ["invoice-payment-instructions", payload.branding.paymentInstructions],
       ["invoice-terms", payload.branding.invoiceTerms],
       ["invoice-footer-note", payload.branding.invoiceFooter],
@@ -758,7 +762,8 @@ function buildInvoiceLayoutAndData(payload: InvoiceDocumentPayload): {
     return { id, text: normalized, height: estimateTextHeight(normalized, width, 7.5, 22) };
   });
   const notesHeight = noteBlocks.reduce((sum, note) => sum + note.height, 0);
-  const summaryBlockHeight = totalLines.length * 12 + 8 + notesHeight;
+  const qrSvgHeight = paymentQrSvg ? 80 : 0;
+  const summaryBlockHeight = totalLines.length * 12 + 8 + notesHeight + qrSvgHeight;
   const summaryReserve = 10 + summaryBlockHeight;
   const tableHeaderHeight = 12;
   const tableRowHeight = 12;
@@ -851,6 +856,18 @@ function buildInvoiceLayoutAndData(payload: InvoiceDocumentPayload): {
         });
         notesY += note.height;
       }
+      if (paymentQrSvg) {
+        elements.push({
+          kind: "image",
+          id: "invoice-payment-qr-svg",
+          x,
+          y: notesY,
+          w: 72,
+          h: 72,
+          svg: paymentQrSvg,
+          alt: "Payment QR",
+        });
+      }
     }
     return [{ id: `invoice-sheet-${pageIndex + 1}`, elements }];
   });
@@ -880,13 +897,16 @@ function buildInvoiceLayoutAndData(payload: InvoiceDocumentPayload): {
 }
 
 export function renderInvoiceDocumentPayload(
-  payload: InvoiceDocumentPayload,
+  payloadInput: InvoiceDocumentPayload,
   options: { format?: "html" | "json" | string } = {},
 ): InvoiceDocumentArtifact {
   const format = options.format ?? "html";
   if (format !== "html" && format !== "json") {
     throw new ReportError("E_CLI_ARGS", `invoice document format must be html or json (got "${String(format)}")`);
   }
+  const payload = payloadInput.paymentLink
+    ? { ...payloadInput, paymentLink: validateInvoicePaymentLink(payloadInput.paymentLink) }
+    : payloadInput;
   const { layout, data, guards, displayRows } = buildInvoiceLayoutAndData(payload);
   for (const guard of guards) {
     let passed = false;
@@ -1039,6 +1059,29 @@ function validateInvoicePaymentLink(value: unknown): InvoicePaymentLink {
   if (qrPayload !== undefined && (qrPayload.length > 2048 || /[\u0000-\u001f\u007f]/.test(qrPayload))) {
     throw new ReportError("E_REPORT_GUARD", "invoice payment QR payload is invalid");
   }
+  const qrText = record.qrText === undefined ? undefined : String(record.qrText);
+  if (qrText !== undefined && (qrText.length > 2048 || /[\u0000-\u001f\u007f]/.test(qrText))) {
+    throw new ReportError("E_REPORT_GUARD", "invoice payment QR text is invalid");
+  }
+  let qrSvg: string | undefined;
+  if (record.qrSvg !== undefined) {
+    if (typeof record.qrSvg !== "string") throw new ReportError("E_REPORT_GUARD", "invoice payment QR SVG must be a string");
+    const raw = record.qrSvg.trim();
+    if (!raw.startsWith("<svg") || !raw.endsWith("</svg>")) {
+      throw new ReportError("E_REPORT_GUARD", "invoice payment QR SVG must be inline <svg> markup");
+    }
+    if (Buffer.byteLength(raw, "utf8") > SVG_LIMITS.maxBytes) {
+      throw new ReportError("E_REPORT_GUARD", `invoice payment QR SVG exceeds the ${SVG_LIMITS.maxBytes}-byte limit`);
+    }
+    if (/<script\b|\bon[a-z]+\s*=|javascript:/i.test(raw)) {
+      throw new ReportError("E_REPORT_GUARD", "invoice payment QR SVG contains forbidden active content");
+    }
+    try {
+      qrSvg = sanitizeInlineSvg(raw, {});
+    } catch (error) {
+      throw new ReportError("E_REPORT_GUARD", `invoice payment QR SVG rejected: ${error instanceof Error ? error.message : "SVG rejected"}`);
+    }
+  }
   let expiresAt: string | undefined;
   if (record.expiresAt !== undefined) {
     if (typeof record.expiresAt !== "string" || Number.isNaN(Date.parse(record.expiresAt))) {
@@ -1050,6 +1093,8 @@ function validateInvoicePaymentLink(value: unknown): InvoicePaymentLink {
     url,
     ...(label !== undefined && label.length > 0 ? { label } : {}),
     ...(qrPayload !== undefined && qrPayload.length > 0 ? { qrPayload } : {}),
+    ...(qrText !== undefined && qrText.length > 0 ? { qrText } : {}),
+    ...(qrSvg !== undefined && qrSvg.length > 0 ? { qrSvg } : {}),
     ...(expiresAt !== undefined ? { expiresAt } : {}),
   });
 }

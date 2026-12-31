@@ -104,6 +104,12 @@ export type PeriodCloseBlockerHook = (
   input: PeriodCloseBlockerInput,
 ) => Promise<readonly PeriodCloseBlockerFinding[]> | readonly PeriodCloseBlockerFinding[];
 
+export interface VerticalPaymentLinkProvider {
+  readonly verticalId?: string;
+  readonly priority?: number;
+  resolveInvoicePaymentLink(input: any): Promise<any> | any;
+}
+
 export interface VerticalRoutes {
   readonly apiPrefix: string;
   readonly publicPrefix?: string;
@@ -169,6 +175,7 @@ export interface SureVerticalManifest {
   ) => Promise<string | null> | string | null;
   readonly checkPeriodCloseBlockers?: PeriodCloseBlockerHook;
   readonly periodCloseBlockerHook?: PeriodCloseBlockerHook;
+  readonly paymentLinkProvider?: VerticalPaymentLinkProvider;
   /** Optional additive host ports hook for Mode A compiled vertical routes. */
   readonly createRoutes?: (ports: any) => unknown;
   /** Optional host public-route handler factory for Mode A/B public routes. */
@@ -323,12 +330,34 @@ function validateCspPolicy(value: string): void {
       fail(`CSP must contain "${required} 'none'"`);
     }
   }
-  for (const [name, values] of directives) {
-    if (values.some((token) => token === "*" || token.includes("*"))) {
-      fail(`CSP directive "${name}" must not contain wildcard "*"`);
+  const defaultSrc = directives.get("default-src");
+  if (!defaultSrc) fail("CSP must declare default-src explicitly");
+  const forbiddenDefault = ["*", "http:", "data:", "'unsafe-inline'", "'unsafe-eval'"];
+  for (const token of defaultSrc) {
+    if (
+      forbiddenDefault.some(
+        (bad) =>
+          token === bad ||
+          token.includes("*") ||
+          (bad === "http:" && token.startsWith("http:")) ||
+          (bad === "data:" && token.startsWith("data:")),
+      )
+    ) {
+      fail(`CSP default-src must not contain "${token}"`);
     }
-    if (values.some((token) => token === "'unsafe-eval'" || token.includes("unsafe-eval"))) {
-      fail(`CSP directive "${name}" must not contain 'unsafe-eval'`);
+  }
+  const scriptSrc = directives.get("script-src");
+  if (scriptSrc) {
+    for (const token of scriptSrc) {
+      if (
+        token === "*" ||
+        token.includes("*") ||
+        token === "http:" ||
+        token.startsWith("http:") ||
+        token === "'unsafe-eval'"
+      ) {
+        fail(`CSP script-src must not contain "${token}"`);
+      }
     }
   }
 }
@@ -683,7 +712,7 @@ export function validateVerticalManifest(manifest: unknown): SureVerticalManifes
       if (typeof route.antiSpam !== "boolean") fail("public route antiSpam must be boolean");
       if (route.allowedHeaders !== undefined) {
         if (!Array.isArray(route.allowedHeaders)) fail("public route allowedHeaders must be an array");
-        const forbidden = new Set(["cookie", "authorization", "proxy-authorization", "x-forwarded-for", "x-forwarded-proto", "host"]);
+        const forbidden = new Set(["cookie", "authorization", "proxy-authorization", "x-forwarded-for", "x-forwarded-proto", "host", "set-cookie", "x-real-ip"]);
         const seenHeaders = new Set<string>();
         for (const raw of route.allowedHeaders) {
           if (typeof raw !== "string" || !/^[A-Za-z0-9-]+$/.test(raw) || raw.length > 100) {
@@ -743,6 +772,20 @@ export function validateVerticalManifest(manifest: unknown): SureVerticalManifes
   }
   if (manifest.periodCloseBlockerHook !== undefined && typeof manifest.periodCloseBlockerHook !== "function") {
     fail("periodCloseBlockerHook must be a function");
+  }
+  if (manifest.paymentLinkProvider !== undefined) {
+    if (!isRecord(manifest.paymentLinkProvider) || typeof manifest.paymentLinkProvider.resolveInvoicePaymentLink !== "function") {
+      fail("paymentLinkProvider must expose resolveInvoicePaymentLink(input)");
+    }
+    if (manifest.paymentLinkProvider.verticalId !== undefined && typeof manifest.paymentLinkProvider.verticalId !== "string") {
+      fail("paymentLinkProvider.verticalId must be a string");
+    }
+    if (
+      manifest.paymentLinkProvider.priority !== undefined &&
+      (typeof manifest.paymentLinkProvider.priority !== "number" || !Number.isFinite(manifest.paymentLinkProvider.priority))
+    ) {
+      fail("paymentLinkProvider.priority must be a finite number");
+    }
   }
   if (manifest.createRoutes !== undefined && typeof manifest.createRoutes !== "function") {
     fail("createRoutes must be a function");

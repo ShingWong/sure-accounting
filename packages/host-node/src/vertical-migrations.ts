@@ -273,7 +273,12 @@ function sortTablesByForeignKeys(tables: readonly TableSpec[]): readonly TableSp
   const visited = new Set<string>();
   const visit = (table: TableSpec): void => {
     if (visited.has(table.name)) return;
-    if (visiting.has(table.name)) return; // tolerate self/cyclic references deterministically
+    if (visiting.has(table.name)) {
+      throw new AccountingError(
+        "E_VERTICAL_MANIFEST",
+        `cyclic foreign key dependency involving table "${table.name}"`,
+      );
+    }
     visiting.add(table.name);
     for (const foreign of table.foreignKeys ?? []) {
       const parent = byName.get(foreign.references.table);

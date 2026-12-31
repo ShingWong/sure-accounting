@@ -86,6 +86,7 @@ const FORBIDDEN_RESPONSE_HEADERS = new Set([
   "x-content-type-options",
   "referrer-policy",
   "cache-control",
+  "access-control-allow-origin",
 ]);
 
 function sanitizeHandlerHeaders(raw: unknown): Record<string, string> {

@@ -2570,6 +2570,7 @@ export interface PaymentAllocationRecord {
   kind: "invoice_payment" | "unapplied_credit" | "direct_sale" | "reversal";
   invoiceId: string | null;
   invoicePaymentId: string | null;
+  hostInvoicePaymentId: string | null;
   reversalOfAllocationId: string | null;
   amount: RationalAmount;
   currencyId: string | null;
@@ -2591,6 +2592,7 @@ function mapPaymentAllocation(row: Record<string, unknown>): PaymentAllocationRe
     kind: String(row.allocation_kind) as PaymentAllocationRecord["kind"],
     invoiceId: row.invoice_id == null ? null : String(row.invoice_id),
     invoicePaymentId: row.invoice_payment_id == null ? null : String(row.invoice_payment_id),
+    hostInvoicePaymentId: row.invoice_payment_id == null ? null : String(row.invoice_payment_id),
     reversalOfAllocationId: row.reversal_of_allocation_id == null ? null : String(row.reversal_of_allocation_id),
     amount: rowRational(row.amount_num, row.amount_denom, "allocation amount"),
     currencyId: row.currency_id == null ? null : String(row.currency_id),
@@ -2664,7 +2666,14 @@ async function resolvePaymentCurrency(
   scope: ReportScope,
   requested: string | null | undefined,
 ): Promise<string> {
-  if (requested) return requested;
+  if (requested) {
+    const rows = await executor.query(
+      `SELECT id FROM commodities WHERE company_id = ${ph(executor, 1)} AND (id = ${ph(executor, 2)} OR upper(mnemonic) = upper(${ph(executor, 3)})) LIMIT 1`,
+      [scope.companyId, requested, requested],
+    );
+    if (!rows[0]) throw new AccountingError("E_CLI_ARGS", `currency "${requested}" does not exist in the company`);
+    return String(rows[0].id);
+  }
   const rows = await executor.query(
     `SELECT id FROM commodities WHERE company_id = ${ph(executor, 1)} AND mnemonic = ${ph(executor, 2)} LIMIT 1`,
     [scope.companyId, "USD"],
@@ -2779,6 +2788,7 @@ export async function allocatePaymentInTransaction(
   rawInput: Record<string, any>,
 ): Promise<{
   allocationGroupId: string;
+  allocationBatchId: string;
   allocationIds: string[];
   createdAllocationIds: string[];
   allocations: PaymentAllocationRecord[];
@@ -2786,10 +2796,16 @@ export async function allocatePaymentInTransaction(
     invoiceId: string;
     allocationId: string;
     invoicePaymentId: string;
+    hostInvoicePaymentId: string;
     amount: RationalAmount;
+    appliedAmount: RationalAmount;
     openBalance: RationalAmount;
+    remainingBalance: RationalAmount;
+    invoiceVersion: number;
+    invoiceStatus: string;
     status: string;
   }>;
+  totalAppliedToInvoices: { num: string; denom: string };
   invoiceBalances: Record<string, RationalAmount>;
   updatedInvoiceBalances: Array<{ invoiceId: string; openBalance: RationalAmount; amountPaid: RationalAmount; status: string }>;
   totalAmount: RationalAmount;
@@ -2802,18 +2818,27 @@ export async function allocatePaymentInTransaction(
   const scope: ReportScope = { companyId: ctx.companyId, bookId: ctx.bookId };
   await requireSubledgerSchema(tx, ["payment_allocations"]);
   const { portalOnly, hostCustomerId } = portalScopeFor(ctx);
-  const requestedMode = rawInput.mode === undefined ? null : String(rawInput.mode);
+  const requestedModeRaw = rawInput.allocationMode ?? rawInput.mode;
+  const requestedMode = requestedModeRaw === undefined ? null : String(requestedModeRaw);
   const explicitItemsRaw =
-    rawInput.invoices ?? rawInput.invoiceAllocations ?? rawInput.allocations ?? rawInput.items ?? null;
+    rawInput.targets ?? rawInput.invoices ?? rawInput.invoiceAllocations ?? rawInput.allocations ?? rawInput.items ?? null;
   const hasExplicit = Array.isArray(explicitItemsRaw);
-  const mode = requestedMode ?? (hasExplicit ? "explicit_invoices" : rawInput.directSale !== undefined || rawInput.directSaleAmount !== undefined ? "direct_sale" : "customer_balance");
-  if (!["explicit_invoices", "customer_balance", "direct_sale"].includes(mode)) {
-    throw new AccountingError("E_CLI_ARGS", `unsupported allocation mode "${mode}"`);
+  const rawMode = requestedMode ?? (hasExplicit ? "invoice_basket" : rawInput.directSale !== undefined || rawInput.directSaleAmount !== undefined ? "direct_sale" : "customer_balance");
+  const mode = rawMode === "explicit_invoices" ? "invoice_basket" : rawMode;
+  if (!["single_invoice", "invoice_basket", "customer_balance", "direct_sale"].includes(mode)) {
+    throw new AccountingError("E_CLI_ARGS", `unsupported allocation mode "${String(rawMode)}"`);
   }
-  const overpaymentPolicy = rawInput.overpaymentPolicy === undefined ? "reject" : String(rawInput.overpaymentPolicy);
-  if (overpaymentPolicy !== "reject" && overpaymentPolicy !== "credit_liability") {
-    throw new AccountingError("E_CLI_ARGS", "overpaymentPolicy must be reject or credit_liability");
+  if (mode === "single_invoice" && (!hasExplicit || (explicitItemsRaw as unknown[]).length !== 1)) {
+    throw new AccountingError("E_CLI_ARGS", "single_invoice allocation requires exactly one target invoice");
   }
+  if (mode === "invoice_basket" && (!hasExplicit || (explicitItemsRaw as unknown[]).length < 1)) {
+    throw new AccountingError("E_CLI_ARGS", "invoice_basket allocation requires at least one target invoice");
+  }
+  const rawOverpaymentPolicy = rawInput.overpaymentPolicy === undefined ? "reject" : String(rawInput.overpaymentPolicy);
+  if (!["reject", "unapplied_credit", "credit_liability"].includes(rawOverpaymentPolicy)) {
+    throw new AccountingError("E_CLI_ARGS", "overpaymentPolicy must be reject, unapplied_credit or credit_liability");
+  }
+  const overpaymentPolicy = rawOverpaymentPolicy === "reject" ? "reject" : "credit_liability";
   const paymentDate = assertIsoDate(
     rawInput.paymentDate ?? ctx.now.toISOString().slice(0, 10),
     "paymentDate",
@@ -2863,8 +2888,13 @@ export async function allocatePaymentInTransaction(
       invoiceId: string;
       allocationId: string;
       invoicePaymentId: string;
+      hostInvoicePaymentId: string;
       amount: RationalAmount;
+      appliedAmount: RationalAmount;
       openBalance: RationalAmount;
+      remainingBalance: RationalAmount;
+      invoiceVersion: number;
+      invoiceStatus: string;
       status: string;
     }> = [];
     const invoiceBalances: Record<string, RationalAmount> = {};
@@ -2877,8 +2907,13 @@ export async function allocatePaymentInTransaction(
           invoiceId,
           allocationId: allocation.id,
           invoicePaymentId: allocation.invoicePaymentId ?? "",
+          hostInvoicePaymentId: allocation.invoicePaymentId ?? "",
           amount: allocation.amount,
+          appliedAmount: allocation.amount,
           openBalance: current.open,
+          remainingBalance: current.open,
+          invoiceVersion: current.invoice.version,
+          invoiceStatus: current.invoice.status,
           status: current.invoice.status,
         });
       }
@@ -2895,14 +2930,19 @@ export async function allocatePaymentInTransaction(
     const totalAmount = rows
       .filter((row) => row.kind !== "reversal")
       .reduce((acc, row) => rationalAdd(acc, row.amount, "allocation total"), rationalZero());
+    const replayInvoiceTotal = rows
+      .filter((row) => row.kind === "invoice_payment")
+      .reduce((acc, row) => rationalAdd(acc, row.amount, "invoice applied total"), rationalZero());
     return {
       allocationGroupId: rows[0]!.allocationGroupId,
+      allocationBatchId: rows[0]!.allocationGroupId,
       allocationIds: rows.map((row) => row.id),
       createdAllocationIds: rows.map((row) => row.id),
       allocations: rows,
       invoiceAllocations,
       invoiceBalances,
       updatedInvoiceBalances,
+      totalAppliedToInvoices: wireRational(replayInvoiceTotal),
       totalAmount,
       unappliedCreditAmount: sumKind("unapplied_credit"),
       directSaleAmount: sumKind("direct_sale"),
@@ -2940,7 +2980,8 @@ export async function allocatePaymentInTransaction(
     expectedVersion?: number;
     requestedAmount?: RationalAmount;
   }> = [];
-  let currencyId: string | null = optionalText(rawInput.currencyId, "currencyId", 64);
+  const requestedCurrency = optionalText(rawInput.currencyId ?? rawInput.currencyCode, "currencyId", 64);
+  let currencyId: string | null = requestedCurrency ? await resolvePaymentCurrency(tx, scope, requestedCurrency) : null;
   const now = ctx.now.toISOString();
 
   const allocateInvoice = async (
@@ -2973,10 +3014,11 @@ export async function allocatePaymentInTransaction(
     return loaded;
   };
 
-  if (mode === "explicit_invoices") {
+  if (mode === "invoice_basket" || mode === "single_invoice") {
     const items = Array.isArray(explicitItemsRaw) ? explicitItemsRaw : [];
-    if (items.length === 0) throw new AccountingError("E_CLI_ARGS", "explicit_invoices requires at least one invoice item");
-    if (items.length > 500) throw new AccountingError("E_CLI_ARGS", "explicit_invoices exceeds 500 items");
+    if (items.length === 0) throw new AccountingError("E_CLI_ARGS", "invoice allocation requires at least one invoice item");
+    if (mode === "single_invoice" && items.length !== 1) throw new AccountingError("E_CLI_ARGS", "single_invoice allocation requires exactly one target invoice");
+    if (items.length > 500) throw new AccountingError("E_CLI_ARGS", "invoice allocation exceeds 500 items");
     const seen = new Set<string>();
     let requestedTotal = rationalZero();
     const preparedItems: Array<{ invoiceId: string; requested: RationalAmount; expectedVersion?: number }> = [];
@@ -3150,8 +3192,13 @@ export async function allocatePaymentInTransaction(
     invoiceId: string;
     allocationId: string;
     invoicePaymentId: string;
+    hostInvoicePaymentId: string;
     amount: RationalAmount;
+    appliedAmount: RationalAmount;
     openBalance: RationalAmount;
+    remainingBalance: RationalAmount;
+    invoiceVersion: number;
+    invoiceStatus: string;
     status: string;
   }> = [];
   const invoiceBalances: Record<string, RationalAmount> = {};
@@ -3211,8 +3258,13 @@ export async function allocatePaymentInTransaction(
         invoiceId: entry.invoice.id,
         allocationId,
         invoicePaymentId: invoicePaymentId!,
+        hostInvoicePaymentId: invoicePaymentId!,
         amount: entry.amount,
+        appliedAmount: entry.amount,
         openBalance: post.open,
+        remainingBalance: post.open,
+        invoiceVersion: post.invoice.version,
+        invoiceStatus: post.invoice.status,
         status: post.invoice.status,
       });
       const existingUpdatedIndex = updatedInvoiceBalances.findIndex((item) => item.invoiceId === entry.invoice!.id);
@@ -3253,12 +3305,14 @@ export async function allocatePaymentInTransaction(
   );
   return {
     allocationGroupId: groupId,
+    allocationBatchId: groupId,
     allocationIds: allocations.map((row) => row.id),
     createdAllocationIds: allocations.map((row) => row.id),
     allocations,
     invoiceAllocations,
     invoiceBalances,
     updatedInvoiceBalances,
+    totalAppliedToInvoices: wireRational(invoiceTotal),
     totalAmount: resolvedTotalAmount,
     unappliedCreditAmount: unappliedTotal,
     directSaleAmount: directTotal,
@@ -3275,6 +3329,13 @@ export async function reversePaymentAllocationInTransaction(
 ): Promise<{
   allocationId: string;
   reversalAllocationId: string;
+  reversalPaymentId: string | null;
+  originalPaymentId: string | null;
+  invoiceId: string | null;
+  reversedAmount: RationalAmount;
+  restoredBalance: RationalAmount | null;
+  invoiceVersion: number | null;
+  invoiceStatus: string | null;
   reversal: PaymentAllocationRecord;
   restoredInvoiceBalance: RationalAmount | null;
   glTransactionId: string | null;
@@ -3283,17 +3344,28 @@ export async function reversePaymentAllocationInTransaction(
   assertTransactionScoped(tx);
   const scope: ReportScope = { companyId: ctx.companyId, bookId: ctx.bookId };
   await requireSubledgerSchema(tx, ["payment_allocations"]);
-  const allocationId = requiredText(rawInput.allocationId ?? rawInput.id, "allocationId", 128);
+  const allocationId = optionalText(rawInput.allocationId ?? rawInput.id, "allocationId", 128);
+  const hostInvoicePaymentId = optionalText(rawInput.hostInvoicePaymentId ?? rawInput.invoicePaymentId, "hostInvoicePaymentId", 128);
+  if (!allocationId && !hostInvoicePaymentId) {
+    throw new AccountingError("E_CLI_ARGS", "allocationId or hostInvoicePaymentId is required");
+  }
   const idempotencyKey = optionalText(rawInput.idempotencyKey ?? ctx.idempotencyKey, "idempotencyKey", 200);
   const actorId = optionalText(rawInput.actorId ?? ctx.actorId, "actorId", 128);
+  const reason = optionalText(rawInput.reason, "reason", 500);
   const nowDate = ctx.now;
   const now = nowDate.toISOString();
-  const paymentDate = assertIsoDate(rawInput.paymentDate ?? now.slice(0, 10), "paymentDate");
-  const rows = await tx.query(
-    `SELECT * FROM payment_allocations WHERE id = ${ph(tx, 1)} AND company_id = ${ph(tx, 2)} AND book_id = ${ph(tx, 3)}`,
-    [allocationId, scope.companyId, scope.bookId],
-  );
-  if (!rows[0]) throw new AccountingError("E_SUBLEDGER_NOT_FOUND", `payment allocation "${allocationId}" not found`);
+  const paymentDate = assertIsoDate(rawInput.paymentDate ?? rawInput.reversalDate ?? now.slice(0, 10), "paymentDate");
+  const rows = allocationId
+    ? await tx.query(
+        `SELECT * FROM payment_allocations WHERE id = ${ph(tx, 1)} AND company_id = ${ph(tx, 2)} AND book_id = ${ph(tx, 3)}`,
+        [allocationId, scope.companyId, scope.bookId],
+      )
+    : await tx.query(
+        `SELECT * FROM payment_allocations WHERE invoice_payment_id = ${ph(tx, 1)} AND company_id = ${ph(tx, 2)} AND book_id = ${ph(tx, 3)} AND allocation_kind = ${ph(tx, 4)} ORDER BY created_at, id LIMIT 1`,
+        [hostInvoicePaymentId, scope.companyId, scope.bookId, "invoice_payment"],
+      );
+  const lookupLabel = allocationId ?? hostInvoicePaymentId;
+  if (!rows[0]) throw new AccountingError("E_SUBLEDGER_NOT_FOUND", `payment allocation "${lookupLabel}" not found`);
   const original = mapPaymentAllocation(rows[0]);
   if (original.kind === "reversal") throw new AccountingError("E_CLI_ARGS", "cannot reverse a reversal allocation");
   if (idempotencyKey) {
@@ -3306,11 +3378,21 @@ export async function reversePaymentAllocationInTransaction(
       if (existingReversal.reversalOfAllocationId !== original.id) {
         throw new AccountingError("E_CONFLICT", "idempotency key was reused for a different allocation reversal");
       }
+      const replayRestored = original.invoiceId
+        ? await loadInvoiceOpenBalanceInTransaction(tx, scope, original.invoiceId)
+        : null;
       return {
         allocationId: original.id,
         reversalAllocationId: existingReversal.id,
+        reversalPaymentId: existingReversal.invoicePaymentId,
+        originalPaymentId: original.invoicePaymentId,
+        invoiceId: original.invoiceId,
+        reversedAmount: original.amount,
+        restoredBalance: replayRestored?.open ?? null,
+        invoiceVersion: replayRestored?.invoice.version ?? null,
+        invoiceStatus: replayRestored?.invoice.status ?? null,
         reversal: existingReversal,
-        restoredInvoiceBalance: original.invoiceId ? (await loadInvoiceOpenBalanceInTransaction(tx, scope, original.invoiceId)).open : null,
+        restoredInvoiceBalance: replayRestored?.open ?? null,
         glTransactionId: existingReversal.glTxId,
         replayed: true,
       };
@@ -3395,10 +3477,13 @@ export async function reversePaymentAllocationInTransaction(
     createdAt: now,
   });
   let restoredBalance: RationalAmount | null = null;
+  let restoredInvoice: InvoiceRecord | null = null;
   if (original.invoiceId) {
     const invoice = await getInvoiceWith(tx, scope, original.invoiceId);
     await updateInvoicePaidStatusInTransaction(tx, scope, invoice, now);
-    restoredBalance = (await loadInvoiceOpenBalanceInTransaction(tx, scope, original.invoiceId)).open;
+    const restored = await loadInvoiceOpenBalanceInTransaction(tx, scope, original.invoiceId);
+    restoredBalance = restored.open;
+    restoredInvoice = restored.invoice;
   }
   const reversalRow = await tx.query(
     `SELECT * FROM payment_allocations WHERE id = ${ph(tx, 1)} AND company_id = ${ph(tx, 2)}`,
@@ -3413,7 +3498,7 @@ export async function reversePaymentAllocationInTransaction(
       bookId: scope.bookId,
       eventType: "subledger.payment.allocation_reversed",
       objId: reversal.id,
-      payload: { allocationId: original.id, reversalAllocationId: reversal.id, amount: wireRational(original.amount), actorId },
+      payload: { allocationId: original.id, reversalAllocationId: reversal.id, amount: wireRational(original.amount), actorId, reason },
       actor: actorId,
       occurredAt: now,
     },
@@ -3422,6 +3507,13 @@ export async function reversePaymentAllocationInTransaction(
   return {
     allocationId: original.id,
     reversalAllocationId: reversal.id,
+    reversalPaymentId: reversal.invoicePaymentId,
+    originalPaymentId: original.invoicePaymentId,
+    invoiceId: original.invoiceId,
+    reversedAmount: original.amount,
+    restoredBalance,
+    invoiceVersion: restoredInvoice?.version ?? null,
+    invoiceStatus: restoredInvoice?.status ?? null,
     reversal,
     restoredInvoiceBalance: restoredBalance,
     glTransactionId: glTransaction.id,
@@ -3429,7 +3521,7 @@ export async function reversePaymentAllocationInTransaction(
   };
 }
 
-async function postCreditNoteInTransaction(
+async function postInvoiceInTransaction(
   tx: StoreTransaction,
   store: AccountingStore,
   scope: ReportScope,
@@ -3438,29 +3530,33 @@ async function postCreditNoteInTransaction(
   postedBy: string,
   now: string,
 ): Promise<InvoiceRecord> {
-  const approved = await tx.execute(
-    `UPDATE invoices SET status = ${ph(tx, 1)}, approved_by = ${ph(tx, 2)}, updated_at = ${ph(tx, 3)}, version = version + 1 WHERE id = ${ph(tx, 4)} AND company_id = ${ph(tx, 5)} AND book_id = ${ph(tx, 6)} AND status IN ('draft', 'pending_approval') AND version = ${ph(tx, 7)}`,
-    ["approved", approvedBy, now, invoice.id, scope.companyId, scope.bookId, invoice.version],
-  );
-  if (approved.affectedRows === 0) throw new AccountingError("E_CONFLICT", "credit note changed concurrently while approving");
+  if (invoice.status !== "approved") {
+    const approved = await tx.execute(
+      `UPDATE invoices SET status = ${ph(tx, 1)}, approved_by = ${ph(tx, 2)}, updated_at = ${ph(tx, 3)}, version = version + 1 WHERE id = ${ph(tx, 4)} AND company_id = ${ph(tx, 5)} AND book_id = ${ph(tx, 6)} AND status IN ('draft', 'pending_approval') AND version = ${ph(tx, 7)}`,
+      ["approved", approvedBy, now, invoice.id, scope.companyId, scope.bookId, invoice.version],
+    );
+    if (approved.affectedRows === 0) throw new AccountingError("E_CONFLICT", `${invoice.docType} changed concurrently while approving`);
+  }
   const current = await getInvoiceWith(tx, scope, invoice.id);
-  const control = await resolveControlAccount(tx, scope, "credit_note", current.currencyId);
+  const lineDebit = current.docType === "credit_note" || current.docType === "bill";
+  const controlDebit = current.docType === "invoice" || current.docType === "bill_credit";
+  const control = await resolveControlAccount(tx, scope, current.docType, current.currencyId);
   const splits: Array<ReturnType<typeof splitFor>> = [];
   let taxAccountId: string | null = null;
   for (const line of current.entries) {
-    splits.push(splitFor(line.accountId, line.amount, line.description));
+    splits.push(splitFor(line.accountId, lineDebit ? line.amount : negate(line.amount), line.description));
     if (line.taxAmount.num !== 0n) {
       if (!taxAccountId) taxAccountId = String((await resolveTaxAccount(tx, scope)).id);
-      splits.push(splitFor(taxAccountId, line.taxAmount, `${current.number} tax`));
+      splits.push(splitFor(taxAccountId, lineDebit ? line.taxAmount : negate(line.taxAmount), `${current.number} tax`));
     }
   }
   if (current.tax.num !== 0n && current.entries.every((line) => line.taxAmount.num === 0n)) {
     if (!taxAccountId) taxAccountId = String((await resolveTaxAccount(tx, scope)).id);
-    splits.push(splitFor(taxAccountId, current.tax, `${current.number} tax`));
+    splits.push(splitFor(taxAccountId, lineDebit ? current.tax : negate(current.tax), `${current.number} tax`));
   }
-  splits.push(splitFor(String(control.id), negate(current.total), `${current.number} AR control`));
+  splits.push(splitFor(String(control.id), controlDebit ? current.total : negate(current.total), `${current.number} ${current.docType === "invoice" || current.docType === "credit_note" ? "AR" : "AP"} control`));
   const nonZero = splits.filter((split) => split.valueNum !== 0n);
-  if (nonZero.length < 2) throw new AccountingError("E_UNBALANCED_TX", "credit note posting requires at least two non-zero splits");
+  if (nonZero.length < 2) throw new AccountingError("E_UNBALANCED_TX", `${current.docType} posting requires at least two non-zero splits`);
   const txId = newId();
   const hasWorm = await tableExistsInTransaction(tx, "worm_archives");
   const created = await store.createTransactionInTransaction(
@@ -3471,7 +3567,7 @@ async function postCreditNoteInTransaction(
       bookId: scope.bookId,
       currencyId: current.currencyId,
       postDate: current.issueDate,
-      description: `credit_note ${current.number}`,
+      description: `${current.docType} ${current.number}`,
       num: current.number,
       status: "posted",
       idempotencyKey: `invoice:${current.id}:post`,
@@ -3526,6 +3622,9 @@ export async function createCreditNoteInTransactionCapability(
   creditNote: InvoiceRecord;
   invoice: InvoiceRecord;
   creditNoteId: string;
+  number: string;
+  status: string;
+  glTxId: string | null;
   principalAmount: RationalAmount;
   taxAmount: RationalAmount;
   tipAdjustmentAmount: RationalAmount;
@@ -3584,9 +3683,10 @@ export async function createCreditNoteInTransactionCapability(
   const tipAccountId = optionalText(rawInput.tipAccountId, "tipAccountId", 128) ?? principalAccount;
   const number = requiredText(rawInput.number ?? `CN-${newId().slice(0, 8)}`, "number", 120);
   const marker = original ? `Credit note for invoice ${original.id}` : null;
-  const userMemo = optionalText(rawInput.memo, "memo", 1500);
+  const reason = optionalText(rawInput.reason, "reason", 500);
+  const userMemo = optionalText(rawInput.memo, "memo", 1500) ?? reason;
   const memo = marker ? (userMemo ? `${marker} — ${userMemo}` : marker) : userMemo;
-  const principalLineLabel = optionalText(rawInput.description, "description", 500) ?? "Credit adjustment";
+  const principalLineLabel = optionalText(rawInput.description, "description", 500) ?? reason ?? "Credit adjustment";
   const lines: InvoiceLineInput[] = [
     {
       description: principalLineLabel,
@@ -3629,16 +3729,140 @@ export async function createCreditNoteInTransactionCapability(
     if (approvedBy === createdBy || postedBy === createdBy) {
       throw new AccountingError("E_AUTH_DENIED", "separation of duties: credit note creator cannot approve or post the same credit note");
     }
-    creditNote = await postCreditNoteInTransaction(tx, store, scope, creditNote, approvedBy, postedBy, ctx.now.toISOString());
+    creditNote = await postInvoiceInTransaction(tx, store, scope, creditNote, approvedBy, postedBy, ctx.now.toISOString());
   }
   return {
     creditNote,
     invoice: creditNote,
     creditNoteId: creditNote.id,
+    number: creditNote.number,
+    status: creditNote.status,
+    glTxId: creditNote.glTxId,
     principalAmount: principal,
     taxAmount: tax,
     tipAdjustmentAmount: tip,
     total,
+    replayed: created.replayed,
+  };
+}
+
+export async function createRecoveryInvoiceInTransaction(
+  tx: StoreTransaction,
+  store: AccountingStore,
+  ctx: ExecutionContext,
+  rawInput: Record<string, any>,
+): Promise<{
+  invoiceId: string;
+  number: string;
+  status: string;
+  total: RationalAmount;
+  glTxId: string | null;
+  replayed: boolean;
+}> {
+  assertTransactionScoped(tx);
+  const scope: ReportScope = { companyId: ctx.companyId, bookId: ctx.bookId };
+  await requireSubledgerSchema(tx);
+  const customerId = requiredText(rawInput.customerId, "customerId", 128);
+  const issueDate = assertIsoDate(rawInput.issueDate, "issueDate");
+  const dueDate = assertIsoDate(rawInput.dueDate, "dueDate");
+  if (dueDate < issueDate) throw new AccountingError("E_CLI_ARGS", "dueDate must not precede issueDate");
+  const amount = parseRationalInput(rawInput.amount, "amount");
+  if (amount.num <= 0n) throw new AccountingError("E_CLI_ARGS", "amount must be positive");
+  const description = requiredText(rawInput.description, "description", 500);
+  const accountId = requiredText(rawInput.revenueOrRecoveryAccountId, "revenueOrRecoveryAccountId", 128);
+  const reference = optionalText(rawInput.reference, "reference", 200);
+  const idempotencyKey = requiredText(rawInput.idempotencyKey, "idempotencyKey", 200);
+  const actorId = optionalText(rawInput.actorId ?? ctx.actorId, "actorId", 128) ?? "recovery-invoice-requester";
+  const currencyId = await resolvePaymentCurrency(
+    tx,
+    scope,
+    optionalText(rawInput.currencyId ?? rawInput.currencyCode, "currencyId", 64),
+  );
+  const payloadForHash = {
+    docType: "invoice",
+    contactId: customerId,
+    issueDate,
+    dueDate,
+    currencyId,
+    amount: wireRational(amount),
+    description,
+    accountId,
+    reference,
+  };
+  const existingRows = await tx.query(
+    `SELECT * FROM invoices WHERE book_id = ${ph(tx, 1)} AND idempotency_key = ${ph(tx, 2)} AND company_id = ${ph(tx, 3)} LIMIT 1`,
+    [scope.bookId, idempotencyKey, scope.companyId],
+  );
+  if (existingRows[0]) {
+    const existing = await getInvoiceWith(tx, scope, String(existingRows[0].id));
+    const existingPayload = {
+      docType: existing.docType,
+      contactId: existing.contactId,
+      issueDate: existing.issueDate,
+      dueDate: existing.dueDate,
+      currencyId: existing.currencyId,
+      amount: wireRational(existing.total),
+      description: existing.entries[0]?.description ?? "",
+      accountId: existing.entries[0]?.accountId ?? "",
+      reference: existing.memo?.startsWith("Recovery invoice reference: ")
+        ? existing.memo.slice("Recovery invoice reference: ".length)
+        : null,
+    };
+    assertIdempotencyPayloadConsistency(idempotencyKey, existingPayload, payloadForHash);
+    return {
+      invoiceId: existing.id,
+      number: existing.number,
+      status: existing.status,
+      total: existing.total,
+      glTxId: existing.glTxId,
+      replayed: true,
+    };
+  }
+  const number = requiredText(rawInput.number ?? `REC-${newId().slice(0, 8)}`, "number", 120);
+  const memo = reference ? `Recovery invoice reference: ${reference}` : "Recovery invoice";
+  const hasWorm = await tableExistsInTransaction(tx, "worm_archives");
+  const created = await createInvoiceInTransaction(
+    tx,
+    store,
+    {
+      companyId: scope.companyId,
+      bookId: scope.bookId,
+      docType: "invoice",
+      number,
+      contactId: customerId,
+      issueDate,
+      dueDate,
+      currencyId,
+      memo,
+      lines: [
+        {
+          description,
+          accountId,
+          quantity: "1",
+          unitPrice: amount,
+        },
+      ],
+      createdBy: actorId,
+      idempotencyKey,
+    },
+    { wormSchema: hasWorm, now: ctx.now },
+  );
+  let invoice = created.invoice;
+  const shouldPost = rawInput.post !== false && rawInput.draft !== true;
+  if (shouldPost && invoice.status !== "posted" && invoice.status !== "paid") {
+    const approvedBy = optionalText(rawInput.approvedBy, "approvedBy", 128) ?? `${actorId}-approver`;
+    const postedBy = optionalText(rawInput.postedBy, "postedBy", 128) ?? "recovery-invoice-poster";
+    if (approvedBy === actorId || postedBy === actorId) {
+      throw new AccountingError("E_AUTH_DENIED", "separation of duties: recovery invoice creator cannot approve or post the same invoice");
+    }
+    invoice = await postInvoiceInTransaction(tx, store, scope, invoice, approvedBy, postedBy, ctx.now.toISOString());
+  }
+  return {
+    invoiceId: invoice.id,
+    number: invoice.number,
+    status: invoice.status,
+    total: invoice.total,
+    glTxId: invoice.glTxId,
     replayed: created.replayed,
   };
 }
@@ -3652,6 +3876,7 @@ export async function getCustomerOpenBalanceInTransaction(
   openBalance: RationalAmount;
   openBalanceWire: { num: string; denom: string };
   invoiceCount: number;
+  openInvoiceCount: number;
 }> {
   assertTransactionScoped(tx);
   const scope: ReportScope = { companyId: ctx.companyId, bookId: ctx.bookId };
@@ -3677,6 +3902,7 @@ export async function getCustomerOpenBalanceInTransaction(
     openBalance: openTotal,
     openBalanceWire: wireRational(openTotal),
     invoiceCount,
+    openInvoiceCount: invoiceCount,
   };
 }
 
@@ -3720,6 +3946,7 @@ export async function listOpenInvoicesForCustomerInTransaction(
     openBalance: RationalAmount;
     outstanding: RationalAmount;
     version: number;
+    status: string;
   }> = [];
   for (const row of invoiceRows) {
     const invoiceId = String(row.id);
@@ -3738,6 +3965,7 @@ export async function listOpenInvoicesForCustomerInTransaction(
       openBalance: current.open,
       outstanding: current.open,
       version: current.invoice.version,
+      status: current.invoice.status,
     });
   }
   return result;
@@ -3748,7 +3976,7 @@ export async function listUnmatchedBankLinesInTransaction(
   tx: StoreTransaction,
   ctx: ExecutionContext,
   input: Record<string, any> = {},
-): Promise<Array<BankStatementLineRecord & { bookId: string; accountId: string; statementVersion: number; currencyId: string | null }>> {
+): Promise<Array<BankStatementLineRecord & { bankLineId: string; bookId: string; accountId: string; statementVersion: number; currencyId: string | null }>> {
   assertTransactionScoped(tx);
   const scope: ReportScope = { companyId: ctx.companyId, bookId: ctx.bookId };
   await requireBankSchema(tx as never);
@@ -3756,8 +3984,9 @@ export async function listUnmatchedBankLinesInTransaction(
   let sql = `SELECT l.*, s.book_id, s.account_id, s.version AS statement_version
     FROM bank_statement_lines l JOIN bank_statements s ON s.id = l.statement_id
     WHERE l.company_id = ${ph(tx, 1)} AND s.company_id = ${ph(tx, 2)} AND s.book_id = ${ph(tx, 3)} AND l.reconcile_state = ${ph(tx, 4)}`;
-  if (input.bankAccountId) {
-    params.push(String(input.bankAccountId));
+  const bankAccountId = input.bankAccountId ?? input.accountId;
+  if (bankAccountId) {
+    params.push(String(bankAccountId));
     sql += ` AND s.account_id = ${ph(tx, params.length)}`;
   }
   if (input.fromDate) {
@@ -3774,7 +4003,7 @@ export async function listUnmatchedBankLinesInTransaction(
   if (!Number.isInteger(limit) || limit < 1 || limit > 1000) throw new AccountingError("E_CLI_ARGS", "limit must be between 1 and 1000");
   sql += ` ORDER BY l.post_date, l.line_no, l.id`;
   const rows = await tx.query(sql, params as never[]);
-  const result: Array<BankStatementLineRecord & { bookId: string; accountId: string; statementVersion: number; currencyId: string | null }> = [];
+  const result: Array<BankStatementLineRecord & { bankLineId: string; bookId: string; accountId: string; statementVersion: number; currencyId: string | null }> = [];
   for (const row of rows as Array<Record<string, unknown>>) {
     const amount = rowRational(row.amount_num, row.amount_denom, "line amount");
     if (min && compareRational(amount, min) < 0) continue;
@@ -3782,6 +4011,7 @@ export async function listUnmatchedBankLinesInTransaction(
     const mapped = mapBankLine(row);
     result.push({
       ...mapped,
+      bankLineId: mapped.id,
       bookId: String(row.book_id),
       accountId: String(row.account_id),
       statementVersion: Number(row.statement_version ?? 1),
@@ -3872,23 +4102,29 @@ export async function matchBankLineToJournalInTransaction(
   const splitId = input.splitId ? String(input.splitId) : null;
   const candidates = splitRows.filter((row) => !splitId || String(row.id) === splitId);
   if (candidates.length === 0) throw new AccountingError("E_CLI_ARGS", "transaction has no split on the statement bank account");
-  let chosen: Record<string, unknown> | null = null;
-  for (const row of candidates) {
-    const value = rowRational(row.value_num, row.value_denom, "split value");
-    if (compareRational(value, lineAmount) === 0) {
-      chosen = row;
-      break;
-    }
+  if (!splitId && candidates.length > 1) {
+    throw new AccountingError("E_CLI_ARGS", "multiple splits on statement account; explicit splitId is required");
   }
+  const chosen = candidates[0]!;
+  const splitValue = rowRational(chosen.value_num, chosen.value_denom, "split value");
+  const difference = rationalSub(lineAmount, splitValue, "matching variance");
   let variance: { amount: RationalAmount; amountWire: { num: string; denom: string }; reason: string } | null = null;
-  if (!chosen) {
-    chosen = candidates[0]!;
-    const value = rowRational(chosen.value_num, chosen.value_denom, "split value");
-    const difference = rationalSub(value, lineAmount, "matching variance");
+  if (difference.num !== 0n) {
+    if (input.allowVariance !== true) {
+      throw new AccountingError("E_RECONCILIATION_MISMATCH", "bank line amount does not match split amount", {
+        lineAmount: wireRational(lineAmount),
+        splitAmount: wireRational(splitValue),
+        variance: wireRational(difference),
+      });
+    }
+    const reason = optionalText(input.varianceReason, "varianceReason", 300);
+    if (!reason) {
+      throw new AccountingError("E_CLI_ARGS", "varianceReason is required when allowVariance is true");
+    }
     variance = {
       amount: difference,
       amountWire: wireRational(difference),
-      reason: optionalText(input.varianceReason, "varianceReason", 300) ?? "explicit_variance",
+      reason,
     };
   }
   const chosenId = String(chosen.id);

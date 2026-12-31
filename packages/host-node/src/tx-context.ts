@@ -23,6 +23,7 @@ export interface ExecutionContext {
   readonly portalOnly?: boolean;
   readonly hostCustomerId?: string | null;
   readonly actorRoles?: readonly string[];
+  readonly actorScopes?: Readonly<Record<string, readonly string[]>>;
 }
 
 export interface CreateExecutionContextInput {
@@ -35,6 +36,7 @@ export interface CreateExecutionContextInput {
   readonly portalOnly?: boolean;
   readonly hostCustomerId?: string | null;
   readonly actorRoles?: readonly string[];
+  readonly actorScopes?: Readonly<Record<string, readonly string[]>>;
 }
 
 export interface ExecutionContextRunInput extends Omit<CreateExecutionContextInput, "now"> {
@@ -104,6 +106,16 @@ export function createExecutionContext(tx: StoreTransaction, input: CreateExecut
   const operationId = explicitOperationId ?? randomUUID();
   const now = input.now instanceof Date ? input.now : new Date();
   const hostCustomerId = normalizeOptionalText(input.hostCustomerId, "hostCustomerId");
+  const actorScopes = input.actorScopes === undefined
+    ? undefined
+    : Object.freeze(
+        Object.fromEntries(
+          Object.entries(input.actorScopes).map(([key, values]) => [
+            key,
+            Object.freeze(values.map((value) => String(value))),
+          ]),
+        ),
+      );
   return {
     tx,
     companyId,
@@ -115,6 +127,7 @@ export function createExecutionContext(tx: StoreTransaction, input: CreateExecut
     ...(input.portalOnly === true ? { portalOnly: true } : {}),
     ...(hostCustomerId !== undefined ? { hostCustomerId } : {}),
     ...(input.actorRoles !== undefined ? { actorRoles: Object.freeze([...input.actorRoles]) } : {}),
+    ...(actorScopes !== undefined ? { actorScopes } : {}),
   };
 }
 
@@ -299,6 +312,7 @@ export async function runInExecutionContext<T>(
           ...(input.portalOnly !== undefined ? { portalOnly: input.portalOnly } : {}),
           ...(input.hostCustomerId !== undefined ? { hostCustomerId: input.hostCustomerId } : {}),
           ...(input.actorRoles !== undefined ? { actorRoles: input.actorRoles } : {}),
+          ...(input.actorScopes !== undefined ? { actorScopes: input.actorScopes } : {}),
           now: nowValue,
         });
         return fn(ctx);
