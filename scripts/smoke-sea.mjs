@@ -201,8 +201,8 @@ try {
   const coaResponse = await call("/api/coa");
   if (!coaResponse.ok) throw new Error(`GET /api/coa -> ${coaResponse.status}`);
   const coaBody = await coaResponse.json();
-  if ((coaBody.data?.templates?.length ?? 0) !== 8) {
-    throw new Error(`GET /api/coa returned ${String(coaBody.data?.templates?.length)} templates (expected 8)`);
+  if ((coaBody.data?.templates?.length ?? 0) !== 9) {
+    throw new Error(`GET /api/coa returned ${String(coaBody.data?.templates?.length)} templates (expected 9)`);
   }
 
   const applyResponse = await call("/api/coa/apply", {
