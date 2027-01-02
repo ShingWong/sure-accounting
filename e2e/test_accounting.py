@@ -1116,8 +1116,9 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
         )
         page.select_option('form[aria-label="Generate report"] #field-reportType', "journal-register")
         page.select_option('form[aria-label="Generate report"] #field-currency', base_currency)
-        page.fill('form[aria-label="Generate report"] #field-fromDate', "2026-01-01")
-        page.fill('form[aria-label="Generate report"] #field-toDate', "2026-12-31")
+        current_year = datetime.date.today().year
+        page.fill('form[aria-label="Generate report"] #field-fromDate', f"{current_year}-01-01")
+        page.fill('form[aria-label="Generate report"] #field-toDate', f"{current_year}-12-31")
         _submit(page, "Generate report")
         _wait_body(page, "Journal Entry Register")
         _wait_body(page, "E2E Service Sale")
@@ -3932,7 +3933,7 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
             raise AssertionError(f"ArrowDown did not move to second menu item: {focused_screen!r}")
         page.keyboard.press("End")
         focused_end = page.evaluate("() => document.activeElement?.getAttribute('data-screen')")
-        if focused_end != "gnucash":
+        if focused_end != "quickbooks":
             raise AssertionError(f"End did not focus last menu item: {focused_end!r}")
         page.keyboard.press("Home")
         focused_home = page.evaluate("() => document.activeElement?.getAttribute('data-screen')")
