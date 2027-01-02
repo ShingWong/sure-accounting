@@ -336,7 +336,7 @@ export function mapQbAccountType(raw: string): QbAccountMapping {
   return { qbType, accountType: mapped.accountType, normalBalance: mapped.normalBalance };
 }
 
-export function sureToQbAccountType(accountType: string): string {
+export function sureToQbAccountType(accountType: string, fullPath?: string): string {
   switch (accountType) {
     case "BANK":
       return "BANK";
@@ -355,7 +355,7 @@ export function sureToQbAccountType(accountType: string): string {
     case "INCOME":
       return "INC";
     case "EXPENSE":
-      return "COGS";
+      return /cost of goods|\bcogs\b/i.test(fullPath ?? "") ? "COGS" : "EXP";
     case "CASH":
       return "BANK";
     default:

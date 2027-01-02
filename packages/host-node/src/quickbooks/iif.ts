@@ -271,7 +271,7 @@ export function serializeIif(data: IifExportData): string {
       line([
         "ACCNT",
         account.fullPath,
-        account.qbType || sureToQbAccountType("ASSET"),
+        account.qbType || sureToQbAccountType("ASSET", account.fullPath),
         account.code ?? "",
         account.description ?? "",
         account.hidden ? "Y" : "N",

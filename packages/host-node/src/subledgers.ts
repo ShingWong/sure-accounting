@@ -5034,7 +5034,7 @@ export async function importBankStatement(
         company_id: scope.companyId,
         book_id: scope.bookId,
         account_id: input.accountId,
-        source_format: parsed.format,
+        source_format: parsed.format === "qbo" ? "ofx" : parsed.format,
         filename,
         sha256,
         statement_start: parsed.statementStart,

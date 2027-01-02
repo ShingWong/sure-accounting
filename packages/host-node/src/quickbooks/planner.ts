@@ -1608,16 +1608,10 @@ export async function planQuickBooksImport(
           accountPath: doc.accountPath,
         });
       }
-      const subtotal: RationalAmount = {
-        num: doc.originalAmount.num - doc.taxAmount.num,
-        denom: doc.originalAmount.denom,
-      };
-      // Normalize exact subtraction via rational helper for mixed denominators.
       const subtotalExact = addRational(doc.originalAmount, {
         num: -doc.taxAmount.num,
         denom: doc.taxAmount.denom,
       });
-      void subtotal;
       const invoiceId = newId();
       const status = doc.status === "open" ? "posted" : doc.status;
       const docFingerprint = sha256Hex(

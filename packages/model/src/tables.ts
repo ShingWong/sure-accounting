@@ -1127,7 +1127,7 @@ export const TABLES: readonly TableSpec[] = [
       T("company_id", { default: "default" }),
       T("book_id", { references: { table: "books", column: "id" } }),
       T("account_id", { references: { table: "accounts", column: "id" } }),
-      T("source_format", { enumValues: ["ofx", "qfx", "qbo", "qif", "csv", "mt940"] }),
+      T("source_format", { enumValues: ["ofx", "qfx", "qif", "csv", "mt940"] }),
       T("filename"),
       T("sha256"),
       T("statement_start", { nullable: true }),

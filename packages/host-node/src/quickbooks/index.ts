@@ -730,8 +730,8 @@ export async function exportQuickBooks(
   const provenanceByObjId = new Map<string, Record<string, unknown>>();
   if (await tableExists(exec, "metadata_slots")) {
     const rows = await exec.query(
-      `SELECT obj_id, json_val FROM metadata_slots WHERE company_id = ${p(1)} AND obj_type = 'migration_provenance' AND slot_key = 'migration.provenance'`,
-      [companyId],
+      `SELECT obj_id, json_val FROM metadata_slots WHERE company_id = ${p(1)} AND obj_type = 'migration_provenance' AND slot_key = 'migration.provenance' AND obj_id LIKE ${p(2)}`,
+      [companyId, `${companyId}:${bookId}:%`],
     );
     for (const row of rows) {
       let parsed: unknown = row.json_val;
@@ -754,8 +754,9 @@ export async function exportQuickBooks(
     : [];
   const invoiceById = new Map(invoiceRows.map((row: ExportTableRow) => [String(row.id), row]));
   const paymentsByInvoice = new Map<string, { total: RationalAmount; refs: string[] }>();
+  let paymentRows: ExportTableRow[] = [];
   if (hasInvoicePayments) {
-    const paymentRows = await exec.query(
+    paymentRows = await exec.query(
       `SELECT * FROM invoice_payments WHERE company_id = ${p(1)} AND book_id = ${p(2)} ORDER BY payment_date, id`,
       [companyId, bookId],
     );
@@ -851,14 +852,17 @@ export async function exportQuickBooks(
 
   const chartRows: string[][] = [
     ["Account", "Account #", "Type", "Detail type", "Description", "Balance"],
-    ...accountRows.map((row: ExportTableRow) => [
-      sanitizeCsvCell(accountPaths.get(String(row.id)) ?? String(row.name)),
-      sanitizeCsvCell(row.code == null ? "" : String(row.code)),
-      sureToQbAccountType(String(row.account_type)),
-      "",
-      sanitizeCsvCell(row.description == null ? "" : String(row.description)),
-      "0.00",
-    ]),
+    ...accountRows.map((row: ExportTableRow) => {
+      const fullPath = accountPaths.get(String(row.id)) ?? String(row.name);
+      return [
+        sanitizeCsvCell(fullPath),
+        sanitizeCsvCell(row.code == null ? "" : String(row.code)),
+        sureToQbAccountType(String(row.account_type), fullPath),
+        "",
+        sanitizeCsvCell(row.description == null ? "" : String(row.description)),
+        "0.00",
+      ];
+    }),
   ];
   const customerCsvRows: string[][] = [
     ["Customer", "Company", "Email", "Phone", "Billing Address"],
@@ -995,7 +999,7 @@ export async function exportQuickBooks(
   const invoiceCount = invoiceRows.filter((row: ExportTableRow) => String(row.doc_type) === "invoice").length;
   const billCount = invoiceRows.filter((row: ExportTableRow) => String(row.doc_type) === "bill").length;
   const creditNoteCount = creditNotes.length;
-  const paymentCount = [...paymentsByInvoice.values()].reduce((total, entry) => total + entry.refs.length, 0);
+  const paymentCount = paymentRows.length;
   const counts = {
     accounts: accountRows.length,
     customers: customers.length,
@@ -1022,13 +1026,16 @@ export async function exportQuickBooks(
   };
   if (format === "iif") {
     content = serializeIif({
-      accounts: accountRows.map((row: ExportTableRow) => ({
-        fullPath: accountPaths.get(String(row.id)) ?? String(row.name),
-        code: row.code == null ? null : String(row.code),
-        qbType: sureToQbAccountType(String(row.account_type)),
-        description: row.description == null ? null : String(row.description),
-        hidden: row.hidden === true || row.hidden === 1 || row.hidden === 1n,
-      })),
+      accounts: accountRows.map((row: ExportTableRow) => {
+        const fullPath = accountPaths.get(String(row.id)) ?? String(row.name);
+        return {
+          fullPath,
+          code: row.code == null ? null : String(row.code),
+          qbType: sureToQbAccountType(String(row.account_type), fullPath),
+          description: row.description == null ? null : String(row.description),
+          hidden: row.hidden === true || row.hidden === 1 || row.hidden === 1n,
+        };
+      }),
       customers,
       vendors,
       transactions: exportedTransactions,

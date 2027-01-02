@@ -89,6 +89,125 @@ async function countRows(driver, table, clause = "", params = []) {
   return Number(rows[0]?.cnt ?? 0);
 }
 
+function parseMoneyText(text) {
+  let value = String(text ?? "").trim();
+  const negative = value.startsWith("-");
+  if (negative || value.startsWith("+")) value = value.slice(1);
+  const [whole, fraction = ""] = value.split(".");
+  if (!/^\d+$/.test(whole || "0") || !/^\d{0,2}$/.test(fraction)) {
+    throw new Error(`invalid money text: ${text}`);
+  }
+  let cents = BigInt(whole || "0") * 100n + BigInt(fraction.padEnd(2, "0"));
+  if (negative) cents = -cents;
+  return normalizeRational({ num: cents, denom: 100n });
+}
+
+function rationalKey(value) {
+  const normalized = normalizeRational(value);
+  return `${normalized.num}/${normalized.denom}`;
+}
+
+function shiftMoney(text, deltaCents) {
+  const base = parseMoneyText(text);
+  const cents = (base.num * 100n) / base.denom;
+  const shifted = cents + BigInt(deltaCents);
+  const negative = shifted < 0n;
+  const absolute = negative ? -shifted : shifted;
+  return `${negative ? "-" : ""}${absolute / 100n}.${(absolute % 100n).toString().padStart(2, "0")}`;
+}
+
+function adjustedOracleRows(deltas = {}) {
+  return ORACLE.accounts.map((account) => {
+    let debit = account.side === "D" ? account.closingBalance : "0.00";
+    let credit = account.side === "C" ? account.closingBalance : "0.00";
+    const delta = deltas[account.fullPath] ?? {};
+    if (delta.debitDeltaCents) debit = shiftMoney(debit, delta.debitDeltaCents);
+    if (delta.creditDeltaCents) credit = shiftMoney(credit, delta.creditDeltaCents);
+    return { accountPath: account.fullPath, debit, credit };
+  });
+}
+
+function parseJsonField(value) {
+  return typeof value === "string" ? JSON.parse(value) : value;
+}
+
+function csvText(rows) {
+  return `${rows.map((row) => row.map((cell) => String(cell ?? "")).join(",")).join("\n")}\n`;
+}
+
+async function accountPathMapForBook(driver, companyId, bookId) {
+  const rows = await driver.query(
+    `SELECT id, name, parent_id FROM accounts WHERE company_id = ${ph(driver, 1)} AND book_id = ${ph(driver, 2)}`,
+    [companyId, bookId],
+  );
+  const byId = new Map(rows.map((row) => [String(row.id), row]));
+  const cache = new Map();
+  const pathFor = (id, guard = new Set()) => {
+    if (cache.has(id)) return cache.get(id);
+    if (guard.has(id)) return "";
+    guard.add(id);
+    const row = byId.get(id);
+    if (!row) return "";
+    const parentId = row.parent_id == null ? null : String(row.parent_id);
+    const parent = parentId ? pathFor(parentId, guard) : "";
+    const value = parent ? `${parent}:${String(row.name)}` : String(row.name);
+    cache.set(id, value);
+    return value;
+  };
+  const out = new Map();
+  for (const row of rows) out.set(String(row.id), pathFor(String(row.id)));
+  return out;
+}
+
+function oracleDateToIso(raw) {
+  const value = String(raw).trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(value)) return value;
+  const match = /^(\d{1,2})\/(\d{1,2})\/(\d{2}|\d{4})$/.exec(value);
+  if (!match) throw new Error(`bad oracle date ${raw}`);
+  const year = match[3].length === 2 ? `20${match[3]}` : match[3];
+  return `${year}-${match[1].padStart(2, "0")}-${match[2].padStart(2, "0")}`;
+}
+
+async function assertTransactionsMatchOracle(driver, companyId, bookId) {
+  const pathMap = await accountPathMapForBook(driver, companyId, bookId);
+  const txRows = await driver.query(
+    `SELECT id, num, post_date, description FROM transactions WHERE company_id = ${ph(driver, 1)} AND book_id = ${ph(driver, 2)} AND status = 'posted'`,
+    [companyId, bookId],
+  );
+  assert.equal(txRows.length, ORACLE.transactions.length);
+  for (const expected of ORACLE.transactions) {
+    const matches = txRows.filter((row) => String(row.num) === expected.num);
+    assert.equal(matches.length, 1, `expected one transaction for ${expected.num}`);
+    const tx = matches[0];
+    assert.equal(String(tx.post_date), oracleDateToIso(expected.date), `${expected.num} date`);
+    assert.equal(String(tx.description ?? ""), expected.description, `${expected.num} description`);
+    const splitRows = await driver.query(
+      `SELECT account_id, value_num, value_denom FROM splits WHERE tx_id = ${ph(driver, 1)}`,
+      [String(tx.id)],
+    );
+    const actual = new Map();
+    for (const split of splitRows) {
+      const accountPath = pathMap.get(String(split.account_id)) ?? String(split.account_id);
+      const value = normalizeRational({
+        num: BigInt(split.value_num),
+        denom: BigInt(split.value_denom),
+      });
+      actual.set(accountPath, addRational(actual.get(accountPath) ?? { num: 0n, denom: 1n }, value));
+    }
+    const expectedPostings = new Map(
+      expected.postings.map((posting) => [posting.account, parseMoneyText(posting.amount)]),
+    );
+    assert.deepEqual(
+      [...actual.keys()].sort(),
+      [...expectedPostings.keys()].sort(),
+      `${expected.num} posting accounts`,
+    );
+    for (const [account, value] of expectedPostings) {
+      assert.equal(rationalKey(actual.get(account)), rationalKey(value), `${expected.num} ${account}`);
+    }
+  }
+}
+
 async function tableCounts(driver, tables) {
   const out = {};
   for (const table of tables) {
@@ -272,6 +391,7 @@ for (const engine of ENGINES) {
       assert.equal(result.reconciliation.accountsReceivable, "NOT_CHECKED");
       assert.equal(result.reconciliation.accountsPayable, "NOT_CHECKED");
       assert.equal(result.reconciliation.sourceCompleteness, "PASS");
+      await assertTransactionsMatchOracle(driver, init.companyId, init.bookId);
 
       const accounts = await driver.query(
         `SELECT id, code, name, account_type, parent_id FROM accounts WHERE company_id = ${ph(driver, 1)} AND book_id = ${ph(driver, 2)}`,
@@ -422,6 +542,7 @@ for (const engine of ENGINES) {
       });
       assert.equal(result.persistedProvenanceCount, 44);
       assert.equal(await countRows(driver, "transactions"), 12);
+      await assertTransactionsMatchOracle(driver, init.companyId, init.bookId);
 
       const ar = await invoiceAgingReport(driver, {
         companyId: init.companyId,
@@ -511,6 +632,7 @@ for (const engine of ENGINES) {
       assert.equal(zipResult.reconciliation.trialBalance, "PASS");
       assert.equal(zipResult.reconciliation.accountsReceivable, "PASS");
       assert.equal(zipResult.reconciliation.accountsPayable, "PASS");
+      await assertTransactionsMatchOracle(driver, initZip.companyId, initZip.bookId);
       const zipAr = await invoiceAgingReport(driver, {
         companyId: initZip.companyId,
         bookId: initZip.bookId,
@@ -558,6 +680,13 @@ for (const engine of ENGINES) {
       });
       assert.equal(exportedZip.compatibilityProfile, "sure_qbo_archive_v1");
       assert.ok(exportedZip.bytes && exportedZip.bytes.length > 0);
+      assert.ok(exportedIif.content.includes("ACCNT\tCost of Goods Sold:Materials\tCOGS\t"));
+      assert.ok(exportedIif.content.includes("ACCNT\tOperating Expenses:Rent\tEXP\t"));
+      assert.ok(exportedIif.content.includes("ACCNT\tOperating Expenses:Utilities:Electricity\tEXP\t"));
+      const exportedChart = Buffer.from(exportedZip.files["chart-of-accounts.csv"]).toString("utf8");
+      assert.ok(exportedChart.includes("Cost of Goods Sold:Materials,5100,COGS,"));
+      assert.ok(exportedChart.includes("Operating Expenses:Rent,6100,EXP,"));
+      assert.ok(exportedChart.includes("Operating Expenses:Utilities:Electricity,6310,EXP,"));
       assert.deepEqual(
         await tableCounts(driver, [
           "accounts",
@@ -616,6 +745,23 @@ for (const engine of ENGINES) {
       });
       assert.equal(zipRoundAr.totals.outstanding.num, 436n);
       assert.equal(await countRows(driver, "transactions", `book_id = ${ph(driver, 1)}`, [initZipRound.bookId]), 12);
+
+      // Payment count uses actual invoice_payments rows even when reference is NULL.
+      const paymentIdRow = await driver.query(
+        `SELECT id FROM invoice_payments WHERE company_id = ${ph(driver, 1)} AND book_id = ${ph(driver, 2)} ORDER BY id LIMIT 1`,
+        [init.companyId, init.bookId],
+      );
+      await driver.execute(
+        `UPDATE invoice_payments SET reference = NULL WHERE id = ${ph(driver, 1)} AND company_id = ${ph(driver, 2)}`,
+        [String(paymentIdRow[0].id), init.companyId],
+      );
+      const paymentCountExport = await qb.exportQuickBooks(driver, {
+        companyId: init.companyId,
+        bookId: init.bookId,
+        format: "qbo-bills",
+        now: NOW,
+      });
+      assert.equal(paymentCountExport.payments, 2);
 
       // CSV formula-injection neutralization: text receives a quote, numeric columns do not.
       const firstCustomer = await driver.query(
@@ -799,7 +945,7 @@ for (const engine of ENGINES) {
       const malformed = [
         "Transaction #,Date,Transaction Type,Num,Name,Memo/Description,Account,Debit,Credit\n1,01/01/2026,GJ,N1,,both,Checking,10.00,5.00\n",
         "Transaction #,Date,Transaction Type,Num,Name,Memo/Description,Account,Debit,Credit\n1,01/01/2026,GJ,N1,,negative,Checking,-10.00,\n",
-        "Transaction #,Date,Transaction Type,Num,Name,Memo/Description,Account,Debit,Credit\n,01/01/2026,GJ,N1,,orphan,Checking,10.00,\n",
+        "Transaction #,Date,Transaction Type,Num,Name,Memo/Description,Account,Debit,Credit\n,,GJ,N1,,orphan,Checking,10.00,\n",
       ];
       for (const content of malformed) {
         assert.throws(
@@ -807,6 +953,19 @@ for (const engine of ENGINES) {
           expectCode("E_IMPORT_INVALID"),
         );
       }
+      assert.throws(
+        () =>
+          qb.parseQboCsvFile(
+            "qbo-journal",
+            new TextEncoder().encode(
+              "Transaction #,Date,Transaction Type,Num,Name,Memo/Description,Account,Debit,Credit\n,,GJ,N1,,orphan,Checking,10.00,\n",
+            ),
+          ),
+        (error) =>
+          error instanceof AccountingError &&
+          error.code === "E_IMPORT_INVALID" &&
+          /continuation row/i.test(error.message),
+      );
       await assert.rejects(
         () =>
           qb.importQuickBooks(driver, {
@@ -1164,4 +1323,492 @@ for (const engine of ENGINES) {
       );
     });
   });
+
+  test(`${engine}: mixed-denominator document amounts use exact rational arithmetic`, async (t) => {
+    const invoiceHeader = [
+      "Invoice No.",
+      "Customer",
+      "Invoice Date",
+      "Due Date",
+      "Account",
+      "Original Amount",
+      "Tax Amount",
+      "Applied Payments",
+      "Payment Ref",
+      "Applied Credits",
+      "Credit Ref",
+      "Remaining Balance",
+      "Status",
+      "Memo",
+    ];
+    const billHeader = [
+      "Bill No.",
+      "Vendor",
+      "Bill Date",
+      "Due Date",
+      "Account",
+      "Original Amount",
+      "Tax Amount",
+      "Applied Payments",
+      "Payment Ref",
+      "Applied Credits",
+      "Credit Ref",
+      "Remaining Balance",
+      "Status",
+      "Memo",
+    ];
+    const badInvoice = csvText([
+      invoiceHeader,
+      ["MIX-BAD", "Customer Co.", "2026-03-01", "2026-04-01", "Sales", "545.00", "0.00", "109.50", "PMT-MIX", "0.00", "", "435.00", "open", "Bad remainder"],
+    ]);
+    const badBill = csvText([
+      billHeader,
+      ["MIX-BAD", "Vendor Co.", "2026-03-01", "2026-04-01", "Inventory Asset", "545.00", "0.00", "109.50", "BPMT-MIX", "0.00", "", "435.00", "open", "Bad remainder"],
+    ]);
+    assert.throws(
+      () => qb.parseQboCsvFile("qbo-invoices", new TextEncoder().encode(badInvoice)),
+      expectCode("E_IMPORT_INVALID"),
+    );
+    assert.throws(
+      () => qb.parseQboCsvFile("qbo-bills", new TextEncoder().encode(badBill)),
+      expectCode("E_IMPORT_INVALID"),
+    );
+    const parsedInvoice = qb.parseQboCsvFile(
+      "qbo-invoices",
+      new TextEncoder().encode(
+        csvText([
+          invoiceHeader,
+          ["MIX-1", "Customer Co.", "2026-03-01", "2026-04-01", "Sales", "545.00", "0.00", "109.50", "PMT-MIX", "0.00", "", "435.50", "open", "Mixed"],
+        ]),
+      ),
+    );
+    assert.equal(rationalKey(parsedInvoice.invoices[0].remainingBalance), "871/2");
+    const parsedBill = qb.parseQboCsvFile(
+      "qbo-bills",
+      new TextEncoder().encode(
+        csvText([
+          billHeader,
+          ["MIX-B-1", "Vendor Co.", "2026-03-01", "2026-04-01", "Inventory Asset", "545.00", "0.00", "109.50", "BPMT-MIX", "0.00", "", "435.50", "open", "Mixed"],
+        ]),
+      ),
+    );
+    assert.equal(rationalKey(parsedBill.bills[0].remainingBalance), "871/2");
+
+    await withEngine(engine, t, async (driver) => {
+      const dir = tempDir(t, "sure-qb-mixed-");
+      writeFileSync(
+        join(dir, "chart-of-accounts.csv"),
+        csvText([
+          ["Account", "Account #", "Type", "Detail type", "Description", "Balance"],
+          ["Checking", "1000", "BANK", "", "", "0.00"],
+          ["Accounts Receivable", "1100", "AR", "", "", "0.00"],
+          ["Accounts Payable", "2000", "AP", "", "", "0.00"],
+          ["Inventory Asset", "1300", "OCASSET", "", "", "0.00"],
+          ["Sales", "4000", "INC", "", "", "0.00"],
+        ]),
+        "utf8",
+      );
+      writeFileSync(
+        join(dir, "customers.csv"),
+        csvText([
+          ["Customer", "Company", "Email", "Phone", "Billing Address"],
+          ["Customer Co.", "", "c@customer.example", "", ""],
+        ]),
+        "utf8",
+      );
+      writeFileSync(
+        join(dir, "vendors.csv"),
+        csvText([
+          ["Vendor", "Company", "Email", "Phone", "Address"],
+          ["Vendor Co.", "", "v@vendor.example", "", ""],
+        ]),
+        "utf8",
+      );
+      writeFileSync(
+        join(dir, "journal.csv"),
+        csvText([
+          ["Transaction #", "Date", "Transaction Type", "Num", "Name", "Memo/Description", "Account", "Debit", "Credit"],
+          ["1", "03/01/2026", "INVOICE", "MIX-1", "Customer Co.", "Mixed invoice", "Accounts Receivable", "545.00", ""],
+          ["", "", "", "", "", "Mixed invoice", "Sales", "", "545.00"],
+          ["2", "03/02/2026", "PAYMENT", "PMT-MIX", "Customer Co.", "Mixed payment", "Checking", "109.50", ""],
+          ["", "", "", "", "", "Mixed payment", "Accounts Receivable", "", "109.50"],
+          ["3", "03/03/2026", "BILL", "MIX-B-1", "Vendor Co.", "Mixed bill", "Inventory Asset", "545.00", ""],
+          ["", "", "", "", "", "Mixed bill", "Accounts Payable", "", "545.00"],
+          ["4", "03/04/2026", "BILLPMT", "BPMT-MIX", "Vendor Co.", "Mixed bill payment", "Accounts Payable", "109.50", ""],
+          ["", "", "", "", "", "Mixed bill payment", "Checking", "", "109.50"],
+        ]),
+        "utf8",
+      );
+      writeFileSync(
+        join(dir, "invoices.csv"),
+        csvText([
+          invoiceHeader,
+          ["MIX-1", "Customer Co.", "2026-03-01", "2026-04-01", "Sales", "545.00", "0.00", "109.50", "PMT-MIX", "0.00", "", "435.50", "open", "Mixed invoice"],
+        ]),
+        "utf8",
+      );
+      writeFileSync(
+        join(dir, "bills.csv"),
+        csvText([
+          billHeader,
+          ["MIX-B-1", "Vendor Co.", "2026-03-03", "2026-04-03", "Inventory Asset", "545.00", "0.00", "109.50", "BPMT-MIX", "0.00", "", "435.50", "open", "Mixed bill"],
+        ]),
+        "utf8",
+      );
+      const init = await initCoreBook(driver, { modules: ["auth", "subledgers"], companyId: "mixed", bookName: "Mixed" });
+      const result = await qb.importQuickBooks(driver, {
+        path: dir,
+        companyId: init.companyId,
+        bookId: init.bookId,
+        now: NOW,
+      });
+      assert.equal(result.invoicesImported, 1);
+      assert.equal(result.billsImported, 1);
+      assert.equal(result.invoicePaymentsImported, 2);
+      assert.equal(result.reconciliation.accountsReceivable, "PASS");
+      assert.equal(result.reconciliation.accountsPayable, "PASS");
+      assert.equal(result.reconciliation.sourceCompleteness, "PASS");
+      const ar = await invoiceAgingReport(driver, {
+        companyId: init.companyId,
+        bookId: init.bookId,
+        asOf: "2026-03-31",
+        docType: "invoice",
+      });
+      const ap = await invoiceAgingReport(driver, {
+        companyId: init.companyId,
+        bookId: init.bookId,
+        asOf: "2026-03-31",
+        docType: "bill",
+      });
+      assert.equal(rationalKey(ar.totals.outstanding), "871/2");
+      assert.equal(rationalKey(ap.totals.outstanding), "871/2");
+    });
+  });
+
+  test(`${engine}: bill_credit side-normalized splits, provenance and ambiguity guards`, async (t) => {
+    const makeBundle = (label, variant) => {
+      const dir = tempDir(t, `sure-qb-billcredit-${label}-`);
+      writeFileSync(
+        join(dir, "chart-of-accounts.csv"),
+        csvText([
+          ["Account", "Account #", "Type", "Detail type", "Description", "Balance"],
+          ["Checking", "1000", "BANK", "", "", "0.00"],
+          ["Accounts Payable", "2000", "AP", "", "", "0.00"],
+          ["Inventory Asset", "1300", "OCASSET", "", "", "0.00"],
+          ["Sales Tax Payable", "2200", "OCLIAB", "", "", "0.00"],
+          ["Rent Expense", "6100", "EXP", "", "", "0.00"],
+        ]),
+        "utf8",
+      );
+      writeFileSync(
+        join(dir, "vendors.csv"),
+        csvText([
+          ["Vendor", "Company", "Email", "Phone", "Address"],
+          ["Vendor Co.", "", "v@vendor.example", "", ""],
+        ]),
+        "utf8",
+      );
+      writeFileSync(
+        join(dir, "bills.csv"),
+        csvText([
+          [
+            "Bill No.",
+            "Vendor",
+            "Bill Date",
+            "Due Date",
+            "Account",
+            "Original Amount",
+            "Tax Amount",
+            "Applied Payments",
+            "Payment Ref",
+            "Applied Credits",
+            "Credit Ref",
+            "Remaining Balance",
+            "Status",
+            "Memo",
+          ],
+          ["V-1", "Vendor Co.", "2026-03-01", "2026-04-01", "Inventory Asset", "1000.00", "0.00", "200.00", "BPMT-1", "100.00", "CM-V-1", "700.00", "open", "Bill V-1"],
+        ]),
+        "utf8",
+      );
+      const creditRows =
+        variant === "sample"
+          ? [
+              ["", "", "", "", "", "Credit CM-V-1", "Inventory Asset", "", "80.00"],
+              ["", "", "", "", "", "Credit CM-V-1", "Sales Tax Payable", "", "20.00"],
+            ]
+          : variant === "two_lines"
+            ? [
+                ["", "", "", "", "", "Credit CM-V-1", "Inventory Asset", "", "70.00"],
+                ["", "", "", "", "", "Credit CM-V-1", "Rent Expense", "", "10.00"],
+                ["", "", "", "", "", "Credit CM-V-1", "Sales Tax Payable", "", "20.00"],
+              ]
+            : [
+                ["", "", "", "", "", "Credit CM-V-1", "Inventory Asset", "20.00", ""],
+                ["", "", "", "", "", "Credit CM-V-1", "Sales Tax Payable", "", "120.00"],
+              ];
+      writeFileSync(
+        join(dir, "journal.csv"),
+        csvText([
+          ["Transaction #", "Date", "Transaction Type", "Num", "Name", "Memo/Description", "Account", "Debit", "Credit"],
+          ["1", "03/01/2026", "BILL", "V-1", "Vendor Co.", "Bill V-1", "Inventory Asset", "1000.00", ""],
+          ["", "", "", "", "", "Bill V-1", "Accounts Payable", "", "1000.00"],
+          ["2", "03/02/2026", "BILLPMT", "BPMT-1", "Vendor Co.", "Payment BPMT-1", "Accounts Payable", "200.00", ""],
+          ["", "", "", "", "", "Payment BPMT-1", "Checking", "", "200.00"],
+          ["3", "03/03/2026", "BILLCREDIT", "CM-V-1", "Vendor Co.", "Credit CM-V-1", "Accounts Payable", "100.00", ""],
+          ...creditRows,
+        ]),
+        "utf8",
+      );
+      return dir;
+    };
+
+    await withEngine(engine, t, async (driver) => {
+      const init = await initCoreBook(driver, { modules: ["auth", "subledgers"], companyId: "billcredit", bookName: "Bill Credit" });
+      const result = await qb.importQuickBooks(driver, {
+        path: makeBundle("sample", "sample"),
+        companyId: init.companyId,
+        bookId: init.bookId,
+        now: NOW,
+      });
+      assert.equal(result.billsImported, 1);
+      assert.equal(result.creditNotesImported, 1);
+      assert.equal(result.invoicePaymentsImported, 1);
+      assert.equal(result.reconciliation.accountsReceivable, "NOT_CHECKED");
+      assert.equal(result.reconciliation.accountsPayable, "PASS");
+      assert.equal(result.reconciliation.sourceCompleteness, "PASS");
+
+      const invoiceRows = await driver.query(
+        `SELECT id, doc_type, number, subtotal_num, subtotal_denom, tax_num, tax_denom, total_num, total_denom FROM invoices WHERE company_id = ${ph(driver, 1)} AND book_id = ${ph(driver, 2)} ORDER BY doc_type`,
+        [init.companyId, init.bookId],
+      );
+      const bill = invoiceRows.find((row) => String(row.doc_type) === "bill");
+      const credit = invoiceRows.find((row) => String(row.doc_type) === "bill_credit");
+      assert.ok(bill && credit);
+      assert.equal(String(credit.number), "CM-V-1");
+      assert.equal(String(credit.subtotal_num), "80");
+      assert.equal(String(credit.subtotal_denom), "1");
+      assert.equal(String(credit.tax_num), "20");
+      assert.equal(String(credit.tax_denom), "1");
+      assert.equal(String(credit.total_num), "100");
+      const creditEntry = await driver.query(
+        `SELECT amount_num, amount_denom, tax_amount_num, tax_amount_denom FROM invoice_entries WHERE invoice_id = ${ph(driver, 1)}`,
+        [String(credit.id)],
+      );
+      assert.equal(String(creditEntry[0].amount_num), "80");
+      assert.equal(String(creditEntry[0].tax_amount_num), "20");
+      const provRows = await driver.query(
+        `SELECT obj_id, json_val FROM metadata_slots WHERE company_id = ${ph(driver, 1)} AND obj_type = 'migration_provenance' AND slot_key = 'migration.provenance' AND obj_id = ${ph(driver, 2)}`,
+        [init.companyId, `${init.companyId}:${init.bookId}:bill_credit:${String(credit.id)}`],
+      );
+      assert.equal(provRows.length, 1);
+      const prov = parseJsonField(provRows[0].json_val);
+      assert.equal(prov.parentDocType, "bill");
+      assert.equal(prov.parentNumber, "V-1");
+      assert.equal(prov.parentInvoiceId, String(bill.id));
+      assert.equal(prov.creditRef, "CM-V-1");
+      const apAging = await invoiceAgingReport(driver, {
+        companyId: init.companyId,
+        bookId: init.bookId,
+        asOf: "2026-03-31",
+        docType: "bill",
+      });
+      assert.equal(rationalKey(apAging.totals.outstanding), "700/1");
+
+      for (const variant of ["two_lines", "wrong_sign"]) {
+        const initBad = await initCoreBook(driver, {
+          modules: ["auth", "subledgers"],
+          companyId: `billcredit-${variant}`,
+          bookName: `Bill Credit ${variant}`,
+        });
+        await assert.rejects(
+          () =>
+            qb.importQuickBooks(driver, {
+              path: makeBundle(variant, variant),
+              companyId: initBad.companyId,
+              bookId: initBad.bookId,
+              now: NOW,
+            }),
+          (error) =>
+            error instanceof AccountingError &&
+            error.code === "E_IMPORT_INVALID" &&
+            error.details?.reason === "ambiguous_credit_memo_splits",
+        );
+        assert.equal(
+          await countRows(driver, "transactions", `book_id = ${ph(driver, 1)}`, [initBad.bookId]),
+          0,
+        );
+      }
+    });
+  });
+
+  test(`${engine}: non-empty book L2 and legacyAdjustments L3 reconciliation`, async (t) => {
+    await withEngine(engine, t, async (driver) => {
+      const store = createAccountingStore(driver);
+      const initIif = await initCoreBook(driver, { modules: ["auth", "subledgers"], companyId: "pre-iif", bookName: "Pre IIF" });
+      const iifChecking = await store.createAccount({
+        companyId: initIif.companyId,
+        bookId: initIif.bookId,
+        code: "1000",
+        name: "Checking",
+        accountType: "BANK",
+        commodityId: initIif.baseCurrencyId,
+        normalBalance: "DEBIT",
+      });
+      const iifObe = await store.createAccount({
+        companyId: initIif.companyId,
+        bookId: initIif.bookId,
+        code: "3000",
+        name: "Opening Balance Equity",
+        accountType: "EQUITY",
+        commodityId: initIif.baseCurrencyId,
+        normalBalance: "CREDIT",
+      });
+      await store.createTransaction({
+        companyId: initIif.companyId,
+        bookId: initIif.bookId,
+        currencyId: initIif.baseCurrencyId,
+        postDate: "2026-01-15",
+        num: "PRE-1",
+        description: "Pre-existing Checking adjustment",
+        status: "posted",
+        splits: [
+          { accountId: iifChecking.id, valueNum: 50n, valueDenom: 1n },
+          { accountId: iifObe.id, valueNum: -50n, valueDenom: 1n },
+        ],
+      });
+      const preResult = await qb.importQuickBooks(driver, {
+        path: IIF,
+        companyId: initIif.companyId,
+        bookId: initIif.bookId,
+        trialBalanceReference: {
+          ...ORACLE.trialBalanceReference,
+          rows: adjustedOracleRows({
+            Checking: { debitDeltaCents: 5000 },
+            "Opening Balance Equity": { creditDeltaCents: 5000 },
+          }),
+        },
+        now: NOW,
+      });
+      assert.equal(preResult.includedPreExistingBookActivity, true);
+      assert.equal(preResult.reconciliation.trialBalance, "PASS");
+      assert.equal(preResult.accountsCreated, 17);
+      assert.equal(preResult.accountsMatched, 2);
+      assert.equal(preResult.transactionsCreated, 12);
+      assert.equal(
+        await countRows(driver, "transactions", `book_id = ${ph(driver, 1)}`, [initIif.bookId]),
+        13,
+      );
+
+      for (const side of ["ar", "ap"]) {
+        const init = await initCoreBook(driver, {
+          modules: ["auth", "subledgers"],
+          companyId: `legacy-${side}`,
+          bookName: `Legacy ${side}`,
+        });
+        const control = await store.createAccount({
+          companyId: init.companyId,
+          bookId: init.bookId,
+          code: side === "ar" ? "1100" : "2000",
+          name: side === "ar" ? "Accounts Receivable" : "Accounts Payable",
+          accountType: side === "ar" ? "RECEIVABLE" : "PAYABLE",
+          commodityId: init.baseCurrencyId,
+          normalBalance: side === "ar" ? "DEBIT" : "CREDIT",
+        });
+        const obe = await store.createAccount({
+          companyId: init.companyId,
+          bookId: init.bookId,
+          code: "3000",
+          name: "Opening Balance Equity",
+          accountType: "EQUITY",
+          commodityId: init.baseCurrencyId,
+          normalBalance: "CREDIT",
+        });
+        const splits =
+          side === "ar"
+            ? [
+                { accountId: control.id, valueNum: 25n, valueDenom: 1n },
+                { accountId: obe.id, valueNum: -25n, valueDenom: 1n },
+              ]
+            : [
+                { accountId: obe.id, valueNum: 25n, valueDenom: 1n },
+                { accountId: control.id, valueNum: -25n, valueDenom: 1n },
+              ];
+        await store.createTransaction({
+          companyId: init.companyId,
+          bookId: init.bookId,
+          currencyId: init.baseCurrencyId,
+          postDate: "2026-01-15",
+          num: `PRE-${side.toUpperCase()}`,
+          description: `Pre-existing ${side.toUpperCase()} adjustment`,
+          status: "posted",
+          splits,
+        });
+        const rows = adjustedOracleRows(
+          side === "ar"
+            ? {
+                "Accounts Receivable": { debitDeltaCents: 2500 },
+                "Opening Balance Equity": { creditDeltaCents: 2500 },
+              }
+            : {
+                "Accounts Payable": { creditDeltaCents: 2500 },
+                "Opening Balance Equity": { creditDeltaCents: -2500 },
+              },
+        );
+        const reference = { ...ORACLE.trialBalanceReference, rows };
+        await assert.rejects(
+          () =>
+            qb.importQuickBooks(driver, {
+              path: QBO_DIR,
+              companyId: init.companyId,
+              bookId: init.bookId,
+              trialBalanceReference: reference,
+              now: NOW,
+            }),
+          (error) =>
+            error instanceof AccountingError &&
+            error.code === "E_IMPORT_INVALID" &&
+            error.details?.level === (side === "ar" ? "accountsReceivable" : "accountsPayable"),
+        );
+        assert.equal(await countRows(driver, "transactions", `book_id = ${ph(driver, 1)}`, [init.bookId]), 1);
+        const fixed = await qb.importQuickBooks(driver, {
+          path: QBO_DIR,
+          companyId: init.companyId,
+          bookId: init.bookId,
+          trialBalanceReference: reference,
+          legacyAdjustments: [
+            {
+              ledgerSide: side,
+              sourceProvenance: `legacy-${side}-gl-delta`,
+              amount: "25.00",
+              explanation: `Explicitly reviewed legacy ${side.toUpperCase()} adjustment`,
+              migrationStatus: "reviewed",
+            },
+          ],
+          now: NOW,
+        });
+        assert.equal(fixed.includedPreExistingBookActivity, true);
+        assert.equal(fixed.reconciliation.trialBalance, "PASS");
+        assert.equal(
+          side === "ar" ? fixed.reconciliation.accountsReceivable : fixed.reconciliation.accountsPayable,
+          "PASS",
+        );
+        assert.equal(fixed.reconciliation.sourceCompleteness, "PASS");
+        const summaryRows = await driver.query(
+          `SELECT json_val FROM metadata_slots WHERE company_id = ${ph(driver, 1)} AND obj_type = 'migration_batch' AND slot_key = 'migration.summary'`,
+          [init.companyId],
+        );
+        assert.equal(summaryRows.length, 1);
+        const summary = parseJsonField(summaryRows[0].json_val);
+        assert.equal(summary.legacyAdjustments.length, 1);
+        assert.equal(summary.legacyAdjustments[0].ledgerSide, side);
+        assert.equal(summary.legacyAdjustments[0].amount, "25.00");
+        assert.equal(
+          await countRows(driver, "transactions", `book_id = ${ph(driver, 1)}`, [init.bookId]),
+          13,
+        );
+      }
+    });
+  });
+
 }

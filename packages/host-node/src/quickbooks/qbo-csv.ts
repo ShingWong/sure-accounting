@@ -413,10 +413,10 @@ function parseDocumentRows(rows: readonly string[][], docType: "invoice" | "bill
     if (originalAmount.num < 0n || taxAmount.num < 0n || appliedPayments.num < 0n || appliedCredits.num < 0n || remainingBalance.num < 0n) {
       throw importError(`${label} row ${rowNumber} has a negative amount`);
     }
-    const computedRemaining: RationalAmount = {
-      num: originalAmount.num - appliedPayments.num - appliedCredits.num,
-      denom: originalAmount.denom,
-    };
+    const computedRemaining = addRational(
+      addRational(originalAmount, { num: -appliedPayments.num, denom: appliedPayments.denom }),
+      { num: -appliedCredits.num, denom: appliedCredits.denom },
+    );
     if (!rationalEquals(computedRemaining, remainingBalance)) {
       throw importError(`${label} row ${rowNumber} fails original - appliedPayments - appliedCredits === remainingBalance`);
     }
@@ -521,28 +521,14 @@ function parseTrialBalanceRows(rows: readonly string[][]): {
       .join(":");
     if (seen.has(normalized)) throw importError(`trial-balance.csv has duplicate account "${accountRaw}"`);
     seen.add(normalized);
-    totalDebit = { num: totalDebit.num * debit.denom + debit.num * totalDebit.denom, denom: totalDebit.denom * debit.denom };
-    totalCredit = { num: totalCredit.num * credit.denom + credit.num * totalCredit.denom, denom: totalCredit.denom * credit.denom };
+    totalDebit = addRational(totalDebit, debit);
+    totalCredit = addRational(totalCredit, credit);
     parsed.push({ accountPath: accountRaw, debit, credit });
   }
-  const normalize = (value: RationalAmount) => {
-    let num = value.num;
-    let denom = value.denom;
-    if (num === 0n) return { num: 0n, denom: 1n };
-    let a = num < 0n ? -num : num;
-    let b = denom;
-    while (b !== 0n) {
-      const next = a % b;
-      a = b;
-      b = next;
-    }
-    const g = a === 0n ? 1n : a;
-    return { num: num / g, denom: denom / g };
-  };
   if (!footerDebit || !footerCredit) {
     throw importError("trial-balance.csv is missing a TOTAL footer row");
   }
-  if (!rationalEquals(normalize(totalDebit), footerDebit) || !rationalEquals(normalize(totalCredit), footerCredit)) {
+  if (!rationalEquals(totalDebit, footerDebit) || !rationalEquals(totalCredit, footerCredit)) {
     throw importError("trial-balance.csv TOTAL footer does not match detail rows");
   }
   if (!rationalEquals(footerDebit, footerCredit)) {
