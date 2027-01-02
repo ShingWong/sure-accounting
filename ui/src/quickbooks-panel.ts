@@ -20,7 +20,6 @@ const IMPORT_FORMATS = [
   "iif",
   "qbo-csv",
   "qbo-zip",
-  "qbo-dir",
   "qbo-coa",
   "qbo-customers",
   "qbo-vendors",
@@ -139,6 +138,17 @@ export function renderQuickbooksPanel(
     },
     "Confirm & Commit Plan",
   ) as HTMLButtonElement;
+
+  const invalidatePendingPlan = (): void => {
+    if (!pendingPlan) return;
+    pendingPlan = null;
+    confirmButton.disabled = true;
+    planLine.textContent = "Input changed; run a new dry-run preview to generate a fresh plan fingerprint.";
+  };
+  fileInput.addEventListener("change", invalidatePendingPlan);
+  formatSelect.addEventListener("change", invalidatePendingPlan);
+  sourceIdInput.addEventListener("input", invalidatePendingPlan);
+  encodingSelect.addEventListener("change", invalidatePendingPlan);
 
   const submitImport = async (dryRunMode: boolean, planHash?: string): Promise<void> => {
     if (busy) return;

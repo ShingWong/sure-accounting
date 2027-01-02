@@ -44,14 +44,13 @@ test("Q4: QuickBooks panel mirrors RBAC and module gating", () => {
   assert.match(screens, /export function quickbooksScreen\(ctx: ScreenContext\): ScreenHandle \{\s*return \{ element: renderQuickbooksPanel\(renderForm, ctx\.session\) \};/);
 });
 
-test("Q4: QuickBooks panel exposes all formats, Dry Run default, L1-L4 badges and plan-hash commit", () => {
+test("Q4: QuickBooks panel exposes HTTP-supported formats, Dry Run default, L1-L4 badges and plan-hash commit", () => {
   const panel = read("quickbooks-panel.ts");
   for (const format of [
     "auto",
     "iif",
     "qbo-csv",
     "qbo-zip",
-    "qbo-dir",
     "qbo-coa",
     "qbo-customers",
     "qbo-vendors",
@@ -62,6 +61,8 @@ test("Q4: QuickBooks panel exposes all formats, Dry Run default, L1-L4 badges an
   ]) {
     assert.ok(panel.includes(`"${format}"`), `quickbooks-panel.ts missing import format ${format}`);
   }
+  assert.equal(panel.includes('"qbo-dir"'), false, "HTTP file upload panel must not offer server-directory qbo-dir");
+  assert.match(panel, /invalidatePendingPlan/);
   assert.match(panel, /dryRun\.checked = true;/);
   assert.match(panel, /" Dry run"/);
   for (const label of ["L1 Journal", "L2 Trial Balance", "L3 AR", "L3 AP", "L4 Completeness"]) {
