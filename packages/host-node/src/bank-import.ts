@@ -7,7 +7,7 @@
 import { addRational, normalizeRational, type RationalAmount } from "@shing.wong/sure-accounting-model";
 import { AccountingError } from "./errors.js";
 
-export type BankStatementFormat = "ofx" | "qfx" | "qif" | "csv" | "mt940";
+export type BankStatementFormat = "ofx" | "qfx" | "qbo" | "qif" | "csv" | "mt940";
 
 export interface ParsedBankLine {
   date: string;
@@ -132,7 +132,7 @@ function tagValue(block: string, tag: string): string | null {
   return match ? decodeXmlEntities(match[1]!.trim()) : null;
 }
 
-function parseOfx(input: string, format: "ofx" | "qfx"): ParsedBankStatement {
+function parseOfx(input: string, format: "ofx" | "qfx" | "qbo"): ParsedBankStatement {
   const blocks: string[] = [];
   const lowerInput = input.toLowerCase();
   const closeTag = "</stmttrn>";
@@ -481,8 +481,8 @@ export function parseBankStatement(
   content: string | Uint8Array,
 ): ParsedBankStatement {
   const normalizedFormat = String(format ?? "").toLowerCase();
-  if (!["ofx", "qfx", "qif", "csv", "mt940"].includes(normalizedFormat)) {
-    throw importError(`unsupported bank statement format "${format}" (expected ofx, qfx, qif, csv or mt940)`);
+  if (!["ofx", "qfx", "qbo", "qif", "csv", "mt940"].includes(normalizedFormat)) {
+    throw importError(`unsupported bank statement format "${format}" (expected ofx, qfx, qbo, qif, csv or mt940)`);
   }
   let bytes: Uint8Array;
   if (typeof content === "string") {
@@ -503,7 +503,7 @@ export function parseBankStatement(
     if (text.charCodeAt(0) === 0xfeff) text = text.slice(1);
     if (text.trim().length === 0) throw importError("bank statement is blank");
     let parsed: ParsedBankStatement;
-    if (normalizedFormat === "ofx" || normalizedFormat === "qfx") {
+    if (normalizedFormat === "ofx" || normalizedFormat === "qfx" || normalizedFormat === "qbo") {
       parsed = parseOfx(text, normalizedFormat);
     } else if (normalizedFormat === "qif") {
       parsed = parseQif(text);

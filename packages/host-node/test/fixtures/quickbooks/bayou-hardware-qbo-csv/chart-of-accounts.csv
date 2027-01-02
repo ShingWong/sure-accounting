@@ -1,0 +1,20 @@
+Account,Account #,Type,Detail type,Description,Balance
+Checking,1000,BANK,,,23558.09
+Accounts Receivable,1100,AR,,,436.00
+Undeposited Funds,1200,OCASSET,,,0.00
+Inventory Asset,1300,OCASSET,,,9070.00
+Store Equipment,1500,FIXASSET,,,12000.00
+Accounts Payable,2000,AP,,,850.00
+Business Credit Card,2100,CCARD,,,245.50
+Sales Tax Payable,2200,OCLIAB,,,126.00
+Opening Balance Equity,3000,EQUITY,,,15000.00
+Owner Capital,3100,EQUITY,,,30000.00
+Retained Earnings,3200,EQUITY,,,0.00
+Hardware Sales,4000,INC,,,1400.00
+Cost of Goods Sold,5000,COGS,,,0.00
+Cost of Goods Sold:Materials,5100,COGS,,,780.00
+Operating Expenses,6000,EXP,,,0.00
+Operating Expenses:Rent,6100,EXP,,,1500.00
+Operating Expenses:Merchant Processing Fees,6200,EXP,,,31.91
+Operating Expenses:Utilities,6300,EXP,,,0.00
+Operating Expenses:Utilities:Electricity,6310,EXP,,,245.50

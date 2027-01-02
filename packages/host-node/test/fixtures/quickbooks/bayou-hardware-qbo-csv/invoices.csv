@@ -1,0 +1,3 @@
+Invoice No.,Customer,Invoice Date,Due Date,Account,Original Amount,Tax Amount,Applied Payments,Payment Ref,Applied Credits,Credit Ref,Remaining Balance,Status,Memo
+1001,Pelican Builders LLC,2026-01-08,2026-02-07,Hardware Sales,1090.00,90.00,1090.00,PMT-1001,0.00,,0.00,paid,Invoice 1001 hardware order
+1002,Atchafalaya Marine Repair,2026-01-12,2026-02-11,Hardware Sales,545.00,45.00,0.00,,109.00,CM-1002,436.00,open,Invoice 1002 marine supplies

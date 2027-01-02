@@ -43,6 +43,10 @@
       "types": "./dist/gnucash/index.d.ts",
       "import": "./dist/gnucash/index.js"
     },
+    "./quickbooks": {
+      "types": "./dist/quickbooks/index.d.ts",
+      "import": "./dist/quickbooks/index.js"
+    },
     "./server": {
       "types": "./dist/server.d.ts",
       "import": "./dist/server.js"

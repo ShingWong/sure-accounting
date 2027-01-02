@@ -1,0 +1,426 @@
+{
+  "$comment": "SPDX-License-Identifier: MIT",
+  "fixture": "Bayou Hardware & Supply LLC",
+  "trialBalanceReference": {
+    "asOfDate": "2026-01-31",
+    "accountingBasis": "accrual",
+    "currency": "USD"
+  },
+  "includeZeroBalanceAccounts": true,
+  "totalEndingDebits": "47621.50",
+  "totalEndingCredits": "47621.50",
+  "totalTransactionDebitVolume": "54299.50",
+  "expectedOpenAr": "436.00",
+  "expectedOpenAp": "850.00",
+  "accounts": [
+    {
+      "code": "1000",
+      "fullPath": "Checking",
+      "accountType": "BANK",
+      "normalBalance": "DEBIT",
+      "closingBalance": "23558.09",
+      "side": "D"
+    },
+    {
+      "code": "1100",
+      "fullPath": "Accounts Receivable",
+      "accountType": "RECEIVABLE",
+      "normalBalance": "DEBIT",
+      "closingBalance": "436.00",
+      "side": "D"
+    },
+    {
+      "code": "1200",
+      "fullPath": "Undeposited Funds",
+      "accountType": "ASSET",
+      "normalBalance": "DEBIT",
+      "closingBalance": "0.00",
+      "side": "Z"
+    },
+    {
+      "code": "1300",
+      "fullPath": "Inventory Asset",
+      "accountType": "ASSET",
+      "normalBalance": "DEBIT",
+      "closingBalance": "9070.00",
+      "side": "D"
+    },
+    {
+      "code": "1500",
+      "fullPath": "Store Equipment",
+      "accountType": "ASSET",
+      "normalBalance": "DEBIT",
+      "closingBalance": "12000.00",
+      "side": "D"
+    },
+    {
+      "code": "2000",
+      "fullPath": "Accounts Payable",
+      "accountType": "PAYABLE",
+      "normalBalance": "CREDIT",
+      "closingBalance": "850.00",
+      "side": "C"
+    },
+    {
+      "code": "2100",
+      "fullPath": "Business Credit Card",
+      "accountType": "CREDIT",
+      "normalBalance": "CREDIT",
+      "closingBalance": "245.50",
+      "side": "C"
+    },
+    {
+      "code": "2200",
+      "fullPath": "Sales Tax Payable",
+      "accountType": "LIABILITY",
+      "normalBalance": "CREDIT",
+      "closingBalance": "126.00",
+      "side": "C"
+    },
+    {
+      "code": "3000",
+      "fullPath": "Opening Balance Equity",
+      "accountType": "EQUITY",
+      "normalBalance": "CREDIT",
+      "closingBalance": "15000.00",
+      "side": "C"
+    },
+    {
+      "code": "3100",
+      "fullPath": "Owner Capital",
+      "accountType": "EQUITY",
+      "normalBalance": "CREDIT",
+      "closingBalance": "30000.00",
+      "side": "C"
+    },
+    {
+      "code": "3200",
+      "fullPath": "Retained Earnings",
+      "accountType": "EQUITY",
+      "normalBalance": "CREDIT",
+      "closingBalance": "0.00",
+      "side": "Z"
+    },
+    {
+      "code": "4000",
+      "fullPath": "Hardware Sales",
+      "accountType": "INCOME",
+      "normalBalance": "CREDIT",
+      "closingBalance": "1400.00",
+      "side": "C"
+    },
+    {
+      "code": "5000",
+      "fullPath": "Cost of Goods Sold",
+      "accountType": "EXPENSE",
+      "normalBalance": "DEBIT",
+      "closingBalance": "0.00",
+      "side": "Z"
+    },
+    {
+      "code": "5100",
+      "fullPath": "Cost of Goods Sold:Materials",
+      "accountType": "EXPENSE",
+      "normalBalance": "DEBIT",
+      "closingBalance": "780.00",
+      "side": "D"
+    },
+    {
+      "code": "6000",
+      "fullPath": "Operating Expenses",
+      "accountType": "EXPENSE",
+      "normalBalance": "DEBIT",
+      "closingBalance": "0.00",
+      "side": "Z"
+    },
+    {
+      "code": "6100",
+      "fullPath": "Operating Expenses:Rent",
+      "accountType": "EXPENSE",
+      "normalBalance": "DEBIT",
+      "closingBalance": "1500.00",
+      "side": "D"
+    },
+    {
+      "code": "6200",
+      "fullPath": "Operating Expenses:Merchant Processing Fees",
+      "accountType": "EXPENSE",
+      "normalBalance": "DEBIT",
+      "closingBalance": "31.91",
+      "side": "D"
+    },
+    {
+      "code": "6300",
+      "fullPath": "Operating Expenses:Utilities",
+      "accountType": "EXPENSE",
+      "normalBalance": "DEBIT",
+      "closingBalance": "0.00",
+      "side": "Z"
+    },
+    {
+      "code": "6310",
+      "fullPath": "Operating Expenses:Utilities:Electricity",
+      "accountType": "EXPENSE",
+      "normalBalance": "DEBIT",
+      "closingBalance": "245.50",
+      "side": "D"
+    }
+  ],
+  "customers": [
+    "Pelican Builders LLC",
+    "Atchafalaya Marine Repair",
+    "Cypress Lawn & Garden",
+    "Walk-In Retail Customer"
+  ],
+  "vendors": [
+    "Delta Fastener Wholesale",
+    "Gulf Coast Power Co.",
+    "Magnolia Commercial Realty"
+  ],
+  "transactions": [
+    {
+      "tx": 1,
+      "date": "01/02/2026",
+      "type": "GENERAL JOURNAL",
+      "num": "OPEN-01",
+      "party": "",
+      "description": "Opening balances",
+      "postings": [
+        {
+          "account": "Checking",
+          "amount": "25000.00"
+        },
+        {
+          "account": "Inventory Asset",
+          "amount": "8000.00"
+        },
+        {
+          "account": "Store Equipment",
+          "amount": "12000.00"
+        },
+        {
+          "account": "Opening Balance Equity",
+          "amount": "-15000.00"
+        },
+        {
+          "account": "Owner Capital",
+          "amount": "-30000.00"
+        }
+      ]
+    },
+    {
+      "tx": 2,
+      "date": "01/05/2026",
+      "type": "BILL",
+      "num": "V-201",
+      "party": "Delta Fastener Wholesale",
+      "description": "Vendor bill V-201 inventory restock and freight",
+      "postings": [
+        {
+          "account": "Inventory Asset",
+          "amount": "1850.00"
+        },
+        {
+          "account": "Accounts Payable",
+          "amount": "-1850.00"
+        }
+      ]
+    },
+    {
+      "tx": 3,
+      "date": "01/08/2026",
+      "type": "INVOICE",
+      "num": "1001",
+      "party": "Pelican Builders LLC",
+      "description": "Invoice 1001 hardware order",
+      "postings": [
+        {
+          "account": "Accounts Receivable",
+          "amount": "1090.00"
+        },
+        {
+          "account": "Hardware Sales",
+          "amount": "-1000.00"
+        },
+        {
+          "account": "Sales Tax Payable",
+          "amount": "-90.00"
+        }
+      ]
+    },
+    {
+      "tx": 4,
+      "date": "01/08/2026",
+      "type": "GENERAL JOURNAL",
+      "num": "COGS-1001",
+      "party": "Pelican Builders LLC",
+      "description": "COGS depletion 1001",
+      "postings": [
+        {
+          "account": "Cost of Goods Sold:Materials",
+          "amount": "520.00"
+        },
+        {
+          "account": "Inventory Asset",
+          "amount": "-520.00"
+        }
+      ]
+    },
+    {
+      "tx": 5,
+      "date": "01/10/2026",
+      "type": "PAYMENT",
+      "num": "PMT-1001",
+      "party": "Pelican Builders LLC",
+      "description": "Customer payment PMT-1001",
+      "postings": [
+        {
+          "account": "Undeposited Funds",
+          "amount": "1090.00"
+        },
+        {
+          "account": "Accounts Receivable",
+          "amount": "-1090.00"
+        }
+      ]
+    },
+    {
+      "tx": 6,
+      "date": "01/11/2026",
+      "type": "DEPOSIT",
+      "num": "DEP-1001",
+      "party": "Pelican Builders LLC",
+      "description": "Bank deposit DEP-1001",
+      "postings": [
+        {
+          "account": "Checking",
+          "amount": "1058.09"
+        },
+        {
+          "account": "Operating Expenses:Merchant Processing Fees",
+          "amount": "31.91"
+        },
+        {
+          "account": "Undeposited Funds",
+          "amount": "-1090.00"
+        }
+      ]
+    },
+    {
+      "tx": 7,
+      "date": "01/12/2026",
+      "type": "INVOICE",
+      "num": "1002",
+      "party": "Atchafalaya Marine Repair",
+      "description": "Invoice 1002 marine supplies",
+      "postings": [
+        {
+          "account": "Accounts Receivable",
+          "amount": "545.00"
+        },
+        {
+          "account": "Hardware Sales",
+          "amount": "-500.00"
+        },
+        {
+          "account": "Sales Tax Payable",
+          "amount": "-45.00"
+        }
+      ]
+    },
+    {
+      "tx": 8,
+      "date": "01/12/2026",
+      "type": "GENERAL JOURNAL",
+      "num": "COGS-1002",
+      "party": "Atchafalaya Marine Repair",
+      "description": "COGS depletion 1002",
+      "postings": [
+        {
+          "account": "Cost of Goods Sold:Materials",
+          "amount": "260.00"
+        },
+        {
+          "account": "Inventory Asset",
+          "amount": "-260.00"
+        }
+      ]
+    },
+    {
+      "tx": 9,
+      "date": "01/15/2026",
+      "type": "BILLPMT",
+      "num": "BPMT-201",
+      "party": "Delta Fastener Wholesale",
+      "description": "Bill payment BPMT-201",
+      "postings": [
+        {
+          "account": "Accounts Payable",
+          "amount": "1000.00"
+        },
+        {
+          "account": "Checking",
+          "amount": "-1000.00"
+        }
+      ]
+    },
+    {
+      "tx": 10,
+      "date": "01/18/26",
+      "type": "CREDIT CARD",
+      "num": "CC-301",
+      "party": "Gulf Coast Power Co.",
+      "description": "Credit card utilities CC-301",
+      "postings": [
+        {
+          "account": "Operating Expenses:Utilities:Electricity",
+          "amount": "245.50"
+        },
+        {
+          "account": "Business Credit Card",
+          "amount": "-245.50"
+        }
+      ]
+    },
+    {
+      "tx": 11,
+      "date": "01/20/2026",
+      "type": "CHECK",
+      "num": "CHK-101",
+      "party": "Magnolia Commercial Realty",
+      "description": "Store rent CHK-101",
+      "postings": [
+        {
+          "account": "Operating Expenses:Rent",
+          "amount": "1500.00"
+        },
+        {
+          "account": "Checking",
+          "amount": "-1500.00"
+        }
+      ]
+    },
+    {
+      "tx": 12,
+      "date": "01/22/2026",
+      "type": "CREDIT MEMO",
+      "num": "CM-1002",
+      "party": "Atchafalaya Marine Repair",
+      "description": "Credit memo CM-1002",
+      "postings": [
+        {
+          "account": "Hardware Sales",
+          "amount": "100.00"
+        },
+        {
+          "account": "Sales Tax Payable",
+          "amount": "9.00"
+        },
+        {
+          "account": "Accounts Receivable",
+          "amount": "-109.00"
+        }
+      ]
+    }
+  ]
+}

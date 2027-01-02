@@ -1,0 +1,2 @@
+Bill No.,Vendor,Bill Date,Due Date,Account,Original Amount,Tax Amount,Applied Payments,Payment Ref,Applied Credits,Credit Ref,Remaining Balance,Status,Memo
+V-201,Delta Fastener Wholesale,2026-01-05,2026-02-04,Inventory Asset,1850.00,0.00,1000.00,BPMT-201,0.00,,850.00,open,Inventory restock and freight

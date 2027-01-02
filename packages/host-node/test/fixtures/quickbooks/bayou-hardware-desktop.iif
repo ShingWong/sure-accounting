@@ -1,0 +1,76 @@
+!ACCNT	NAME	ACCNTTYPE	ACCNUM	DESC	HIDDEN
+ACCNT	Checking	BANK	1000		N
+ACCNT	Accounts Receivable	AR	1100		N
+ACCNT	Undeposited Funds	OCASSET	1200		N
+ACCNT	Inventory Asset	OCASSET	1300		N
+ACCNT	Store Equipment	FIXASSET	1500		N
+ACCNT	Accounts Payable	AP	2000		N
+ACCNT	Business Credit Card	CCARD	2100		N
+ACCNT	Sales Tax Payable	OCLIAB	2200		N
+ACCNT	Opening Balance Equity	EQUITY	3000		N
+ACCNT	Owner Capital	EQUITY	3100		N
+ACCNT	Retained Earnings	EQUITY	3200		N
+ACCNT	Hardware Sales	INC	4000		N
+ACCNT	Cost of Goods Sold	COGS	5000		N
+ACCNT	Cost of Goods Sold:Materials	COGS	5100		N
+ACCNT	Operating Expenses	EXP	6000		N
+ACCNT	Operating Expenses:Rent	EXP	6100		N
+ACCNT	Operating Expenses:Merchant Processing Fees	EXP	6200		N
+ACCNT	Operating Expenses:Utilities	EXP	6300		N
+ACCNT	Operating Expenses:Utilities:Electricity	EXP	6310		N
+!CUST	NAME	COMPANYNAME	EMAIL	PHONE1	BADDR1
+CUST	Pelican Builders LLC		ap@pelican-builders.example		10 Pelican Way
+CUST	Atchafalaya Marine Repair		billing@atchafalaya-marine.example		20 Bayou Road
+CUST	Cypress Lawn & Garden		accounts@cypress-lawn.example		30 Cypress Lane
+CUST	Walk-In Retail Customer				
+!VEND	NAME	COMPANYNAME	EMAIL	PHONE1	ADDR1
+VEND	Delta Fastener Wholesale		ar@delta-fastener.example		40 Delta Drive
+VEND	Gulf Coast Power Co.		billing@gulf-coast-power.example		50 Coast Avenue
+VEND	Magnolia Commercial Realty		rent@magnolia-realty.example		60 Magnolia Street
+!INVITEM	NAME	INVITEMTYPE	DESC	ACCNT	ASSETACCNT	COGSACCNT
+!TRNS	TRNSID	TRNSTYPE	DATE	ACCNT	NAME	AMOUNT	DOCNUM	MEMO	CLEAR
+!SPL	SPLID	TRNSTYPE	DATE	ACCNT	NAME	AMOUNT	DOCNUM	MEMO	CLEAR
+!ENDTRNS
+TRNS	1	GENERAL JOURNAL	01/02/2026	Checking		25000.00	OPEN-01	Opening balances	N
+SPL	1-1	GENERAL JOURNAL	01/02/2026	Inventory Asset		8000.00	OPEN-01	Opening balances	N
+SPL	1-2	GENERAL JOURNAL	01/02/2026	Store Equipment		12000.00	OPEN-01	Opening balances	N
+SPL	1-3	GENERAL JOURNAL	01/02/2026	Opening Balance Equity		-15000.00	OPEN-01	Opening balances	N
+SPL	1-4	GENERAL JOURNAL	01/02/2026	Owner Capital		-30000.00	OPEN-01	Opening balances	N
+ENDTRNS
+TRNS	2	BILL	01/05/2026	Inventory Asset	Delta Fastener Wholesale	1850.00	V-201	Vendor bill V-201 inventory restock and freight	N
+SPL	2-1	BILL	01/05/2026	Accounts Payable	Delta Fastener Wholesale	-1850.00	V-201	Vendor bill V-201 inventory restock and freight	N
+ENDTRNS
+TRNS	3	INVOICE	01/08/2026	Accounts Receivable	Pelican Builders LLC	1090.00	1001	Invoice 1001 hardware order	N
+SPL	3-1	INVOICE	01/08/2026	Hardware Sales	Pelican Builders LLC	-1000.00	1001	Invoice 1001 hardware order	N
+SPL	3-2	INVOICE	01/08/2026	Sales Tax Payable	Pelican Builders LLC	-90.00	1001	Invoice 1001 hardware order	N
+ENDTRNS
+TRNS	4	GENERAL JOURNAL	01/08/2026	Cost of Goods Sold:Materials	Pelican Builders LLC	520.00	COGS-1001	COGS depletion 1001	N
+SPL	4-1	GENERAL JOURNAL	01/08/2026	Inventory Asset	Pelican Builders LLC	-520.00	COGS-1001	COGS depletion 1001	N
+ENDTRNS
+TRNS	5	PAYMENT	01/10/2026	Undeposited Funds	Pelican Builders LLC	1090.00	PMT-1001	Customer payment PMT-1001	N
+SPL	5-1	PAYMENT	01/10/2026	Accounts Receivable	Pelican Builders LLC	-1090.00	PMT-1001	Customer payment PMT-1001	N
+ENDTRNS
+TRNS	6	DEPOSIT	01/11/2026	Checking	Pelican Builders LLC	1058.09	DEP-1001	Bank deposit DEP-1001	N
+SPL	6-1	DEPOSIT	01/11/2026	Operating Expenses:Merchant Processing Fees	Pelican Builders LLC	31.91	DEP-1001	Bank deposit DEP-1001	N
+SPL	6-2	DEPOSIT	01/11/2026	Undeposited Funds	Pelican Builders LLC	-1090.00	DEP-1001	Bank deposit DEP-1001	N
+ENDTRNS
+TRNS	7	INVOICE	01/12/2026	Accounts Receivable	Atchafalaya Marine Repair	545.00	1002	Invoice 1002 marine supplies	N
+SPL	7-1	INVOICE	01/12/2026	Hardware Sales	Atchafalaya Marine Repair	-500.00	1002	Invoice 1002 marine supplies	N
+SPL	7-2	INVOICE	01/12/2026	Sales Tax Payable	Atchafalaya Marine Repair	-45.00	1002	Invoice 1002 marine supplies	N
+ENDTRNS
+TRNS	8	GENERAL JOURNAL	01/12/2026	Cost of Goods Sold:Materials	Atchafalaya Marine Repair	260.00	COGS-1002	COGS depletion 1002	N
+SPL	8-1	GENERAL JOURNAL	01/12/2026	Inventory Asset	Atchafalaya Marine Repair	-260.00	COGS-1002	COGS depletion 1002	N
+ENDTRNS
+TRNS	9	BILLPMT	01/15/2026	Accounts Payable	Delta Fastener Wholesale	1000.00	BPMT-201	Bill payment BPMT-201	N
+SPL	9-1	BILLPMT	01/15/2026	Checking	Delta Fastener Wholesale	-1000.00	BPMT-201	Bill payment BPMT-201	N
+ENDTRNS
+TRNS	10	CREDIT CARD	01/18/26	Operating Expenses:Utilities:Electricity	Gulf Coast Power Co.	245.50	CC-301	Credit card utilities CC-301	N
+SPL	10-1	CREDIT CARD	01/18/26	Business Credit Card	Gulf Coast Power Co.	-245.50	CC-301	Credit card utilities CC-301	N
+ENDTRNS
+TRNS	11	CHECK	01/20/2026	Operating Expenses:Rent	Magnolia Commercial Realty	1500.00	CHK-101	Store rent CHK-101	N
+SPL	11-1	CHECK	01/20/2026	Checking	Magnolia Commercial Realty	-1500.00	CHK-101	Store rent CHK-101	N
+ENDTRNS
+TRNS	12	CREDIT MEMO	01/22/2026	Hardware Sales	Atchafalaya Marine Repair	100.00	CM-1002	Credit memo CM-1002	N
+SPL	12-1	CREDIT MEMO	01/22/2026	Sales Tax Payable	Atchafalaya Marine Repair	9.00	CM-1002	Credit memo CM-1002	N
+SPL	12-2	CREDIT MEMO	01/22/2026	Accounts Receivable	Atchafalaya Marine Repair	-109.00	CM-1002	Credit memo CM-1002	N
+ENDTRNS

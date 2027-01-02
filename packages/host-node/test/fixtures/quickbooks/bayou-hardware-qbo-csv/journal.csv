@@ -1,0 +1,32 @@
+Transaction #,Date,Transaction Type,Num,Name,Memo/Description,Account,Debit,Credit
+1,01/02/2026,GENERAL JOURNAL,OPEN-01,,Opening balances,Checking,25000.00,
+,,,,,Opening balances,Inventory Asset,8000.00,
+,,,,,Opening balances,Store Equipment,12000.00,
+,,,,,Opening balances,Opening Balance Equity,,15000.00
+,,,,,Opening balances,Owner Capital,,30000.00
+2,01/05/2026,BILL,V-201,Delta Fastener Wholesale,Vendor bill V-201 inventory restock and freight,Inventory Asset,1850.00,
+,,,,,Vendor bill V-201 inventory restock and freight,Accounts Payable,,1850.00
+3,01/08/2026,INVOICE,1001,Pelican Builders LLC,Invoice 1001 hardware order,Accounts Receivable,1090.00,
+,,,,,Invoice 1001 hardware order,Hardware Sales,,1000.00
+,,,,,Invoice 1001 hardware order,Sales Tax Payable,,90.00
+4,01/08/2026,GENERAL JOURNAL,COGS-1001,Pelican Builders LLC,COGS depletion 1001,Cost of Goods Sold:Materials,520.00,
+,,,,,COGS depletion 1001,Inventory Asset,,520.00
+5,01/10/2026,PAYMENT,PMT-1001,Pelican Builders LLC,Customer payment PMT-1001,Undeposited Funds,1090.00,
+,,,,,Customer payment PMT-1001,Accounts Receivable,,1090.00
+6,01/11/2026,DEPOSIT,DEP-1001,Pelican Builders LLC,Bank deposit DEP-1001,Checking,1058.09,
+,,,,,Bank deposit DEP-1001,Operating Expenses:Merchant Processing Fees,31.91,
+,,,,,Bank deposit DEP-1001,Undeposited Funds,,1090.00
+7,01/12/2026,INVOICE,1002,Atchafalaya Marine Repair,Invoice 1002 marine supplies,Accounts Receivable,545.00,
+,,,,,Invoice 1002 marine supplies,Hardware Sales,,500.00
+,,,,,Invoice 1002 marine supplies,Sales Tax Payable,,45.00
+8,01/12/2026,GENERAL JOURNAL,COGS-1002,Atchafalaya Marine Repair,COGS depletion 1002,Cost of Goods Sold:Materials,260.00,
+,,,,,COGS depletion 1002,Inventory Asset,,260.00
+9,01/15/2026,BILLPMT,BPMT-201,Delta Fastener Wholesale,Bill payment BPMT-201,Accounts Payable,1000.00,
+,,,,,Bill payment BPMT-201,Checking,,1000.00
+10,01/18/26,CREDIT CARD,CC-301,Gulf Coast Power Co.,Credit card utilities CC-301,Operating Expenses:Utilities:Electricity,245.50,
+,,,,,Credit card utilities CC-301,Business Credit Card,,245.50
+11,01/20/2026,CHECK,CHK-101,Magnolia Commercial Realty,Store rent CHK-101,Operating Expenses:Rent,1500.00,
+,,,,,Store rent CHK-101,Checking,,1500.00
+12,01/22/2026,CREDIT MEMO,CM-1002,Atchafalaya Marine Repair,Credit memo CM-1002,Hardware Sales,100.00,
+,,,,,Credit memo CM-1002,Sales Tax Payable,9.00,
+,,,,,Credit memo CM-1002,Accounts Receivable,,109.00

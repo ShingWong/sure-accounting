@@ -1,0 +1,25 @@
+Trial Balance
+"As of January 31, 2026"
+Accrual Basis
+Currency: USD
+Account,Debit,Credit
+Checking,23558.09,0.00
+Accounts Receivable,436.00,0.00
+Undeposited Funds,0.00,0.00
+Inventory Asset,9070.00,0.00
+Store Equipment,12000.00,0.00
+Accounts Payable,0.00,850.00
+Business Credit Card,0.00,245.50
+Sales Tax Payable,0.00,126.00
+Opening Balance Equity,0.00,15000.00
+Owner Capital,0.00,30000.00
+Retained Earnings,0.00,0.00
+Hardware Sales,0.00,1400.00
+Cost of Goods Sold,0.00,0.00
+Cost of Goods Sold:Materials,780.00,0.00
+Operating Expenses,0.00,0.00
+Operating Expenses:Rent,1500.00,0.00
+Operating Expenses:Merchant Processing Fees,31.91,0.00
+Operating Expenses:Utilities,0.00,0.00
+Operating Expenses:Utilities:Electricity,245.50,0.00
+TOTAL,47621.50,47621.50

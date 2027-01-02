@@ -4990,6 +4990,7 @@ export async function importBankStatement(
   if (!format) {
     const lower = filename.toLowerCase();
     if (lower.endsWith(".qfx")) format = "qfx";
+    else if (lower.endsWith(".qbo")) format = "qbo";
     else if (lower.endsWith(".ofx")) format = "ofx";
     else if (lower.endsWith(".qif")) format = "qif";
     else if (lower.endsWith(".csv")) format = "csv";
