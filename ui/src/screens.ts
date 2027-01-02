@@ -28,6 +28,7 @@ import {
   wormVerifySpec,
 } from "./forms.ts";
 import { renderGnucashPanel } from "./gnucash-panel.ts";
+import { renderQuickbooksPanel } from "./quickbooks-panel.ts";
 import { renderTryDemoCard } from "./demo-panel.ts";
 import { optionalRenderTryDemoCard } from "./generated/optional-ui.ts";
 import { closeActiveDetailDrawer, openConfirmDialog, openDetailDrawer, openFormDialog, updateDetailDrawer } from "./dialogs.ts";
@@ -1289,6 +1290,10 @@ export function periodsScreen(ctx: ScreenContext): ScreenHandle {
 
 export function gnucashScreen(ctx: ScreenContext): ScreenHandle {
   return { element: renderGnucashPanel(renderForm, ctx.session) };
+}
+
+export function quickbooksScreen(ctx: ScreenContext): ScreenHandle {
+  return { element: renderQuickbooksPanel(renderForm, ctx.session) };
 }
 
 export function wormScreen(ctx: ScreenContext): ScreenHandle {

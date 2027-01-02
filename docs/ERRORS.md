@@ -269,10 +269,10 @@ In `--agent` mode, stdout emits `{ "ok": false, "code": "E_...", "error": "...",
   `subledger.invoice.updated` WORM events record the authenticated editor.
 - Auth-active CLI GL read commands (`journal.list`, `account.list/tree`,
   `journal.get`, `register`, `trial-balance`, `period.list`,
-  `gnucash.export`) authenticate with `assertCliSession`, authorize the
-  requested company before `resolveBook()`, and enforce RBAC; unauthorized
-  tenants fail with exit code 3 `E_AUTH_DENIED` before book/target existence
-  lookups.
+  `gnucash.export`, `quickbooks.import`, `quickbooks.export`) authenticate
+  with `assertCliSession`, authorize the requested company before `resolveBook()`,
+  and enforce RBAC; unauthorized tenants fail with exit code 3 `E_AUTH_DENIED`
+  before book/target existence lookups.
 - Archived contacts reject edits with `E_SUBLEDGER_IMMUTABLE`; archived
   accounts reject edits with `E_ACCOUNT_ARCHIVED`. `cleanupDemoRows` verifies
   `is_demo = true` inside its transaction and rolls back only rows created by

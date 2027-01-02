@@ -141,6 +141,17 @@ export function canGnucashAccess(session: any): boolean {
   return canReportExport(session) || canGnucashImport(session);
 }
 
+/** QuickBooks import requires account:manage + journal:post. */
+export function canQuickbooksImport(session: any): boolean {
+  return canAccountManage(session) && canJournalPost(session);
+}
+
+/** QuickBooks screen visibility: export or import authority, module enabled. */
+export function canQuickbooksAccess(session: any): boolean {
+  if (session?.modules?.quickbooks === false) return false;
+  return canReportExport(session) || canQuickbooksImport(session);
+}
+
 export function canBankManage(session: any): boolean {
   return Boolean(session?.modules?.subledgers) && hasAnyRole(session, ["bookkeeper", "controller", "company_owner"]);
 }

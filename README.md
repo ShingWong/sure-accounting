@@ -280,6 +280,7 @@ See [`docs/index.md`](docs/index.md) for the complete documentation index:
 - [`docs/STACK-STRENGTHS.md`](docs/STACK-STRENGTHS.md) — Stack package strengths, Positronic episodic memory and strategic positioning
 - [`docs/PLAN.md`](docs/PLAN.md) — Multi-phase roadmap (Phase 1 through Phase 6B+)
 - [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — System architecture and ports
+- [`docs/QUICKBOOKS-MIGRATION.md`](docs/QUICKBOOKS-MIGRATION.md) — Clean-room QuickBooks IIF/QBO CSV/ZIP import/export, L1–L4 reconciliation, compatibility profiles and ZIP limits
 - [`docs/WEB-UI.md`](docs/WEB-UI.md) — Server-hosted UI screens, HTTP/WS API and 409 resync
 - [`docs/VERTICAL-PLUGINS.md`](docs/VERTICAL-PLUGINS.md) — External vertical module integration guide (Mode A embedded, Mode B standalone SDK, capability ports, service-principal GL API, outbox, Ed25519 SSO, `portalShell`, public-route middleware, and licensing)
 - [`docs/SCHEMA-DESIGN.md`](docs/SCHEMA-DESIGN.md) — Clean-room double-entry schema and GnuCash mapping

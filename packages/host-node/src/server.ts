@@ -2712,6 +2712,7 @@ async function handleRequest(state: ServerState, req: IncomingMessage, res: Serv
       (Number(req.headers["content-length"] ?? "0") > 0 || req.headers["transfer-encoding"] !== undefined);
     if (
       url.pathname !== "/api/gnucash/import" &&
+      url.pathname !== "/api/quickbooks/import" &&
       (!contentType.toLowerCase().startsWith("application/json")) &&
       !(method === "DELETE" && !hasDeleteBody)
     ) {
@@ -5255,6 +5256,117 @@ async function handleRequest(state: ServerState, req: IncomingMessage, res: Serv
       return true;
     }
 
+    if (method === "GET" && path === "/api/quickbooks/export") {
+      await requireAuthorized(state, ctx, "report:export", scope.companyId);
+      const formatRaw = String(url.searchParams.get("format") ?? "qbo-zip").toLowerCase();
+      const includeNonPosted = url.searchParams.get("includeNonPosted") === "true";
+      if (formatRaw === "iif" && includeNonPosted) {
+        throw new AccountingError(
+          "E_CLI_ARGS",
+          "QuickBooks Desktop IIF export includes posted transactions only; includeNonPosted is not supported",
+        );
+      }
+      const asOfDate = url.searchParams.get("asOfDate")?.trim() || undefined;
+      const qb = await import("./quickbooks/index.js");
+      const result = await qb.exportQuickBooks(state.driver, {
+        companyId: scope.companyId,
+        bookId: scope.bookId,
+        format: formatRaw as never,
+        includeNonPosted,
+        ...(asOfDate ? { asOfDate } : {}),
+      });
+      const raw = result.format === "qbo-zip" ? result.bytes : result.content;
+      const body = typeof raw === "string" ? Buffer.from(raw, "utf8") : Buffer.from(raw ?? new Uint8Array());
+      const contentType =
+        result.format === "qbo-zip"
+          ? "application/zip"
+          : result.format === "iif"
+            ? "text/tab-separated-values; charset=utf-8"
+            : "text/csv; charset=utf-8";
+      const ext =
+        result.format === "qbo-zip"
+          ? "zip"
+          : result.format === "iif"
+            ? "iif"
+            : result.format === "qbo-trial-balance"
+              ? "trial-balance.csv"
+              : `${result.format.replace(/^qbo-/, "")}.csv`;
+      res.writeHead(200, {
+        "content-type": contentType,
+        "content-disposition": `attachment; filename="sure-accounting-quickbooks-export.${ext}"`,
+        "content-length": String(body.length),
+        "cache-control": "no-store",
+        "x-content-type-options": "nosniff",
+        "x-sure-export-format": result.format,
+        "x-sure-export-profile": result.compatibilityProfile,
+        "x-sure-export-accounts": String(result.accounts),
+        "x-sure-export-transactions": String(result.transactions),
+        "x-sure-export-splits": String(result.splits),
+        "x-sure-export-invoices": String(result.invoices),
+        "x-sure-export-bills": String(result.bills),
+      });
+      res.end(body);
+      return true;
+    }
+
+    if (method === "POST" && path === "/api/quickbooks/import") {
+      await requireAuthorized(state, ctx, "account:manage", scope.companyId);
+      await requireAuthorized(state, ctx, "journal:post", scope.companyId, {
+        creatorId: "external-quickbooks-import",
+      });
+      const headerValue = (name: string): string => {
+        const raw = req.headers[name];
+        return Array.isArray(raw) ? String(raw[0] ?? "") : String(raw ?? "");
+      };
+      const formatRaw = (headerValue("x-quickbooks-format") || "auto").toLowerCase();
+      const allowedFormats = new Set([
+        "auto",
+        "iif",
+        "qbo-csv",
+        "qbo-zip",
+        "qbo-coa",
+        "qbo-customers",
+        "qbo-vendors",
+        "qbo-journal",
+        "qbo-invoices",
+        "qbo-bills",
+        "qbo-trial-balance",
+      ]);
+      if (!allowedFormats.has(formatRaw)) {
+        throw new AccountingError("E_CLI_ARGS", `unsupported x-quickbooks-format "${formatRaw}"`);
+      }
+      const dryRun = headerValue("x-quickbooks-dry-run") === "true";
+      const filename =
+        (headerValue("x-quickbooks-filename") || "import.iif").replace(/[^A-Za-z0-9._-]/g, "_") || "import.iif";
+      const sourceId = headerValue("x-quickbooks-source-id").trim() || undefined;
+      const expectedPlanFingerprint = headerValue("x-quickbooks-plan-hash").trim() || undefined;
+      const encodingRaw = headerValue("x-quickbooks-encoding").trim().toLowerCase();
+      if (encodingRaw && encodingRaw !== "utf-8" && encodingRaw !== "windows-1252") {
+        throw new AccountingError("E_CLI_ARGS", "x-quickbooks-encoding must be utf-8 or windows-1252");
+      }
+      const body = await readRawBody(req, 16 * 1024 * 1024);
+      if (body.length === 0) throw new AccountingError("E_IMPORT_INVALID", "import body is empty");
+      const qb = await import("./quickbooks/index.js");
+      const result = await qb.importQuickBooks(state.driver, {
+        bytes: new Uint8Array(body.buffer, body.byteOffset, body.byteLength),
+        filename,
+        format: formatRaw as never,
+        companyId: scope.companyId,
+        bookId: scope.bookId,
+        dryRun,
+        ...(sourceId ? { sourceId } : {}),
+        ...(expectedPlanFingerprint ? { expectedPlanFingerprint } : {}),
+        ...(encodingRaw ? { encoding: encodingRaw as "utf-8" | "windows-1252" } : {}),
+      });
+      if (!dryRun) {
+        await broadcast(state, { entityType: "account", type: "reload", companyId: scope.companyId, bookId: scope.bookId });
+        await broadcast(state, { entityType: "transaction", type: "reload", companyId: scope.companyId, bookId: scope.bookId });
+        await broadcast(state, { entityType: "subledger", type: "reload", companyId: scope.companyId, bookId: scope.bookId });
+      }
+      sendJson(res, 200, { ok: true, data: { ...result, bytes: body.length } });
+      return true;
+    }
+
     if (/^\/api\/(customers|vendors|invoices|bills|payments|payment-batches|bank|fx|dimensions|budgets|scheduled|ai)(\/|$)/.test(path)) {
       const sub = await import("./subledgers.js");
       const ai = path.startsWith("/api/ai") || /\/email$/.test(path) ? await import("./ai-workflows.js") : null;
@@ -6638,6 +6750,7 @@ export async function startAccountingServer(options: AccountingServerOptions): P
       subledgers: hasSubledgers,
       mail: Boolean(process.env.SURE_ACCOUNTING_MAIL_ENABLED === "1"),
       gnucash: true,
+      quickbooks: true,
       reports: true,
     };
     const wormAppendHook = options.wormAppendHook ?? options.serviceJournal?.wormAppendHook;

@@ -62,9 +62,9 @@ function cliTarget(engine, pathOrSchema) {
   return { args: { engine, db: pathOrSchema }, env: {} };
 }
 
-test("all 116 COMMAND_SCHEMA entries expose dry-run flag and inventory metadata", () => {
+test("all 118 COMMAND_SCHEMA entries expose dry-run flag and inventory metadata", () => {
   const keys = Object.keys(COMMAND_SCHEMA);
-  assert.equal(keys.length, 116);
+  assert.equal(keys.length, 118);
   assert.deepEqual(assertInventoryCoversSchema(keys), []);
   for (const key of keys) {
     const cmd = COMMAND_SCHEMA[key];

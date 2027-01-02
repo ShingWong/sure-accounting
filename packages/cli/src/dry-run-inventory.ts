@@ -128,6 +128,8 @@ const planOnly: Record<string, PlanSpec> = {
   "invoice.email": { planPrecision: "estimated", planMechanism: "pure_plan", declaredSideEffects: ["mail.smtp", "worm.archive", "audit.write"] },
   "gnucash.import": { planPrecision: "deterministic", planMechanism: "pure_plan", declaredSideEffects: ["filesystem.read", "db.write", "transactions.import"] },
   "gnucash.export": { planPrecision: "deterministic", planMechanism: "pure_plan", declaredSideEffects: ["filesystem.write", "filesystem.read"] },
+  "quickbooks.import": { planPrecision: "deterministic", planMechanism: "pure_plan", declaredSideEffects: ["filesystem.read", "db.write", "transactions.import"] },
+  "quickbooks.export": { planPrecision: "deterministic", planMechanism: "pure_plan", declaredSideEffects: ["filesystem.write", "filesystem.read"] },
   "bank.import": { planPrecision: "deterministic", planMechanism: "pure_plan", declaredSideEffects: ["filesystem.read", "db.write"] },
   "worm.sync": { planPrecision: "estimated", planMechanism: "suppressed_exec", declaredSideEffects: ["worm.archive", "s3.write", "db.write"] },
   "worm.verify": { planPrecision: "estimated", planMechanism: "pure_plan", declaredSideEffects: ["s3.read", "worm.verify"] },

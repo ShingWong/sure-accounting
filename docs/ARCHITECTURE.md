@@ -321,6 +321,7 @@ spec-driven UI/documents** pattern established by `sure-mail`,
   `gnucash.import` / `gnucash.export`. Default `doctor`/`init`/`db.*` and the
   other GL verbs never load the bridge (`forbid-optin-hooks.mjs` blocks the
   subpath in lazy-import tests).
+- **QuickBooks bridge (`packages/host-node/src/quickbooks/`):** clean-room IIF and QBO CSV/ZIP migration engine exported only at the lazy subpackage `@shing.wong/sure-accounting-host-node/quickbooks`; the CLI dynamically imports `packages/cli/src/quickbooks.js` only for `quickbooks.import` / `quickbooks.export`, and the server imports it only inside `POST /api/quickbooks/import` / `GET /api/quickbooks/export`. It implements exact-rational L1–L4 reconciliation, deterministic provenance, compatibility profiles `qb_desktop_iif_v1` / `sure_qbo_archive_v1` / `qbo_import_csv_v1`, bounded ZIP/directory parsing and 16 MiB HTTP upload limits; `.qbo` Web Connect bank feeds are parsed by `bank-import.ts` and persisted with the wire-compatible `ofx` source format. See `docs/QUICKBOOKS-MIGRATION.md`.
 - **CLI (`packages/cli`):** `COMMAND_SCHEMA` + bundled `SKILL.md` cover 28
   commands (Phase 3 + GL/COA/GnuCash). Per-command flag allowlists enforce
   fail-closed rejection of unknown flags/keys (including nested split object
@@ -343,8 +344,8 @@ spec-driven UI/documents** pattern established by `sure-mail`,
   `split-line-editor`, `approval-banner`, `menu`) and `@shing.wong/sure-ui`'s
   shared `h()` factory/seven themes. `ui/src/generated/` is generated at build
   time and gitignored; no source file hand-writes HTML or defines a local DOM
-  factory. The only product-domain component is `ui/src/gnucash-panel.ts`
-  (GnuCash file selection semantics). See `docs/WEB-UI.md` for the complete
+  factory. Product-domain components include `ui/src/gnucash-panel.ts` and
+  `ui/src/quickbooks-panel.ts` (bridge file selection semantics). See `docs/WEB-UI.md` for the complete
   screen/API/WS contract.
 - **Hosting & security:** `sure-accounting serve` (long-running human command;
   `--agent serve` fails with `E_CLI_UNSUPPORTED`) starts
@@ -607,7 +608,7 @@ spec-driven UI/documents** pattern established by `sure-mail`,
   checks, `--budget-id`/`--year` CLI options and HTTP query support; exports
   remain deterministic HTML/JSON/CSV and tenant/book scoped.
 - **CLI & UI:** `packages/cli/src/subledgers.ts` adds dual human/`--agent`
-  verbs (98 documented commands at Phase 6B; 116 at RC2 in `SKILL.md`) lazily
+  verbs (98 documented commands at Phase 6B; 116 at RC2; 118 at RC7 in `SKILL.md`) lazily
   dispatched by command prefix; `packages/cli/test/forbid-optin-hooks.mjs`
   blocks the new subpaths during default boot. `ui/src/subledgers-screen.ts`
   composed the Phase 6B generated sure-factor form/data-table controls and the
@@ -666,7 +667,7 @@ spec-driven UI/documents** pattern established by `sure-mail`,
   contacts, documents, payments/batches and bank statements;
   `GET /api/bank/sessions`; `journal.update`/`customer.update`/`vendor.update`/
   `invoice.update`/`bill.update` plus list filters bring `SKILL.md` to **116
-  commands**. The single subledgers UI screen is replaced by grouped GL/AR/AP/
+  commands** (extended to **118** by the RC7 QuickBooks verbs). The single subledgers UI screen is replaced by grouped GL/AR/AP/
   Planning & Treasury workbenches with real pickers, reusable exact line/split
   editors, draft editing, 409 resync, mobile wrapping, RBAC/SoD gating,
   Settings Demo & Training/branding panels, demo banner/return-to-production

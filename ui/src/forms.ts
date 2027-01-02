@@ -255,6 +255,35 @@ export function gnucashExportSpec(): Record<string, unknown> {
   };
 }
 
+export function quickbooksExportSpec(): Record<string, unknown> {
+  return {
+    id: "quickbooks-export",
+    title: "Export QuickBooks files",
+    fields: [
+      field("format", "Format", {
+        required: true,
+        control: "select",
+        options: [
+          "qbo-zip",
+          "iif",
+          "qbo-coa",
+          "qbo-customers",
+          "qbo-vendors",
+          "qbo-journal",
+          "qbo-invoices",
+          "qbo-bills",
+          "qbo-trial-balance",
+        ],
+      }),
+      field("includeNonPosted", "Include non-posted entries (CSV/ZIP only)", {
+        control: "select",
+        options: ["false", "true"],
+      }),
+      field("asOfDate", "As-of date (YYYY-MM-DD, optional)", { type: "text", placeholder: "" }),
+    ],
+  };
+}
+
 export function companySwitchSpec(companies: Array<{ id: string; name: string; isDemo?: boolean }>): Record<string, unknown> {
   return {
     id: "company-switch",

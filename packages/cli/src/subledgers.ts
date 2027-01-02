@@ -215,8 +215,9 @@ async function runSubledgerPlanOnly(
       if (rawContent === undefined) throw new CliError("E_CLI_ARGS", "bank import requires --file <path> or --content <text>", 2);
       content = flagBool(flags, "base64") ? Buffer.from(rawContent, "base64") : rawContent;
     }
-    const format = flagString(flags, "format") ?? "csv";
+    const filename = flagString(flags, "filename") ?? (fileRaw ? basename(fileRaw) : "statement.txt");
     const bank = await import("@shing.wong/sure-accounting-host-node/bank-import");
+    const format = flagString(flags, "format") ?? bank.detectBankStatementFormat(filename) ?? "csv";
     const parsed = bank.parseBankStatement(format, content);
     return planOnlyEnvelope({
       command: name,
@@ -226,7 +227,7 @@ async function runSubledgerPlanOnly(
       plan: {
         bookId: book.id,
         account: flagString(flags, "account") ?? flagString(flags, "account-id") ?? null,
-        filename: flagString(flags, "filename") ?? (fileRaw ? basename(fileRaw) : "statement.txt"),
+        filename,
         format,
         parsedLineCount: parsed.lines.length,
         statementStart: parsed.statementStart ?? null,

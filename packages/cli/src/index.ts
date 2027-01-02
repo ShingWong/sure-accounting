@@ -102,6 +102,9 @@ export const VALUE_FLAGS = new Set([
   "period",
   "file",
   "format",
+  "source-id",
+  "expected-plan-hash",
+  "encoding",
   "host",
   "port",
   "ui-dir",
@@ -327,6 +330,7 @@ commands:
   worm status|sync|verify|export-proof|backup|restore|keygen-backup
                                  S3 WORM chain, hybrid PQC proofs & epoch backups
   gnucash import|export          clean-room GnuCash XML/SQLite bridge (lazy)
+  quickbooks import|export       clean-room QuickBooks IIF/CSV/ZIP bridge (lazy)
   serve                          start the server-hosted Web UI + WebSocket (HTTP/WS)
   help.schema                    print the machine-readable command catalog
   --version                      print the version
@@ -879,6 +883,7 @@ async function commandDoctor(flags: Flags, ctx: Context): Promise<Record<string,
       "sure-accounting-host-node/subledgers",
       "sure-accounting-host-node/ai-workflows",
       "sure-accounting-host-node/bank-import",
+      "sure-accounting-host-node/quickbooks",
       "sure-document",
       "sure-factor",
       "sure-ui",
@@ -1140,6 +1145,8 @@ const GL_COMMANDS = new Set([
   "period.year-end-close",
   "gnucash.import",
   "gnucash.export",
+  "quickbooks.import",
+  "quickbooks.export",
   "report",
 ]);
 
@@ -1276,6 +1283,10 @@ const OPTIN_COMMAND_PREFIXES = [
 
 async function dispatch(name: string, flags: Flags, ctx: Context): Promise<Record<string, unknown>> {
   if (GL_COMMANDS.has(name) || WORM_COMMANDS.has(name)) {
+    if (name.startsWith("quickbooks.")) {
+      const { runQuickBooksCommand } = await import("./quickbooks.js");
+      return runQuickBooksCommand(name, flags, ctx);
+    }
     const { runGlCommand } = await import("./gl.js");
     return runGlCommand(name, flags, ctx);
   }

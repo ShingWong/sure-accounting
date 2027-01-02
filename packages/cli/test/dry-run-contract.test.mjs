@@ -166,9 +166,9 @@ async function snapshot(target) {
 
 test("D0 inventory synchronizes COMMAND_SCHEMA, TypeScript inventory, and markdown table", () => {
   const schemaKeys = Object.keys(COMMAND_SCHEMA);
-  assert.equal(schemaKeys.length, 116);
+  assert.equal(schemaKeys.length, 118);
   assert.deepEqual(assertInventoryCoversSchema(schemaKeys), []);
-  assert.equal(Object.keys(DRY_RUN_INVENTORY).length, 116);
+  assert.equal(Object.keys(DRY_RUN_INVENTORY).length, 118);
   for (const [command, entry] of Object.entries(DRY_RUN_INVENTORY)) {
     assert.equal(entry.command, command);
     assert.ok(["rollback_tx", "plan_only", "read_noop", "preflight"].includes(entry.dryRunMode), command);
@@ -193,7 +193,7 @@ test("D0 inventory synchronizes COMMAND_SCHEMA, TypeScript inventory, and markdo
       effects: effects.trim() === "—" ? "" : effects.trim(),
     });
   }
-  assert.equal(parsed.size, 116);
+  assert.equal(parsed.size, 118);
   for (const command of schemaKeys) {
     const row = parsed.get(command);
     const entry = DRY_RUN_INVENTORY[command];
@@ -521,6 +521,50 @@ for (const engine of ENGINES) {
     assert.equal(dry.plan.command, "gnucash.import");
     assert.ok(Array.isArray(dry.plan.actions) && dry.plan.actions.length > 0);
     assert.equal(dry.plan.format, "xml");
+    const after = await snapshot(target);
+    assert.deepEqual(after, before);
+  });
+
+  test(`${engine}: quickbooks.import/export --dry-run fails closed on missing DB and preserves state`, async (t) => {
+    const target = await createTarget(engine, t);
+    if (!target) return;
+    const fixture = resolve(root, "packages/host-node/test/fixtures/quickbooks/bayou-hardware-desktop.iif");
+    if (engine !== "postgres") {
+      for (const missingPath of [join(target.dir, "no-qb-parent", "x.db"), join(target.dir, "absent-qb.db")]) {
+        const missingTarget = { ...target, cliArgs: { engine, db: missingPath } };
+        const res = runAgent(missingTarget, "quickbooks.import", { file: fixture, "dry-run": true });
+        assert.equal(res.result.code, 1, res.result.stdout + res.result.stderr);
+        assert.equal(res.body?.code, "E_DB_NOT_FOUND");
+        assert.equal(existsSync(missingPath), false);
+        if (missingPath.includes("no-qb-parent")) assert.equal(existsSync(dirname(missingPath)), false);
+        const exp = runAgent(missingTarget, "quickbooks.export", { file: join(target.dir, "missing-export.zip"), "dry-run": true });
+        assert.equal(exp.result.code, 1, exp.result.stdout + exp.result.stderr);
+        assert.equal(exp.body?.code, "E_DB_NOT_FOUND");
+        assert.equal(existsSync(join(target.dir, "missing-export.zip")), false);
+      }
+    }
+    await seedInitialized(target);
+    const before = await snapshot(target);
+    const dry = ok(runAgent(target, "quickbooks.import", { file: fixture, "dry-run": true }), "quickbooks.import --dry-run");
+    assert.equal(dry.dryRunMode, "plan_only");
+    assert.equal(dry.planPrecision, "deterministic");
+    assert.equal(dry.planMechanism, "pure_plan");
+    assert.equal(dry.plan.command, "quickbooks.import");
+    assert.equal(dry.plan.format, "iif");
+    assert.equal(dry.plan.reconciliation.journalBalance, "PASS");
+    assert.equal(typeof dry.plan.planFingerprint, "string");
+    assert.equal(dry.plan.counts.transactionsCreated, 12);
+    const exportDir = join(target.dir, "qb-export-dry-out");
+    const exportDry = ok(
+      runAgent(target, "quickbooks.export", { file: join(exportDir, "export.zip"), format: "qbo-zip", "dry-run": true }),
+      "quickbooks.export --dry-run",
+    );
+    assert.equal(exportDry.dryRunMode, "plan_only");
+    assert.equal(exportDry.planPrecision, "deterministic");
+    assert.equal(exportDry.planMechanism, "pure_plan");
+    assert.equal(exportDry.plan.command, "quickbooks.export");
+    assert.equal(exportDry.plan.compatibilityProfile, "sure_qbo_archive_v1");
+    assert.equal(existsSync(exportDir), false);
     const after = await snapshot(target);
     assert.deepEqual(after, before);
   });

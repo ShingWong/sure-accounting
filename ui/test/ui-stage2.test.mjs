@@ -40,6 +40,7 @@ test("every workbench screen opens with the shared 1-line Section / Title header
     "contacts-payments-screens.ts",
     "treasury-screens.ts",
     "gnucash-panel.ts",
+    "quickbooks-panel.ts",
     "overview-screen.ts",
   ]) {
     const text = read(file);

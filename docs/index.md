@@ -14,6 +14,7 @@ Public contract and planning record for `sure-accounting`.
   tables on the RC5 feature set, after first public Release Candidate 1
   `0.1.0-rc.1`; live AI/mail, Windows SEA on Windows, Android APK and v1.0.0
   stable/audit remain gated).
+- [QuickBooks Migration Guide](QUICKBOOKS-MIGRATION.md) — clean-room QuickBooks Desktop IIF and QuickBooks Online CSV/ZIP import/export, L1–L4 reconciliation, compatibility profiles, CLI/HTTP/UI workflows and ZIP fail-closed limits.
 - [Architecture](ARCHITECTURE.md) — layered architecture, zero-I/O WASM core,
   multi-DB `sure-store` layer, auth/RBAC/MFA, locking, `--agent` CLI, mail,
   optional AI/Positronic, and S3 WORM provenance.

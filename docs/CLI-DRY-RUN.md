@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
 # Universal CLI `--dry-run` Contract
 
-> **Stage D1 Active Status:** Universal `--dry-run` is now active across all **116** `sure-accounting` commands in `COMMAND_SCHEMA`, exposed in `help.schema`, and implemented in the standalone `sure-premium-finance` CLI using the same canonical modes and envelopes (`rollback_tx`, `plan_only`, `read_noop`, `preflight`). All commands declare `dryRunMode`, `declaredSideEffects`, and where applicable `planPrecision`/`planMechanism`.
+> **Stage D1 Active Status:** Universal `--dry-run` is now active across all **118** `sure-accounting` commands in `COMMAND_SCHEMA`, exposed in `help.schema`, and implemented in the standalone `sure-premium-finance` CLI using the same canonical modes and envelopes (`rollback_tx`, `plan_only`, `read_noop`, `preflight`). All commands declare `dryRunMode`, `declaredSideEffects`, and where applicable `planPrecision`/`planMechanism`.
 
 ## Modes
 
@@ -14,7 +14,7 @@
 
 ## Normative Rules (`DRY-R01`–`DRY-R07`)
 
-- **DRY-R01** — Every command is enumerated dynamically from `Object.keys(COMMAND_SCHEMA)` (116 entries today) and audited from source code in `packages/cli/src/dry-run-inventory.ts` and `docs/CLI-DRY-RUN-INVENTORY.md`.
+- **DRY-R01** — Every command is enumerated dynamically from `Object.keys(COMMAND_SCHEMA)` (118 entries today) and audited from source code in `packages/cli/src/dry-run-inventory.ts` and `docs/CLI-DRY-RUN-INVENTORY.md`.
 - **DRY-R02** — `rollback_tx` runs on one pinned single-connection context exposing `begin`, `savepoint`, `rollbackToSavepoint`, `releaseSavepoint`, `rollback`; all nontransactional sinks (WORM/S3, mail, HTTP/LLM, filesystem, outbox, cache) are replaced or suppressed before handler execution via additive `host-node` hooks.
 - **DRY-R03** — Schema-driven sequence audit scans rendered DDL for SERIAL/BIGSERIAL/SMALLSERIAL/IDENTITY/AUTOINCREMENT/`nextval`; any command targeting a sequence-bearing table is rejected from `rollback_tx` by `assertRollbackTxEligible` and falls back to `plan_only`. PostgreSQL `pg_sequences` snapshots verify no sequence movement.
 - **DRY-R04** — Every `plan_only` output declares `planPrecision: "deterministic" | "estimated"`.

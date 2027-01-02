@@ -155,9 +155,9 @@ export function bankScreen(ctx: ScreenContext): ScreenHandle {
       title: "Import bank statement",
       spec: formSpec("bank-import", "Import bank statement", [
         field("bankAccount", "Bank account", { required: true, control: "select", options: accountSet.options }),
-        field("bankFilename", "Filename", { required: true, type: "text", placeholder: "statement.csv" }),
-        field("bankFormat", "Format", { required: true, control: "select", options: ["csv", "ofx", "qfx", "qif", "mt940"] }),
-        field("bankContent", "Statement content (CSV/OFX/QIF/MT940)", { required: true, control: "textarea", type: "text" }),
+        field("bankFilename", "Filename", { required: true, type: "text", placeholder: "statement.csv or statement.qbo" }),
+        field("bankFormat", "Format", { required: true, control: "select", options: ["csv", "ofx", "qfx", "qbo", "qif", "mt940"] }),
+        field("bankContent", "Statement content (CSV/OFX/QFX/QBO/QIF/MT940)", { required: true, control: "textarea", type: "text" }),
       ]),
       initial: {
         bankAccount: defaultAccount,

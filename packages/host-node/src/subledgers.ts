@@ -29,6 +29,7 @@ import {
 import { boolParam, newId, readBool } from "./schema.js";
 import type { AccountingStore, TransactionRecord } from "./store.js";
 import {
+  detectBankStatementFormat,
   isValidIsoDate,
   parseBankStatement,
   parseExactDecimal,
@@ -37,7 +38,7 @@ import {
 } from "./bank-import.js";
 
 export type { BankStatementFormat, ParsedBankStatement } from "./bank-import.js";
-export { parseBankStatement } from "./bank-import.js";
+export { detectBankStatementFormat, parseBankStatement } from "./bank-import.js";
 
 type Executor = StoreExecutor | StoreDriver;
 type RationalInput =
@@ -4988,14 +4989,8 @@ export async function importBankStatement(
   const filename = requiredText(input.filename, "filename", 200).replace(/[\\/]/g, "_");
   let format = input.format;
   if (!format) {
-    const lower = filename.toLowerCase();
-    if (lower.endsWith(".qfx")) format = "qfx";
-    else if (lower.endsWith(".qbo")) format = "qbo";
-    else if (lower.endsWith(".ofx")) format = "ofx";
-    else if (lower.endsWith(".qif")) format = "qif";
-    else if (lower.endsWith(".csv")) format = "csv";
-    else if (lower.endsWith(".sta") || lower.endsWith(".mt940")) format = "mt940";
-    else throw new AccountingError("E_CLI_ARGS", "bank statement format is required when the filename extension is unknown");
+    format = detectBankStatementFormat(filename) ?? undefined;
+    if (!format) throw new AccountingError("E_CLI_ARGS", "bank statement format is required when the filename extension is unknown");
   }
   const bytes = typeof input.content === "string" ? Buffer.from(input.content, "utf8") : Buffer.from(input.content);
   const sha256 = createHash("sha256").update(bytes).digest("hex");

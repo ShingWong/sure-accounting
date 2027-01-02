@@ -2,7 +2,7 @@
 # CLI Dry-Run Side-Effect Inventory (Stage D0 Audit)
 
 This inventory is audited from handler/host-node source code and synchronized
-with `Object.keys(COMMAND_SCHEMA)` (116 entries) and
+with `Object.keys(COMMAND_SCHEMA)` (118 entries) and
 `packages/cli/src/dry-run-inventory.ts` by the Stage D0 contract test.
 It is the Stage D0 planning baseline only; universal CLI flag wiring is D1.
 
@@ -16,10 +16,11 @@ It is the Stage D0 planning baseline only; universal CLI flag wiring is D1.
 - `worm.*`: WORM status is read-only; sync/verify/export/backup/restore touch S3/keys/backups and are `plan_only` (estimated; suppressed_exec for sync/restore/backup).
 - `ai.*`: external LLM/brain or mail I/O; `plan_only` estimated; `ai.proposals` is read_noop; `ai.checklist` pure_plan.
 - `gnucash.import/export`: read/write GnuCash files; `plan_only` deterministic with zero-file `E_DB_NOT_FOUND` guard for missing DB.
+- `quickbooks.import/export`: read/write QuickBooks IIF/CSV/ZIP exports; `plan_only` deterministic with zero-file `E_DB_NOT_FOUND` guard and no audit or export writes on dry-run.
 - `invoice.email`: SMTP/WORM email side effects; `plan_only` estimated `pure_plan` via shared `planEmailInvoice`; injected real/throwing transports are never reached.
 - `db.migrate`: DDL and possible DB file creation; `plan_only` estimated `pure_plan` via `renderSchema`/`schemaStatus` read-only planning.
 
-## sure-accounting Inventory (116 commands)
+## sure-accounting Inventory (118 commands)
 
 | Command | dryRunMode | planPrecision | planMechanism | declaredSideEffects |
 |---|---|---|---|---|
@@ -118,6 +119,8 @@ It is the Stage D0 planning baseline only; universal CLI flag wiring is D1.
 | `period.open` | rollback_tx | — | — | db.write, audit.write, worm.archive |
 | `period.soft-close` | rollback_tx | — | — | db.write, audit.write, worm.archive |
 | `period.year-end-close` | rollback_tx | — | — | db.write, audit.write, worm.archive |
+| `quickbooks.export` | plan_only | deterministic | pure_plan | filesystem.write, filesystem.read |
+| `quickbooks.import` | plan_only | deterministic | pure_plan | filesystem.read, db.write, transactions.import |
 | `register` | read_noop | — | — | db.read |
 | `report` | plan_only | deterministic | pure_plan | filesystem.write, documents.render |
 | `scheduled.create` | rollback_tx | — | — | db.write, audit.write |

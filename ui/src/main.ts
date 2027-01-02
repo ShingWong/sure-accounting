@@ -29,6 +29,7 @@ import {
   canSubledgers,
   canVendorManage,
   canGnucashAccess,
+  canQuickbooksAccess,
   canWormVerify,
   clearConflictBanner,
   errorMessage,
@@ -44,6 +45,7 @@ import { clearWorkbenchCaches, requestFormOpen, requestReportPreset } from "./wo
 import {
   accountsScreen,
   gnucashScreen,
+  quickbooksScreen,
   periodsScreen,
   registerScreen,
   reportsScreen,
@@ -127,6 +129,7 @@ const SCREEN_TITLES: Record<string, string> = {
   reports: "Reports",
   periods: "Periods & Locks",
   gnucash: "GnuCash Import/Export",
+  quickbooks: "QuickBooks Import/Export",
   worm: "WORM & Backups",
   customers: "Customers",
   vendors: "Vendors",
@@ -223,6 +226,8 @@ function canAccessScreen(data: SessionData, name: string): boolean {
       return true;
     case "gnucash":
       return canGnucashAccess(data);
+    case "quickbooks":
+      return canQuickbooksAccess(data);
     case "reports":
       return canReportRead(data);
     case "worm":
@@ -300,6 +305,9 @@ function navSpec(data: SessionData): NavGroup[] {
   ];
   if (canGnucashAccess(data)) {
     ledgerItems.push({ divider: true }, leaf("gnucash", "GnuCash Import/Export", "GnuCash import/export"));
+  }
+  if (canQuickbooksAccess(data)) {
+    ledgerItems.push(leaf("quickbooks", "QuickBooks Import/Export", "QuickBooks import/export"));
   }
   const groups: NavGroup[] = [
     { id: "overview", label: "Overview", icon: "overview", title: "Overview", direct: true, screen: "overview" },
@@ -1427,6 +1435,8 @@ function buildScreen(name: string, ctx: ScreenContext): ScreenHandle {
       return periodsScreen(ctx);
     case "gnucash":
       return gnucashScreen(ctx);
+    case "quickbooks":
+      return quickbooksScreen(ctx);
     case "worm":
       return wormScreen(ctx);
     case "customers":

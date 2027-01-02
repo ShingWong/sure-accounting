@@ -1,7 +1,7 @@
 ---
 # SPDX-License-Identifier: MIT
 name: sure-accounting
-description: Use when initialising, diagnosing, or scripting sure-accounting — the agent-first double-entry accounting system with a zero-I/O WASM core and exact rational arithmetic. Covers the simple 7-table Core GL default, the --agent JSON envelope, opt-in schema modules, General Ledger verbs, MIT COA templates, lazy clean-room GnuCash import/export, and the stable E_* error/exit-code contract.
+description: Use when initialising, diagnosing, or scripting sure-accounting — the agent-first double-entry accounting system with a zero-I/O WASM core and exact rational arithmetic. Covers the simple 7-table Core GL default, the --agent JSON envelope, opt-in schema modules, General Ledger verbs, MIT COA templates, lazy clean-room GnuCash and QuickBooks import/export, and the stable E_* error/exit-code contract.
 ---
 
 # sure-accounting
@@ -15,7 +15,8 @@ backups, MFA/RBAC ceremony, or AI/Positronic dependency.
 
 Everything advanced is opt-in and lazy-loaded. GnuCash XML/SQLite import and
 export live in a separate lazy module loaded only by `gnucash import` /
-`gnucash export`.
+`gnucash export`. QuickBooks IIF/QBO CSV/ZIP import and export live in a
+separate lazy module loaded only by `quickbooks import` / `quickbooks export`.
 
 ## The non-obvious rules
 
@@ -168,6 +169,8 @@ export live in a separate lazy module loaded only by `gnucash import` /
 | `demo.remove` | Remove only demo rows (production companies untouched) with explicit `--yes` confirmation. |
 | `gnucash.import` | Lazily import GnuCash XML or SQLite accounts, commodities, transactions/splits and prices. |
 | `gnucash.export` | Lazily export accounts/transactions/splits/prices to GnuCash XML or SQLite. |
+| `quickbooks.import` | Lazily import QuickBooks Desktop IIF or QuickBooks Online CSV/ZIP exports with exact rationals, provenance and L1-L4 reconciliation. |
+| `quickbooks.export` | Lazily export QuickBooks Desktop IIF, Sure QBO Accountant Bundle ZIP or individual QBO CSV files. |
 | `customer.add` | Create an AR customer (subledgers module). |
 | `customer.list` | List AR customers. |
 | `customer.update` | Update an AR customer (name/contact/address/currency/terms/tax id) with optimistic version fencing. |
@@ -302,6 +305,9 @@ sure-accounting --agent '{"command":"period.year-end-close","args":{"db":"./data
 # GnuCash clean-room bridge (lazy-loaded)
 sure-accounting --agent '{"command":"gnucash.export","args":{"db":"./data/accounting.db","file":"./data/export.gnucash","format":"xml"}}'
 sure-accounting --agent '{"command":"gnucash.import","args":{"db":"./data/accounting.db","file":"./data/export.gnucash","format":"auto"}}'
+sure-accounting --agent '{"command":"quickbooks.import","args":{"db":"./data/accounting.db","file":"./data/export.iif","dry-run":true}}'
+sure-accounting --agent '{"command":"quickbooks.import","args":{"db":"./data/accounting.db","file":"./data/export.iif","expected-plan-hash":"<planFingerprint>"}}'
+sure-accounting --agent '{"command":"quickbooks.export","args":{"db":"./data/accounting.db","file":"./data/export.zip","format":"qbo-zip"}}'
 
 # Read a larger envelope from stdin
 echo '{"command":"db.status","args":{"db":"./data/accounting.db"}}' | sure-accounting --agent -
@@ -353,7 +359,7 @@ const gnucash = await import("@shing.wong/sure-accounting-host-node/gnucash");
 - `packages/host-node` — SQLite/Turso/PostgreSQL `StoreDriver` adapters,
   `AccountingStore` (accounts, journal lifecycle, periods, register, trial
   balance), COA catalog loader/applier, lazy opt-in auth/MFA/RBAC/locks,
-  pluggable ports, and the lazy `./gnucash` XML/SQLite bridge.
+  pluggable ports, and the lazy `./gnucash` XML/SQLite and `./quickbooks` IIF/QBO CSV/ZIP bridges.
 - `packages/cli` — this dual human/`--agent` interface and this `SKILL.md`.
 
 ## Error codes you will see most

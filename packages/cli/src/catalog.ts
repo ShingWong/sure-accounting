@@ -519,7 +519,7 @@ export const COMMAND_SCHEMA: Record<string, CommandInfo> = {
     flags: [...DB_FLAGS, "id", "posted-by", "bank-account", "role", "actor"],
   },
   "bank.import": {
-    summary: "Import a bounded OFX/QFX/QIF/CSV/MT940 bank statement into the active book with SHA-256 provenance.",
+    summary: "Import a bounded OFX/QFX/QBO/QIF/CSV/MT940 bank statement into the active book with SHA-256 provenance.",
     flags: [...DB_FLAGS, "account", "account-id", "file", "format", "filename", "content", "base64", "created-by", "role", "actor"],
   },
   "bank.statement.list": {
@@ -767,6 +767,27 @@ export const COMMAND_SCHEMA: Record<string, CommandInfo> = {
     summary:
       "Lazily export the active book to standard GnuCash XML or SQLite format with exact rational values and GUID mapping.",
     flags: [...DB_FLAGS, "file", "format", "include-non-posted"],
+  },
+  "quickbooks.import": {
+    summary:
+      "Lazily import QuickBooks Desktop IIF or QuickBooks Online CSV/ZIP exports with exact rationals, book-scoped provenance and L1-L4 reconciliation.",
+    flags: [
+      ...DB_FLAGS,
+      "file",
+      "format",
+      "content",
+      "filename",
+      "source-id",
+      "expected-plan-hash",
+      "encoding",
+      "role",
+      "actor",
+    ],
+  },
+  "quickbooks.export": {
+    summary:
+      "Lazily export the active book to QuickBooks Desktop IIF, a Sure QBO Accountant Bundle ZIP or individual QBO CSV files with read-only reconciliation.",
+    flags: [...DB_FLAGS, "file", "format", "include-non-posted", "as-of"],
   },
   serve: {
     summary:

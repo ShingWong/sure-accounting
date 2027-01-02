@@ -9,6 +9,17 @@ import { AccountingError } from "./errors.js";
 
 export type BankStatementFormat = "ofx" | "qfx" | "qbo" | "qif" | "csv" | "mt940";
 
+export function detectBankStatementFormat(filename: string): BankStatementFormat | null {
+  const lower = String(filename ?? "").trim().toLowerCase();
+  if (lower.endsWith(".qfx")) return "qfx";
+  if (lower.endsWith(".qbo")) return "qbo";
+  if (lower.endsWith(".ofx")) return "ofx";
+  if (lower.endsWith(".qif")) return "qif";
+  if (lower.endsWith(".csv")) return "csv";
+  if (lower.endsWith(".sta") || lower.endsWith(".mt940")) return "mt940";
+  return null;
+}
+
 export interface ParsedBankLine {
   date: string;
   description: string;

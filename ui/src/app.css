@@ -596,3 +596,6 @@ html[data-device="phone"] dialog.sure-dialog.sa-sheet-dialog {
   width: 100vw; max-width: 100vw; height: 92dvh; max-height: 92dvh;
   margin: auto 0 0; border-radius: 16px 16px 0 0;
 }
+
+.sa-badge--valid, .sa-badge--pass { border-color: var(--success, var(--accent)); }
+.sa-badge--invalid, .sa-badge--fail { border-color: var(--error); color: var(--error); }
