@@ -803,16 +803,16 @@ export async function handleVerticalPublicRequest(input: HandleVerticalPublicReq
     clientIpHash: hashText(ip),
     audit,
   });
+  const publicPorts = Object.freeze({ driver: options.driver, redactPublicPayload, audit });
   let handler: ClaimedHandler | null = null;
   if (typeof manifest.createPublicRoutes === "function") {
-    const ports = Object.freeze({ redactPublicPayload, audit });
-    const table = manifest.createPublicRoutes(ports);
+    const table = manifest.createPublicRoutes(publicPorts);
     handler = resolvePublicHandler(table, method, normalizePath(route.path));
   }
   let result: unknown;
   try {
     result = handler
-      ? await handler.handler(reqCtx as unknown as Record<string, unknown>, Object.freeze({ redactPublicPayload }))
+      ? await handler.handler(reqCtx as unknown as Record<string, unknown>, publicPorts)
       : { status: 200, data: {} };
     if (!auditCalled) {
       await audit({

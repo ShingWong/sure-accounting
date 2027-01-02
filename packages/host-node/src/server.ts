@@ -254,11 +254,12 @@ interface ServerState {
 }
 
 function serverPaymentLinkResolver(
-  state: Pick<ServerState, "paymentLinkProviders">,
+  state: Pick<ServerState, "driver" | "paymentLinkProviders">,
 ): { resolveInvoicePaymentLink: (input: Parameters<typeof resolveInvoicePaymentLinkFromProviders>[1]) => Promise<import("./payment-link.js").InvoicePaymentLinkResult | null> } | null {
   if (state.paymentLinkProviders.length === 0) return null;
   return {
-    resolveInvoicePaymentLink: (input) => resolveInvoicePaymentLinkFromProviders(state.paymentLinkProviders, input),
+    resolveInvoicePaymentLink: (input) =>
+      resolveInvoicePaymentLinkFromProviders(state.paymentLinkProviders, { ...input, driver: input.driver ?? state.driver }),
   };
 }
 

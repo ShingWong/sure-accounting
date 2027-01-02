@@ -708,7 +708,7 @@ export class AccountingStore {
   ): Promise<InvoicePaymentLinkResult | null> {
     const providers = await this.collectInvoicePaymentLinkProviders();
     const { resolveInvoicePaymentLinkFromProviders } = await import("./payment-link.js");
-    return resolveInvoicePaymentLinkFromProviders(providers, input, options);
+    return resolveInvoicePaymentLinkFromProviders(providers, { ...input, driver: input.driver ?? this.driver }, options);
   }
 
   private async collectPeriodCloseBlockerHooks(): Promise<readonly PeriodCloseBlockerHook[]> {

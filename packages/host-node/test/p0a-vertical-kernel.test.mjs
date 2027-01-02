@@ -6,7 +6,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -571,6 +571,72 @@ test("P0a R7: build-time vertical resolution rejects untrusted paths/specifiers 
   });
   assert.equal(resolved.verticals.length, 1);
   assert.equal(resolved.verticals[0].kind, "local");
+
+  // Regression: nested workspace vertical exporting ./plugin from a subdir plus
+  // repo-root-relative uiEntry must validate even from unbuilt packages/model/src/plugin.ts
+  // and resolve uiEntry relative to vertical.rootDir (not dirname(entryPath)).
+  const nestedDir = join(trustedRoot, "nested-vertical");
+  mkdirSync(join(nestedDir, "packages", "host-node", "dist"), { recursive: true });
+  mkdirSync(join(nestedDir, "packages", "ui", "src"), { recursive: true });
+  writeFileSync(
+    join(nestedDir, "package.json"),
+    JSON.stringify({
+      name: "@example/nested-vertical",
+      version: "0.1.0",
+      license: "MIT",
+      type: "module",
+      exports: { "./plugin": "./packages/host-node/dist/plugin.js" },
+    }),
+    "utf8",
+  );
+  writeFileSync(
+    join(nestedDir, "packages", "host-node", "dist", "plugin.js"),
+    [
+      "export default {",
+      "  compatibility: { manifestVersion: 1, minHostApiVersion: '1.1.0', maxHostApiVersion: '1.9.9', requiredCapabilities: ['ledger.post'], optionalCapabilities: [] },",
+      "  id: 'nested',",
+      "  packageName: '@example/nested-vertical',",
+      "  version: '0.1.0',",
+      "  license: 'MIT',",
+      "  sourceUrl: 'https://example.invalid/nested-vertical',",
+      "  schemaVersion: 1,",
+      "  displayName: 'Nested Vertical',",
+      "  tablePrefix: 'nst_',",
+      "  requiredCoreModules: ['auth'],",
+      "  tables: [{ name: 'nst_items', module: 'nested', description: 'items', columns: [{ name: 'id', type: 'text', primaryKey: true }] }],",
+      "  migrations: [],",
+      "  rbac: { actions: ['nested:item:read'], roles: [{ id: 'nst_admin', audience: 'internal', actions: ['nested:item:read'], unscopedInternal: true, sodPairs: [], mfaStepUpActions: [] }], userScopeFields: [] },",
+      "  routes: { apiPrefix: '/api/v/nested' },",
+      "  reports: [],",
+      "  coaTemplates: [],",
+      "  uiEntry: 'packages/ui/src/vertical-ui.ts',",
+      "};",
+      "",
+    ].join("\n"),
+    "utf8",
+  );
+  writeFileSync(
+    join(nestedDir, "packages", "ui", "src", "vertical-ui.ts"),
+    "export const verticalUi = { id: 'nested', screens: [] }; export default verticalUi;\n",
+    "utf8",
+  );
+  const fakeCheckout = join(dir, "fresh-checkout");
+  mkdirSync(join(fakeCheckout, "packages", "model"), { recursive: true });
+  symlinkSync(join(REPO_ROOT, "packages", "model", "src"), join(fakeCheckout, "packages", "model", "src"));
+  const nestedFlags = flagsModule.resolveBuildFlags({
+    root: fakeCheckout,
+    env: {
+      SURE_ACCOUNTING_VERTICALS: nestedDir,
+      SURE_ACCOUNTING_VERTICAL_ROOTS: trustedRoot,
+    },
+    envLocalText: "",
+  });
+  const written = flagsModule.writeGeneratedArtifacts(nestedFlags, fakeCheckout);
+  const verticalRegText = readFileSync(written.verticalRegistry, "utf8");
+  const verticalUiText = readFileSync(written.verticalUiRegistry, "utf8");
+  assert.match(verticalRegText, /REGISTERED_VERTICAL_IDS = Object\.freeze\(\["nested"\]\)/);
+  assert.match(verticalUiText, /vertical_ui_nested/);
+  assert.ok(readFileSync(join(written.uiVerticalModulesDir, "nested.ts"), "utf8").includes("verticalUi"));
 });
 
 test("P0a R1/R5/F5: RC6 company_memberships migration on SQLite/Turso preserves data, trigger, indexes and FK pragma", async (t) => {

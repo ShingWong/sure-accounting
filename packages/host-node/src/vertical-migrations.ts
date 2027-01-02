@@ -71,14 +71,6 @@ export function canonicalVerticalSchemaChecksum(manifestInput: unknown): string 
     .digest("hex");
 }
 
-function migrationTableSpec(): TableSpec {
-  const spec = TABLES.find((table) => table.name === "vertical_schema_migrations");
-  if (!spec) {
-    throw new AccountingError("E_CLI_FAILED", "vertical_schema_migrations table spec is missing");
-  }
-  return spec;
-}
-
 function engineOf(driver: { engineName: string }): "sqlite" | "turso" | "postgres" {
   if (driver.engineName === "postgres") return "postgres";
   if (driver.engineName === "turso") return "turso";
@@ -89,10 +81,18 @@ async function ensureMigrationTables(
   driver: StoreDriver,
   engine: "sqlite" | "turso" | "postgres",
 ): Promise<void> {
-  const spec = migrationTableSpec();
-  await driver.execute(renderCreateTable(engine, spec));
-  for (const index of spec.indexes ?? []) {
-    await driver.execute(renderIndex(engine, spec, index));
+  for (const tableName of ["vertical_schema_migrations", "vertical_public_rate_limits", "vertical_public_nonces"]) {
+    const spec = TABLES.find((table) => table.name === tableName);
+    if (!spec) {
+      if (tableName === "vertical_schema_migrations") {
+        throw new AccountingError("E_CLI_FAILED", "vertical_schema_migrations table spec is missing");
+      }
+      continue;
+    }
+    await driver.execute(renderCreateTable(engine, spec));
+    for (const index of spec.indexes ?? []) {
+      await driver.execute(renderIndex(engine, spec, index));
+    }
   }
   if (engine === "turso") {
     await driver.execute(

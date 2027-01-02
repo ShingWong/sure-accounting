@@ -283,13 +283,32 @@ export function resolveVerticalBuildConfigForTests(options = {}) {
   return resolveVerticalBuildConfig(options);
 }
 
+function resolveModelValidatorHref(root) {
+  const pluginDist = resolve(root, "packages/model/dist/plugin.js");
+  if (existsSync(pluginDist)) return pathToFileURL(pluginDist).href;
+  const pluginSource = resolve(root, "packages/model/src/plugin.ts");
+  if (!existsSync(pluginSource)) return null;
+  const bundled = buildSync({
+    entryPoints: [pluginSource],
+    bundle: true,
+    write: false,
+    format: "esm",
+    platform: "node",
+    target: "node22",
+    logLevel: "silent",
+  });
+  const text = bundled.outputFiles?.[0]?.text;
+  if (!text) return null;
+  return `data:text/javascript;base64,${Buffer.from(text, "utf8").toString("base64")}`;
+}
+
 function readVerticalManifestMetadata(vertical, root) {
   const entrySpecifier =
     vertical.kind === "local" ? pathToFileURL(vertical.entryPath).href : vertical.specifier;
-  const pluginSource = resolve(root, "packages/model/src/plugin.ts");
-  const validatorImport = existsSync(pluginSource)
+  const validatorHref = resolveModelValidatorHref(root);
+  const validatorImport = validatorHref
     ? `const { validateVerticalManifest, assertHostCompatibility } = await import(${JSON.stringify(
-        pathToFileURL(pluginSource).href,
+        validatorHref,
       )});`
     : "const validateVerticalManifest = (m) => m; const assertHostCompatibility = (m) => m;";
   const code = `
@@ -349,6 +368,8 @@ function readVerticalManifestMetadata(vertical, root) {
       ? parsed.demoReservedIds.map(String)
       : [],
     uiEntry: typeof parsed.uiEntry === "string" ? parsed.uiEntry : null,
+    specifier: vertical.specifier,
+    rootDir: vertical.rootDir,
     entrySpecifier,
     kind: vertical.kind,
     entryPath: vertical.kind === "local" ? vertical.entryPath : undefined,

@@ -15,6 +15,7 @@ export interface InvoicePaymentLinkInput {
   readonly customerId: string;
   readonly amountDue: { readonly num: bigint; readonly denom: bigint };
   readonly currency: string;
+  readonly driver?: unknown;
 }
 
 export interface InvoicePaymentLinkResult {
