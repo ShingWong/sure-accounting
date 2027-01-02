@@ -4,6 +4,24 @@
 All notable changes to `sure-accounting` are documented here. This project
 follows semantic versioning for its scoped packages.
 
+## [0.1.0-rc.7] — 2027-01-01 (Clean-room QuickBooks Import/Export, Universal CLI `--dry-run`, Vertical Host API v1.1.0 & Mode A Payments Readiness)
+
+Release Candidate 7 (`0.1.0-rc.7`) delivers clean-room MIT QuickBooks Desktop (`.IIF`), QuickBooks Online (CSV/ZIP/directory), and QuickBooks Web Connect (`.qbo`) migration/export alongside universal CLI `--dry-run`, Vertical Host API v1.1.0 (`WO-P0`), and Mode A vertical plugin embedding. Root and all nine workspace packages are versioned at `0.1.0-rc.7` with annotated GitHub tag `v0.1.0-rc.7` (latest published npm release remains `0.1.0-rc.6` pending npm publish).
+
+- **Clean-room QuickBooks migration engine (`@shing.wong/sure-accounting-host-node/quickbooks`, lazy subpath):**
+  - Supports QuickBooks Desktop `.IIF` (dynamic `!SECTION` mapping, strict UTF-8 default with opt-in `windows-1252`), QuickBooks Online CSV/directory/ZIP bundles (`chart-of-accounts.csv`, `customers.csv`, `vendors.csv`, `journal.csv`, `invoices.csv`, `bills.csv`, `trial-balance.csv`), and `.qbo` Web Connect bank feeds via the existing OFX/FITID bank statement importer (wire-compatible `ofx` persistence preserving the frozen RC.6 core schema).
+  - Exact `BigInt` rational arithmetic throughout parsing, reconciliation, and serialization; native account-type preservation (`BANK`, `RECEIVABLE`, `PAYABLE`, `CREDIT`, `ASSET`, `LIABILITY`, `EQUITY`, `INCOME`, `EXPENSE`) with leaf `accounts.name` + `parent_id` hierarchy.
+  - Three-layer deterministic identity (`quickbooks_desktop` / `quickbooks_online`), book-scoped `metadata_slots` provenance + one-to-many fingerprint index, serialized per-`(companyId, bookId)` migration locking (`pg_advisory_xact_lock` on PG; `BEGIN IMMEDIATE` on SQLite/Turso), atomic rollback (999+1 verified across SQLite, Turso, and PostgreSQL), deterministic `planFingerprint` + in-transaction stale-plan `E_CONFLICT` guard, direct subledger linkage with zero GL double-posting, and four-level L1–L4 reconciliation (`journalBalance`, `trialBalance`, `accountsReceivable`, `accountsPayable`, `sourceCompleteness`).
+  - Bounded streaming ZIP reader (`createInflateRaw`, 16 MiB / 32 MiB / 64 entries / 50:1 ratio, fail-closed on encryption, bit-3 data descriptors, ZIP64, symlinks, traversal, CRC mismatch) and three honest export profiles (`qb_desktop_iif_v1` posted-only, `sure_qbo_archive_v1`, `qbo_import_csv_v1` with text-only CSV formula neutralization).
+  - Verified against the hand-authored Bayou Hardware & Supply LLC perpetual-inventory synthetic dataset across SQLite, Turso, and PostgreSQL.
+- **QuickBooks CLI, HTTP API, Web UI & Docs:**
+  - Added lazy `quickbooks.import` and `quickbooks.export` CLI commands (**118 documented commands** in `COMMAND_SCHEMA` and `packages/cli/SKILL.md`), universal `--dry-run` `plan_only` support, and `.qbo` filename auto-detection on `bank.import --dry-run`.
+  - Added `POST /api/quickbooks/import` (RBAC `account:manage` + `journal:post`, CSRF, 16 MiB cap, authenticated scope) and read-only `GET /api/quickbooks/export` (`report:export`, `nosniff`, `no-store`) plus `modules.quickbooks`.
+  - Added Mode A Web UI panel (`ui/src/quickbooks-panel.ts`, `sure-ui` `h()` + `sure-factor` `renderForm`, zero HTML sinks, Dry Run default, L1–L4 badges, plan-hash commit), `.qbo` bank statement picker, and [`docs/QUICKBOOKS-MIGRATION.md`](docs/QUICKBOOKS-MIGRATION.md).
+- **Platform foundation included since RC.6:**
+  - Universal `--dry-run` across all 118 CLI commands (`docs/CLI-DRY-RUN.md`, `docs/CLI-DRY-RUN-INVENTORY.md`), pinned single-connection savepoint dry-run driver across SQLite, Turso, and PostgreSQL.
+  - Generic External Vertical Host API v1.1.0 (`WO-P0` + Mode A combined build hardening for embedded `@shing.wong/sure-payments` with zero Flag-OFF overhead).
+
 ## [0.1.0-rc.6] — 2026-12-27 (Post-RC5 review remediation `REV-RC5-001`..`003`)
 
 Release Candidate 6 (`0.1.0-rc.6`) packages the post-RC5 review remediation

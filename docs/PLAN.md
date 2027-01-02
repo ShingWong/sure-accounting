@@ -434,6 +434,15 @@ certificates using `@shing.wong/sure-document` (zero headless browser).
 > `sure-factor@0.8.3` (consumed in Part B, see `session-state.md` §23); see
 > `session-state.md` §21.
 >
+> **Release Candidate 7 (`0.1.0-rc.7`, 2027-01-01):** adds clean-room MIT
+> QuickBooks Desktop (`.IIF`), QuickBooks Online (CSV/ZIP/directory), and
+> QuickBooks Web Connect (`.qbo`) import/export with L1–L4 reconciliation,
+> Bayou Hardware 3-engine synthetic dataset, lazy CLI verbs (118 commands),
+> HTTP API, Mode A Web UI panel, universal CLI `--dry-run`, and Vertical Host
+> API v1.1.0 (`WO-P0`) on top of RC6. Root and all nine workspace packages are
+> versioned at `0.1.0-rc.7`; annotated tag `v0.1.0-rc.7` is pushed to GitHub
+> (npm `latest` remains `0.1.0-rc.6` pending npm publish).
+>
 > **Release Candidate 6 (`0.1.0-rc.6`, 2026-12-27):** packages the post-RC5
 > review remediation — canonical model rational parsing/math/rounding and
 > formatting, constructive-receipt payroll `taxYear === year(payDate)` guards,

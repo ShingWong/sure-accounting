@@ -7,16 +7,16 @@ An agentic-friendly, multi-platform double-entry accounting system built on the
 `sure-gentic`, and optional Positronic memory; future Android packaging targets
 `sure-android-helper`).
 
-> **Status: Release Candidate 6 (`0.1.0-rc.6`, 2026-12-27) — public MIT repository.**
-> RC6 packages the post-RC5 review remediation: canonical exact rational
-> parsing/math/rounding/formatting shared through the model package (with the
-> inventory formatting fix), constructive-receipt payroll `taxYear ===
-> year(payDate)` guards, and 2027 payroll tax-table support with official
-> federal pins and explicitly provisional Louisiana carryover, on top of RC5's
-> optional Inventory (WAC + serialized equipment), Louisiana Payroll (2026/2027
-> tax engine, PII vault, NACHA PPD), Projects/Proposals/T&E/Commissions
-> modules, 4-company Louisiana demo suite (`152 W-2 + 1 Solo`), tree-shaken
-> optional UI and Stage 5 SEA hardening.
+> **Status: Release Candidate 7 (`0.1.0-rc.7`, 2027-01-01) — public MIT repository.**
+> RC7 adds clean-room MIT QuickBooks Desktop (`.IIF`), QuickBooks Online
+> (CSV/ZIP/directory), and QuickBooks Web Connect (`.qbo`) import/export with
+> exact rational math, L1–L4 reconciliation, lazy CLI verbs (118 commands),
+> HTTP API, Mode A Web UI panel, and the Bayou Hardware 3-engine synthetic
+> dataset, alongside universal CLI `--dry-run` and Vertical Host API v1.1.0
+> (`WO-P0` Mode A/B vertical plugin support) on top of RC6's canonical rational
+> model, 2026/2027 payroll tax engine, optional Inventory/Payroll/Projects
+> modules, 4-company Louisiana demo suite (`152 W-2 + 1 Solo`), and Stage 5
+> SEA hardening.
 
 ## Capabilities
 
@@ -85,12 +85,13 @@ An agentic-friendly, multi-platform double-entry accounting system built on the
   branded invoice, credit-note, bill and bill-credit documents with flowing
   tables, exact `E_GUARD` checks, HTML/JSON output and preview/print/download;
   see [`docs/INVOICE-BRANDING.md`](docs/INVOICE-BRANDING.md).
-- **Dedicated data-entry workbenches (RC2):** grouped GL / AR / AP / Planning &
+- **Dedicated data-entry workbenches (RC2–RC7):** grouped GL / AR / AP / Planning &
   Treasury navigation with Customers, Invoices, Bills, Payments, Payment
-  Batches, Aging, 1099, Bank/FX/Budgets/Scheduled/AI workbenches, real record
+  Batches, Aging, 1099, Bank/FX/Budgets/Scheduled/AI workbenches, GnuCash and
+  QuickBooks Import/Export panels, real record
   pickers, reusable exact line/split editors, draft `PATCH` editing, 409 resync,
-  mobile wrapping and server-enforced RBAC/SoD; 116 documented CLI commands and
-  a 37-flow Playwright E2E matrix.
+  mobile wrapping and server-enforced RBAC/SoD; 118 documented CLI commands with
+  universal `--dry-run` and a 37-flow Playwright E2E matrix.
 - **RC2 review remediation (included in RC3):** `system_admin`-only global/
   demo/company/user/assign operations with demo-scope isolation and capped demo
   roles, creator + `last_edited_by` SoD and WORM actor recording, auth-active
@@ -104,9 +105,10 @@ An agentic-friendly, multi-platform double-entry accounting system built on the
   hardening, and 37-flow Playwright coverage. See
   [`CHANGELOG.md`](CHANGELOG.md) and the
   [`docs/`](docs/index.md) index for details.
-- **Release Candidate 6 packages:** the six public scoped packages are
-  published on npm at `0.1.0-rc.6` (`latest`), and the three optional
-  workspace modules are versioned at `0.1.0-rc.6` (private/unpublished):
+- **Release Candidate 7 packages:** root and all nine workspace packages are
+  versioned at `0.1.0-rc.7` (GitHub tag `v0.1.0-rc.7`; latest published npm
+  release is `0.1.0-rc.6` pending npm publish), and the three optional
+  workspace modules remain private/unpublished:
   `@shing.wong/sure-accounting-model`,
   `@shing.wong/sure-accounting-core`,
   `@shing.wong/sure-accounting-reports`,
@@ -212,7 +214,7 @@ npm run package:sea:win
 
 The root `package.json` is a private workspace aggregator; the six scoped
 packages below are public (`publishConfig.access=public`) and depend on matching
-`0.1.0-rc.6` internal versions.
+`0.1.0-rc.7` internal versions.
 
 | npm package | Path | Purpose |
 | --- | --- | --- |
@@ -223,7 +225,7 @@ packages below are public (`publishConfig.access=public`) and depend on matching
 | `@shing.wong/sure-accounting-cli` | `packages/cli` | Dual human + `--agent` CLI (116 documented commands), bundled `SKILL.md`, `doctor`, `init`, `db`, GL/COA/GnuCash/report/WORM/subledger/AI/company/demo/branding verbs and `serve`. |
 | `@shing.wong/sure-accounting-ui` | `ui` | Zero-hydration server-hosted UI generated from `sure-factor@0.8.4` and styled by `sure-ui@0.6.0` across 7 themes, with server-first stores/WS sync, grouped GL/AR/AP/treasury data-entry workbenches, Example Company / Example Companies settings & demo banner, Invoice branding, Reports, and tree-shaken optional enterprise screens. |
 
-Three additional private build-flag-gated workspace modules (`0.1.0-rc.6`, tree-shaken out of Flag-OFF builds) live under `packages/inventory` (`@shing.wong/sure-accounting-inventory`), `packages/payroll` (`@shing.wong/sure-accounting-payroll`), and `packages/projects` (`@shing.wong/sure-accounting-projects`).
+Three additional private build-flag-gated workspace modules (`0.1.0-rc.7`, tree-shaken out of Flag-OFF builds) live under `packages/inventory` (`@shing.wong/sure-accounting-inventory`), `packages/payroll` (`@shing.wong/sure-accounting-payroll`), and `packages/projects` (`@shing.wong/sure-accounting-projects`).
 
 ## Key Design Goals
 
@@ -276,7 +278,7 @@ Three additional private build-flag-gated workspace modules (`0.1.0-rc.6`, tree-
 
 See [`docs/index.md`](docs/index.md) for the complete documentation index:
 
-- [`CHANGELOG.md`](CHANGELOG.md) — Release Candidate 6 (`0.1.0-rc.6`) post-RC5 remediation (canonical rationals, constructive-receipt tax-year guard, 2027 tax tables) plus RC5 optional inventory/Louisiana payroll/projects modules, 4-company LA demo suite, optional UI and SEA packaging (plus historical RC4/RC3/RC2/RC1 notes)
+- [`CHANGELOG.md`](CHANGELOG.md) — Release Candidate 7 (`0.1.0-rc.7`) clean-room QuickBooks Desktop/Online/Web Connect import/export, universal CLI `--dry-run`, Vertical Host API v1.1.0, plus RC6/RC5/RC4/RC3/RC2/RC1 history
 - [`docs/STACK-STRENGTHS.md`](docs/STACK-STRENGTHS.md) — Stack package strengths, Positronic episodic memory and strategic positioning
 - [`docs/PLAN.md`](docs/PLAN.md) — Multi-phase roadmap (Phase 1 through Phase 6B+)
 - [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — System architecture and ports
@@ -295,5 +297,5 @@ See [`docs/index.md`](docs/index.md) for the complete documentation index:
 
 MIT — Copyright (c) 2026 Shing Wong / Project Sure. First released publicly
 under MIT as Release Candidate 1 (`0.1.0-rc.1`) and now at Release Candidate 6
-(`0.1.0-rc.6`); the first stable release (`v1.0.0`) and independent security
+(`0.1.0-rc.7`); the first stable release (`v1.0.0`) and independent security
 audit are still ahead.

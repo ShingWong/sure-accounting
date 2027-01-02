@@ -43,7 +43,7 @@ export interface VerticalMigrationResult {
 }
 
 const LEASE_TABLE = "vertical_migration_leases";
-const APP_VERSION_FALLBACK = "0.1.0-rc.6";
+const APP_VERSION_FALLBACK = "0.1.0-rc.7";
 
 function canonicalValue(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(canonicalValue);

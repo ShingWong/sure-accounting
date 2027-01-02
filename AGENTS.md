@@ -3,7 +3,7 @@
 
 `sure-accounting` is an agentic-friendly, multi-platform, double-entry
 accounting system built on the Sure stack. It is a **public MIT repository** at
-Release Candidate 6 (`0.1.0-rc.6`; first public under MIT at Release Candidate 1
+Release Candidate 7 (`0.1.0-rc.7`; first public under MIT at Release Candidate 1
 `0.1.0-rc.1`), with `v1.0.0` stable and independent security audit still ahead,
 and enforces public-repo security hygiene from commit 1.
 

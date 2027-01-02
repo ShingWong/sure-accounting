@@ -761,5 +761,5 @@ spec-driven UI/documents** pattern established by `sure-mail`,
   IRS 401(k) (`$25,500`) pins, hand-worked golden vectors, cap-crossing and
   January-2027 end-to-end coverage, and explicitly provisional Louisiana
   R-1306 carryover pending 2027 LDR publication.
-- Version is `0.1.0-rc.6`; `v1.0.0` stable and independent security audit
+- Version is `0.1.0-rc.7` (RC7 adds clean-room QuickBooks Desktop/Online/Web Connect import/export, universal CLI `--dry-run`, and Vertical Host API v1.1.0 on top of RC6); `v1.0.0` stable and independent security audit
   remain ahead.

@@ -2,7 +2,7 @@
 // Machine-readable command catalog exposed by help.schema and checked against
 // the bundled SKILL.md so the agent documentation cannot drift.
 
-export const CLI_VERSION = "0.1.0-rc.6";
+export const CLI_VERSION = "0.1.0-rc.7";
 export const PACKAGE_NAME = "@shing.wong/sure-accounting-cli";
 
 import { DRY_RUN_INVENTORY } from "./dry-run-inventory.js";

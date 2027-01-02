@@ -19,7 +19,7 @@ import {
 } from "./generated/vertical-registry.js";
 import { AccountingError } from "./errors.js";
 
-export const HOST_PACKAGE_VERSION = "0.1.0-rc.6";
+export const HOST_PACKAGE_VERSION = "0.1.0-rc.7";
 export const HOST_LICENSE = "MIT";
 export const HOST_SOURCE_URL = "https://github.com/ShingWong/sure-accounting";
 

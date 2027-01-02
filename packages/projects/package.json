@@ -1,7 +1,7 @@
 {
   "$comment": "SPDX-License-Identifier: MIT",
   "name": "@shing.wong/sure-accounting-projects",
-  "version": "0.1.0-rc.6",
+  "version": "0.1.0-rc.7",
   "private": true,
   "description": "Optional projects, proposals, job T&E and sales commissions module",
   "type": "module",
@@ -27,8 +27,8 @@
     "test": "node --test test/*.test.mjs"
   },
   "dependencies": {
-    "@shing.wong/sure-accounting-model": "0.1.0-rc.6",
-    "@shing.wong/sure-accounting-reports": "0.1.0-rc.6",
+    "@shing.wong/sure-accounting-model": "0.1.0-rc.7",
+    "@shing.wong/sure-accounting-reports": "0.1.0-rc.7",
     "@shing.wong/sure-document": "^0.4.0",
     "@shing.wong/sure-store": "^0.6.1"
   }

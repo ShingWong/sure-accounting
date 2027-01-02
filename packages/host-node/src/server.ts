@@ -1498,7 +1498,7 @@ async function sessionPayload(
       })),
       verticalScopes: {},
       licenses: licensePayload(state.verticalRegistry),
-      version: "0.1.0-rc.6",
+      version: "0.1.0-rc.7",
     };
   }
   if (state.authActive && ctx.session?.mfaVerified === false) {
@@ -1527,7 +1527,7 @@ async function sessionPayload(
       })),
       verticalScopes: {},
       licenses: licensePayload(state.verticalRegistry),
-      version: "0.1.0-rc.6",
+      version: "0.1.0-rc.7",
     };
   }
   const companies = await discoverCompanies(state.driver, state.store);
@@ -1646,7 +1646,7 @@ async function sessionPayload(
     verticals: verticalsPayload,
     verticalScopes,
     licenses: licensePayload(state.verticalRegistry),
-    version: "0.1.0-rc.6",
+    version: "0.1.0-rc.7",
   };
 }
 
@@ -2749,7 +2749,7 @@ async function handleRequest(state: ServerState, req: IncomingMessage, res: Serv
           registrationOpen: await registrationOpen(state),
           csrfToken,
           modules: state.modules,
-          version: "0.1.0-rc.6",
+          version: "0.1.0-rc.7",
         },
       });
       return true;
@@ -6640,7 +6640,7 @@ export async function startAccountingServer(options: AccountingServerOptions): P
     const verticalRegistry = await loadVerticalRegistry();
     if (verticalRegistry.manifests.length > 0) {
       await applyVerticalMigrations(driver, verticalRegistry.manifests, {
-        appVersion: "0.1.0-rc.6",
+        appVersion: "0.1.0-rc.7",
       });
     }
     const manifestPaymentLinkProviders = verticalRegistry.manifests

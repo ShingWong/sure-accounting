@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: MIT -->
 # Web UI (`ui/`)
 
-**Status:** Release Candidate 6 (`0.1.0-rc.6`, 2026-12-27) — server-hosted zero-hydration UI with grouped GL/AR/AP/Planning data-entry workbenches, Demo & Training card/banner/company switch, Invoice branding and branded invoice preview/print/download, QuickBooks-grade UX Stages 3 & 4 (query bars, money bars, full-canvas `.sure-sheet` composers, slide-over `.sure-drawer` details), and UI polish (phone banner visibility, drawer shortcut isolation, empty query-bar hiding and menu divider alignment); built `dist/` assets versioned as `@shing.wong/sure-accounting-ui`.
+**Status:** Release Candidate 7 (`0.1.0-rc.7`, 2027-01-01) — server-hosted zero-hydration UI with grouped GL/AR/AP/Planning data-entry workbenches, Demo & Training card/banner/company switch, Invoice branding and branded invoice preview/print/download, QuickBooks-grade UX Stages 3 & 4 (query bars, money bars, full-canvas `.sure-sheet` composers, slide-over `.sure-drawer` details), and UI polish (phone banner visibility, drawer shortcut isolation, empty query-bar hiding and menu divider alignment); built `dist/` assets versioned as `@shing.wong/sure-accounting-ui`.
 
 Published package usage:
 

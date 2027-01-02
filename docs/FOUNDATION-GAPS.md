@@ -9,6 +9,13 @@ before `sure-accounting` builds product code on top of them.
 This table captures the exact measured baseline as of 2026-12-15 and the
 targeted Phase 2 enhancements required.
 
+> **Release Candidate 7 consumption note (2027-01-01):** root and all nine
+> workspace packages are versioned at `0.1.0-rc.7`, adding clean-room QuickBooks
+> Desktop/Online/Web Connect import/export, universal CLI `--dry-run`, and
+> Vertical Host API v1.1.0 on unchanged upstream ranges (`sure-ui@^0.6.0`,
+> `sure-factor@^0.8.4`, `sure-document@^0.4.0`, `sure-worm@^0.1.3`). GitHub tag
+> `v0.1.0-rc.7` pushed; npm `latest` remains `0.1.0-rc.6` pending npm publish.
+>
 > **Release Candidate 6 consumption note (2026-12-27):** root and all nine
 > workspace packages are versioned at `0.1.0-rc.6`, packaging the post-RC5
 > rational consolidation, constructive-receipt tax-year guards and 2027
